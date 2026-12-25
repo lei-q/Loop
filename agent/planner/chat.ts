@@ -119,7 +119,7 @@ export interface ChatRequest {
   /** Hooks that apply to this message (the user's and plugins'; already allowed). */
   hooks?: HookDef[];
   /** Set when this turn is Loop's own, after a phone task it started ended: `last` = the last turn its chain allows (the tools that start more work are not there). */
-  wake?: { last: boolean; depth: number; completed?: string[] } | null;
+  wake?: { last: boolean; depth: number; completed?: string[]; ended?: string[] } | null;
   /** The topic's 工作单, one line a step, as Loop keeps it (empty: none yet). */
   plan?: string;
 }

@@ -149,6 +149,10 @@ test("检测约束、无关能力、历史污染和任务拆解偏离，分清�
   const report = inspectRun(run);
   expect(report.findings.some((f) => f.code === "history")).toBeTrue();
   expect(report.findings.some((f) => f.level === "drift")).toBeFalse();
+  const sma = (script: string) =>
+    inspectRun({ ...run, calls: [{ ...run.calls[0], decisions: [{ id: "x", name: "run_sma", args: { script } }] }] });
+  expect(sma("xhs/base/xhs_note_publisher").firstDrift).toBe(1);
+  expect(sma("xhs/collect/xhs_metrics_tsdb_scraper").firstDrift).toBeUndefined();
   const changed = inspectRun({
     ...run,
     calls: [
@@ -195,12 +199,19 @@ test("离线消融只改指定模块和工具，模型对照保留参数且不�
   expect(requests.every((r) => r.temperature === call.body?.temperature)).toBeTrue();
   expect(result.baseline.drift).toBe(2);
   expect(result.variant.drift).toBe(0);
+  const bad = await compare(run, 0, config, 1, async () => ({ ms: 1, text: "", decisions: [], stop: "length" }));
+  expect(bad.variant.incomplete).toBe(1);
+  expect(bad.variant.evaluable).toBe(0);
+  const { replayTargets, sender } = await import("./lens-lab");
+  const stub = new Router({ providers: {}, models: { chat: { provider: "stub", model: "sample" } } });
+  expect(replayTargets(stub)).toEqual([]);
+  expect(() => sender("chat", stub)).toThrow();
 });
 
 test("工具回合与手机执行串联，唤醒不覆盖原话，停用后可清空", () =>
   isolated(async () => {
     const { lensApi } = await import("./lens-api");
-    const { lensEvent, lensRequest, withLens } = await import("../../../shared/lens");
+    const { lensEvent, lensRequest, lensResult, withLens } = await import("../../../shared/lens");
     await expect(lensApi(true, { op: "configure", mode: "deep" })).rejects.toThrow();
     await lensApi(false, { op: "configure", mode: "deep" });
     let turn = 0;
@@ -255,18 +266,45 @@ test("工具回合与手机执行串联，唤醒不覆盖原话，停用后可�
       });
       await withLens(
         "chat",
-        { messages: [...req.messages, { role: "user", text: "（系统通知）已经完成" }], wake: { completed: ["err-1"] } },
+        {
+          messages: [...req.messages, { role: "user", text: "（系统通知）已经完成" }],
+          wake: { completed: [], ended: ["err-1"] },
+        },
         async () => {
-          lensRequest({ model: "test", messages: [] }, "openai-completions")!.finish("stop");
+          const request = lensRequest({ model: "test", messages: [] }, "openai-completions")!;
+          request.decision("next", "phone_task", { goal: "继续采集" });
+          request.finish("toolUse");
+          lensResult("next", { errandId: "err-2" }, false);
         },
       );
+      await withLens("engine", { task: "继续采集", errand: "err-2" }, async () => {
+        lensEvent("RunFinished", "success");
+      });
       const records = readLens();
       expect(records.find((r) => r.wake)?.question).toBe(req.messages[0].text);
-      const detail = await lensApi(false, { op: "show", id: records.find((r) => r.method === "engine")!.id });
+      const detail = await lensApi(false, { op: "show", id: records.find((r) => r.outcome === "fail")!.id });
       if (!("run" in detail) || !detail.run) throw Error("缺少详情");
       expect(detail.run.question).toBe(req.messages[0].text);
       expect(detail.analysis.firstDrift).toBe(1);
       expect(detail.run.events.map((e) => e.status)).toEqual(["block", "fail"]);
+      expect(detail.chain).toHaveLength(4);
+      const next = await lensApi(false, { op: "show", id: records.find((r) => r.outcome === "success")!.id });
+      if (!("run" in next) || !next.run) throw Error("续办缺少原话");
+      expect(next.run.question).toBe(req.messages[0].text);
+      const { judge } = await import("./lens-lab");
+      const evidence: string[] = [];
+      await judge(
+        detail.run,
+        async (body) => {
+          evidence.push(body.messages.at(-1).content);
+          return { text: "评审", ms: 2, decisions: [] };
+        },
+        false,
+        records,
+      );
+      expect(evidence[0]).not.toContain("GuardDecided");
+      expect(evidence[1]).toContain("GuardDecided");
+      expect(evidence[1]).toContain("继续采集");
       await lensApi(false, { op: "clear" });
       expect(readLens()).toHaveLength(0);
     } finally {
@@ -286,6 +324,8 @@ test("模型评审先提取原话再看轨迹，实验保留两组输出并能�
       async fetch(req) {
         const body = await req.json();
         requests.push(body);
+        if (requests.length === 6) return Response.json({}, { status: 503 });
+        if (requests.length === 7) await lensApi(false, { op: "clear" });
         return Response.json({
           choices: [{ message: { content: "审查完成" }, finish_reason: "stop" }],
           usage: { prompt_tokens: 88, completion_tokens: 4 },
@@ -336,6 +376,21 @@ test("模型评审先提取原话再看轨迹，实验保留两组输出并能�
       expect(saved.run.experiments?.at(-1)?.results).toMatchObject({
         variant: { results: [{ input: 88, text: "审查完成" }] },
       });
+      const retry = {
+        op: "compare",
+        ids: [id],
+        index: 0,
+        repeats: 2,
+        change: { remove: ["phone_task"], edits: {} },
+        ...target,
+      };
+      await expect(lensApi(false, retry)).rejects.toThrow("503");
+      expect(readLens()[0].experiments?.at(-1)?.results).toMatchObject({
+        incomplete: true,
+        steps: [{ side: "baseline", number: 1 }],
+      });
+      await expect(lensApi(false, retry)).rejects.toThrow("清除");
+      expect(requests).toHaveLength(7);
     } finally {
       server.stop(true);
       if (previous) process.env.LOOP_SETTINGS = previous;
@@ -426,4 +481,31 @@ test("工具结果中嵌套的凭证、附件、推理块在落盘前移除，�
     expect(JSON.stringify(run)).not.toContain(privateValue);
     expect(run.calls[0].body?.messages[0].content).toEqual([{ type: "text", text: "分析结果" }]);
     expect(JSON.stringify(run)).toContain("有用的证据");
+  }));
+
+test("同一 RPC 内并发工具结果按调用编号回填，过期深度文件不挤掉统计", () =>
+  isolated(async () => {
+    const { lensRequest, lensResult, withLens } = await import("../../../shared/lens");
+    const { writeFileSync, truncateSync, existsSync } = await import("node:fs");
+    configureLens("deep");
+    await withLens("chat", params, async () => {
+      for (const id of ["a", "b"]) {
+        const item = lensRequest({ model: "test", messages: [] }, "openai-completions")!;
+        item.decision(id, "get_phone", {});
+        item.finish("toolUse");
+      }
+      lensResult("a", { value: "A" }, false);
+      lensResult("b", { value: "B" }, false);
+    });
+    expect(readLens()[0].calls.map((c) => c.decisions[0].result)).toEqual([{ value: "A" }, { value: "B" }]);
+    const file = (days: number, kind: string) =>
+      join(process.env.LOOP_LENS_DIR!, [Date.now() - days * 86400_000, crypto.randomUUID(), kind].join("-") + ".jsonl");
+    const old = file(2, "deep"),
+      valid = file(3, "stats");
+    writeFileSync(old, "");
+    truncateSync(old, 49 * 1024 ** 2);
+    writeFileSync(valid, "{}");
+    readLens();
+    expect(existsSync(old)).toBeFalse();
+    expect(existsSync(valid)).toBeTrue();
   }));

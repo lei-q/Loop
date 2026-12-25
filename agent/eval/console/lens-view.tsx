@@ -142,7 +142,7 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
     const common = { op, cap, model: target?.model, provider: target?.provider, id: run.id, index, change };
     try {
       if (op === "preview") setSample(await api(common));
-      if (op === "judge") setReport(await api(common));
+      if (op === "judge") setReport(await api({ ...common, chain: detail.chain.map((r) => r.id) }));
       if (op === "compare") setTrials(await api({ ...common, ids: [run.id, ...batch], repeats: count }));
     } catch (e) {
       setError((e as Error).message);
@@ -247,8 +247,15 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
               </option>
             ))}
           </select>
-          <p>复核发送本次任务的脱敏原话、请求和执行记录。对照只发送所选轮次的两份快照。模型可能计费，工具调用只记录提议。</p>
-          <button disabled={!run.question} onClick={() => runExperiment("judge")}>
+          <p>
+            复核发送以下 {detail.chain.length}{" "}
+            条关联记录的脱敏原话、请求和执行结果。对照只发送所选轮次的两份快照。模型可能计费，工具调用只记录提议。
+          </p>
+          <p>
+            {detail.chain.map((r) => r.method).join(" → ")}
+            {detail.chain.some((r) => r.media) && " · 含附件，仅供离线检查"}
+          </p>
+          <button disabled={!run.question || detail.chain.some((r) => r.media)} onClick={() => runExperiment("judge")}>
             发送给模型复核 · 2 次
           </button>
           {report && (
@@ -295,6 +302,7 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
             <button
               disabled={
                 !sample ||
+                call.parts.some((p) => p.kind === "附件") ||
                 (batch.length + 1) * count > 10 ||
                 (call.protocol === "anthropic-messages") !== (target.protocol === "anthropic")
               }
@@ -312,7 +320,8 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
                   <div key={i}>
                     <b>{i ? "候选" : "基线"}</b>
                     <p>
-                      疑似偏离 {v.drift}/{v.results.length} · 工具提议 {v.calls} · 均耗时 {v.ms} ms
+                      可评决策 {v.evaluable} · 疑似偏离 {v.drift} · 未完整 {v.incomplete} · 缺后续结果 {v.unfrozen} · 工具提议{" "}
+                      {v.calls} · 均耗时 {v.ms} ms
                     </p>
                     {v.results.map((r, j) => (
                       <details key={j}>
@@ -320,6 +329,12 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
                           第 {j + 1} 组 · 输入 {r.input ?? "未知"} Token
                         </summary>
                         <p>{r.text}</p>
+                        {r.incomplete && <small>回复不完整 · {r.stop}</small>}
+                        {r.evidence.map((text, i) => (
+                          <p className="warn" key={i}>
+                            {text}
+                          </p>
+                        ))}
                         {r.unfrozen.length > 0 && <small>缺少匹配的工具结果，后续未验证</small>}
                         <pre>{json(r.decisions)}</pre>
                       </details>
@@ -366,7 +381,7 @@ function Inspector({
   const call = run.calls[index];
   const diff = analysis.calls[index];
   const issues = analysis.findings.filter((f) => f.call === index + 1);
-  const related = list.rows.filter((r) => r.id !== run.id && r.links.some((id) => run.links.includes(id)));
+  const related = list.rows.filter((r) => r.id !== run.id && detail.chain.some((item) => item.id === r.id));
   return (
     <section>
       <div className="row">
@@ -637,7 +652,9 @@ export function Lens({ demo }: { demo: boolean }) {
     setHealth(false);
     setId(id);
   };
-  const rows = list.rows.filter((r) => [r.question, r.route, r.method].join(" ").toLowerCase().includes(query.toLowerCase()));
+  const rows = list.rows.filter((r) =>
+    [r.question, r.route, r.method, ...r.roleNames].join(" ").toLowerCase().includes(query.toLowerCase()),
+  );
   const total = (field: "calls" | "measured" | "tokens") => list.rows.reduce((n, r) => n + r[field], 0);
   return (
     <div className="lens">

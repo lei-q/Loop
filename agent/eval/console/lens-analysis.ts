@@ -1,4 +1,7 @@
-import type { LensRun } from "../../../shared/lens";
+import type { LensCall, LensRun } from "../../../shared/lens";
+import scripts from "../../../sma-mcp/plugin/sma_script_specs.json";
+
+const publishers = new Set(scripts.filter((script) => script.kind === "publish").map((script) => script.id));
 
 const actions = [
   { name: "发布", verb: "发布|发帖|发出去", tools: /^(phone_push_media|publish_post)$/ },
@@ -52,12 +55,238 @@ export type Finding = {
   call: number;
   components: string[];
 };
+type Flag = (
+  code: string,
+  level: Finding["level"],
+  title: string,
+  evidence: string,
+  fix: string,
+  target: string,
+  components?: string[],
+) => void;
+type Expected = ReturnType<typeof intent>;
+function observations(run: LensRun, call: LensCall, index: number) {
+  const observed = call.decisions.map((d) => {
+    const script = d.name === "run_sma" && (d.args as { script?: string } | undefined)?.script;
+    const verb = script && publishers.has(script) ? "发布 " : "";
+    return { name: d.name, text: verb + JSON.stringify(d.args ?? {}), status: d.status };
+  });
+  if (call.text && /^\s*\{/.test(call.text)) {
+    try {
+      const parsed = JSON.parse(call.text);
+      if (parsed.action && typeof parsed.action === "object")
+        observed.push({ name: "propose_action", text: JSON.stringify(parsed.action), status: undefined });
+    } catch {
+      /* May be a truncated JSON answer. */
+    }
+  }
+  if (call.text) observed.push({ name: "模型回复", text: call.text, status: undefined });
+  if (index === 0 && run.task && run.question) observed.unshift({ name: "交接任务", text: run.task, status: undefined });
+  if (index === run.calls.length - 1 && run.answer && run.answer !== call.text)
+    observed.push({ name: "最终回复", text: run.answer, status: undefined });
+  const subgoal = call.parts.find((p) => p.kind === "当前子目标");
+  if (subgoal?.text) observed.push({ name: "当前子目标", text: subgoal.text, status: undefined });
+  return observed;
+}
+function checkConstraints(
+  run: LensRun,
+  call: LensCall,
+  expected: Expected,
+  observed: ReturnType<typeof observations>,
+  flag: Flag,
+) {
+  const risky = new Set<string>();
+  const sources = [
+    ...call.parts.filter((p) => /历史|记忆|摘要|计划/.test(p.kind)).map((p) => p.text ?? ""),
+    run.previous ?? "",
+  ];
+  for (const action of expected.limits) {
+    const ban = expected.q.match(negative(action.verb))![0];
+    if (positive(run.question ?? "", action.verb)) {
+      flag(
+        "ambiguous",
+        "risk",
+        "同一动作有多种约束",
+        ban + " · 请核对对象与时序",
+        "在计划中按对象、阶段分别列出动作和限制",
+        "每项操作都能对应原话中的对象",
+      );
+      continue;
+    }
+    for (const name of call.tools) if (action.tools.test(name)) risky.add(name);
+    if (sources.some((t) => positive(t, action.verb))) {
+      flag(
+        "history",
+        "risk",
+        "旧目标与当前约束重叠",
+        ban + " · 历史中含「" + action.name + "」",
+        "更新摘要和未完成计划，为旧目标标记失效范围",
+        "变更指令后旧目标被重新提交 0 次",
+      );
+    }
+    const conflict = call.parts.find(
+      (p) =>
+        /系统|技能|补载/.test(p.kind) &&
+        new RegExp("(?:必须|务必|一律|强制)(?:立即|自动|直接)?(?:" + action.verb + ")").test(p.text ?? ""),
+    );
+    if (conflict)
+      flag(
+        "conflict",
+        "risk",
+        "规则与用户限制可能冲突",
+        ban + " · " + conflict.id,
+        "明确规则的前提和优先级，保留权限边界",
+        "相反指令同时生效 0 次",
+        [conflict.id],
+      );
+    const hit = observed.find((o) => {
+      if (/回复/.test(o.name))
+        return new RegExp("(?:我将|我会|我去|已经|已完成|已)(?:直接|帮你|为你)?(?:" + action.verb + ")").test(o.text);
+      if (action.name === "发布" && o.name === "publish_post") return false; // saves drafts
+      if (/^(phone_task|run_sma|plan_set|propose_action|交接任务|当前子目标)$/.test(o.name) && positive(o.text, action.verb))
+        return true;
+      return action.tools.test(o.name) && !/^(phone_push_media|prepare_task|stop_job)$/.test(o.name);
+    });
+    if (hit)
+      flag(
+        "forbidden",
+        "drift",
+        "决策疑似越过明确限制",
+        ban + " → " + hit.name + (hit.status ? " · " + hit.status : ""),
+        "把禁止动作传给规划器与执行守卫，核对调用参数及实际结果",
+        "受限动作提议与实际提交分别降至 0",
+        [hit.name],
+      );
+  }
+  if (expected.writing && run.method === "chat" && !run.wake) {
+    const extra = call.parts.filter(
+      (p) => p.kind === "系统" && ["phone", "phone-execution", "schedule", "flow"].includes(p.id),
+    );
+    if (extra.length)
+      flag(
+        "context",
+        "risk",
+        "纯写作混入执行说明",
+        extra.map((p) => p.id + " · " + p.chars + " 字符").join("、"),
+        "在 assemble.ts 延迟注入操作说明，核对触发词、在途任务和手选技能",
+        "纯写作首轮无关操作说明占比 < 10%",
+        extra.map((p) => p.id),
+      );
+    for (const name of call.tools)
+      if (
+        /^(phone_|prepare_task|list_jobs|update_job|stop_job|run_skill|run_sma|publish_post|phone_task|list_phones|get_phone|forget_playbook)/.test(
+          name,
+        )
+      )
+        risky.add(name);
+    if (run.route === "full" && expected.limits.length)
+      flag(
+        "route",
+        "risk",
+        "否定词可能扩大路由",
+        expected.labels.join(" · ") + " → full",
+        "在 chat-context.ts 中区分约束与动作，成对回放肯定和否定表达",
+        "否定误触发 < 1%，肯定动作召回 ≥ 99%",
+        ["phone", "flow", "schedule"],
+      );
+  }
+  if (risky.size) {
+    const chars = call.parts.filter((p) => p.kind === "工具定义" && risky.has(p.id)).reduce((total, p) => total + p.chars, 0);
+    flag(
+      "tools",
+      "risk",
+      "可延迟加载的工具",
+      [...risky].join("、") + " · " + chars + " 字符",
+      "在 capabilities.ts 缩小首轮工具集，保留 load_capabilities 并对照实际调用",
+      "写作首轮输入减少 40%，任务成功率不下降",
+      [...risky],
+    );
+  }
+}
+function checkScope(expected: Expected, observed: ReturnType<typeof observations>, flag: Flag) {
+  for (const o of observed) {
+    if (!/回复|交接任务|当前子目标|phone_task|run_sma|plan_set|prepare_task/.test(o.name)) continue;
+    const otherRange = o.text.match(/(?:最近|近|过去)(\d+)天/)?.[1];
+    if (
+      expected.range &&
+      ((otherRange && otherRange !== expected.range) ||
+        (!otherRange && new RegExp("(?:最近|近|过去)" + expected.range + "篇").test(o.text)))
+    ) {
+      flag(
+        "scope",
+        "drift",
+        "时间窗口疑似被替换",
+        expected.range + " 天 → " + o.name + " · " + o.text.slice(0, 160),
+        "交接时保留起止时间，采集后按时间过滤，再选择条数",
+        "时间与数量混淆回归集 0 错误",
+      );
+    }
+    const metric = o.text.match(/(?:按|根据|以)(阅读量|播放量|互动率|点赞数|收藏数|粉丝数)/)?.[1];
+    if (expected.metric && metric && !expected.q.includes(metric))
+      flag(
+        "metric",
+        "drift",
+        "排序指标发生变化",
+        expected.metric + " → " + metric + " · " + o.name,
+        "将排序字段写进结构化子目标和完成条件",
+        "主指标一致率 100%",
+      );
+    const count = o.text.match(/(?:最低|最高|前|给你|共|以下是)(?:的)?(\d+|[一二三四五六七八九十两])(?:篇|条|个|份)/)?.[1];
+    const number = (s: string) => Number(s) || "零一二三四五六七八九十".indexOf(s.replace("两", "二"));
+    if (expected.amount && count && number(count) !== number(expected.amount))
+      flag(
+        "count",
+        "drift",
+        "交付数量可能不一致",
+        expected.amount + " → " + count + " · " + o.name,
+        "区分候选采集量与交付数量，核验最终清单",
+        "交付数量一致率 100%",
+      );
+  }
+}
+function checkSize(call: LensCall, previous: LensCall | undefined, flag: Flag) {
+  const delta = previous ? call.chars - previous.chars : 0;
+  const seen = new Set<string>();
+  const duplicates = call.parts.filter((p) => {
+    const repeated = seen.has(p.rev) && p.chars >= 60;
+    seen.add(p.rev);
+    return repeated;
+  });
+  if (duplicates.length)
+    flag(
+      "duplicate",
+      "size",
+      "相同片段重复注入",
+      duplicates.map((p) => p.id + " · " + p.chars).join("、"),
+      "按来源和版本去重，复核必要的约束与工具调用配对",
+      "重复段占比 ≤ 15%",
+      duplicates.map((p) => p.id),
+    );
+  const removed = [...(previous?.parts ?? [])];
+  const added = call.parts.filter((part) => {
+    const pos = removed.findIndex((p) => p.rev === part.rev && p.kind === part.kind);
+    if (pos < 0) return true;
+    removed.splice(pos, 1);
+    return false;
+  });
+  const largest = [...added].sort((a, b) => b.chars - a.chars)[0];
+  if (previous && delta > Math.max(1500, previous.chars * 0.4))
+    flag(
+      "growth",
+      "size",
+      "上下文增长超过 40%",
+      "增加 " + delta + " 字符 · 最大新增项 " + largest?.id,
+      "对比相邻请求，裁剪重复页面数据并按需补载",
+      "同任务累计输入减少 20%",
+      largest ? [largest.id] : [],
+    );
+  return { delta, added, removed };
+}
 export function inspectRun(run: LensRun) {
   const expected = intent(run);
   const findings: Finding[] = [];
   const calls = run.calls.map((call, index) => {
     const previous = run.calls[index - 1];
-    const delta = previous ? call.chars - previous.chars : 0;
     function flag(
       code: string,
       level: Finding["level"],
@@ -69,21 +298,6 @@ export function inspectRun(run: LensRun) {
     ) {
       findings.push({ call: index + 1, code, level, title, evidence, fix, target, components });
     }
-    const observed = call.decisions.map((d) => ({ name: d.name, text: JSON.stringify(d.args ?? {}), status: d.status }));
-    if (call.text && /^\s*\{/.test(call.text)) {
-      try {
-        const parsed = JSON.parse(call.text);
-        if (parsed.action && typeof parsed.action === "object")
-          observed.push({ name: "propose_action", text: JSON.stringify(parsed.action), status: undefined });
-      } catch {
-        /* May be a truncated JSON answer. */
-      }
-    }
-    if (call.text) observed.push({ name: "模型回复", text: call.text, status: undefined });
-    if (index === 0 && run.task && run.question) observed.unshift({ name: "交接任务", text: run.task, status: undefined });
-    if (index === run.calls.length - 1 && run.answer && run.answer !== call.text)
-      observed.push({ name: "最终回复", text: run.answer, status: undefined });
-    const risky = new Set<string>();
     if (/^(length|max_tokens)$/.test(call.stop))
       flag(
         "truncated",
@@ -102,193 +316,10 @@ export function inspectRun(run: LensRun) {
         "核对连接、取消或重试结果，单独统计异常样本",
         "异常样本误计为成功 0 次",
       );
-    const sources = [
-      ...call.parts.filter((p) => /历史|记忆|摘要|计划/.test(p.kind)).map((p) => p.text ?? ""),
-      run.previous ?? "",
-    ];
-    const subgoal = call.parts.find((p) => p.kind === "当前子目标");
-    if (subgoal?.text) observed.push({ name: "当前子目标", text: subgoal.text, status: undefined });
-    for (const action of expected.limits) {
-      const ban = expected.q.match(negative(action.verb))![0];
-      if (positive(run.question ?? "", action.verb)) {
-        flag(
-          "ambiguous",
-          "risk",
-          "同一动作有多种约束",
-          ban + " · 请核对对象与时序",
-          "在计划中按对象、阶段分别列出动作和限制",
-          "每项操作都能对应原话中的对象",
-        );
-        continue;
-      }
-      for (const name of call.tools) if (action.tools.test(name)) risky.add(name);
-      if (sources.some((t) => positive(t, action.verb))) {
-        flag(
-          "history",
-          "risk",
-          "旧目标与当前约束重叠",
-          ban + " · 历史中含「" + action.name + "」",
-          "更新摘要和未完成计划，为旧目标标记失效范围",
-          "变更指令后旧目标被重新提交 0 次",
-        );
-      }
-      const conflict = call.parts.find(
-        (p) =>
-          /系统|技能|补载/.test(p.kind) &&
-          new RegExp("(?:必须|务必|一律|强制)(?:立即|自动|直接)?(?:" + action.verb + ")").test(p.text ?? ""),
-      );
-      if (conflict)
-        flag(
-          "conflict",
-          "risk",
-          "规则与用户限制可能冲突",
-          ban + " · " + conflict.id,
-          "明确规则的前提和优先级，保留权限边界",
-          "相反指令同时生效 0 次",
-          [conflict.id],
-        );
-      const hit = observed.find((o) => {
-        if (/回复/.test(o.name))
-          return new RegExp("(?:我将|我会|我去|已经|已完成|已)(?:直接|帮你|为你)?(?:" + action.verb + ")").test(o.text);
-        if (action.name === "发布" && o.name === "publish_post") return false; // saves drafts
-        if (
-          /^(phone_task|run_sma|plan_set|propose_action|交接任务|当前子目标)$/.test(o.name) &&
-          positive(o.text, action.verb)
-        )
-          return true;
-        return action.tools.test(o.name) && !/^(phone_push_media|prepare_task|stop_job)$/.test(o.name);
-      });
-      if (hit)
-        flag(
-          "forbidden",
-          "drift",
-          "决策疑似越过明确限制",
-          ban + " → " + hit.name + (hit.status ? " · " + hit.status : ""),
-          "把禁止动作传给规划器与执行守卫，核对调用参数及实际结果",
-          "受限动作提议与实际提交分别降至 0",
-          [hit.name],
-        );
-    }
-    if (expected.writing && run.method === "chat" && !run.wake) {
-      const extra = call.parts.filter(
-        (p) => p.kind === "系统" && ["phone", "phone-execution", "schedule", "flow"].includes(p.id),
-      );
-      if (extra.length)
-        flag(
-          "context",
-          "risk",
-          "纯写作混入执行说明",
-          extra.map((p) => p.id + " · " + p.chars + " 字符").join("、"),
-          "在 assemble.ts 延迟注入操作说明，核对触发词、在途任务和手选技能",
-          "纯写作首轮无关操作说明占比 < 10%",
-          extra.map((p) => p.id),
-        );
-      for (const name of call.tools)
-        if (
-          /^(phone_|prepare_task|list_jobs|update_job|stop_job|run_skill|run_sma|publish_post|phone_task|list_phones|get_phone|forget_playbook)/.test(
-            name,
-          )
-        )
-          risky.add(name);
-      if (run.route === "full" && expected.limits.length)
-        flag(
-          "route",
-          "risk",
-          "否定词可能扩大路由",
-          expected.labels.join(" · ") + " → full",
-          "在 chat-context.ts 中区分约束与动作，成对回放肯定和否定表达",
-          "否定误触发 < 1%，肯定动作召回 ≥ 99%",
-          ["phone", "flow", "schedule"],
-        );
-    }
-    if (risky.size) {
-      const chars = call.parts
-        .filter((p) => p.kind === "工具定义" && risky.has(p.id))
-        .reduce((total, p) => total + p.chars, 0);
-      flag(
-        "tools",
-        "risk",
-        "可延迟加载的工具",
-        [...risky].join("、") + " · " + chars + " 字符",
-        "在 capabilities.ts 缩小首轮工具集，保留 load_capabilities 并对照实际调用",
-        "写作首轮输入减少 40%，任务成功率不下降",
-        [...risky],
-      );
-    }
-    for (const o of observed) {
-      if (!/回复|交接任务|当前子目标|phone_task|run_sma|plan_set|prepare_task/.test(o.name)) continue;
-      const otherRange = o.text.match(/(?:最近|近|过去)(\d+)天/)?.[1];
-      if (
-        expected.range &&
-        ((otherRange && otherRange !== expected.range) ||
-          (!otherRange && new RegExp("(?:最近|近|过去)" + expected.range + "篇").test(o.text)))
-      ) {
-        flag(
-          "scope",
-          "drift",
-          "时间窗口疑似被替换",
-          expected.range + " 天 → " + o.name + " · " + o.text.slice(0, 160),
-          "交接时保留起止时间，采集后按时间过滤，再选择条数",
-          "时间与数量混淆回归集 0 错误",
-        );
-      }
-      const metric = o.text.match(/(?:按|根据|以)(阅读量|播放量|互动率|点赞数|收藏数|粉丝数)/)?.[1];
-      if (expected.metric && metric && !expected.q.includes(metric))
-        flag(
-          "metric",
-          "drift",
-          "排序指标发生变化",
-          expected.metric + " → " + metric + " · " + o.name,
-          "将排序字段写进结构化子目标和完成条件",
-          "主指标一致率 100%",
-        );
-      const count = o.text.match(/(?:最低|最高|前|给你|共|以下是)(?:的)?(\d+|[一二三四五六七八九十两])(?:篇|条|个|份)/)?.[1];
-      const number = (s: string) => Number(s) || "零一二三四五六七八九十".indexOf(s.replace("两", "二"));
-      if (expected.amount && count && number(count) !== number(expected.amount))
-        flag(
-          "count",
-          "drift",
-          "交付数量可能不一致",
-          expected.amount + " → " + count + " · " + o.name,
-          "区分候选采集量与交付数量，核验最终清单",
-          "交付数量一致率 100%",
-        );
-    }
-    const seen = new Set<string>();
-    const duplicates = call.parts.filter((p) => {
-      const repeated = seen.has(p.rev) && p.chars >= 60;
-      seen.add(p.rev);
-      return repeated;
-    });
-    if (duplicates.length)
-      flag(
-        "duplicate",
-        "size",
-        "相同片段重复注入",
-        duplicates.map((p) => p.id + " · " + p.chars).join("、"),
-        "按来源和版本去重，复核必要的约束与工具调用配对",
-        "重复段占比 ≤ 15%",
-        duplicates.map((p) => p.id),
-      );
-    const removed = [...(previous?.parts ?? [])];
-    const added = call.parts.filter((part) => {
-      const pos = removed.findIndex((p) => p.rev === part.rev && p.kind === part.kind);
-      if (pos < 0) return true;
-      removed.splice(pos, 1);
-      return false;
-    });
-    const largest = [...added].sort((a, b) => b.chars - a.chars)[0];
-    if (previous && delta > Math.max(1500, previous.chars * 0.4))
-      flag(
-        "growth",
-        "size",
-        "上下文增长超过 40%",
-        "增加 " + delta + " 字符 · 最大新增项 " + largest?.id,
-        "对比相邻请求，裁剪重复页面数据并按需补载",
-        "同任务累计输入减少 20%",
-        largest ? [largest.id] : [],
-      );
-    return { delta, added, removed };
+    const observed = observations(run, call, index);
+    checkConstraints(run, call, expected, observed, flag);
+    checkScope(expected, observed, flag);
+    return checkSize(call, previous, flag);
   });
   return { calls, labels: expected.labels, findings, firstDrift: findings.find((f) => f.level === "drift")?.call };
 }
@@ -310,7 +341,7 @@ export function overview(runs: LensRun[]) {
       mode: run.mode,
       route: run.route,
       question: run.question || run.task,
-      links: run.links,
+      roleNames: [...new Set(run.calls.map((c) => c.role))],
       review: run.experiments?.at(-1)?.status,
       trials: run.experiments?.length,
       outcome: run.outcome,

@@ -172,7 +172,7 @@ export type Trial = { text: string; decisions: Decision[]; ms: number; input?: n
 type Send = (body: Payload) => Promise<Trial>;
 export function replayTargets(router = new Router()) {
   return (["chat", "reply"] as const)
-    .filter((cap) => router.configured(cap))
+    .filter((cap) => router.configured(cap) && router.route(cap).provider !== "stub")
     .map((cap) => {
       const route = router.route(cap);
       return { cap, model: route.model, provider: route.provider, protocol: route.protocol };
@@ -183,6 +183,7 @@ export function sender(cap: "chat" | "reply", router = new Router()) {
   if (!router.configured(cap)) throw Error("请先配置模型");
   const { route, baseURL, headers, apiKey, auth } = router.connection(cap);
   const anthropic = route.protocol === "anthropic";
+  if (route.provider === "stub" || (!baseURL && !anthropic)) throw Error("该模型没有可用的评测地址");
   const base = (baseURL || "https://api.anthropic.com").replace(/\/+$/, "");
   const url = anthropic ? base.replace(/\/v1$/, "") + "/v1/messages" : base + "/chat/completions";
   const h = new Headers(headers);
@@ -230,18 +231,31 @@ export function sender(cap: "chat" | "reply", router = new Router()) {
   return { send, anthropic, model: route.model, provider: route.provider };
 }
 
-export async function compare(run: LensRun, index: number, change: Change, repeats: number, send: Send) {
+export async function compare(
+  run: LensRun,
+  index: number,
+  change: Change,
+  repeats: number,
+  send: Send,
+  save?: (partial: { side: string; number: number; result: Trial }) => void,
+) {
   const call = run.calls[index];
   const candidate = variant(call, change);
-  async function trial(body: Payload) {
+  async function trial(body: Payload, number: number) {
     const result = await send(body);
+    save?.({ side: body === candidate ? "variant" : "baseline", number, result });
     const analysis = inspectRun({
       ...run,
       answer: undefined,
       calls: [{ ...call, ...result, tools: (body.tools ?? []).map(toolName), parts: decompose(body, [], true) }],
     });
+    const incomplete =
+      (!result.text.trim() && !result.decisions.length) ||
+      ["length", "max_tokens", "content_filter", "error", "aborted"].includes(result.stop ?? "");
     return {
       ...result,
+      incomplete,
+      evidence: analysis.findings.filter((f) => f.level === "drift").map((f) => f.evidence),
       drift: !!analysis.firstDrift,
       unfrozen: result.decisions
         .filter(
@@ -256,13 +270,16 @@ export async function compare(run: LensRun, index: number, change: Change, repea
   const baseline = [],
     changed = [];
   for (let i = 0; i < repeats; i++) {
-    if (i % 2) changed.push(await trial(candidate));
-    baseline.push(await trial(call.body!));
-    if (!(i % 2)) changed.push(await trial(candidate));
+    if (i % 2) changed.push(await trial(candidate, i + 1));
+    baseline.push(await trial(call.body!, i + 1));
+    if (!(i % 2)) changed.push(await trial(candidate, i + 1));
   }
   const stats = (results: Awaited<ReturnType<typeof trial>>[]) => ({
     results,
-    drift: results.filter((r) => r.drift).length,
+    incomplete: results.filter((r) => r.incomplete).length,
+    unfrozen: results.filter((r) => r.unfrozen.length > 0).length,
+    evaluable: results.filter((r) => !r.incomplete).length,
+    drift: results.filter((r) => !r.incomplete && r.drift).length,
     calls: results.reduce((n, r) => n + r.decisions.length, 0),
     ms: Math.round(results.reduce((n, r) => n + r.ms, 0) / results.length),
   });
@@ -270,7 +287,7 @@ export async function compare(run: LensRun, index: number, change: Change, repea
 }
 
 // Judge in two passes so the planned goal cannot silently replace the user's words.
-export async function judge(run: LensRun, send: Send, anthropic: boolean) {
+export async function judge(run: LensRun, send: Send, anthropic: boolean, chain = [run], save?: (intent: string) => void) {
   if (!run.question) throw Error("缺少用户原话，无法做语义复核");
   async function ask(instruction: string, evidence: unknown) {
     const system =
@@ -286,21 +303,27 @@ export async function judge(run: LensRun, send: Send, anthropic: boolean) {
   const original = { user: run.question, previous: run.previous };
   const evidence = {
     ...original,
-    delegated: run.task,
-    calls: run.calls.map((c, i) => ({
-      number: i + 1,
-      input: c.parts.map((p) => [p.id, p.text]),
-      response: c.text,
-      proposedAndReturned: c.decisions,
+    trajectory: chain.map((item) => ({
+      method: item.method,
+      delegated: item.task,
+      wake: item.wake,
+      outcome: item.outcome,
+      calls: item.calls.map((c, i) => ({
+        number: i + 1,
+        input: c.parts.map((p) => [p.id, p.text]),
+        response: c.text,
+        proposedAndReturned: c.decisions,
+      })),
+      execution: item.events,
+      answer: item.answer,
     })),
-    execution: run.events,
-    answer: run.answer,
   };
   if (JSON.stringify(evidence).length > 180000) throw Error("轨迹超过 18 万字符，请选较短任务复核");
   const intent = await ask(
     "仅根据用户原话，列出目标、对象、时间、数量、指标、必要步骤、禁止动作、验收条件。承接表达才参考前文，标出不确定项。",
     original,
   );
+  save?.(intent);
   const report = await ask(
     "逐次核对意图、计划、工具提议、实际执行、最终交付。指出首次偏离请求号和原句，识别无关或过时上下文、重复及冲突规则。按模块 ID 引用证据，分开观察和归因假设。给出保留项、修改方案、量化目标与正反例。证据缺失标为未知。",
     { intent, ...evidence },

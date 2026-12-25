@@ -108,10 +108,16 @@ export function lensFiles(clear = false) {
     const path = join(dir, name);
     try {
       const age = Date.now() - Number(match[1]);
-      bytes += statSync(path).size;
-      if (clear || age > (match[2] === "deep" ? day : 7 * day) || files.length >= 500 || bytes > 48 * 1024 ** 2)
+      if (clear || age > (match[2] === "deep" ? day : 7 * day) || files.length >= 500) {
         unlinkSync(path);
-      else files.push(path);
+        continue;
+      }
+      const size = statSync(path).size;
+      if (bytes + size > 48 * 1024 ** 2) unlinkSync(path);
+      else {
+        bytes += size;
+        files.push(path);
+      }
     } catch (error) {
       if (clear && existsSync(path)) throw error;
     }
@@ -131,7 +137,17 @@ export function readLens(): LensRun[] {
         if (call) calls.set(call.id, call);
         if (update && calls.has(update.id)) Object.assign(calls.get(update.id)!, update);
         if (event) run.events.push(event);
-        if (experiment) (run.experiments ??= []).push(experiment);
+        if (experiment) {
+          const existing = run.experiments?.find((e) => e.trial === experiment.trial);
+          if (existing) {
+            if (experiment.results?.incomplete && experiment.results?.side) {
+              const saved = existing.results as Payload;
+              saved.steps.push(experiment.results);
+            } else Object.assign(existing, experiment);
+          } else if (experiment.results?.incomplete && experiment.results?.side) {
+            (run.experiments ??= []).push({ ...experiment, results: { incomplete: true, steps: [experiment.results] } });
+          } else (run.experiments ??= []).push(experiment);
+        }
         if (review) {
           const item = run.experiments?.find((e) => e.trial === review.trial);
           if (item) Object.assign(item, review);
@@ -151,11 +167,15 @@ export function annotate(
   run: LensRun,
   data: { experiment: Experiment } | { review: Pick<Experiment, "trial" | "status" | "note"> },
 ) {
-  const path = lensFiles().find((file) => file.endsWith(run.at + "-" + run.id + "-deep.jsonl"));
-  if (!path) throw Error("原任务已过期或未深度采集");
+  const path = requireSnapshot(run);
   const line = JSON.stringify(clean(data)) + "\n";
   if (statSync(path).size + Buffer.byteLength(line) > 16 * 1024 ** 2) throw Error("本次记录已达到实验存储上限");
   appendFileSync(path, line, { flag: "a", mode: 0o600 });
+}
+export function requireSnapshot(run: LensRun) {
+  const path = lensFiles().find((file) => file.endsWith(run.at + "-" + run.id + "-deep.jsonl"));
+  if (!path) throw Error("原任务已过期、清除或未深度采集");
+  return path;
 }
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 export function redactText(text: string) {
@@ -221,14 +241,38 @@ export function decompose(body: Payload, sections: Section[], deep: boolean) {
     });
   }
   function split(kind: string, id: string, text: string) {
+    if (kind === "工具结果" && text.startsWith("{")) {
+      try {
+        const { instructions, ...fields } = JSON.parse(text);
+        if (
+          typeof instructions === "string" &&
+          instructions &&
+          sections.some((p) => p.kind === "补载" && instructions.includes(p.text))
+        ) {
+          split(kind, id, instructions);
+          if (Object.keys(fields).length) add(kind, id, JSON.stringify(fields));
+          return;
+        }
+      } catch {
+        /* Plain tool result. */
+      }
+    }
     let rest = text;
     for (const section of sections) {
       const target =
         section.kind === "补载" ? "工具结果" : section.kind === "系统" || section.kind === "技能" ? "系统" : "任务上下文";
       if (!section.text || kind !== target) continue;
-      const pos = rest.indexOf(section.text);
+      const pos =
+        section.kind === "用户原话" || section.kind === "系统通知"
+          ? rest.lastIndexOf(section.text)
+          : rest.indexOf(section.text);
       if (pos < 0) continue;
-      add(kind, id, rest.slice(0, pos));
+      const prefix = rest.slice(0, pos);
+      const history = kind === "任务上下文" ? prefix.lastIndexOf("\n对话：\n") : -1;
+      if (history >= 0) {
+        add(kind, id, prefix.slice(0, history));
+        add("历史", "对话", prefix.slice(history));
+      } else add(kind, id, prefix);
       add(section.kind ?? kind, section.id, section.text, section);
       rest = rest.slice(pos + section.text.length);
     }
@@ -271,7 +315,14 @@ export function decompose(body: Payload, sections: Section[], deep: boolean) {
   return parts;
 }
 
-type Scope = { run: LensRun; sections: Section[]; settings: Settings; file: string; size: number; last?: LensCall };
+type Scope = {
+  run: LensRun;
+  sections: Section[];
+  settings: Settings;
+  file: string;
+  size: number;
+  pending: Map<string, LensCall>;
+};
 const scope = new AsyncLocalStorage<Scope>();
 const deep = (s: Scope) => s.settings.mode === "deep";
 function persist(s: Scope, row: unknown) {
@@ -299,7 +350,7 @@ export function withLens<T>(
     task?: string;
     trace?: string;
     errand?: string;
-    wake?: { completed?: string[] } | null;
+    wake?: { completed?: string[]; ended?: string[] } | null;
     messages?: { role: string; text: string }[];
   },
   fn: () => Promise<T>,
@@ -308,22 +359,22 @@ export function withLens<T>(
   if (settings.mode === "off") return fn();
   const run: LensRun = { id: randomUUID(), at: Date.now(), method, mode: settings.mode, links: [], calls: [], events: [] };
   const file = join(root(), [run.at, run.id, settings.mode].join("-") + ".jsonl");
-  const s: Scope = { run, sections: [], settings, file, size: 0 };
+  const s: Scope = { run, sections: [], settings, file, size: 0, pending: new Map() };
   try {
     if (input.threadId) run.thread = hash(input.threadId);
     if (input.trace) run.trace = input.trace;
     if (input.errand) run.links.push(hash(input.errand));
     if (input.wake) {
       run.wake = true;
-      run.links.push(...(input.wake.completed ?? []).map(hash));
+      run.links.push(...(input.wake.ended ?? input.wake.completed ?? []).map(hash));
     }
     if (deep(s)) {
       const turns = (input.messages ?? [])
         .filter((m) => m.role === "user" && !/^[（【]?系统通知/.test(m.text.trim()))
-        .map((m) => redactText(m.text.split(/【关联资料|\n（附件：/)[0]!.trim()));
+        .map((m) => clean(m.text.split(/【关联资料|\n（附件：/)[0]!.trim()));
       run.question = turns.at(-1);
       run.previous = turns.at(-2);
-      if (input.task) run.task = redactText(input.task);
+      if (input.task) run.task = clean(input.task);
     }
   } catch {
     return fn();
@@ -364,12 +415,12 @@ export function lensEvent(name: string, status: string) {
 }
 export function lensResult(id: string, value: unknown, failed: boolean) {
   const s = scope.getStore();
-  const call = s?.last;
+  const call = s?.pending.get(id);
   const decision = call?.decisions.find((d) => d.id === id);
   if (!s || !decision || !call) return;
   try {
     const result = value as Payload | null;
-    if (decision.status === "blocked") return;
+    s.pending.delete(id);
     if (["blocked", "pending", "asking", "queued", "failed"].includes(result?.status)) decision.status = result!.status;
     else decision.status = failed || result?.error || result?.ok === false ? "failed" : "returned";
     if (typeof result?.errandId === "string") {
@@ -411,12 +462,12 @@ export function lensRequest(payload: unknown, protocol: string, role?: string) {
         for (const p of parts) delete p.text;
       } else call.body = body;
     }
-    s.last = call;
     persist(s, { call });
     return {
       call,
       decision(id: string, name: string, args: unknown) {
         const decision: Decision = { id, name };
+        s.pending.set(id, call);
         call.decisions.push(decision);
         if (deep(s)) {
           try {

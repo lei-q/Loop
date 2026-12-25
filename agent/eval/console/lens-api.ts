@@ -1,5 +1,13 @@
 import { z } from "zod";
-import { annotate, configureLens, lensFiles, lensSettings, readLens, type LensRun } from "../../../shared/lens";
+import {
+  annotate,
+  configureLens,
+  lensFiles,
+  lensSettings,
+  readLens,
+  requireSnapshot,
+  type LensRun,
+} from "../../../shared/lens";
 import { inspectRun, overview } from "./lens-analysis";
 import { changeSchema, compare, editable, examples, judge, preview, replayTargets, sender } from "./lens-lab";
 
@@ -18,6 +26,7 @@ const request = z.discriminatedUnion("op", [
   }),
   z.object({
     op: z.literal("judge"),
+    chain: z.array(z.string()).optional(),
     id: z.string(),
     cap: z.enum(["chat", "reply"]),
     model: z.string(),
@@ -39,8 +48,10 @@ function localRuns() {
   const runs = readLens();
   const parents = new Map<string, LensRun>();
   for (const run of runs) {
-    if (run.method !== "chat" || run.wake) continue;
-    for (const link of run.links) parents.set(link, run);
+    if (run.method !== "chat") continue;
+    for (const item of run.calls.flatMap((call) => call.decisions)) {
+      if (item.errand) parents.set(item.errand, run);
+    }
   }
   for (const run of runs) {
     if (run.method === "chat" || run.mode !== "deep") continue;
@@ -53,12 +64,26 @@ function localRuns() {
   }
   return runs;
 }
+// Follow explicit task IDs across wake-ups. Unrelated turns in the same topic
+// must not become part of the external reviewer input.
+function chainFor(run: LensRun, runs: LensRun[]) {
+  const linked = new Set([run]);
+  const ids = new Set(run.links);
+  for (const item of linked) {
+    for (const id of item.links) ids.add(id);
+    for (const candidate of runs) {
+      if (!linked.has(candidate) && candidate.mode === run.mode && candidate.links.some((id) => ids.has(id)))
+        linked.add(candidate);
+    }
+  }
+  return [...linked].sort((a, b) => a.at - b.at);
+}
 export async function lensApi(demo: boolean, raw: unknown) {
   const parsed = request.safeParse(raw);
   if (!parsed.success) throw Error("无效的 Lens 操作");
   const q = parsed.data;
   if (demo && !["list", "show", "preview"].includes(q.op)) throw Error("示例仅支持离线预览");
-  if (q.op === "configure") configureLens(q.mode);
+  if (q.op === "configure" && q.mode !== lensSettings().mode) configureLens(q.mode);
   if (q.op === "clear") {
     configureLens("off");
     lensFiles(true);
@@ -85,7 +110,12 @@ export async function lensApi(demo: boolean, raw: unknown) {
     case "show": {
       const run = get(q.id);
       const changes = run.calls.map((call) => editable(call).map((p) => p.id));
-      return { run, analysis: inspectRun(run), changes };
+      const chain = chainFor(run, runs).map((r) => ({
+        id: r.id,
+        method: r.method,
+        media: r.calls.some((c) => c.parts.some((p) => p.kind === "附件")),
+      }));
+      return { run, analysis: inspectRun(run), changes, chain };
     }
     case "preview": {
       const call = get(q.id).calls[q.index];
@@ -97,9 +127,22 @@ export async function lensApi(demo: boolean, raw: unknown) {
       const target = sender(q.cap);
       if (target.model !== q.model || target.provider !== q.provider) throw Error("配置已变化，请刷新后重新选择");
       const experiment = { trial: crypto.randomUUID(), at: Date.now(), model: q.model, provider: q.provider };
+      const live =
+        (records: LensRun[]): typeof target.send =>
+        (body) => {
+          records.forEach(requireSnapshot);
+          return target.send(body);
+        };
       if (q.op === "judge") {
         const run = get(q.id);
-        const results = await judge(run, target.send, target.anthropic);
+        const chain = chainFor(run, runs);
+        if (JSON.stringify(q.chain ?? [run.id]) !== JSON.stringify(chain.map((r) => r.id)))
+          throw Error("关联任务已变化，请刷新后核对复核范围");
+        if (chain.some((r) => r.calls.some((c) => c.parts.some((p) => p.kind === "附件"))))
+          throw Error("关联任务包含附件，仅供离线检查");
+        const results = await judge(run, live(chain), target.anthropic, chain, (intent) =>
+          annotate(run, { experiment: { ...experiment, results: { intent, incomplete: true } } }),
+        );
         annotate(run, { experiment: { ...experiment, results } });
         return results;
       }
@@ -114,7 +157,11 @@ export async function lensApi(demo: boolean, raw: unknown) {
       }
       const results = [];
       for (const run of cases) {
-        const result = await compare(run, q.index, q.change, q.repeats, target.send);
+        const result = await compare(run, q.index, q.change, q.repeats, live([run]), (partial) => {
+          annotate(run, {
+            experiment: { ...experiment, index: q.index, change: q.change, results: { ...partial, incomplete: true } },
+          });
+        });
         annotate(run, { experiment: { ...experiment, index: q.index, change: q.change, results: result } });
         results.push({ id: run.id, trial: experiment.trial, ...result });
       }
