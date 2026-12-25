@@ -230,6 +230,20 @@ export interface IdleLearningView {
   learned: LearnedItem[];
 }
 
+export interface TaskReport {
+  schema: 1;
+  id: string;
+  appHash: string;
+  appVersion: string | null;
+  loopVersion: string | null;
+  outcome: string;
+  steps: { operation: string; result: string; changed: boolean; ms: number; source: string }[];
+}
+export interface ReportPreview { report: TaskReport; digest: string; previewedAt: number }
+export interface ReportReceipt { id: string; receivedAt: number; expiresAt: number; training: boolean }
+export interface ReportRun { key: string; at: number; outcome: string; steps: number }
+export type ReportRequest = { op:"list"; scope:string } | { op:"preview"; scope:string; key:string }
+  | { op:"submit"; scope:string; key:string; preview:ReportPreview; training:boolean } | { op:"history" } | { op:"withdraw"; id:string };
 export type FeedbackMode = "off" | "receive" | "aggregate" | "samples";
 export interface LearningFeedback {
   canErase: boolean;
@@ -319,6 +333,9 @@ export const loop = {
   idleLearning: () => desktopSetting<IdleLearningView>("loop_idle_learning"),
   learningFeedback: (change?: { scope: string; mode: FeedbackMode; expectedSince: number | null }) =>
     desktopSetting<LearningFeedback>("loop_learning_feedback", { change: change ?? null }),
+  taskDiagnostic: (destination: string, operation: ReportRequest) =>
+    desktopSetting<{ recent?: ReportRun[]; preview?: ReportPreview; history?: ReportReceipt[]; expiresAt?: number }>(
+      "loop_task_diagnostic", { destination, operation }),
   eraseFeedback: (expectedSince: number | null) => desktopSetting<string>("loop_erase_feedback", { expectedSince }),
   setIdleLearning: (config: IdleLearningConfig) =>
     desktopSetting<IdleLearningView>("loop_set_idle_learning", { config }),

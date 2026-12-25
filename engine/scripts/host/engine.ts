@@ -31,6 +31,7 @@ import { ProposalQueue } from "../../src/evolution/proposals.ts";
 import { eligibleSkills, trialPlanner, trialSucceeded, type SkillTrial } from "../../src/feedback/skill-trial.ts";
 import { firstUsePlanner, recordFirstUse } from "../../src/feedback/first-use.ts";
 import { syncIdleFeedback, type IdleSyncConfig } from "../../src/feedback/idle-sync.ts";
+import { diagnostic, type DiagnosticOp } from "../../src/feedback/diagnostic-report.ts";
 import { eraseRequest } from "../../src/feedback/cloud-request.ts";
 import { runEvolutionCycle } from "../../src/evolution/cycle.ts";
 import { clusterContext, clusterFailedRuns } from "../../src/evolution/research/clusters.ts";
@@ -449,6 +450,14 @@ export class Engine {
       }
       const cost = results.reduce((n, r) => n + (typeof r["cost"] === "number" ? r["cost"] : 0), 0);
       return reply({ at: now, ran: !dryRun, dryRun, processed: results.filter((x) => x["ok"]).length, failed: results.filter((x) => !x["ok"]).length, remaining, cost, clusters, results });
+    });
+
+    this.endpoint.on("feedback.diagnostic", raw => {
+      assertMessage("feedback.diagnostic", raw);
+      if (!this.hello || this.active) throw new RpcError(RPC_ERRORS.refused, "请在空闲握手后查看诊断");
+      const result = diagnostic(this.hello.dataDir, raw as DiagnosticOp);
+      assertMessage("feedback.diagnostic.reply", result);
+      return result;
     });
 
     this.endpoint.on("feedback.eraseRequest", raw => {

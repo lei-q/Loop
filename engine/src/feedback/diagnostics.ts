@@ -1,5 +1,5 @@
 import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
-import { deidentifyEvents, redactText, stripEvidence, type RedactionHits } from "./deidentify.ts";
+import { deidentifyEvents, redactText, scrubIdentity, stripEvidence, type RedactionHits } from "./deidentify.ts";
 
 /**
  * 诊断包（引擎接口契约 §4.4、P2-12）：用户主动反馈的问题复现材料。
@@ -51,7 +51,7 @@ export function buildDiagnostic(input: {
   names?: readonly string[];
 }): DiagnosticPackage {
   const cleaned = deidentifyEvents(input.events, { names: input.names ?? [] });
-  const events = stripEvidence(cleaned.events);
+  const events = stripEvidence(scrubIdentity(cleaned.events));
   const fin = events.find((e) => e.type === "RunFinished");
   // 用户写的说明同样过一遍替换：说明里最常出现手机号、地址
   const note = input.note === undefined ? undefined : redactText(input.note, input.names ?? []).text;
@@ -117,7 +117,7 @@ export async function uploadDiagnostic(pkg: DiagnosticPackage, port: DiagnosticP
   if (!approval || approval.by !== "user") {
     throw new DiagnosticError("not_confirmed", "诊断包需要用户确认后才能上传");
   }
-  if (Date.parse(approval.at) < Date.parse(pkg.createdAt)) {
+  if (!Number.isFinite(Date.parse(approval.at)) || !Number.isFinite(Date.parse(pkg.createdAt)) || Date.parse(approval.at) < Date.parse(pkg.createdAt)) {
     throw new DiagnosticError("stale_confirmation", "确认时间早于打包时间：用户没有看过这一版，不能上传");
   }
   await port.uploadDiagnostics(pkg);

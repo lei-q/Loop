@@ -1,3 +1,4 @@
+import { DIAGNOSTIC_TTL, validSubmission } from "../../engine/src/feedback/diagnostic-report.ts";
 import { aggregatePackages, researchFromClusters, type AggregateResult } from "./aggregate.ts";
 import { buildAppBundles } from "./bundle.ts";
 import { compare } from "./evaluation.ts";
@@ -156,6 +157,54 @@ export class EvolutionCloudService {
 
   knownIdentity(keyId: string) {
     return !!this.store.identity(keyId) || Object.hasOwn(this.cfg.clientInstallations, keyId);
+  }
+
+  /** 主动诊断独立留存。单次授权只绑定已预览内容，不进入常规贡献与分发。 */
+  diagnostic(installationId: string, op: string, body: Record<string, unknown>) {
+    return this.store.transaction(() => {
+      const now = this.now();
+      const at = new Date(now).toISOString();
+      const bad = { ok: false };
+      if (body?.installationId !== installationId) return bad;
+      const rows = this.store.diagnostics(now, installationId);
+      if (op === "history" && Object.keys(body).length === 1) {
+        return {
+          ok: true,
+          history: rows
+            .map(({ report, receivedAt, expiresAt, approval }) => ({
+              id: report.id,
+              receivedAt,
+              expiresAt,
+              training: approval.training,
+            })),
+        };
+      }
+      if (
+        op === "withdraw" &&
+        Object.keys(body).length === 2 &&
+        typeof body.id === "string" &&
+        /^diag-[a-f0-9]{24}$/.test(body.id)
+      ) {
+        if (!rows.some((r) => r.report.id === body.id)) return { ok: true };
+        this.store.withdrawDiagnostic(installationId, body.id, now);
+        this.store.audit({ kind: "diagnostic", installationId, at, detail: { op } });
+        return { ok: true };
+      }
+      if (op !== "submit" || !validSubmission(body, now)) return bad;
+      const { report, approval } = body;
+      const withdrawn = this.store.diagnosticWithdrawn(installationId, report.id);
+      if (approval.previewedAt <= Math.max(withdrawn, this.store.erasedThrough(installationId))) return bad;
+      const saved = rows.find((r) => r.report.id === report.id);
+      if (saved) {
+        if (saved.approval.digest !== approval.digest || saved.approval.training !== approval.training) return bad;
+        return { ok: true, expiresAt: saved.expiresAt, duplicate: true };
+      }
+      if (rows.length >= 20) return bad;
+      const expiresAt = now + DIAGNOSTIC_TTL;
+      this.store.saveDiagnostic({ ...body, receivedAt: now, expiresAt });
+      this.store.audit({ kind: "diagnostic", installationId, at, detail: { op } });
+      return { ok: true, expiresAt };
+    });
   }
 
   eraseFeedback(keyId: string, installationId: string, through: number) {
@@ -415,6 +464,7 @@ export class EvolutionCloudService {
   maintain() {
     this.store.transaction(() => {
       const now = this.now();
+      this.store.pruneDiagnostics(now);
       const last = (this.store.latestAggregate() as AggregateResult | null)?.generatedAt;
       if (!last || now - Date.parse(last) >= DAY_MS) this.aggregate(now);
       this.checkRollouts(now);
@@ -443,6 +493,9 @@ export class EvolutionCloudService {
       actor, counts, generatedAt: aggregate?.generatedAt ?? null, totals: aggregate?.totals ?? null,
       versions: (aggregate?.buckets ?? []).map(({ key, ...row }) => ({ ...row, group: shortHash(key),
         app: appName(key.split("|")[2] || null), version: key.split("|")[3] || null })),
+      diagnostics: actor.role === "reviewer" ? this.store.diagnostics(this.now()).map(r => ({
+        report:r.report, app:appName(r.report.appHash), receivedAt:r.receivedAt, expiresAt:r.expiresAt, training:r.approval.training,
+      })) : [],
       changes: (aggregate?.changes ?? []).map(change => ({ ...change,
         cases: change.cases.map(({ appHash, ...row }) => ({ ...row, app: appName(appHash) })),
       })),

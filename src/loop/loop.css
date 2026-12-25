@@ -1420,6 +1420,11 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .set-preference + .set-preference { border-top: 1px solid var(--line); }
 .set-preference:last-child { padding-bottom: 2px; }
 .learning-feedback { border-top: 1px solid var(--line); margin-top: 14px; }
+.task-reports { margin-top: 10px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.task-reports > label { display: flex; align-items: center; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+.task-reports .md-code { max-height: 220px; user-select: text; white-space: pre-wrap; }
+.task-reports [role=alert] { color: var(--red); }
+.task-reports .row { flex-wrap: wrap; }
 .learning-feedback .set-preference { flex-wrap: wrap; }
 .learning-feedback select.input { width: auto; max-width: 100%; }
 .learning-feedback .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }

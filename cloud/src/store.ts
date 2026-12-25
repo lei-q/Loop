@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BuiltinBundle, CloudEvolutionPackage } from "./protocol.ts";
 import type { Release } from "./release.ts";
+import type { Submission } from "../../engine/src/feedback/diagnostic-report.ts";
 import type { Evaluation } from "./evaluation.ts";
 import { effectKey, type Effect, type Opportunity } from "../../engine/src/feedback/effect.ts";
 
@@ -29,7 +30,7 @@ export interface InstallationRecord {
 
 export interface AuditEntry {
   at: string;
-  kind: "ingest" | "duplicate" | "reject" | "rate_limit" | "bundle" | "pull" | "receipt" | "release" | "retention" | "register" | "revoke" | "rotate" | "erase";
+  kind: "diagnostic" | "ingest" | "duplicate" | "reject" | "rate_limit" | "bundle" | "pull" | "receipt" | "release" | "retention" | "register" | "revoke" | "rotate" | "erase";
   installationId?: string;
   packageId?: string;
   bundleId?: string;
@@ -41,6 +42,8 @@ export interface BundleRecord {
   bundle: BuiltinBundle;
   createdAt: string;
 }
+
+export type DiagnosticRecord = Submission & { receivedAt: number; expiresAt: number };
 
 export interface ReceiptRecord {
   arm?: Opportunity["arm"];
@@ -189,9 +192,33 @@ export class CloudStore {
   saveEvaluation(report: Evaluation): void { this.set("evaluations", report.reportId, report); }
   releases(): Release[] { return this.all("releases"); }
 
+  diagnostics(now: number, installationId?: string): DiagnosticRecord[] {
+    const rows = this.db.prepare(
+      "SELECT content FROM records WHERE collection='diagnostics' AND json_extract(content,'$.expiresAt')>? " +
+      "AND (? IS NULL OR json_extract(content,'$.installationId')=?) ORDER BY rowid DESC LIMIT 50",
+    ).all(now, installationId ?? null, installationId ?? null);
+    return rows.map(row => JSON.parse(String(row.content)) as DiagnosticRecord);
+  }
+  saveDiagnostic(record: DiagnosticRecord) {
+    this.set("diagnostics", record.installationId + "/" + record.report.id, record);
+  }
+  withdrawDiagnostic(installationId: string, id: string, now: number) {
+    const key = installationId + "/" + id;
+    this.db.prepare("DELETE FROM records WHERE collection='diagnostics' AND id=?").run(key);
+    this.set("withdrawnDiagnostics", key, { at:now, installationId });
+  }
+  diagnosticWithdrawn(installationId: string, id: string) {
+    return this.get<{at:number}>("withdrawnDiagnostics", installationId+"/"+id)?.at ?? 0;
+  }
+  pruneDiagnostics(now: number) {
+    this.db.prepare("DELETE FROM records WHERE collection='diagnostics' AND json_extract(content,'$.expiresAt')<=?").run(now);
+    this.db.prepare("DELETE FROM records WHERE collection='withdrawnDiagnostics' AND json_extract(content,'$.at')<=?").run(now-1_200_000);
+  }
+
   erasedThrough(installationId: string): number { return this.get<number>("erased", installationId) ?? 0; }
 
   eraseFeedback(installationId: string, through: number) {
+    this.db.prepare("DELETE FROM records WHERE collection IN ('diagnostics','withdrawnDiagnostics') AND json_extract(content,'$.installationId')=?").run(installationId);
     const packages = this.db.prepare("DELETE FROM records WHERE collection='packages' AND json_extract(content,'$.installationId')=?")
       .run(installationId).changes;
     const receipts = this.db.prepare("DELETE FROM records WHERE collection='receipts' AND json_extract(content,'$.installationId')=?")

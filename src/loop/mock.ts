@@ -431,6 +431,8 @@ function saveMockModel(cap: CapView["id"], route: RouteCfg, provider: ProviderIn
   return { ...settingsView };
 }
 let experienceEnabled = true;
+let diagnosticHistory: import("./api").ReportReceipt[] = [];
+let diagnosticOffline = q0.get("diagnostic") === "offline";
 let feedbackView: import("./api").LearningFeedback = {
   canErase: true, erasePending: false,
   mode: "off", sinceMs: null, scope: "", destination: "https://feedback.example.invalid", idleEnabled: true,
@@ -524,11 +526,28 @@ const handlers: Record<string, (a: any) => any> = {
     if (typeof enabled === "boolean") experienceEnabled = enabled;
     return { enabled: experienceEnabled, destination: "", lastSent: null, failed: false };
   },
+  loop_task_diagnostic: ({ operation: op }) => {
+    if (op.op === "history") return { history: [...diagnosticHistory] };
+    if (op.op === "withdraw") {
+      diagnosticHistory = diagnosticHistory.filter(item => item.id !== op.id);
+      return { ok: true };
+    }
+    if (op.op === "list") return { recent: op.scope === "demo-100001" ? [{key:"mock", at:now-H, outcome:"fail", steps:2}] : [] };
+    if (op.op === "preview") return { preview: { previewedAt: Date.now(), digest:"mock", report:{ schema:1, id:"diag-12345678901234567890abcd",
+      appHash:"app-0123456789abcdef", appVersion:"9.49.0", loopVersion:"0.2.39", outcome:"fail",
+      steps:[{operation:"tap",result:"ok",changed:true,ms:360,source:"builtin"},
+        {operation:"input",result:"input_unconfirmed",changed:false,ms:500,source:"planner"}] } } };
+    if (diagnosticOffline) { diagnosticOffline = false; throw Error("操作未确认，请查看已提交材料后重试"); }
+    const receipt = { id: op.preview.report.id, training: op.training, receivedAt: Date.now(), expiresAt: Date.now()+7*24*H };
+    diagnosticHistory = [receipt];
+    return receipt;
+  },
   loop_erase_feedback: () => {
     const offline = !feedbackView.erasePending && q0.get("feedback") === "offline";
     feedbackView = { ...feedbackView, erasePending: offline, mode: "off", scope: "", sinceMs: null };
     if (offline) throw Error("同步已关闭，云端撤回未确认，联网后请重试");
-    return "已关闭同步，云端已确认撤回本次安装的反馈包和使用回执";
+    diagnosticHistory=[];
+    return "已关闭同步，云端已确认撤回本次安装的反馈包、使用回执和主动诊断材料";
   },
   loop_learning_feedback: ({ change }) => {
     if (change) {

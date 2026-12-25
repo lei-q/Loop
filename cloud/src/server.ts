@@ -63,6 +63,7 @@ export function createCloudServer(config: CloudServiceConfig) {
         const result = service.manage(op, actor);
         return send(res, result.status, result);
       }
+      const diagnostic = method === "POST" && /^\/v1\/evolution\/diagnostics\/(history|submit|withdraw)$/.exec(path);
       const ingest = method === "POST" && path === "/v1/evolution/ingest";
       const register = config.registration && method === "POST" && path === "/v1/evolution/installations";
       const rotate = method === "POST" && path === "/v1/evolution/installations/rotate";
@@ -70,10 +71,10 @@ export function createCloudServer(config: CloudServiceConfig) {
       const erase = method === "POST" && path === "/v1/evolution/installations/erase";
       const pull = method === "GET" && url.pathname === "/v1/evolution/bundles";
       const receipt = method === "POST" && /^\/v1\/evolution\/bundles\/(bnd-[a-f0-9]{16})\/receipt$/.exec(path);
-      if (!ingest && !pull && !receipt && !register && !rotate && !revoke && !erase) return send(res, 404, { error: "not_found" });
+      if (!diagnostic && !ingest && !pull && !receipt && !register && !rotate && !revoke && !erase) return send(res, 404, { error: "not_found" });
       if (method === "POST" && req.headers["content-type"]?.split(";")[0] !== "application/json")
         return send(res, 415, { error: "bad_content_type" });
-      const body = await read(req, ingest ? (config.maxPackageBytes ?? MAX_PACKAGE_BYTES) : 1024);
+      const body = await read(req, ingest ? (config.maxPackageBytes ?? MAX_PACKAGE_BYTES) : diagnostic ? 32 * 1024 : 1024);
       if (body === null) return send(res, 413, { status: "rejected", code: "too_large", reason: "请求体过大" });
       const key = String(req.headers["x-client-key-id"] ?? "");
       const at = String(req.headers["x-request-time"] ?? "");
@@ -101,6 +102,12 @@ export function createCloudServer(config: CloudServiceConfig) {
         }
         const ok = service.register(key, id, pem);
         return send(res, ok ? 200 : 403, { ok });
+      }
+      if (diagnostic) {
+        const parsed = JSON.parse(body);
+        if (parsed?.installationId !== id) return send(res, 403, { error:"wrong_installation" });
+        const result = service.diagnostic(id, diagnostic[1]!, parsed);
+        return send(res, result.ok ? 200 : 400, result);
       }
       if (erase) {
         if (erasure?.installationId !== id || Object.keys(erasure).sort().join(" ") !== "installationId publicKey throughMs" ||

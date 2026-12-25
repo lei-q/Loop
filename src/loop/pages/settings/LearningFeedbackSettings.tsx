@@ -1,3 +1,4 @@
+import { TaskReports } from "./TaskReports";
 import { useEffect, useState } from "react";
 import { loop, type FeedbackMode, type LearningFeedback } from "../../api";
 
@@ -79,12 +80,13 @@ export function LearningFeedbackSettings() {
         <button className="btn sm primary" disabled={busy || (mode !== "off" && !selected)} onClick={save}>{busy ? "保存中…" : "确认保存"}</button></div>
     </>}
     {state?.canErase && !changed && (confirmErase || state.erasePending ? <>
-      <p className="model-note">{state.erasePending ? "云端撤回尚未确认。" : "确认后将关闭共享、清空待发队列，并撤回这台电脑历次向 " + state.destination + " 提交的所有手机和应用反馈包、使用回执。云端将重新统计，保留匿名安装身份与撤回时间以阻止旧数据重传。"}</p>
+      <p className="model-note">{state.erasePending ? "云端撤回尚未确认。" : "确认后将关闭共享、清空待发队列，并撤回这台电脑历次向 " + state.destination + " 提交的所有手机和应用反馈包、使用回执、主动诊断材料及其授权。云端将重新统计，保留匿名安装身份与撤回时间以阻止旧数据重传。"}</p>
       <div className="row">
         {!state.erasePending && <button className="btn sm" disabled={busy} onClick={() => setConfirmErase(false)}>取消</button>}
         <button className="btn sm danger" disabled={busy} onClick={erase}>{busy ? "正在撤回…" : state.erasePending ? "重试撤回" : "确认关闭并撤回"}</button>
       </div>
     </> : <button className="plain" disabled={busy} onClick={() => { setConfirmErase(true); setNotice(""); }}>撤回已提交的手机操作反馈</button>)}
+    {state?.canErase && !state.erasePending && !changed && !confirmErase && <TaskReports key={state.destination} state={state}/> }
     {notice && <p role="status" className="model-note">{notice}</p>}
     {error && <div role="alert">{error} <button className="btn sm" disabled={busy} onClick={() => reload(n => n + 1)}>重新读取</button></div>}
   </div>;

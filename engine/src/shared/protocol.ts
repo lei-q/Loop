@@ -247,6 +247,12 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     fields: { dryRun: { type: B }, rebuild: { type: B, optional: true }, maxRuns: { type: N, optional: true }, force: { type: B, optional: true } },
   },
   {
+    name: "feedback.diagnostic", direction: "host->engine",
+    fields: { op:{type:S(["list","preview","submit","history","withdraw"])}, app:{type:S()}, origin:{type:S()},
+      key:{type:S(),optional:true}, digest:{type:S(),optional:true}, training:{type:B,optional:true},
+      previewedAt:{type:N,optional:true}, id:{type:S(),optional:true} },
+  },
+  {
     name: "feedback.eraseRequest", direction: "host->engine",
     fields: { origin: { type: S() }, throughMs: { type: N } },
   },
@@ -375,6 +381,10 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     name: "run.event",
     direction: "engine->host",
     fields: { runId: { type: S() }, event: { type: ANY } },
+  },
+  {
+    name: "feedback.diagnostic.reply", direction: "engine->host",
+    fields: {recent:{type:arr(ANY),optional:true},preview:{type:ANY,optional:true},request:{type:ANY,optional:true},registration:{type:ANY,optional:true}},
   },
   {
     name: "feedback.eraseRequest.reply", direction: "engine->host",

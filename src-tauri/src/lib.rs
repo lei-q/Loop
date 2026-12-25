@@ -512,6 +512,7 @@ pub fn run() {
             experience::loop_experience,
             idle_feedback::loop_learning_feedback,
             idle_feedback::loop_erase_feedback,
+            idle_feedback::task_reports::loop_task_diagnostic,
             settings_cmds::loop_cloud_status,
             settings_cmds::loop_set_cloud_keys,
             settings_cmds::loop_settings,

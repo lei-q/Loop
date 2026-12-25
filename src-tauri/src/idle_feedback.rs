@@ -1,4 +1,5 @@
 //! 桌面授权限定分区与时间。正式地址和发布公钥由宿主构建配置提供，私有联调继续使用回环端口。
+pub(crate) mod task_reports;
 use anyhow::{Result, ensure};
 use loop_core::{
     engine_host::IdleFeedback, idle::IdleLearning, phone::BoxFut, runlog::now_ms,
@@ -304,6 +305,7 @@ pub(crate) fn save_sync_status(dir: &std::path::Path, result: &Result<Value, Str
     let _ = std::fs::write(dir.join("sync-status.json"), status.to_string());
 }
 
+static MANUAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn erase_path(settings: &std::path::Path) -> std::path::PathBuf {
@@ -333,8 +335,7 @@ pub(crate) async fn loop_erase_feedback(
     state: tauri::State<'_, crate::AppState>,
     expected_since: Option<i64>,
 ) -> Result<String, String> {
-    static ERASING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _erasing = ERASING.try_lock().map_err(|_| "撤回正在进行，请稍后重新读取")?;
+    let _erasing = MANUAL.try_lock().map_err(|_| "撤回正在进行，请稍后重新读取")?;
     let (origin, _) = deployment().ok_or("当前版本未配置进化服务")?;
     let path = &state.engine.paths.settings;
     let pending = erase_path(path);
@@ -395,7 +396,7 @@ pub(crate) async fn loop_erase_feedback(
         if response["ok"] != true {
             return Err("云端撤回未确认，请重试".into());
         }
-        "已关闭同步，云端已确认撤回本次安装的反馈包和使用回执"
+        "已关闭同步，云端已确认撤回本次安装的反馈包、使用回执和主动诊断材料"
     } else {
         "本机尚未生成该服务的安装身份，已关闭同步"
     };
@@ -590,6 +591,9 @@ mod tests {
             r#"{"consent":{"mode":"receive"}}"#,
             &grant
         ));
+        for op in ["history", "submit", "withdraw"] {
+            assert!(!permitted(&format!("/v1/evolution/diagnostics/{op}"), "{}", &grant));
+        }
         grant.mode = "aggregate".into();
         let path = "/v1/evolution/bundles/bnd-0123456789abcdef/receipt";
         let effect = r#"{"status":"effect","sinceMs":2,"effect":{}}"#;

@@ -224,6 +224,14 @@ export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:st
     } finally { lock.current = false; setLoading(false); }
   }
   useEffect(() => { void refresh(); }, []);
+  useEffect(() => {
+    if (!data?.diagnostics?.length) return;
+    const expires = Math.min(...data.diagnostics.map(d=>d.expiresAt));
+    const timer = setTimeout(() => setData(current => current && ({ ...current,
+      diagnostics: current.diagnostics.filter(d => d.expiresAt > Date.now()),
+    })), Math.max(0, expires-Date.now()));
+    return () => clearTimeout(timer);
+  },[data]);
   const rows = data?.releases.filter(r => !filter || r.candidates.includes(filter)) ?? [];
   const missing = !!target && selected === target.bundle && filter === target.id && !rows.some(r=>r.bundleId===selected);
   const current = rows.find(r => r.bundleId === selected) ?? (missing ? undefined : rows[0]);
@@ -240,7 +248,17 @@ export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:st
       <button disabled={loading} onClick={() => void refresh()}>{loading ? "读取中…" : "刷新"}</button></div>
     {error && <p role="alert">{error}{data && "。下方为上次读取的结果。"}</p>}
     {notice && <p role="status">{notice}</p>}
-    {data && !totals && <section className="empty">尚未收到进化反馈</section>}
+      {!error && data?.actor.role === "reviewer" && !!data.diagnostics?.length && <section>
+        <h2>用户提交的任务诊断</h2>
+        {data.diagnostics.map(({report,app,expiresAt,receivedAt,training}) => <details className="cloudEntry" key={report.id}>
+          <summary>{app} {report.appVersion} · {report.id.slice(-8)} · {report.steps.length} 步 · {training ? "排查及训练" : "仅排查"}</summary>
+          <p>Loop {report.loopVersion ?? "版本未知"} · {report.outcome} · {date(new Date(receivedAt).toISOString())} 收到 · {date(new Date(expiresAt).toISOString())} 到期</p>
+          <div className="table"><table><thead><tr><th>动作</th><th>来源</th><th>结果</th><th>页面变化</th><th>毫秒</th></tr></thead>
+            <tbody>{report.steps.map((s,i)=><tr key={i}><td>{s.operation}</td><td>{s.source}</td><td>{s.result}</td><td>{s.changed?"是":"否"}</td><td>{s.ms}</td></tr>)}</tbody>
+          </table></div>
+        </details>)}
+      </section>}
+    {data && !totals && !data.diagnostics?.length && <section className="empty">尚未收到进化反馈</section>}
     {data && totals && <>
       <div className="tiles">
         <article><span>任务完成率</span><b>{totals.runs ? (100 * totals.success / totals.runs).toFixed(1) + "%" : "—"}</b>

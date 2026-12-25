@@ -11,8 +11,103 @@ import { trialSmoke } from "../scripts/trial-smoke.ts";
 import { createCloudServer } from "./server.ts";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { deploymentIdentity, eraseRequest, readInstallation, signCloudRequest } from "../../engine/src/feedback/cloud-request.ts";
-import { appHashOf } from "./protocol.ts";
+import { appHashOf, canonicalJson, sha256Hex } from "./protocol.ts";
 import { syncIdleFeedback } from "../../engine/src/feedback/idle-sync.ts";
+
+test("主动诊断绑定已预览版本，按安装撤回并隔离训练用途和留存", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "loop-manual-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let now = Date.now();
+  const origin = "https://example.invalid";
+  const who = deploymentIdentity(join(dir, "app"), origin);
+  const release = generateKeyPairSync("ed25519");
+  const { server, service } = createCloudServer({
+    dataDir: join(dir, "cloud"),
+    clientInstallations: { [who.keyId]: who.anonymousId },
+    clientPublicKeys: { [who.keyId]: who.publicKeyPem },
+    now: () => now,
+    bundleKeyId: "test",
+    bundlePrivateKeyPem: release.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const base = "http://127.0.0.1:" + addr.port;
+  async function post(op: string, body: object) {
+    const req = signCloudRequest(who, "/v1/evolution/diagnostics/" + op, { installationId: who.anonymousId, ...body });
+    return fetch(base + req.path, {
+      method: "POST",
+      body: req.body,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Client-Key-Id": req.keyId,
+        "X-Request-Time": req.at,
+        "X-Request-Signature": req.signature,
+      },
+    });
+  }
+  const report = {
+    schema: 1,
+    id: "diag-0123456789abcdef01234567",
+    appHash: appHashOf("com.xingin.xhs"),
+    appVersion: "9.49.0",
+    loopVersion: "0.2.39",
+    outcome: "fail",
+    steps: [{ operation: "input", result: "input_unconfirmed", changed: false, ms: 250, source: "planner" }],
+  };
+  const approval = {
+    training: false,
+    digest: sha256Hex(canonicalJson(report)),
+    previewedAt: now - 1000,
+    confirmedAt: now,
+  };
+  for (const patch of [
+    { task: "private" },
+    { steps: [{ ...report.steps[0], text: "word" }] },
+    { steps: [{ ...report.steps[0], operation: "other.app" }] },
+  ]) {
+    const bad = { ...report, ...patch };
+    assert.equal(
+      (await post("submit", { report: bad, approval: { ...approval, digest: sha256Hex(canonicalJson(bad)) } })).status,
+      400,
+    );
+  }
+  assert.equal((await post("submit", { report, approval: { ...approval, training: undefined } })).status, 400);
+  assert.equal((await post("submit", { report, approval, installationId: "another" })).status, 403);
+  const sent = await (await post("submit", { report, approval })).json();
+  assert.equal(sent.expiresAt, now + 7 * 86400000);
+  assert.equal((await (await post("submit", { report, approval })).json()).duplicate, true);
+  const admin = () => service.overview({ name: "audit", role: "reviewer" }).diagnostics;
+  assert.equal(admin()[0]?.training, false);
+  assert.deepEqual(admin()[0]?.report, report);
+  assert.deepEqual(service.overview({ name: "view", role: "viewer" }).diagnostics, []);
+  assert.deepEqual(service.overview({ name: "release", role: "publisher" }).diagnostics, []);
+  assert.equal(service.status().packages, 0);
+  assert.equal((await (await post("history", {})).json()).history.length, 1);
+  assert.equal((await post("submit", { report, approval: { ...approval, training: true } })).status, 400);
+  assert.equal((await post("withdraw", { id: report.id })).status, 200);
+  assert.equal((await post("submit", { report, approval })).status, 400);
+  assert.deepEqual(admin(), []);
+  now += 10;
+  const grant = { ...approval, training: true, previewedAt: now, confirmedAt: now };
+  assert.equal((await post("submit", { report, approval: grant })).status, 200);
+  assert.equal(admin()[0]?.training, true);
+  assert.ok(service.eraseFeedback(who.keyId, who.anonymousId, now).ok);
+  assert.deepEqual(admin(), []);
+  assert.equal((await post("submit", { report, approval: grant })).status, 400);
+  now += 10;
+  assert.equal(
+    (await post("submit", { report, approval: { ...approval, previewedAt: now, confirmedAt: now } })).status,
+    200,
+  );
+  now += 7 * 86400000;
+  assert.deepEqual(admin(), []);
+  service.maintain();
+  now -= 86400000;
+  assert.deepEqual(admin(), []);
+});
 
 test("新安装仅接收更新，服务保留公钥；轮换、吊销和调试台权限独立", async t => {
   const dir = mkdtempSync(join(tmpdir(), "loop-register-"));

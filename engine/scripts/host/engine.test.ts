@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { signConstitution, type SignedConstitutionOptions } from "../../src/governance/constitution.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -699,8 +699,10 @@ describe("假宿主 × 引擎：宿主底线", () => {
 
 // 真实 RPC、决策与 pi 适配器；在 fetch 边界截获全部请求，不启动服务。
 function desktop(t: TestContext) {
-  const dataDir = mkdtempSync(join(tmpdir(), "loop-chat-"));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const dir = mkdtempSync(join(tmpdir(), "loop-chat-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, "partition");
+  mkdirSync(dataDir);
   const requests: string[] = [];
   const answers: object[] = [];
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -737,6 +739,34 @@ const done = { action: "done", reason: "看到了账号与安全" };
 const pass = { verdict: "pass", reason: "已进入设置" };
 
 describe("桌面对话：核验与学习", () => {
+  test("诊断预览全程离线，任务、账号、序列号和模型正文不进入签名材料", async (t) => {
+    const d = desktop(t);
+    d.answers.push(tap, done, pass);
+    const conn = await d.run("diagnostic-test");
+    const ask = (fields: object) =>
+      conn.host.request("feedback.diagnostic", { app: "com.demo.app", origin: "https://example.invalid", ...fields });
+    const { recent } = (await ask({ op: "list" })) as { recent: { key: string }[] };
+    assert.equal(recent.length, 1);
+    const key = recent[0]!.key;
+    const { preview } = (await ask({ op: "preview", key })) as {
+      preview: { report: object; digest: string; previewedAt: number };
+    };
+    assert.doesNotMatch(
+      JSON.stringify(preview),
+      /打开设置|fake-device|fake-private|test-model|账号与安全|diagnostic-test|com\.demo|account_id|input_refs|args/,
+    );
+    const a = { op: "submit", key, digest: preview.digest, previewedAt: preview.previewedAt };
+    await assert.rejects(ask(a));
+    await assert.rejects(ask({ ...a, training: true, digest: "changed" }));
+    await assert.rejects(ask({ ...a, training: false, previewedAt: Date.now() - 3600000 }));
+    const { request } = (await ask({ ...a, training: false })) as { request: { body: string } };
+    const body = JSON.parse(request.body);
+    assert.deepEqual(body.report, preview.report);
+    assert.equal(body.approval.training, false);
+    assert.equal(body.report.steps[0].operation, "tap");
+    assert.equal(d.requests.length, 3);
+  });
+
   test("清空、中文输入都以同一聚焦框读回为准，迟到的帧只补读，失败后停止派发", async (t) => {
     const d = desktop(t);
     for (const mode of ["ok", "partial", "clear", "focus", "offline"]) {

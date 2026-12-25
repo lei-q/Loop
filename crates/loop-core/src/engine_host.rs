@@ -1682,6 +1682,12 @@ fn offline_routes() -> Value {
     json!({"consent":{"screenshots":false,"uiTree":false,"acknowledgedAt":"local"},"endpoints":{},"roles":{}})
 }
 
+pub async fn feedback_diagnostic(engine_root: &Path, data_dir: &Path, params: Value) -> Result<Value> {
+    tokio::time::timeout(Duration::from_secs(15),
+        ask_engine_once(engine_root, &offline_routes(), data_dir, "local", "feedback.diagnostic", params))
+        .await.context("读取诊断材料超时")?
+}
+
 pub async fn feedback_erasure_request(engine_root: &Path, data_dir: &Path, origin: &str, through_ms: i64) -> Result<Option<Value>> {
     let params = json!({"origin":origin, "throughMs":through_ms});
     let response = tokio::time::timeout(Duration::from_secs(15),
