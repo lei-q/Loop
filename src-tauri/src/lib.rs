@@ -597,6 +597,8 @@ pub fn run() {
             account_cmds::loop_account_key,
             loop_cmds::loop_phone_info,
             loop_cmds::loop_diagnose,
+            diagnose::loop_diagnose_app,
+            diagnose::loop_stop_diagnosis,
             loop_cmds::loop_reboot_phone,
             loop_cmds::loop_open_logs,
             loop_cmds::loop_usb_to_wifi,

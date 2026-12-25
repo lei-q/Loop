@@ -835,7 +835,7 @@ fn parse_app_environment(output: &str) -> Option<AppEnvironment> {
     Some(AppEnvironment { version: version.into(), locale: locale.replace('_', "-") })
 }
 
-fn check_package(p: &str) -> Result<()> {
+pub(crate) fn check_package(p: &str) -> Result<()> {
     if p.is_empty()
         || !p
             .chars()

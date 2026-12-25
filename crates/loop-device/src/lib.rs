@@ -10,6 +10,7 @@ pub mod adb;
 pub mod audio;
 pub mod control;
 pub mod device;
+pub mod diagnostics;
 pub mod h264;
 pub mod reader;
 pub mod scrcpy;

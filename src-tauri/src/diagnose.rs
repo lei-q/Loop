@@ -3,31 +3,81 @@
 //! doc/DEVICE_DEBUG.md for the same steps by hand).
 
 use loop_device::adb;
+pub use loop_device::diagnostics::Check;
+use loop_device::diagnostics::check;
 use loop_device::scrcpy::SessionManager;
-use serde::Serialize;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Check {
-    pub key: String,
-    pub title: String,
-    /// ok | warn | fail | skip
-    pub status: String,
-    pub detail: String,
-    /// What to do, step by step (empty when ok).
-    pub fix: Vec<String>,
+static RUNNING: LazyLock<Mutex<HashMap<String, CancellationToken>>> =
+    LazyLock::new(Default::default);
+
+#[tauri::command]
+pub fn loop_stop_diagnosis(request_id: String) {
+    if let Some(token) = RUNNING.lock().unwrap().get(&request_id) {
+        token.cancel();
+    }
 }
 
-fn check(key: &str, title: &str, status: &str, detail: impl Into<String>, fix: &[&str]) -> Check {
-    Check {
-        key: key.into(),
-        title: title.into(),
-        status: status.into(),
-        detail: detail.into(),
-        fix: fix.iter().map(|s| s.to_string()).collect(),
+fn task_issue(message: &str) -> Option<Check> {
+    let (detail, suggestion) =
+        if message.contains("手机操作模型") || message.contains("模型调用失败") {
+            ("模型调用或输出异常", "在手机操作设置中核对模型、网络和用量")
+        } else if message.contains("读屏") || message.contains("tree_timeout") {
+            ("无法读取应用页面", "切到应用并解锁手机，重新检查读屏")
+        } else if message.contains("闪退") || message.contains("app_crash") {
+            ("应用意外退出", "查看应用退出记录并检查应用版本")
+        } else if message.contains("离线") || message.contains("device_offline") {
+            ("手机连接中断", "查看连接状态和当前无线端口")
+        } else {
+            return None;
+        };
+    Some(check(
+        "task",
+        "24 小时内最近一次失败",
+        "warn",
+        detail,
+        &[suggestion],
+    ))
+}
+
+#[tauri::command]
+pub async fn loop_diagnose_app(
+    state: tauri::State<'_, crate::AppState>,
+    phone_id: String,
+    package: String,
+    request_id: String,
+) -> Result<Vec<Check>, String> {
+    use rusqlite::OptionalExtension;
+    let phone = loop_core::view::phones(&state.store)
+        .map_err(|_| "手机列表读取失败")?
+        .into_iter()
+        .find(|p| p.id == phone_id)
+        .ok_or("找不到这部手机")?;
+    let device = loop_device::device::Device::new(phone.serial, state.mgr.clone());
+    let token = CancellationToken::new();
+    {
+        let mut runs = RUNNING.lock().unwrap();
+        if runs.contains_key(&request_id) || request_id.len() > 64 || request_id.is_empty() {
+            return Err("请重新发起诊断".into());
+        }
+        runs.insert(request_id.clone(), token.clone());
     }
+    let result = loop_device::diagnostics::diagnose(&device, &package, &token).await;
+    RUNNING.lock().unwrap().remove(&request_id);
+    let mut checks = result.map_err(|e| e.to_string())?;
+    let since = loop_core::runlog::now_ms() - 86_400_000;
+    let recent = state.store.conn().query_row(
+        "SELECT error FROM errand WHERE phone_id=?1 AND app=?2 AND status='failed' AND ended_at>=?3
+         ORDER BY ended_at DESC LIMIT 1", rusqlite::params![phone_id, package, since],
+        |r| r.get::<_, Option<String>>(0),
+    ).optional().map_err(|_| "无法读取最近任务")?.flatten();
+    if let Some(issue) = recent.as_deref().and_then(task_issue) {
+        checks.insert(0, issue);
+    }
+    Ok(checks)
 }
 
 /// Settings some brands need before a computer may tap on the phone.
@@ -340,6 +390,21 @@ pub async fn run(mgr: &Arc<SessionManager>, serial: &str) -> Vec<Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_show_the_failure_category_of_the_target_task() {
+        for (reason, category) in [
+            ("tree_timeout", "页面"),
+            ("手机操作模型没有响应", "模型"),
+            ("app_crash", "退出"),
+            ("device_offline", "连接"),
+        ] {
+            let issue = task_issue(&format!("{reason} private")).unwrap();
+            assert!(issue.detail.contains(category));
+            assert!(!issue.detail.contains("private"));
+        }
+        assert!(task_issue("其他失败").is_none());
+    }
 
     /// Needs a phone: LOOP_TEST_SERIAL=<serial> cargo test -p echo-hand diagnose -- --ignored --nocapture
     #[tokio::test]

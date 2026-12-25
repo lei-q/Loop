@@ -4,6 +4,7 @@
 //! ```text
 //! loopd devices
 //! loopd info     <serial>
+//! loopd diagnose <serial> <package>                          # bounded app health report
 //! loopd observe  <serial> [tree|screen|both] [--out DIR]   # prints timings, saves png/xml/txt
 //! loopd bench    <serial> [N]                               # N observes, latency stats
 //! loopd act      <serial> '<action json>'                   # e.g. '{"type":"tap","x":540,"y":1200}'
@@ -112,6 +113,16 @@ async fn main() -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&device(1)?.info().await?)?
         ),
+        Some("diagnose") => {
+            let phone = device(1)?;
+            let package = arg(2).context("missing <package>")?;
+            let cancel = Default::default();
+            let checks = tokio::select! {
+                result = loop_device::diagnostics::diagnose(&phone, package, &cancel) => result?,
+                _ = tokio::signal::ctrl_c() => bail!("诊断已停止"),
+            };
+            println!("{}", serde_json::to_string_pretty(&checks)?);
+        }
         Some("observe") => {
             let mode = parse_mode(arg(2))?;
             let obs = device(1)?.observe(mode).await;

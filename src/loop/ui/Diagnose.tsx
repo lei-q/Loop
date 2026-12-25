@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { DiagCheck, loop } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
+import { DiagCheck, loop, type PhoneApp, type PhoneView } from "../api";
+import { Sheet } from "./Sheet";
 import { Icon, type IconName } from "./icons";
 
 const MARK: Record<string, IconName> = { ok: "check", warn: "warning", fail: "close", skip: "clock" };
@@ -31,8 +33,14 @@ export function Diagnose({ serial, brand, auto = false, manual = true }: { seria
         <button className="btn sm pri" disabled={busy} onClick={run}>{busy ? "检查中…" : checks ? "再查一次" : "开始排查"}</button>
       </div>
       {err && <div className="dgn-err">{err}</div>}
-      {checks && (
-        <div className="dgn-list">
+      {checks && <CheckList checks={checks}/>}
+      {manual && <Manual brand={brand} />}
+    </div>
+  );
+}
+
+function CheckList({ checks }: { checks: DiagCheck[] }) {
+  return <div className="dgn-list">
           {checks.map((c) => (
             <div key={c.key} className={`dgn-it ${c.status}`}>
               <span className="dgn-mk"><Icon name={MARK[c.status]} size={14}/></span>
@@ -42,11 +50,65 @@ export function Diagnose({ serial, brand, auto = false, manual = true }: { seria
               </div>
             </div>
           ))}
-        </div>
-      )}
-      {manual && <Manual brand={brand} />}
+        </div>;
+}
+
+export function AppDiagnosis({ phone, app, onClose }: { phone: PhoneView; app: PhoneApp; onClose: () => void }) {
+  const active = useRef("");
+  const [busy, setBusy] = useState(false);
+  const [checks, setChecks] = useState<DiagCheck[]>();
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const label = (app.name || app.package) + " · " + (app.version || "版本未知");
+  function stop() {
+    const id = active.current;
+    active.current = "";
+    if (id) void loop.stopDiagnosis(id).catch(() => {});
+  }
+  useEffect(() => stop, []);
+  async function run() {
+    if (active.current) return;
+    const id = crypto.randomUUID();
+    active.current = id;
+    setBusy(true);
+    setChecks(undefined);
+    setNote("");
+    setError("");
+    try {
+      const result = await loop.diagnoseApp(phone.id, app.package, id);
+      if (active.current === id) setChecks(result);
+    } catch (e) {
+      if (active.current === id) setError(String(e));
+    } finally {
+      if (active.current === id) { active.current = ""; setBusy(false); }
+    }
+  }
+  async function exportReport() {
+    if (!checks) return;
+    setError("");
+    try {
+      const path = await save({ defaultPath: "Loop-诊断-" + app.package + ".txt", filters: [{ name: "文本", extensions: ["txt"] }] });
+      if (!path) return;
+      const text = [label, app.package, ...checks.flatMap(c => [c.title + " · " + c.detail, ...c.fix])].join("\n");
+      setNote("已保存到 " + await loop.saveText(path, text));
+    } catch (e) { setError(String(e)); }
+  }
+  const issues = checks?.filter(c => c.status === "warn" || c.status === "fail").length;
+  const skipped = checks?.filter(c => c.status === "skip").length;
+  return <Sheet icon={<Icon name="phone"/>} title="应用诊断" sub={phone.name + " · " + label} width={560} onClose={onClose}
+    foot={<>
+      {checks && <button className="btn sm" onClick={exportReport}>导出报告</button>}<span className="sp"/>
+      <button className="btn gh" onClick={onClose}>返回</button>
+      {busy ? <button className="btn" onClick={() => { stop(); setBusy(false); setNote("诊断已停止"); }}>停止诊断</button>
+        : <button className="btn pri" onClick={run}>{checks || error ? "重新检查" : "开始诊断"}</button>}
+    </>}>
+    <div className="dgn">
+      {checks ? <><strong>{issues} 项需关注 · {skipped} 项缺少数据</strong><CheckList checks={checks}/></>
+        : <div className="dim" role="status">{busy ? "正在检查应用，最长 25 秒…" : "检查进程、退出记录、资源占用、后台限制和近期任务异常。将应用切到前台可同时检查读屏。"}</div>}
+      {note && <div role="status">{note}</div>}
+      {error && <div className="dgn-err" role="alert">{error}</div>}
     </div>
-  );
+  </Sheet>;
 }
 
 /** 调试手册 (also doc/DEVICE_DEBUG.md): the steps by hand, for when the checks can't run. */

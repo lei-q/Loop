@@ -487,16 +487,17 @@ impl Slot {
                 }
             }
         }
-        let live = st.live.as_mut().expect("just started");
+        // A timeout or takeover can drop this future mid-frame. Never let a later read
+        // consume the abandoned response. Client::start sets kill_on_drop on the pipe.
+        let mut live = st.live.take().expect("just started");
         match live.client.dump(mode).await {
             Ok(xml) => {
                 live.last_used = Instant::now();
+                st.live = Some(live);
                 Ok(xml)
             }
             Err(e) => {
-                if let Some(l) = st.live.take() {
-                    l.client.stop().await;
-                }
+                live.client.stop().await;
                 Err(e)
             }
         }
@@ -576,6 +577,19 @@ esac; done"#;
     #[cfg(unix)]
     async fn good() -> Result<Client> {
         Client::start(fake(GOOD), Duration::from_secs(5), Duration::from_secs(5)).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_reader_never_reuses_the_interrupted_response() {
+        let slot = Slot::new(Duration::from_secs(5));
+        let slow = Client::start(fake("echo 'LRD READY 1'; read request; read more"),
+            Duration::from_secs(5), Duration::from_secs(5)).await.unwrap();
+        let read = slot.dump(DumpMode::Compressed, || async { Ok(slow) });
+        assert!(tokio::time::timeout(Duration::from_millis(100), read).await.is_err());
+        assert!(!slot.running().await);
+        assert_eq!(slot.dump(DumpMode::Full, good).await.unwrap(), "<full/>");
+        slot.shutdown().await;
     }
 
     #[cfg(unix)]
