@@ -16,7 +16,7 @@ import * as engine from "../../../engine/src/prompts";
 
 export const policies: Record<string,string> = {
   ...promptInventory, ...computer, ...phone, ...reflection, reviewPolicy, decisionReply,
-  ...Object.fromEntries((["answer","account","writing","metrics"] as const).map(m=>["mode."+m,focusedSystem(m)])),
+  ...Object.fromEntries((["answer","account","writing","metrics","launch"] as const).map(m=>["mode."+m,focusedSystem(m)])),
   ...Object.fromEntries(Object.entries(operations).filter(([,v])=>typeof v==="string").map(([id,v])=>[id,String(v)])),
   "business.reply": operations.businessReply(), "business.managed": operations.businessReply(true),
   ...Object.fromEntries(Object.entries(engine).filter(([,v])=>typeof v==="string").map(([id,v])=>["engine."+id,String(v)])),
@@ -92,7 +92,8 @@ export function inventory(local:boolean,root=resolve(import.meta.dir,"../../..")
   }
   for (const [id, text] of Object.entries(policies)) rows.push({kind:"规则", id, name:id, origin:"内置", status:"仓库定义", rev:digest(text)});
   for(const [id,name,rel] of [["social-operations","运营方法","agent/operations/social-operations.ts"],
-      ["context","上下文与工具选择","agent/planner/chat-context.ts"],["chat","对话指令","agent/planner/chat.ts"]]){
+      ["context","上下文选择","agent/planner/chat-context.ts"],["capabilities","工具分组与补载","agent/planner/capabilities.ts"],
+      ["chat","对话指令","agent/planner/chat.ts"]]){
     const raw=file(join(root,rel));
     if(raw)rows.push({kind:"规则",id,name,origin:"内置",status:"仓库定义",rev:digest(raw)});
   }

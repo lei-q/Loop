@@ -172,12 +172,12 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: () => run("accounts", {}, "查看所有账号"),
     }),
     list_phones: tool({
-      description: "列出所有手机：国内/海外、USB/无线/云机、上面的账号、正在做什么、休息时间，以及最近一次测到的状态 state（型号、安卓版本、电量、是否充电、存储剩余/总共、网络、多久前测的；连不上时是最后在线时间）。",
+      description: "列出手机、连接方式、地区、账号、任务与休息时间。state 含最近测量时间、型号、系统、电量、充电、存储、网络和最后在线时间。",
       inputSchema: z.object({}),
       execute: () => run("phones", {}, "查看所有手机"),
     }),
     get_account: tool({
-      description: "按需查询当前账号。view=metrics 查最新数据和近期作品。research 可传 researchId 单独取某一版本，或查带时间和来源编号的快照、评论样本、改稿反馈、试验与研究版本，stale 仅作待复查线索。full 含人设、共享范围、记忆、目标、登录、发布、运行与安排。只查近30天运行记录时传 runsOffset=0，按 nextOffset 翻页。",
+      description: "按需查询当前账号。view=metrics 查最新数据和近期作品。research 可传 researchId 单独取某一版本，或查带时间和来源编号的快照、评论样本、改稿反馈、试验与研究版本，stale 仅作待复查线索。full 含人设、共享范围、记忆、目标、登录、发布、运行与安排，postsPublishedTotal 为流程和手机任务合计。只查近30天运行记录时传 runsOffset=0，按 nextOffset 翻页。",
       inputSchema: z.object({ account: who, view: z.enum(["metrics","full","research"]).optional(), researchId:z.string().optional(), runsOffset:z.number().int().nonnegative().optional() }),
       execute: (args) => run("account", args, `查看 ${name(args.account)} 的人设、记忆和数据`).then(withMetrics),
     }),
@@ -187,7 +187,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: args => run("save_research", { ...args, _wake:ctx.completed, _epoch:turn.researchEpoch, _urls: [...(turn.observedUrls ?? [])] }, "保存本号研究依据"),
     }),
     get_phone: tool({
-      description: "查看一部手机：型号和系统、电量（含过去一天的变化）、存储、网络、装了哪些 App、是否连得上（最后在线时间）、上面的账号、正在做和接下来要做的事、最近运行、暂停的账号。可以用手机名或它上面的账号来指。用户问手机的任何情况都先调用它。",
+      description: "查看手机的型号、系统、电量及一天内变化、存储、网络、应用、最后在线时间、账号、当前及后续任务、最近运行和暂停状态。",
       inputSchema: z.object({ phone: z.string().describe("手机名、id，或它上面的账号") }),
       execute: ({ phone }) => run("phone", { phone }, `查看手机 ${name(phone)}`),
     }),
@@ -330,9 +330,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       },
     }),
     phone_task: tool({
-      description:
-        "把手机操作作为一个完整目标交给 Loop。只打开一个 App 也用 phone_task，goal 写「只打开某 App，不做其他操作」；打开后还要办事就合成一个任务，不要拆成点击、滑动等单步指令。登记不代表已完成：你的回复发出后才开始做，遇到只有用户能决定的事会在话题里问他，做完会把结果带回这个话题。" +
-        "手机引擎看不到这段对话，只能看到 goal 和 brief，所以要写全。一部手机一次只做一件事。续办时写清已完成项和待核验项。",
+      description: "一次交办完整手机目标。执行者只看到 goal 和 brief，续办时写清进度和待核验项。一部手机同时执行一件，回复后启动，结果回到本话题。",
       inputSchema: z.object({
         goal: z.string().describe("整件事，一两句中文，带上用户给的关键词、数量、原文"),
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
@@ -442,7 +440,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       },
     }),
     about_loop: tool({
-      description: "关于你自己（Loop）：你是什么、版本、每项能力现在用的哪个模型、连了几部手机几个账号、现在能做和还做不到的事，以及用户接入的每个外部工具（MCP）在对话和手机任务里能不能用、为什么不能。用户问「你是谁」「你能做什么」「你用的什么模型」「你能不能……」「为什么没用上某个外部工具」时先调用它，照实回答，不要猜。",
+      description: "先查询 Loop 身份、版本、各项能力与模型、已连接设备和账号数、MCP 工具可用范围和限制，再回答自身相关问题。",
       inputSchema: z.object({}),
       execute: () => run("about_loop", {}, "看看自己的情况"),
     }),

@@ -26,6 +26,14 @@ export function ungroundedPlatform(text: string, app?: string): boolean {
     !aliases.some(p => input.includes(p.name.toLowerCase()) || (p.id.length > 1 && input.includes(p.id)));
 }
 
+const knownApps = [...platforms, { name: "微信", package: byId.get("wechat")! }];
+
+/** Only a complete app name can use the launch shortcut. Extra instructions keep the normal route. */
+export function launchOnly(text: string, apps: App[] = []): boolean {
+  const name = /^(?:请)?(?:帮我)?(?:只)?(?:打开|启动|点开)\s*(.+)$/u.exec(text)?.[1]?.toLowerCase();
+  return !!name && [...apps, ...knownApps].some(app => app.name.toLowerCase() === name || app.package.toLowerCase() === name);
+}
+
 export function phoneTarget(text: string, apps: App[] = []): Target {
   const command = text.split("\n（附件：")[0].trim();
   const explicit = /^(?:请|帮我|请帮我)?(?:打开|启动|操作|使用|在|进入)\s*(?:包名[：:]?\s*)?((?!www\.)[a-zA-Z]\w*(?:\.[a-zA-Z]\w*){2,})(?![\w./])/.exec(command);
@@ -35,7 +43,7 @@ export function phoneTarget(text: string, apps: App[] = []): Target {
     .replace(/「[^」]*」|“[^”]*”|"[^"]*"/g, "…")
     .replace(/(?:搜(?:索)?|输入|消息内容是|正文是)[^，,。；;\n]*/g, "…");
   const here = input.search(current);
-  const names = [...apps, ...platforms, { name: "微信", package: byId.get("wechat")! }];
+  const names = [...apps, ...knownApps];
   // 同一位置优先用完整名称，例如「抖音极速版」而不是「抖音」。
   const matches = new Map<number, App>();
   for (const app of names) {

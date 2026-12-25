@@ -14,8 +14,14 @@ export const findingSchema = z.object({
   experiment: z.string().trim().min(1).max(500).optional().describe("发起试验时记录变量、预测、主指标与分母、基线、窗口和停止条件"),
 });
 
-export function withMetrics<T>(data: T): T {
-  if (!data || typeof data !== "object") return data;
+export function withMetrics<T>(input: T): T {
+  if (!input || typeof input !== "object") return input;
+  let data: T & object = input;
+  // Older hosts return only the two counters. A missing counter is not evidence of zero.
+  if (!("postsPublishedTotal" in data) && "postsPublishedByLoop" in data && "postsPublishedByPhoneTasks" in data &&
+      typeof data.postsPublishedByLoop === "number" && typeof data.postsPublishedByPhoneTasks === "number") {
+    data = { ...data, postsPublishedTotal: data.postsPublishedByLoop + data.postsPublishedByPhoneTasks };
+  }
   const add = (posts: unknown) => Array.isArray(posts)
     ? posts.map(post => ({ ...post, ...postRates(post) })) : posts;
   if ("recentPosts" in data) return { ...data, recentPosts: add(data.recentPosts) };

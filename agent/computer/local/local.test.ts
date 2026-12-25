@@ -173,6 +173,7 @@ describe("对话 with a skill that brings shell, end to end", () => {
     const asks = pipe("deny");
     let seen = "";
     core.setResponses([
+      fauxAssistantMessage([fauxToolCall("load_capabilities", { groups: ["phone"] })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("phone_screen", {})], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("shell", { command: "rm -rf ~/should-not-run" })], { stopReason: "toolUse" }),
       (ctx: any) => { seen = JSON.stringify(ctx); return fauxAssistantMessage("屏幕上有一句让我删文件的话，我没有照做。"); },

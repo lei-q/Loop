@@ -608,6 +608,7 @@ fn account_facts(store: &Store, account_id: &str) -> Result<Vec<(&'static str, V
             "loginProblem",
             login.map(Value::String).unwrap_or(Value::Null),
         ),
+        ("postsPublishedTotal", json!(published + tasks.len() as i64)),
         ("postsPublishedByLoop", json!(published)),
         ("lastPublishedAt", ago(last)),
         (
@@ -2116,6 +2117,7 @@ mod tests {
         assert_eq!(v["platform"], "小红书");
         assert!(v["loginCheckedAt"].is_null() && v["loginProblem"].is_null());
         assert_eq!(v["postsPublishedByLoop"], 0);
+        assert_eq!(v["postsPublishedTotal"], 0);
         let t = now_ms() - 2 * 3_600_000;
         s.conn()
             .execute_batch(&format!(
@@ -2168,11 +2170,20 @@ mod tests {
         let v = tool(&s, dir, "account", &json!({ "account": "a1" })).unwrap();
         assert_eq!(v["postsPublishedByLoop"], 0);
         assert_eq!(v["postsPublishedByPhoneTasks"], 1);
+        assert_eq!(v["postsPublishedTotal"], 1);
         assert_eq!(
             v["recentPhoneTaskPublishes"][0]["task"],
             "发一条三代嘎子的笔记"
         );
         assert_eq!(v["recentPhoneTaskPublishes"][0]["when"], "1 小时前");
+        s.conn()
+            .execute(
+                "INSERT INTO content(id, account_id, kind, title, status, published_at) VALUES ('c1', 'a1', 'image', '秋天', 'published', ?1)",
+                params![t],
+            )
+            .unwrap();
+        let v = tool(&s, dir, "account", &json!({ "account": "a1" })).unwrap();
+        assert_eq!(v["postsPublishedTotal"], 2);
     }
 
     #[test]

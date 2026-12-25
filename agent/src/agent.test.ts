@@ -2193,6 +2193,7 @@ describe("思考", () => {
     // After a write (a memory added) the turn is not done twice: the error comes through.
     const b = fauxRoute();
     b.core.setResponses([
+      fauxAssistantMessage([fauxToolCall("load_capabilities", { groups: ["memory"] })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("add_memory", { account: "树语", kind: "rule", text: "不提小区名" })], { stopReason: "toolUse" }),
       refuse,
       fauxAssistantMessage("不该到这里"),

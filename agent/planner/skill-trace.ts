@@ -17,18 +17,26 @@ const obj=(o:unknown):Record<string,unknown>=>o&&typeof o==="object"?o as Record
 // Operational evidence only. Never retain prompts, arguments, results, file paths or reasoning.
 export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof assemble>) {
   const steps:Step[]=[];
-  let full=policy.withSkills;
+  let catalogShown = false;
   function include(parts:typeof policy.parts, phase:"initial"|"expanded") {
     for (const p of parts) {
       // Never fingerprint or store the user's dynamic catalog text.
-      if (p.id==="catalog" && !p.selected) continue;
+      if (p.id === "catalog" && !p.selected) {
+        catalogShown = true;
+        continue;
+      }
       const body=p.selected ? req.aiSkills?.find(k=>k.id===p.id)?.instructions ?? p.text : p.text;
       steps.push({kind:p.selected?"selected":"policy",id:identifier(p.id)??"unknown",
         rev:version(body),chars:p.text.length,phase});
     }
   }
   include(policy.parts,"initial");
-  let expanded=false;
+  const expanded = new Set<typeof policy.parts[number]>();
+  function includeExpanded(parts: typeof policy.parts) {
+    const fresh = parts.filter(p => !expanded.has(p));
+    for (const p of fresh) expanded.add(p);
+    include(fresh, "expanded");
+  }
   function record(name:string,args:unknown,result:unknown,failed:boolean){
     const a=obj(args),r=obj(result);
     const bad=failed||!!r.error||r.ok===false||r.status==="failed"||r.status==="blocked";
@@ -48,15 +56,14 @@ export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof ass
     }else{
       steps.push({kind:"tool",id:tool,status});
     }
-    if(name==="load_capabilities"&&!bad&&!expanded){expanded=true; full=true; include(policy.pending,"expanded");}
   }
   function finish(initialTools:string[],pi:boolean):SkillTrace{
     const all=steps;
     const ids=(names:string[])=>names.map(identifier).filter((s):s is string=>!!s).slice(0,250);
-    const offered=full?(req.skillCatalog??[]).filter(k=>pi || /^(operations|learning|platforms|execution)[.]/.test(k.id)).map(k=>k.id):[];
+    const offered=catalogShown?(req.skillCatalog??[]).filter(k=>pi || /^(operations|learning|platforms|execution)[.]/.test(k.id)).map(k=>k.id):[];
     const catalog=ids(offered),initial=ids(initialTools);
     const partial=all.length>120||catalog.length!==offered.length||initial.length!==initialTools.length;
     return {v:1,mode,steps:all.slice(0,120),catalog,initialTools:initial,...(partial?{partial:true}:{})};
   }
-  return {record,finish};
+  return {record,finish,includeExpanded};
 }

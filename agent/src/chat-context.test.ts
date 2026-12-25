@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { CHAT_SYSTEM_PI, chat, chatPi, type ChatRequest } from "../planner/chat";
+import { withMetrics } from "../operations/research";
 import { contextMode } from "../planner/chat-context";
 import { loopTools, type Turn } from "../skills/loop-tools";
 
@@ -175,39 +176,44 @@ test("简单追问和数据查询控制首轮工具及提示词大小，复杂�
   expect(sizes.account).toBeLessThan(sizes.full * 0.5);
 });
 
-test("备用对话也按需加载工具，并记录真实累计用量", async () => {
-  const usage = {
-    inputTokens: { total: 100, noCache: 80, cacheRead: 20, cacheWrite: 0 },
-    outputTokens: { total: 20, text: 20, reasoning: 0 },
-  };
-  const step = (id: string, toolName: string) => ({
+const usage = {
+  inputTokens: { total: 100, noCache: 80, cacheRead: 20, cacheWrite: 0 },
+  outputTokens: { total: 20, text: 20, reasoning: 0 },
+};
+function answerStep() {
+  return {
     stream: convertArrayToReadableStream([
-      { type: "tool-call" as const, toolCallId: id, toolName, input: "{}" },
+      { type: "text-start" as const, id: "1" },
+      { type: "text-delta" as const, id: "1", delta: JSON.stringify({ text: "已查到", action: null, title: null }) },
+      { type: "text-end" as const, id: "1" },
+      { type: "finish" as const, finishReason: { unified: "stop" as const, raw: undefined }, usage },
+    ]),
+  };
+}
+
+function mockRouter(model: MockLanguageModelV4) {
+  return {
+    configured: () => true,
+    model: () => ({ model, route: { model: "mock", price: { input: 1, cachedInput: 0.1, output: 2 }, json: "none" } }),
+  };
+}
+
+test("备用对话也按需加载工具，并记录真实累计用量", async () => {
+  const step = (id: string, toolName: string, args = {}) => ({
+    stream: convertArrayToReadableStream([
+      { type: "tool-call" as const, toolCallId: id, toolName, input: JSON.stringify(args) },
       { type: "finish" as const, finishReason: { unified: "tool-calls" as const, raw: undefined }, usage },
     ]),
   });
   const model = new MockLanguageModelV4({
     doStream: [
-      step("c1", "load_capabilities"),
-      step("c2", "list_skills"),
-      {
-        stream: convertArrayToReadableStream([
-          { type: "text-start" as const, id: "1" },
-          {
-            type: "text-delta" as const,
-            id: "1",
-            delta: JSON.stringify({ text: "已查到", action: null, title: null }),
-          },
-          { type: "text-end" as const, id: "1" },
-          { type: "finish" as const, finishReason: { unified: "stop" as const, raw: undefined }, usage },
-        ]),
-      },
+      step("c1", "load_capabilities", { groups: ["schedule"] }),
+      step("c2", "load_capabilities", { groups: ["phone"] }),
+      step("c3", "list_skills"),
+      answerStep(),
     ],
   });
-  const router = {
-    configured: () => true,
-    model: () => ({ model, route: { model: "mock", price: { input: 1, cachedInput: 0.1, output: 2 }, json: "none" } }),
-  };
+  const router = mockRouter(model);
   const calls: string[] = [];
   const r = await chat(
     router as never,
@@ -219,11 +225,15 @@ test("备用对话也按需加载工具，并记录真实累计用量", async ()
   );
   const toolsAt = (index: number) => model.doStreamCalls[index].tools?.map((t) => t.name) ?? [];
   expect(toolsAt(0)).not.toContain("list_skills");
-  expect(toolsAt(1)).toContain("list_skills");
+  expect(toolsAt(1)).toEqual(expect.arrayContaining(["list_skills", "update_job"]));
+  expect(toolsAt(1)).not.toContain("phone_task");
+  expect(toolsAt(2)).toEqual(expect.arrayContaining(["update_job", "phone_task"]));
+  expect(toolsAt(2)).not.toContain("run_sma");
+  expect(toolsAt(2)).not.toContain("remember_about_user");
   expect(calls).toEqual(["skills"]);
   if (!("trace" in r)) throw Error("missing trace");
-  expect(r.trace.patches.context).toMatchObject({ mode: "answer", expanded: true, inputTokens: 300, cachedTokens: 60 });
-  expect(r.trace.patches.flow.steps.filter(t=>t.kind==="tool").map(t=>t.id)).toEqual(["load_capabilities","list_skills"]);
+  expect(r.trace.patches.context).toMatchObject({ mode: "answer", expanded: true, inputTokens: 400, cachedTokens: 80 });
+  expect(r.trace.patches.flow.steps.filter(t=>t.kind==="tool").map(t=>t.id)).toEqual(["load_capabilities","load_capabilities","list_skills"]);
   expect(r.trace.patches.flow.steps).toContainEqual(expect.objectContaining({id:"decision-making",phase:"initial"}));
   expect(r.trace.patches.flow.steps).toContainEqual(expect.objectContaining({id:"phone",phase:"expanded"}));
 });
@@ -287,4 +297,116 @@ test("主对话直接研究并引用实际读过的公开来源",async()=>{
     await run(core,{...base,messages:[{role:"user",text:"查同行案例"}],aiSkills:[{id,name:"同行研究",instructions:"查公开案例",tools:["fetch_page"]}]},calls);
     expect(calls).toMatchObject([["save_research",{_urls:[url]}]]);
   } finally {globalThis.fetch=original;}
+});
+
+test("首轮预算包含内置手机执行说明和工具定义，技能目录、近期手机操作不会污染独立查询", async () => {
+  const md = await Bun.file(new URL("../../skills/ai/phone-execution/SKILL.md", import.meta.url)).text();
+  const phonePolicy = md.split(/^---\s*$/m)[2].trim();
+  expect(phonePolicy.length).toBeGreaterThan(1000);
+  for (const [text, mode, required, budget] of [
+    ["为什么会这样？", "answer", "recall", 3000],
+    ["你是谁？", "answer", "about_loop", 4000],
+    ["手机还有多少电？", "answer", "get_phone", 4000],
+    ["查看手机电量", "answer", "get_phone", 4000],
+    ["看看手机的剩余电量", "answer", "get_phone", 4000],
+    ["手机在不在线？", "answer", "get_phone", 4000],
+    ["今天粉丝数怎么样？", "account", "get_account", 4000],
+    ["帮我打开微信", "launch", "phone_task", 8000],
+  ] as const) {
+    const core = createFauxCore({});
+    core.setResponses([fauxAssistantMessage("好")]);
+    const request: ChatRequest = {
+      ...base, phonePolicy, smaEnabled: true,
+      skillCatalog: [{ id: "operations.test", name: "运营方法", description: "测试目录".repeat(100) }],
+      messages: [{ role: "user", text: "去小红书搜早餐" }, { role: "loop", text: "已完成" }, { role: "user", text }],
+    };
+    const pi = await run(core, request, []);
+    const model = new MockLanguageModelV4({ doStream: [answerStep()] });
+    const sdk = await chat(mockRouter(model) as never, request);
+    if (!("trace" in sdk)) throw Error("missing trace");
+    for (const { context, flow } of [pi.trace.patches, sdk.trace.patches]) {
+      expect(context.mode).toBe(mode);
+      expect(context.systemChars + context.toolChars).toBeLessThanOrEqual(budget);
+      expect(context.toolCount).toBeLessThanOrEqual(10);
+      expect(flow.initialTools).toContain(required);
+      expect(flow.catalog).toEqual([]);
+      const ids = flow.steps.map(step => step.id);
+      expect(ids.includes("phone-execution")).toBe(mode === "launch");
+      for (const other of ["flow", "xhs", "memory", "writing", "schedule", "receipt"]) expect(ids).not.toContain(other);
+      if (mode !== "launch") expect(flow.initialTools).not.toContain("phone_task");
+    }
+  }
+});
+
+test("按组补载向模型逐步提供工具，重叠请求不重复返回说明或泄露目录", async () => {
+  const core = createFauxCore({});
+  const phonePolicy = "手机执行专用说明";
+  const names = new Set<string>();
+  const calls: unknown[] = [];
+  core.setResponses([
+    call("load_capabilities", { groups: ["schedule"] }),
+    ctx => {
+      for (const m of ctx.messages) if (m.role === "system") for (const tool of m.toolsAdded ?? []) names.add(tool.name);
+      expect(names.has("update_job")).toBe(true);
+      expect(names.has("phone_task")).toBe(false);
+      expect(JSON.stringify(ctx.messages)).not.toContain(phonePolicy);
+      return call("load_capabilities", { groups: ["phone", "schedule"] });
+    },
+    call("load_capabilities", { groups: ["phone"] }),
+    ctx => {
+      const results = ctx.messages.filter(m => m.role === "toolResult").map(m => m.content);
+      expect(JSON.stringify(results).split(phonePolicy)).toHaveLength(2);
+      expect(JSON.stringify(results).split("可用流程：")).toHaveLength(2);
+      expect(JSON.stringify(results)).not.toContain("专有目录内容");
+      expect(JSON.stringify(results.at(-1))).not.toContain("instructions");
+      return call("phone_screen", {});
+    },
+    fauxAssistantMessage("已查看"),
+  ]);
+  const r = await run(core, { ...base, phonePolicy, messages: [{ role: "user", text: "这是什么意思？" }],
+    skillCatalog: [{ id: "example", name: "示例", description: "专有目录内容" }] }, calls);
+  expect(calls).toMatchObject([["phone_screen", {}]]);
+  const flow = r.trace.patches.flow;
+  expect(flow.catalog).toEqual([]);
+  expect(flow.steps.filter(s => s.phase === "expanded").map(s => s.id)).toEqual(["schedule", "phone", "phone-execution"]);
+  expect(JSON.stringify(r)).not.toContain(phonePolicy);
+});
+
+test("复杂请求与正在续办的手机任务保留执行能力，切换话题后按当前任务取用", async () => {
+  for (const [text, phone] of [
+    ["手机还有多少电，顺便打开微信发消息", true], ["打开微信再搜索小王", true],
+    ["继续刚才的事", true], ["整理下面的会议纪要", false], ["把这三种方案按成本排序", false],
+  ] as const) {
+    const core = createFauxCore({});
+    core.setResponses([fauxAssistantMessage("好")]);
+    const r = await run(core, { ...base, phonePolicy: "仅手机用",
+      messages: [{ role: "user", text: "打开微信" }, { role: "loop", text: "已打开" }, { role: "user", text }] }, []);
+    const { flow } = r.trace.patches;
+    expect(flow.mode).toBe("full");
+    expect(flow.initialTools?.includes("phone_task")).toBe(phone);
+    expect(flow.steps.some(s => s.id === "phone-execution")).toBe(phone);
+    if (!phone) {
+      for (const id of ["memory", "account", "writing"]) expect(flow.steps.some(s => s.id === id)).toBe(false);
+    }
+  }
+});
+
+test("补载全部也受最后一轮和插件状态限制", async () => {
+  const core = createFauxCore({});
+  core.setResponses([call("load_capabilities", {}), ctx => {
+    const names = ctx.messages.flatMap(m => m.role === "system" ? (m.toolsAdded ?? []).map(t => t.name) : []);
+    expect(names).toContain("phone_screen");
+    for (const name of ["run_sma", "sma_search", "run_skill", "phone_task", "publish_post", "computer_task", "save_research"]) {
+      expect(names).not.toContain(name);
+    }
+    return fauxAssistantMessage("无需补充");
+  }]);
+  await run(core, { ...base, wake: { last: true, depth: 3 } }, []);
+});
+
+test("旧版账号数据合计两种发布来源，缺少计数时不猜测，保留宿主提供的合计", () => {
+  const counters = { postsPublishedByLoop: 0, postsPublishedByPhoneTasks: 3 };
+  expect(withMetrics(counters)).toMatchObject({ postsPublishedTotal: 3 });
+  expect(withMetrics({ ...counters, postsPublishedTotal: 5 })).toMatchObject({ postsPublishedTotal: 5 });
+  expect(withMetrics({ postsPublishedByLoop: 0 })).not.toHaveProperty("postsPublishedTotal");
 });

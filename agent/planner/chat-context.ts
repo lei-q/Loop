@@ -1,8 +1,9 @@
+import { launchOnly } from "../phone/phone-target";
 import type { ChatRequest } from "./chat";
 import type { HarnessTool } from "./harness";
 import { jsonSchema } from "./harness";
 
-export type Mode = "answer" | "account" | "metrics" | "writing" | "full";
+export type Mode = "answer" | "launch" | "account" | "metrics" | "writing" | "full";
 
 /** Select only the initial working set. Ambiguous actions, hooks keep full routing. */
 export function contextMode(r: ChatRequest): Mode {
@@ -23,6 +24,16 @@ export function contextMode(r: ChatRequest): Mode {
     .replace(/^@\S+\s+/, "")
     .trim()
     .replace(/[。！？!?]+$/u, "");
+  if (launchOnly(q, r.phones?.flatMap(p => p.apps ?? []))) return "launch";
+  const question = q.replace(/^请问[，,]?\s*/, "");
+  if (/^你(?:是谁(?:[，,]能做什么)?|能做什么|有什么功能|(?:用的?)?是?什么模型)$/.test(question)) return "answer";
+  // Match the whole question so an extra action keeps its normal tools and handoff rules.
+  const status = question.replace(/^(?:请)?(?:帮我)?(?:看看|看下|查下|查询|查看|查一下|看一下)?/, "");
+  const device = status.replace(/^(?:这部|这台|我的)?手机(?:现在|目前)?的?/, "");
+  const hasDevice = device !== status || r.mentions?.some(m => m.kind === "phone");
+  if (/^(?:(?:剩余)?电量(?:还?[有剩]多少|是多少|多少|呢)?|还?[有剩]多少电量?)$/.test(device)) return "answer";
+  if (hasDevice && /^(?:电池|存储空间|存储|网络|型号|系统版本|在线|在不在线|充电|装了哪些应用|装了哪些app)(?:还?[有剩]多少|怎么样|是多少|多少|了吗|吗|呢)?$/i.test(device))
+    return "answer";
   if (/^(你好|嗨|在吗|谢谢|多谢|什么意思|怎么回事|解释一下|什么原因|原因是什么|出什么问题了|刚才发生了什么)$/.test(q))
     return "answer";
   // Short requests to explain the preceding reply get the same stable prompt across phrasings.
@@ -47,23 +58,6 @@ export function contextMode(r: ChatRequest): Mode {
     return "writing";
   return "full";
 }
-
-const common = ["set_title", "get_account", "recall", "search_memory", "about_loop", "list_accounts"];
-const extra: Record<Exclude<Mode, "full">, string[]> = {
-  answer: ["get_phone", "list_jobs", "list_phones"],
-  account: ["list_jobs", "get_phone", "PureShowWidget"],
-  metrics: ["prepare_task", "phone_screen", "get_phone", "run_sma"],
-  writing: ["use_skill", "skill_file", "PureShowWidget"],
-};
-export function initialTools(mode: Mode, names: string[], phone = true) {
-  if (mode === "full") return phone ? names : names.filter(n =>
-    !["phone_task","phone_push_media","run_skill","run_sma","forget_playbook"].includes(n));
-  const keep = new Set([...common, ...extra[mode], "load_capabilities"]);
-  return names.filter((n) => keep.has(n));
-}
-
-export const LOAD_HELP =
-  "需要其他能力时调用一次，加载本轮允许的流程、技能、操作说明和工具。加载本身不执行操作、不扩大授权。";
 
 /** Count provider-facing text and schemas once, not image bytes or raw credentials. Token usage
  * is supplied separately by the provider and covers all model calls in this turn. */

@@ -2,6 +2,8 @@ import { decisionMaking } from "../../shared/decision-making";
 import { inlineGuidance } from "../operations/social-operations";
 import { xhsDataAdvice } from "../operations/xhs-data";
 import type { ChatRequest } from "../planner/chat";
+import { phoneTarget, xhsApp } from "../phone/phone-target";
+import type { Capability } from "../planner/capabilities";
 import type { Mode } from "../planner/chat-context";
 import { focusedSystem } from "./modes";
 import { coordinationRules } from "./coordination";
@@ -21,7 +23,6 @@ const base: Part[] = [
 ];
 const part = (id: Module): Part => ({ id, text: modules[id] });
 const render = (parts: Part[]) => parts.map(p => p.text).join("\n\n");
-const full: Module[] = ["account", "memory", "flow", "phone", "receipt", "xhs", "schedule", "plan", "strategy", "writing", "reply"];
 
 export function skillCatalogText(cat: NonNullable<ChatRequest["skillCatalog"]>): string {
   if (!cat.length) return "";
@@ -43,21 +44,34 @@ function guidance(req: ChatRequest): Part[] {
   return parts.filter(p => p.text);
 }
 
-function matching(req: ChatRequest): Set<Module> {
-  const recent = req.messages.filter(m => m.role === "user" && !m.text.startsWith("（系统通知"))
-    .slice(-3).map(m => m.text.split(/【关联资料|\n（附件：/u)[0]).join("\n");
-  const ids = new Set<Module>(["account", "memory", "reply", "writing"]);
+function matching(req: ChatRequest): Set<Capability> {
+  const turns = req.messages.filter(m => m.role === "user" && !m.text.startsWith("（系统通知"))
+    .slice(-3).map(m => m.text.split(/【关联资料|\n（附件：/u)[0].trim());
+  const latest = turns.at(-1) ?? "";
+  const followUp = req.wake || req.plan?.trim() || /^(?:好[的呀]?|行|可以)[。！!]*$|^(?:继续|确认|就按|接着|改成|再来|同意|第二|按上面)/.test(latest);
+  const recent = followUp ? turns.join("\n") : latest;
+  const ids = new Set<Capability>();
+  if (Object.keys(req.mcp?.servers ?? {}).length || /安装|插件|扩展|帮我装|MCP/i.test(latest)) ids.add("extensions");
+  // A selected skill must always reach the model. The catalog remains discoverable for open-ended work.
+  if (req.aiSkills?.length || req.skillCatalog?.length || /技能|流程/.test(recent)) ids.add("skills");
+  if (req.latestComputer || req.goalMode || /电脑|本机|视频|成片|文件|脚本|环境/.test(recent)) ids.add("computer");
+  if (req.wake || req.mentions?.some(m => m.kind === "account") || /账号|人设|数据|发布|发了|粉丝|运营|作品|复盘|研究/.test(recent)) ids.add("account");
+  if (req.wake || /记住|记下|记忆|偏好|喜欢|以后|人设|底线|人物背景|忘掉|忘记/.test(recent)) ids.add("memory");
+  if (req.wake || /文案|写|稿|笔记|发帖|发布|文章|文档|标题|选题/.test(recent)) ids.add("writing");
+  if (req.wake?.completed?.length || /研究|同行|对标|竞品|运营|涨粉|获客|增长|策略|规划|经营|目标|复盘/.test(recent)) ids.add("research");
   const scheduling = /定时|每天|每周|每月|每隔|每.{0,5}(小时|分钟|天|周)|周期|日常|安排|排期|重复|停掉|停用|暂停|恢复|取消|计划|长期|持续|运营/.test(recent);
   if (scheduling) ids.add("schedule");
   if (req.plan?.trim() || req.goalMode || req.wake || scheduling || /先.+再|然后|并且|分别|批量|多平台/.test(recent)) ids.add("plan");
-  if (/运营|涨粉|获客|增长|策略|规划|经营|目标|复盘/.test(recent)) ids.add("strategy");
-  if (/小红书|养号|运营空间|内容表现|xhs/i.test(recent) || req.sma?.app === "com.xingin.xhs") ids.add("xhs");
-  if (req.wake) ids.add("receipt");
-  if (req.wake || req.latestTask && !["done","failed","stopped"].includes(req.latestTask.status) || req.plan?.trim() || req.sma || req.mentions?.some(m => m.kind === "phone") ||
-      req.aiSkills?.some(k => k.id === "phone-execution" || k.id === "execution.phone-operation") ||
-      req.messages.slice(-4).some(m => m.calls?.some(c => /^(phone_|run_skill|run_sma)/.test(c.name))) ||
-      /手机|屏幕|当前页面|app\b|打开|启动|接管|交还|发布|发给|发一|发到|私信|发送|下单|搜索|搜索框|刷视频|养号|评论|点赞|关注|微信|抖音|小红书|快手|淘宝|美团|采集|同步|流程|接着做|继续|停下|别发/i.test(recent)) ids.add("phone");
-  if (ids.has("phone") || scheduling) ids.add("flow");
+  if (/小红书|养号|运营空间|内容表现|xhs/i.test(recent) || req.sma?.app === xhsApp) ids.add("xhs");
+  const ongoing = req.latestTask && !["done", "failed", "stopped"].includes(req.latestTask.status);
+  const resume = followUp && req.messages.slice(-4).some(m => m.calls?.some(c => /^(phone_|run_skill|run_sma)/.test(c.name)));
+  const phoneSkill = req.aiSkills?.some(k => k.id === "phone-execution" || k.id === "execution.phone-operation");
+  if (req.wake || ongoing || resume || phoneSkill || req.plan?.trim() || req.sma || req.mentions?.some(m => m.kind === "phone") ||
+      phoneTarget(latest, req.phones?.flatMap(p => p.apps ?? [])) !== undefined ||
+      /手机|屏幕|当前页面|app\b|打开|启动|接管|交还|发布|发给|发一|发到|私信|发送|下单|搜索|刷视频|养号|评论|点赞|关注|微信|淘宝|美团|采集|同步|流程|接着做|继续|停下|别发/i.test(recent)) {
+    ids.add("phone");
+  }
+  if (ids.has("phone") || scheduling || ids.has("xhs")) ids.add("flow");
   return ids;
 }
 
@@ -65,27 +79,41 @@ function matching(req: ChatRequest): Set<Module> {
  * Only missing static guidance goes through load_capabilities, never private per-turn advice. */
 export function assemble(req: ChatRequest, mode: Mode, pi: boolean, catalog = "", preview = false) {
   const parts = [...base];
-  const pending: Part[] = [];
-  const wanted = preview ? new Set(full) : matching(req);
-  if (mode !== "full") parts.push({ id: "mode." + mode, text: focusedSystem(mode) });
-  for (const id of full) {
-    const initial = mode === "full" ? wanted.has(id) : mode === "writing" && id === "writing";
-    (initial ? parts : pending).push(part(id));
+  const pending: (Part & { group: Capability })[] = [];
+  const groups = mode === "full" ? matching(req) : new Set<Capability>();
+  if (mode === "writing") groups.add("skills");
+  const phone = groups.has("phone") || mode === "launch";
+  function stage(item: Part, group: Capability, initial = groups.has(group)) {
+    if (preview || initial) parts.push(item);
+    else pending.push({ ...item, group });
   }
+  if (mode !== "full") parts.push({ id: "mode." + mode, text: focusedSystem(mode) });
+  stage(part("account"), "account");
+  stage(part("memory"), "memory");
+  stage(part("flow"), "flow");
+  stage(part("phone"), "phone", phone);
+  if (req.wake || preview) parts.push(part("receipt"));
+  stage(part("xhs"), "xhs");
+  stage(part("schedule"), "schedule");
+  stage(part("plan"), "plan");
+  stage(part("strategy"), "research");
+  stage(part("writing"), "writing", mode === "writing" || groups.has("writing"));
+  if (mode === "full") parts.push(part("reply"));
   if (req.goalMode) parts.push({ id: "goalMode", text: goalMode });
   if (req.fullAccess) parts.push({ id: "fullAccess", text: fullAccess });
-  const phone = mode === "full" && wanted.has("phone");
   if (req.phonePolicy && !req.aiSkills?.some(k => k.id === "phone-execution")) {
-    (phone ? parts : pending).push({ id: "phone-execution", text: req.phonePolicy });
+    stage({ id: "phone-execution", text: req.phonePolicy }, "phone", phone);
   }
-  const canExpand = pending.length > 0;
-  if (canExpand && mode === "full") parts.push({id:"expand", text:
-    "需要未加载的手机操作、排期、规划或运营说明时，用 load_capabilities 补齐。补载不会扩大授权。"});
+  if (!preview && mode === "full") {
+    parts.push({ id: "expand", text: "缺少工具或说明时，用 load_capabilities 按组补载后继续。" });
+  }
   parts.push(part(pi ? "pi" : "json"));
-  const withSkills = mode === "full" || mode === "writing";
-  const target = withSkills ? parts : pending;
-  if (catalog) target.push({ id: "catalog", text: catalog });
-  target.push(...guidance(req));
+  if (catalog) stage({ id: "catalog", text: catalog }, "skills");
+  for (const item of guidance(req)) {
+    const group = item.id === "account-research" ? "research" : "skills";
+    const fallback = item.id === "social-operations" && (mode === "full" || mode === "writing");
+    stage(item, group, fallback || groups.has(group) || !!item.selected);
+  }
   if (!preview && mode !== "writing" && mode !== "metrics") {
     const advice = xhsDataAdvice(req);
     if (process.env.LOOP_DEBUG_XHS === "1" && /[\\/]agent[\\/]src[\\/]main\.ts$/.test(Bun.main)) {
@@ -94,7 +122,7 @@ export function assemble(req: ChatRequest, mode: Mode, pi: boolean, catalog = ""
     if (advice.hint) parts.push({id:"xhs.data." + advice.route, text:advice.hint});
   }
   return {
-    system: render(parts), canExpand, parts, pending, withSkills, phone,
+    system: render(parts), parts, pending, groups,
     extra: () => render(pending),
   };
 }

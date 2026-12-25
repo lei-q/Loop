@@ -1,4 +1,5 @@
-import { contextMode, contextStats, initialTools, LOAD_HELP, type Mode } from "./chat-context";
+import { contextMode, contextStats, type Mode } from "./chat-context";
+import { capabilityLoader, initialTools, LOAD_HELP, loadSchema } from "./capabilities";
 import { traceTurn } from "./skill-trace";
 import { assemble, skillCatalogText } from "../prompts/assemble";
 export { CHAT_SYSTEM, CHAT_SYSTEM_PI, buildChatSystem, skillCatalogText } from "../prompts/assemble";
@@ -29,7 +30,7 @@ import { runHooks, type HookDef } from "../mcp/hooks";
 import { installExtension } from "../mcp/install";
 import { type PiRoute, piRoute } from "../models/pi-models";
 import { claudeAdaptive, isRequestRefused, learnFromTurn, THINK_EXTRA_TOKENS, thinkingCaps, thinkingModel, type Learned, type ThinkLevel } from "../models/thinking";
-import { accountApp, fits, flowApp, phoneTarget, type App } from "../phone/phone-target";
+import { accountApp, fits, flowApp, phoneTarget, type App, type Target } from "../phone/phone-target";
 import { modelKey } from "../models/temperature";
 import { randomUUID } from "node:crypto";
 
@@ -241,8 +242,13 @@ export function skillLine(k: ChatRequest["skills"][number]): string {
   return `${k.title}=${k.id}${notes.length ? `（${notes.join("；")}）` : ""}`;
 }
 
+function flowLine(r: ChatRequest, target: Target) {
+  const flows = r.skills.filter(k => fits(target, flowApp(k))).map(skillLine);
+  return "可用流程：" + (flows.join("，") || "无");
+}
+
 /** The facts for this message: the app's situation, what can be picked, mentions, attachments. */
-export function contextLines(r: ChatRequest, mode:Mode="full"): string[] {
+export function contextLines(r: ChatRequest, mode: Mode = "full", showFlows = mode === "full"): string[] {
   const lines = ["此刻的情况：", r.context.trim() || "（还没有数据）", ""];
   if (r.project?.name) {
     lines.push(`当前项目：${r.project.name}`);
@@ -262,11 +268,11 @@ export function contextLines(r: ChatRequest, mode:Mode="full"): string[] {
   }
   const { target } = turnContext(r);
   if (target !== undefined) lines.push(target === null ? "本轮从当前界面继续，phone_task 省略 app。" : `本轮目标应用：${target}`);
-  if (r.smaEnabled && !r.wake) {
+  if (r.smaEnabled && !r.wake && (showFlows || r.sma)) {
     lines.push("已启用 SMA 手机自动化插件。对已绑定账号的限时浏览、发布、采集等标准任务，优先查看对应平台技能和 sma_search 目录。匹配时用 sma_describe 核对参数，调用 run_sma 登记一次。根据返回的状态汇报，queued 表示已排队。用户指定其他方式、脚本不适用或需要自由操作时可选原生工具。");
   }
   if (r.sma) lines.push(`可选的插件脚本（结合用户要求和技能选择）：${JSON.stringify(r.sma)}`);
-  if (mode === "full") lines.push("可用流程：" + (r.skills.filter(k => fits(target, flowApp(k))).map(skillLine).join("，") || "无"));
+  if (showFlows) lines.push(flowLine(r, target));
   if (r.plan?.trim()) lines.push("这个话题的工作单（你自己列的，按它一步步办；已完成的别重做）：", r.plan.trim(), "");
   lines.push("账号：" + (r.accounts.map((a) => `${a.handle}=${a.id}${a.platform ? `（${a.platform}）` : ""}`).join("，") || "无"));
   lines.push("手机：" + ((r.phones ?? []).map((p) => `${p.name}=${p.id}`).join("，") || "无"));
@@ -287,8 +293,8 @@ export function contextLines(r: ChatRequest, mode:Mode="full"): string[] {
   return lines;
 }
 
-export function buildChatPrompt(r: ChatRequest, mode:Mode="full"): string {
-  const lines = contextLines(r,mode);
+export function buildChatPrompt(r: ChatRequest, mode: Mode = "full", showFlows = mode === "full"): string {
+  const lines = contextLines(r, mode, showFlows);
   if (r.threadSummary?.trim()) lines.push("", `这个话题更早聊过（摘要）：${r.threadSummary.trim()}`);
   lines.push("", "对话：");
   for (const m of r.messages.slice(-16)) lines.push(`${m.role === "user" ? "用户" : "Loop"}：${m.text}`);
@@ -296,9 +302,9 @@ export function buildChatPrompt(r: ChatRequest, mode:Mode="full"): string {
 }
 
 /** The prompt as one user message with the images / files attached. */
-export function buildChatMessages(r: ChatRequest, mode:Mode="full"): ModelMessage[] {
+export function buildChatMessages(r: ChatRequest, mode: Mode = "full", showFlows = mode === "full"): ModelMessage[] {
   const media = (r.attachments ?? []).filter((a) => a.kind !== "text" && a.data);
-  const content: any[] = [{ type: "text", text: buildChatPrompt(r,mode) }];
+  const content: any[] = [{ type: "text", text: buildChatPrompt(r, mode, showFlows) }];
   for (const a of media) {
     if (a.kind === "image") content.push({ type: "image", image: a.data, mediaType: a.mediaType });
     else content.push({ type: "file", data: a.data, mediaType: a.mediaType, filename: a.name });
@@ -643,7 +649,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const turn: Turn = { steps: [], changes: [], observedUrls: new Set(), researchEpoch:req.researchEpoch ?? undefined, tainted: startsTainted(req), externalSource: externalSource(req) };
   const lost = fallbackLoses(req);
   if (lost) turn.steps.push(lost);
-  // Loop's own tools always; web tools when a picked skill asks for them.
+  // Build eligible tools before selecting the initial set.
   const web = tainting(webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))], undefined, turn.observedUrls), turn);
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;
   let widgetCode: string | null = null;
@@ -655,21 +661,25 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
       return { ok: true, note: "widget 已交给 LOOP 渲染" };
     },
   });
-  const legacyOwnTools = wakeTools(loopTools(turn, host, handle, turnContext(req)), req) as Record<string, any>;
+  const task = turnContext(req);
+  const legacyOwnTools = wakeTools(loopTools(turn, host, handle, task), req) as Record<string, any>;
   const mode = contextMode(req);
   const catalog = req.skillCatalog?.filter(k => /^(operations|learning|platforms|execution)[.]/.test(k.id)) ?? [];
   const catalogText = skillCatalogText(catalog);
   const askSkill = host ?? ((name: string, args: unknown) => callHost("tool", { name, args }));
   const known = new Set([...catalog, ...(req.aiSkills ?? [])].map(k => k.id));
   const loaded = new Set((req.aiSkills ?? []).map(k => k.id));
-  let expanded = false;
   const policy = assemble(req, mode, false, catalogText);
   const tools:Record<string,any> = {
-    ...(policy.canExpand?{load_capabilities:tool({description:LOAD_HELP,inputSchema:z.object({}),execute:async()=>{
-      if(expanded) return {loaded:true};
-      expanded=true;
-      return {instructions:policy.extra(),flows:contextLines(req).find(s=>s.startsWith("可用流程："))};
-    }})}:{}),
+    load_capabilities: tool({
+      description: LOAD_HELP,
+      inputSchema: loadSchema,
+      execute: async args => {
+        const { parts, result } = loader.load(args);
+        flow.includeExpanded(parts);
+        return result;
+      },
+    }),
     ...legacyOwnTools,
     ...(catalog.length ? { use_skill: tool({
       description: "按目录 id 读取运营方法和可用参考文件。",
@@ -702,9 +712,10 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   let toolsRan = false;
   const system = policy.system;
   const flow = traceTurn(req, mode, policy);
-  const messages=buildChatMessages(req,mode);
+  const messages = buildChatMessages(req, mode, policy.groups.has("flow"));
   const inputText=(messages[0].content as {text:string}[])[0].text;
-  const initial=initialTools(mode,Object.keys(tools), policy.phone || !req.phonePolicy);
+  const initial = initialTools(mode, Object.keys(tools), policy);
+  const loader = capabilityLoader(policy, initial, Object.keys(tools), () => flowLine(req, task.target));
   const ask = (level: ThinkLevel | null) => {
     // 备用对话返回 JSON。预览只展示顶层 text；按钮和标题必须等整条消息校验后再处理。
     let parser = new StreamingJsonParser();
@@ -713,8 +724,8 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
       abortSignal: signal,
       model,
       system, messages,
-      prepareStep:()=>({activeTools:expanded ? Object.keys(tools) : Object.keys(tools).filter(name =>
-        initial.includes(name) || name === "web_search" || name === "fetch_page")}),
+      prepareStep: () => ({ activeTools: Object.keys(tools).filter(name =>
+        loader.active.has(name) || name === "web_search" || name === "fetch_page") }),
       tools,
       stopWhen: isStepCount(CHAT_STEPS),
       temperature: 0.5,
@@ -807,7 +818,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
     usage,
     cap,
     harness: "ai-sdk" as const,
-    trace: { harness: "ai-sdk", patches:{flow:flow.finish(initial,false),context:{...contextStats(mode,system,inputText,[],initial.map(name=>({name,description:tools[name].description,schema:tools[name].inputSchema}))),expanded,...usage}}, runId, ms: Date.now() - startedAt },
+    trace: { harness: "ai-sdk", patches:{flow:flow.finish(initial,false),context:{...contextStats(mode,system,inputText,[],initial.map(name=>({name,description:tools[name].description,schema:tools[name].inputSchema}))),expanded:loader.expanded,...usage}}, runId, ms: Date.now() - startedAt },
     ...(widgetCode ? { widgetCode } : {}),
   };
 }
@@ -923,7 +934,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;
   let proposed: unknown = null;
   let title: string | null = null;
-  // Loop's own tools always; web tools when a picked skill asks for them (labelled here, they don't label themselves).
+  // Loop tools report their own steps. Label web tools requested by selected skills here.
   const asTools = (set: Record<string, any>, label?: (name: string, input: unknown) => string | null): HarnessTool[] =>
     Object.entries(set).map(([name, t]) => ({
       name,
@@ -964,7 +975,8 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     ...(req.phones?.length ? localAs([phoneAdbTool(host ?? ((n: string, a: unknown) => callHost("tool", { name: n, args: a })))]) : []),
   ];
   let widgetCode: string | null = null;
-  const ownTools = wakeTools(loopTools(turn, host, handle, turnContext(req)), req);
+  const task = turnContext(req);
+  const ownTools = wakeTools(loopTools(turn, host, handle, task), req);
   const tools: HarnessTool[] = [
     {
       name: "PureShowWidget",
@@ -1106,39 +1118,42 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const mode=contextMode(req);
   const policy = assemble(req, mode, true, skillCatalogText(catalog));
   const flow = traceTurn(req, mode, policy);
-  let expanded=false;
-  if(policy.canExpand){
-    // Stage only tools that already passed ownership, wake and SMA filters.
-    const keep=new Set(initialTools(mode,tools.map(t=>t.name), policy.phone || !req.phonePolicy));
-    const deferred=tools.filter(t=>!keep.has(t.name));
-    tools.splice(0,tools.length,...tools.filter(t=>keep.has(t.name)),{
-      name:"load_capabilities",description:LOAD_HELP,schema:z.object({}),
-      execute:async()=>{
-        if(expanded) return {loaded:true};
-        expanded=true;
-        late.push(...deferred);
-        return {instructions:policy.extra(),flows:contextLines(req).find(s=>s.startsWith("可用流程："))};
-      }
-    });
-  }
-  const firstTools=tools.map(t=>t.name);
+  // Stage only tools that already passed ownership, wake and SMA filters.
+  const available = tools.map(t => t.name);
+  const initial = initialTools(mode, available, policy);
+  const byName = new Map(tools.map(t => [t.name, t]));
+  const newLoader = () => capabilityLoader(policy, initial, available, () => flowLine(req, task.target));
+  let loader = newLoader();
+  const firstTools = tools.filter(t => loader.active.has(t.name));
+  firstTools.push({
+    name: "load_capabilities", description: LOAD_HELP, schema: loadSchema,
+    execute: async args => {
+      const { added, parts, result } = loader.load(args);
+      for (const name of added) late.push(byName.get(name)!);
+      flow.includeExpanded(parts);
+      return result;
+    },
+  });
   const earlier = req.messages.slice(-17, -1);
   const last = req.messages[req.messages.length - 1];
   const images = (req.attachments ?? []).filter((a) => a.kind === "image" && a.data).map((a) => ({ data: a.data!, mimeType: a.mediaType }));
   const earlierSummary = req.threadSummary?.trim() ? ["", `这个话题更早聊过（摘要）：${req.threadSummary.trim()}`] : [];
-  const prompt = [...contextLines(req,mode), ...earlierSummary, "", "用户这条消息：", last?.text ?? ""].join("\n");
+  const prompt = [...contextLines(req, mode, policy.groups.has("flow")), ...earlierSummary, "", "用户这条消息：", last?.text ?? ""].join("\n");
   const onText = (d: string, reset: boolean) => {
     thought.text(d, reset);
     stream?.(d, reset);
   };
   const system = policy.system + mcpNote(ext)+localNote([...metas.keys()].filter(isLocalToolName))+hookNote(hookContext);
-  const run = (level: ThinkLevel | null) =>
-    runAgent({
+  const run = (level: ThinkLevel | null) => {
+    // A provider retry starts with a new conversation, including a fresh capability set.
+    if (loader.expanded) loader = newLoader();
+    late.length = 0;
+    return runAgent({
       system,
       onToolResult:flow.record,
       history: earlier.map((m) => ({ role: m.role === "user" ? "user" : "assistant", text: m.text, calls: m.calls })),
       prompt: { role: "user", text: prompt, images },
-      tools,
+      tools: firstTools,
       lateTools: late,
       guard,
       // Thinking: the model marked as able to (pi asks only then), with room for it.
@@ -1151,6 +1166,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       onText,
       onThinking: (d) => thought.think(d),
     });
+  };
   let res;
   let refused = false;
   try {
@@ -1229,7 +1245,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       ms: Date.now() - startedAt,
       turns: res.turns,
       tools: res.tools,
-      patches:{...patches,flow:flow.finish(firstTools,true),context:{...contextStats(mode,system,prompt,earlier,tools),expanded,...totalUsage}},
+      patches:{...patches,flow:flow.finish(firstTools.map(t => t.name),true),context:{...contextStats(mode,system,prompt,earlier,firstTools),expanded:loader.expanded,...totalUsage}},
     },
     // What the lookups of this turn were asked and answered: kept with the reply and put back in the next turns' history.
     toolLog: res.log.filter((c) => !(c.name in BOOKKEEPING_TOOLS)).slice(-6),
