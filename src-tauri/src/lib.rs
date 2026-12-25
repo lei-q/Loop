@@ -1,5 +1,6 @@
 mod account;
 mod account_cmds;
+mod app_knowledge;
 mod adb_setup;
 mod browser;
 mod bus;
@@ -602,6 +603,8 @@ pub fn run() {
             diagnose::loop_diagnose_app,
             diagnose::loop_stop_diagnosis,
             diagnose::loop_watch_app,
+            app_knowledge::loop_app_knowledge,
+            app_knowledge::loop_verify_navigation,
             loop_cmds::loop_reboot_phone,
             loop_cmds::loop_open_logs,
             loop_cmds::loop_usb_to_wifi,

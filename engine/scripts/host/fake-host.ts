@@ -230,7 +230,13 @@ const reply = await endpoint.request("engine.hello", hello);
 console.log(`【握手】${JSON.stringify(reply)}`);
 
 // 只握手：验证「宿主 spawn 引擎 + 双侧 JSON-RPC over stdio」这件事本身，不花模型钱
-if (argv.includes("--hello-only")) {
+if (argv.includes("--inventory")) {
+  const result = await endpoint.request("knowledge.inventory", { app: flag("--app") ?? "com.demo.app",
+    version: flag("--version") ?? "", locale: flag("--locale") ?? "zh-CN" });
+  assertMessage("knowledge.inventory.reply", result);
+  console.log(JSON.stringify(result));
+}
+if (argv.includes("--hello-only") || argv.includes("--inventory")) {
   finished = true;
   endpoint.close();
   child.stdin.end();

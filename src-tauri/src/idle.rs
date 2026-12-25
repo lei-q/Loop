@@ -13,6 +13,7 @@ const TICK: Duration = Duration::from_secs(60);
 const RUN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// 复验运行的步数上限，与引擎侧复验脚本一致。
 const MAX_STEPS: u32 = 15;
+pub(crate) static TRIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 启动空闲复验 ticker（桌面进程存活期间运行）。
 pub(crate) fn start(engine: Arc<Engine>) {
@@ -117,6 +118,10 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             if cloud_trial && !feedback.as_ref().and_then(|f| f.config()).is_some_and(|v| v["skillTrials"] == true) {
                 continue;
             }
+            let Ok(_trial) = TRIAL.try_lock() else { break };
+            let today = loop_core::billing::day_start(now_ms(), crate::engine::BUDGET_TZ_MIN);
+            let usage = idle::usage_since(&engine.store, today)?;
+            if cfg.remaining_today(&usage) == 0 || !phone_idle(engine, &part.phone_id) { break; }
             run_one(engine, &config, &part, &job).await;
             budget -= 1;
             if budget == 0 {

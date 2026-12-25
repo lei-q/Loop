@@ -53,6 +53,7 @@ import type { SignedConstitutionOptions } from "../../src/governance/constitutio
 import { loadRuleBook } from "../../src/governance/leak.ts";
 import { TrajectoryPendingActions } from "../../src/governance/pending-action.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
+import { inventory } from "../../src/evolution/inventory.ts";
 import { fillTemplate, templateKey, templateOf } from "../../src/knowledge/playbook.ts";
 import { resolveModelsConfig, type ModelsConfig } from "../../src/models/config.ts";
 import { piClient } from "../../src/models/pi-client.ts";
@@ -142,6 +143,7 @@ export interface RunStartRequest {
   budget: { maxSteps?: number; maxCostCny?: number; maxMinutes?: number };
   playbookId?: string | null;
   trialSkillId?: string;
+  manualTrialVersion?: string;
   pendingActionId?: string | null;
   demonstrationRunId?: string | null;
 }
@@ -226,7 +228,7 @@ export class Engine {
       this.rulebook ??= loadRuleBook(join(cfg.dataDir, "trajectory"), { signed: this.hooks.constitution }).rulebook;
       this.models = models;
       this.hello = cfg;
-      const capabilities = ["shadow", "resume", "sandbox"];
+      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory"];
       for (const feature of ["device.waitUntil", "act.longPress", "act.deeplink"]) {
         if (cfg.primitiveManifest.includes(feature)) capabilities.push(feature);
       }
@@ -240,12 +242,17 @@ export class Engine {
       if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
       if (this.active) throw new RpcError(-32003, `已有运行在跑：${this.active.runId}`);
       const req = raw as RunStartRequest;
+      const manual = req.manualTrialVersion !== undefined;
+      if (manual && (!req.readOnly || !req.trialSkillId?.startsWith("fix.") || !req.appEnvironment?.version)) {
+        throw new RpcError(RPC_ERRORS.refused, "手动复验需要只读本地技能和应用版本");
+      }
       let trial: SkillTrial | undefined;
       if (req.trialSkillId !== undefined) {
         if(req.origin!=="revalidation" || req.demonstrationRunId || req.pendingActionId) throw new RpcError(RPC_ERRORS.refused,"复验入口不合法");
         const store=KnowledgeStore.open(join(this.hello.dataDir,"knowledge"));
         const candidates = req.trialSkillId.startsWith("fix.")
-          ? localTrials(store, this.hello.dataDir, Date.now()).filter(t => !t.ready && t.playbook.app === req.targetApp)
+          ? localTrials(store, this.hello.dataDir, Date.now(), false, manual)
+            .filter(t => (manual ? t.skill.version === req.manualTrialVersion : !t.ready) && t.playbook.app === req.targetApp)
           : eligibleSkills(store, this.hello.dataDir, this.hello.hostVersion, "candidate");
         trial = candidates.find(t => t.skill.id === req.trialSkillId && t.playbook.id === req.playbookId);
         if(!trial) throw new RpcError(RPC_ERRORS.refused,"技能候选不再符合复验条件");
@@ -297,6 +304,15 @@ export class Engine {
     this.endpoint.on("pending.reject", (raw) => {
       assertMessage("pending.reject", raw);
       return this.rejectPending(raw as { pendingActionId: string });
+    });
+
+    this.endpoint.on("knowledge.inventory", raw => {
+      assertMessage("knowledge.inventory", raw);
+      if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
+      const { app, version, locale } = raw as { app: string; version: string; locale: string };
+      const reply = inventory(this.hello.dataDir, this.hello.hostVersion, app, version, locale, Date.now());
+      assertMessage("knowledge.inventory.reply", reply);
+      return reply;
     });
 
     // 空闲调度来问：现在有哪些流程该重验（契约 §4.2、v1.2）。宿主只负责择时，判断哪条该验由引擎做
@@ -561,14 +577,17 @@ export class Engine {
         const now=Date.now();
         const {events,corruptLines}=readRun(prep.root,req.scope,req.runId);
         const store=KnowledgeStore.open(join(this.hello!.dataDir,"knowledge"));
-        const candidates = trial.local ? localTrials(store, this.hello!.dataDir, now) :
+        const manual = req.manualTrialVersion !== undefined;
+        const candidates = trial.local ? localTrials(store, this.hello!.dataDir, now, false, manual) :
           eligibleSkills(store, this.hello!.dataDir, this.hello!.hostVersion, "candidate", now);
-        const valid = candidates.some(t => !t.ready && t.bundleId === trial.bundleId && t.skill.id === trial.skill.id && t.playbook.id === trial.playbook.id);
+        const valid = candidates.some(t => (manual || !t.ready) && t.bundleId === trial.bundleId && t.skill.id === trial.skill.id && t.playbook.id === trial.playbook.id);
         const passed=valid && !signal.aborted && result?.outcome==="success" && !corruptLines && trialSucceeded(trial,events);
-        if (!signal.aborted && result?.outcome !== "aborted" && valid) {
+        const executed = events.some(e => e.type === "ActionExecuted" && !e.payload.gate_id && !e.payload.outcome_unknown);
+        if (!signal.aborted && result && result.outcome !== "aborted" && valid && (!manual || executed)) {
           if (trial.local) {
             const manager = SkillManager.open(join(this.hello!.dataDir, "skills"));
-            promoted = manager.recordOutcome(trial.skill.id, { ok: passed, at: now, runId: req.runId, trialVersion: trial.skill.version }).ok && passed;
+            promoted = manager.recordOutcome(trial.skill.id, { ok: passed, at: now, runId: req.runId,
+              trialVersion: trial.skill.version, appVersion: req.appEnvironment?.version }).ok && passed;
           } else {
             promoted = store.recordBuiltinTrial(trial.skill.id, trial.bundleId, trial.playbook.id, req.runId, passed, now) && passed;
           }
@@ -817,8 +836,10 @@ export class Engine {
     const intent = navigationIntent(template);
     const learned = !custom && req.origin === "chat" && !task.subgoals[0]?.launchOnly && req.targetApp && this.hello
       ? localTrials(knowledge, this.hello.dataDir, Date.now()).find(t => {
-          if (!t.ready || t.playbook.app !== req.targetApp) return false;
+          if (!t.ready || t.playbook.app !== req.targetApp ||
+              (t.verifiedApp && req.appEnvironment?.version !== t.verifiedApp)) return false;
           if (hit) return t.playbook.id === hit.playbook.id;
+          if (t.verifiedApp && t.playbook.outcomes.some(o => o.appVersion) && templateKey(t.playbook.template) === templateKey(template)) return true;
           return !!intent && t.playbook.id.startsWith("fragment-") && t.playbook.template === "进入" + intent + "页" &&
             (!req.appEnvironment || t.playbook.outcomes.some(o => o.success && o.appVersion === req.appEnvironment?.version));
         }) : undefined;

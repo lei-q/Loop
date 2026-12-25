@@ -246,6 +246,11 @@ pub(crate) fn resolve(s: &Settings, default_root: &Path) -> Result<Option<Engine
     } else {
         managed_routes(s, saved_model(s)?.ok_or(PICK_ROUTES)?)?
     };
+    let root = local_engine(s, default_root)?;
+    Ok(Some(EngineConfig { root, routes }))
+}
+
+pub(crate) fn local_engine(s: &Settings, default_root: &Path) -> Result<PathBuf> {
     // 开发版和安装版共用设置。旧配置里写死的 Loop 安装目录代表随应用提供的引擎，
     // 要跟随当前宿主，否则可能握手成功却因 run.start 的字段不同而无法接单。
     let root = path_value(s, "engine")
@@ -256,7 +261,7 @@ pub(crate) fn resolve(s: &Settings, default_root: &Path) -> Result<Option<Engine
         .ok()
         .filter(|root| has_entry(root))
         .ok_or("找不到新手机引擎入口，请检查应用安装或引擎目录")?;
-    Ok(Some(EngineConfig { root, routes }))
+    Ok(root)
 }
 
 pub(crate) fn view(s: &Settings, default_root: &Path) -> View {

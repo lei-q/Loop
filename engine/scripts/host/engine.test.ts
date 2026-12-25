@@ -288,7 +288,7 @@ describe("假宿主 × 引擎：握手与运行", () => {
   test("握手应答符合契约，运行从 RunStarted 走到 RunFinished", async () => {
     const { reply, events, fin } = await runOnce();
     assert.equal(typeof reply["kernelVersion"], "string");
-    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox"]);
+    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory"]);
     assert.equal(events[0]?.type, "RunStarted");
     // ReuseRecorded 是回写结果，不属于运行轨迹；看轨迹最后一条是不是结束
     assert.equal(events.filter((e) => e.type !== "ReuseRecorded").at(-1)?.type, "RunFinished", "最后一条轨迹事件是结束");
@@ -734,6 +734,20 @@ describe("桌面对话：核验与学习", () => {
     d.answers.push(tap, done, pass);
     const updated = await run("upgrade", { appEnvironment: { ...env, version: "2.0" } });
     assert.equal(updated.events.find(e => e.type === "ActionRequested")!.payload["via_skill"], null);
+    const info = async (version: string) => conn.host.request("knowledge.inventory", { app, version, locale: env.locale }) as Promise<{
+      pages: number; covered: number; attempts: number; independent: number; skills: { id: string; verified: boolean }[];
+    }>;
+    const first = await info(env.version);
+    assert.equal(first.pages, 2);
+    assert.equal(first.covered, 1);
+    assert.equal(first.attempts, 1);
+    assert.equal(first.independent, 1);
+    assert.equal(first.skills[0]?.verified, true);
+    assert.equal((await info("2.0")).skills[0]?.verified, false);
+    const manual = await run("manual", { origin: "revalidation", readOnly: true, ...job,
+      manualTrialVersion: usage().verifiedVersion, appEnvironment: { ...env, version: "2.0" } });
+    assert.equal(manual.events.filter(e => e.type === "ModelCalled").length, 0);
+    assert.equal((await info("2.0")).skills[0]?.verified, true);
   });
 
   test("只有执行路由、只授权文字：核验后才报成功，裁判计费，所有请求均不发截图", async (t) => {

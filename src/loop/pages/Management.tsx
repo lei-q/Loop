@@ -9,12 +9,14 @@ import { useViewState } from "../../../spaces/sdk";
 import { BrowserAccount } from "./BrowserAccount";
 import { isVerified } from "../browser";
 import { AppBindings } from "./AppBindings";
+import { AppKnowledgeButton } from "../ui/AppKnowledge";
+import { getTransport, tauriTransport } from "../transport";
 import { Accounts } from "./Accounts";
 import { Phones } from "./Phones";
 import { Icon } from "../ui/icons";
 
 const searches: Partial<Record<View,string>> = {};
-type Inventory = { apps?: PhoneApp[]; support?: AppInfo[]; error?: string };
+type Inventory = { apps?: PhoneApp[]; support?: AppInfo[]; locale?: string; error?: string };
 type Props = {ctx: Ctx; view: View; selected: Selection; nav: Nav; tick: number};
 
 export function Management({view, selected, ctx, nav, tick}: Props) {
@@ -46,7 +48,11 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
         try { result.apps = await loop.phoneApps(p.id); }
         catch (e) { result.error = String(e); }
         if (!active) return;
-        try { result.support = (await loop.phoneInfo(p.id)).apps; } catch { /* no compatibility evidence */ }
+        try {
+          const info = await loop.phoneInfo(p.id);
+          result.support = info.apps;
+          result.locale = info.locale;
+        } catch { /* no compatibility evidence */ }
         if (active) setDevices(old=>({...old,[p.id]:result}));
       }
     };
@@ -163,7 +169,10 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
             <button className="plain" onClick={()=>open("phones",p.id)}>{p.name} </button><small>{phoneState(p.id)}</small>
             <span title={inv?.error}>{!inv ? "正在读取…" : !inv.apps ? "安装状态未知" : item ? "已安装 "+item.version : "未检测到"}</span>
             {item && <span className="dim">{info?.verified==null ? "版本未验证" : info.verified ? "版本已验证" : "版本待检查"} · {info?.skills.join("、") || "暂无匹配流程"}</span>}
-            <span className="sp"/><button className="btn sm" onClick={()=>ctx.go({page:"phones", id:p.id, tab:"apps"})}>应用管理</button>
+            <span className="sp"/>
+            {item && getTransport() === tauriTransport && <AppKnowledgeButton key={app+p.id} ctx={ctx} phone={p}
+              app={item} locale={inv?.locale ?? ""} accounts={members.filter(a => a.phoneId === p.id)} accountId={nav.accountId}/>}
+            <button className="btn sm" onClick={()=>ctx.go({page:"phones", id:p.id, tab:"apps"})}>应用管理</button>
           </div>;
         })}
       </>}

@@ -1136,6 +1136,7 @@ pub enum RunOrigin<'a> {
         data_dir: &'a Path,
         playbook_id: &'a str,
         trial_skill_id: Option<&'a str>,
+        manual_version: Option<&'a str>,
     },
 }
 
@@ -1220,6 +1221,7 @@ pub async fn run_revalidation_task<P: Phone>(
             data_dir,
             playbook_id,
             trial_skill_id,
+            manual_version: None,
         },
         None,
         true,
@@ -1462,8 +1464,9 @@ async fn run_engine<P: Phone>(
     if !account.is_empty() {
         start["accountId"] = json!(account);
     }
-    if let RunOrigin::Revalidation { playbook_id, trial_skill_id, .. } = &origin {
+    if let RunOrigin::Revalidation { playbook_id, trial_skill_id, manual_version, .. } = &origin {
         if let Some(id) = trial_skill_id { start["trialSkillId"] = json!(id); }
+        if let Some(version) = manual_version { start["manualTrialVersion"] = json!(version); }
         start["playbookId"] = json!(playbook_id);
     }
     let result = run_stdio(
@@ -1571,7 +1574,12 @@ async fn ask_engine_once(
                 anyhow::bail!("引擎拒绝：{}", err["message"].as_str().unwrap_or("未知错误"));
             }
             match msg.get("id").and_then(Value::as_u64) {
-                Some(1) => send(&mut stdin, request.clone()).await?,
+                Some(1) => {
+                    if method == "knowledge.inventory" {
+                        anyhow::ensure!(supports_inventory(&msg), "请升级手机引擎后查看应用知识");
+                    }
+                    send(&mut stdin, request.clone()).await?;
+                }
                 Some(2) => return Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
                 _ => {}
             }
@@ -1581,6 +1589,44 @@ async fn ask_engine_once(
     .await;
     let _ = child.kill().await;
     result
+}
+
+fn supports_inventory(hello: &Value) -> bool {
+    hello["result"]["schemaVersion"] == 1 && hello["result"]["capabilities"].as_array()
+        .is_some_and(|caps| caps.iter().any(|cap| cap == "knowledge.inventory"))
+}
+
+fn offline_routes() -> Value {
+    json!({"consent":{"screenshots":false,"uiTree":false,"acknowledgedAt":"local"},"endpoints":{},"roles":{}})
+}
+
+pub async fn knowledge_inventory(engine_root: &Path, data_dir: &Path, serial: &str, app: &str, version: &str, locale: &str) -> Result<Value> {
+    let params = json!({"app":app, "version":version, "locale":locale});
+    let result = tokio::time::timeout(Duration::from_secs(20),
+        ask_engine_once(engine_root, &offline_routes(), data_dir, serial, "knowledge.inventory", params))
+        .await.context("读取应用知识超时")??;
+    anyhow::ensure!(result["app"] == app && result["version"] == version && result["skills"].is_array()
+        && ["pages", "paths", "profiles", "templates", "covered", "attempts", "independent"].iter()
+            .all(|key| result[*key].is_u64()), "应用知识应答不匹配");
+    Ok(result)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct LocalTrial {
+    pub playbook_id: String,
+    pub skill_id: String,
+    pub version: String,
+}
+
+/// A user-selected, local-only trial. No model route or free-form operation is accepted.
+pub async fn verify_local_skill<P: Phone>(phone: P, takeover: Takeover, root: &Path, out: &Path,
+    part: &crate::idle::Partition, trial: &LocalTrial, limit: Duration) -> Result<Value> {
+    anyhow::ensure!(trial.skill_id.starts_with("fix.") && !trial.version.is_empty(), "请选择本机导航技能");
+    let origin = RunOrigin::Revalidation { data_dir:&part.dir, playbook_id:&trial.playbook_id,
+        trial_skill_id:Some(&trial.skill_id), manual_version:Some(&trial.version) };
+    run_engine(phone, takeover, root, out, offline_routes(), "只读复验导航技能", &part.app, 7,
+        &part.scope, ShadowPolicy::batch(&part.app), limit, false, origin, None, true).await
 }
 
 /// 宿主取复验队列：起一个短生命周期的引擎进程，握手后问一次 `knowledge.revalidation_queue`，
@@ -2166,6 +2212,7 @@ where
                 }
             } else if msg["id"] == 1 && !ready {
                 anyhow::ensure!(msg["result"]["schemaVersion"] == 1, "引擎握手失败或协议版本不匹配");
+                anyhow::ensure!(start.get("manualTrialVersion").is_none() || supports_inventory(&msg), "手机引擎不支持手动复验");
                 ready = true;
                 send(&mut writer, json!({"jsonrpc":"2.0", "id":2, "method":"run.start", "params":start})).await?;
             } else if msg["id"] == 2 && ready && !accepted {
@@ -2249,6 +2296,7 @@ mod tests {
         changed: std::sync::atomic::AtomicBool,
         /// 模拟点击「设置」后真正进入另一个页面。
         navigate: bool,
+        no_input_focus: bool,
         /// 模拟持续刷新的页面：同一控件位置不变，文字变了（抖音的点赞数、时间）。
         text_drift: std::sync::atomic::AtomicBool,
         /// 模拟容器被整体重建：全屏容器的边界变了，里面的小控件没变。
@@ -2304,9 +2352,10 @@ mod tests {
                 } else {
                     0
                 };
+                let focused = !self.no_input_focus;
                 Observation {
                     foreground: Some(format!("com.example/{activity}")),
-                    tree: Some(UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,{h}]"><node text="{label}" package="com.example" clickable="true" bounds="[10,10][100,100]"/><node text="{page}" package="com.example" clickable="true" bounds="[{},{}][{},{}]"/><node text="旧词" class="android.widget.EditText" package="com.example" focused="true" clickable="true" bounds="[0,2100][1080,2200]"/></node></hierarchy>"#, 110 + sx, 10 + sx, 200 + sx, 100 + sx)).unwrap()),
+                    tree: Some(UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,{h}]"><node text="{label}" package="com.example" clickable="true" bounds="[10,10][100,100]"/><node text="{page}" package="com.example" clickable="true" bounds="[{},{}][{},{}]"/><node text="旧词" class="android.widget.EditText" package="com.example" focused="{focused}" clickable="true" bounds="[0,2100][1080,2200]"/></node></hierarchy>"#, 110 + sx, 10 + sx, 200 + sx, 100 + sx)).unwrap()),
                     screenshot: Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x09\x60".to_vec()),
                     ..Default::default()
                 }
@@ -3477,6 +3526,7 @@ exec sleep 15
                 std::sync::Mutex::new(TaskSession::begin(&store, &id, "com.example", 7., 480)?);
             let phone = FakePhone {
                 navigate: true,
+                no_input_focus: true,
                 ..Default::default()
             };
             let (_tx, control) = tokio::sync::mpsc::unbounded_channel();
@@ -3522,6 +3572,33 @@ exec sleep 15
                 task.cost_cny
             );
         }
+        let part = crate::idle::Partition {
+            scope: "first".into(), phone_id: "fixture".into(), app: "com.example".into(), dir: dir.0.join("first"),
+        };
+        ask_engine_once(&dir.0, &offline_routes(), &part.dir, "fixture", "knowledge.revalidation_queue",
+            json!({"limit":1,"localTrials":true})).await?;
+        let inventory = || knowledge_inventory(&dir.0, &part.dir, "fixture", &part.app, "1.2.3", "zh-CN");
+        let before = inventory().await?;
+        assert_eq!(before["attempts"], 1);
+        assert_eq!(before["independent"], 1);
+        let skill = &before["skills"][0];
+        assert_eq!(skill["verified"], false, "{before}");
+        let trial = LocalTrial {
+            skill_id: skill["id"].as_str().unwrap().into(), version: skill["version"].as_str().unwrap().into(),
+            playbook_id: skill["trial"].as_str().unwrap().into(),
+        };
+        let input = FakePhone { navigate: true, ..Default::default() };
+        let blocked = TestDir::new();
+        let refused = verify_local_skill(&input, Takeover::default(), &dir.0, &blocked.0, &part, &trial, Duration::from_secs(15)).await?;
+        assert_eq!(refused["outcome"], "fail");
+        assert_eq!(input.calls.load(Ordering::Relaxed), 0);
+        let phone = FakePhone { navigate: true, no_input_focus: true, ..Default::default() };
+        let report = verify_local_skill(&phone, Takeover::default(), &dir.0, &dir.0, &part, &trial, Duration::from_secs(15)).await?;
+        assert_eq!(report["reuseFeedback"]["recorded"], "success", "{report}");
+        assert_eq!(phone.calls.load(Ordering::Relaxed), 1);
+        let after = inventory().await?;
+        assert_eq!(after["skills"][0]["verified"], true);
+        assert_eq!(after["attempts"], 1);
         Ok(())
     }
 
@@ -4056,6 +4133,29 @@ exec sleep 15
         .await
         .unwrap();
         assert_eq!(result.unwrap()["outcome"], "success");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_reads_inventory_without_model_credentials_and_checks_app() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let engine = dir.0.join("loop-engine");
+        std::fs::write(&engine, r##"#!/bin/sh
+read -r hello
+case "$hello" in *'"endpoints":{}'*'"roles":{}'*) ;; *) exit 3;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"capabilities":["knowledge.inventory"],"schemaVersion":1}}'
+read -r req
+case "$req" in *'"method":"knowledge.inventory"'*) ;; *) exit 4;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"app":"com.example","version":"1.2.3","skills":[],"pages":2,"profiles":1,"paths":1,"covered":0,"templates":1,"attempts":0,"independent":0}}'
+"##)?;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+        let data = dir.0.join("data");
+        let result = knowledge_inventory(&dir.0, &data, "test", "com.example", "1.2.3", "zh-CN").await?;
+        assert_eq!(result["pages"], 2);
+        assert!(knowledge_inventory(&dir.0, &data, "test", "com.other", "1.2.3", "zh-CN").await.is_err());
+        assert!(!supports_inventory(&json!({"result":{"schemaVersion":1}})));
+        Ok(())
     }
 
     #[cfg(unix)]

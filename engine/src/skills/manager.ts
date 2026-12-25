@@ -52,6 +52,7 @@ export interface SkillRecord {
 }
 
 export interface SkillUsage {
+  verifiedApp?: string;
   verifiedVersion?: string;
   trialFailures?: number;
   lastTrialAt?: number;
@@ -444,7 +445,7 @@ export class SkillManager {
   }
 
   /** 记一次使用结果：更新统计；成功让候选/陈旧技能回到生效（active）。 */
-  recordOutcome(id: string, outcome: { ok: boolean; at: number; runId?: string | null; trialVersion?: string }): { ok: boolean; state?: SkillState; error?: string } {
+  recordOutcome(id: string, outcome: { ok: boolean; at: number; runId?: string | null; trialVersion?: string; appVersion?: string }): { ok: boolean; state?: SkillState; error?: string } {
     const rec = this.records.get(id);
     if (!rec) return { ok: false, error: `没有这个技能：${id}` };
     const u = this.usage[id] ?? freshUsage(initialState(rec.createdBy));
@@ -463,6 +464,8 @@ export class SkillManager {
       u.lastTrialAt = outcome.at;
       u.trialFailures = outcome.ok ? 0 : (u.trialFailures ?? 0) + 1;
       u.verifiedVersion = outcome.ok ? outcome.trialVersion : undefined;
+      u.verifiedApp = outcome.ok ? outcome.appVersion : undefined;
+      if (!outcome.ok) u.state = "candidate";
     } else if (!outcome.ok && u.verifiedVersion === rec.version) {
       u.verifiedVersion = undefined;
       u.state = "candidate";

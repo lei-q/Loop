@@ -67,16 +67,18 @@ function listen(targets: string[], m: ControlMsg) {
   }
 }
 
-export async function startTeach(ctx: Ctx, phoneId: string) {
+export async function startTeach(ctx: Ctx, phoneId: string, expectedApp?: string) {
   try {
     onError = (e) => ctx.toast(e, true);
-    set(await loop.teachStart(phoneId));
+    set(await loop.teachStart(phoneId, expectedApp));
     control.taps.add(listen);
     ctx.refresh();
     ctx.pip(phoneId);
     ctx.toast("开始示范：在手机画面上正常操作一遍，Loop 记下每一步");
+    return true;
   } catch (e) {
     ctx.toast(String(e), true);
+    return false;
   }
 }
 

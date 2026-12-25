@@ -174,6 +174,7 @@ function setMockAccount(state: typeof signedOut | typeof signedIn) {
 }
 const mockInstalls = new Map<string, number>();
 const diagnosing = new Set<string>();
+const verifiedAbilities = new Set<string>();
 if (q0.has("first")) { accounts.splice(0); phones.splice(0); today.asks = []; today.drafts = []; today.recent = []; }
 let cloudKeys = q0.get("keys") !== "0";
 const DEV_SETS: Record<string, any[]> = {
@@ -1093,6 +1094,26 @@ const handlers: Record<string, (a: any) => any> = {
       { package: "com.xingin.xhs", name: "小红书", region: "cn", version: a.phoneId==="A"?"8.64.0":"8.63.1", skills: ["回评论", "读数据", "发布", "养号", "晨检"], verifiedRange: ">=8.0", verified: true },
       { package: "com.tencent.mm", name: "微信", region: "cn", version: "8.0.80", skills: [], verifiedRange: "", verified: null } ] }),
   loop_stop_diagnosis: ({ requestId }: { requestId: string }) => { diagnosing.delete(requestId); },
+  loop_app_knowledge: (a: { package: string; version: string; phoneId: string; accountId?: string }) => {
+    if (q0.has("knowledgeError")) throw "应用知识读取失败";
+    const scope = [a.phoneId, a.package, a.accountId].join("-");
+    const verified = verifiedAbilities.has(scope);
+    const base = { scope, app: a.package, version: a.version };
+    if (a.accountId || q0.has("emptyKnowledge")) return { ...base, pages: 0, paths: 0, profiles: 0, attempts: 0, independent: 0, covered: 0, templates: 0, skills: [] };
+    return { ...base, pages: 7, paths: 5, profiles: 4, attempts: 8, independent: 6, covered: 2, templates: 3, skills: [
+      { id: "fix.1", version: "v3", name: "设置", steps: 1, source: "local", trial: "demo", verified,
+        verifiedAt: verified ? Date.now() : now - 2 * H, verifiedApp: verified ? a.version : "8.60.0" },
+      { id: "shared", version: "v1", name: "进入搜索页", steps: 1, source: "public", trial: null, verified: true, verifiedAt: now-H, verifiedApp: a.version },
+    ] };
+  },
+  loop_verify_navigation: async ({ request }: { request: { requestId: string; scope: string } }) => {
+    if (q0.has("busyTrial")) throw "手机正在使用，请先交还手机或等待任务完成";
+    diagnosing.add(request.requestId);
+    await new Promise(resolve => setTimeout(resolve, 1300));
+    if (!diagnosing.delete(request.requestId)) return "复验已停止，请核对当前页面";
+    verifiedAbilities.add(request.scope);
+    return "复验通过，已更新验证版本";
+  },
   loop_watch_app: async ({ requestId, spec }: { requestId: string; spec: import("./api").WatchSpec }) => {
     if (q0.has("offlineDiagnosis")) throw "手机已断开";
     diagnosing.add(requestId);

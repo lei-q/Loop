@@ -175,6 +175,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
       },
       playbookId: { type: nullable(S()), optional: true },
       trialSkillId: { type: S(), optional: true },
+      manualTrialVersion: { type: S(), optional: true },
       pendingActionId: { type: nullable(S()), optional: true },
       demonstrationRunId: { type: nullable(S()), optional: true },
     },
@@ -187,6 +188,10 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     name: "assistance.answer",
     direction: "host->engine",
     fields: { runId: { type: S() }, requestId: { type: S() }, answer: { type: S(["done", "skip", "cancel"]) } },
+  },
+  {
+    name: "knowledge.inventory", direction: "host->engine",
+    fields: { app: { type: S() }, version: { type: S() }, locale: { type: S() } },
   },
   {
     // 宿主在空闲窗口来问：现在有哪些流程该重验（契约 §4.2、v1.2）
@@ -327,6 +332,14 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     name: "run.event",
     direction: "engine->host",
     fields: { runId: { type: S() }, event: { type: ANY } },
+  },
+  {
+    name: "knowledge.inventory.reply", direction: "engine->host",
+    fields: { app: { type: S() }, version: { type: S() }, pages: { type: N }, paths: { type: N }, profiles: { type: N },
+      templates: { type: N }, covered: { type: N }, attempts: { type: N }, independent: { type: N },
+      skills: { type: arr(obj({ id: { type: S() }, name: { type: S() }, version: { type: S() }, steps: { type: N },
+        source: { type: S(["local", "user", "maintainer", "public"]) }, verified: { type: B }, verifiedApp: { type: nullable(S()) },
+        verifiedAt: { type: nullable(N) }, trial: { type: nullable(S()) } })) } },
   },
   {
     // 复验队列的应答（宿主在空闲窗口按它发起 run.start(origin:"revalidation")）

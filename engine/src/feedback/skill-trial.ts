@@ -16,6 +16,7 @@ export interface SkillTrial {
   navigation?: NavigationSample;
   local?: boolean;
   ready?: boolean;
+  verifiedApp?: string;
   skill: SkillForRun;
   playbook: Playbook;
   bundleId: string;

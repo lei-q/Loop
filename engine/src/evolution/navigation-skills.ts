@@ -66,7 +66,7 @@ export function candidateNavigations(store: KnowledgeStore, now: number): Playbo
 }
 
 /** 候选只由空闲维护生成。重新计算步骤和版本，拒绝被编辑或失去可信来源的自动技能。 */
-export function localTrials(store: KnowledgeStore, dataDir: string, now: number, create = false): SkillTrial[] {
+export function localTrials(store: KnowledgeStore, dataDir: string, now: number, create = false, manual = false): SkillTrial[] {
   const manager = SkillManager.open(join(dataDir, "skills"));
   const trials: SkillTrial[] = [];
   for (const pb of candidateNavigations(store, now)) {
@@ -79,9 +79,9 @@ export function localTrials(store: KnowledgeStore, dataDir: string, now: number,
     const version = contentVersion(serializeSkillContent(built.content));
     if (version !== skill.version || serializeSkillContent(skill.content) !== serializeSkillContent(built.content)) continue;
     const ready = usage.state === "active" && usage.verifiedVersion === version;
-    if (!ready && ((usage.trialFailures ?? 0) >= 3 || (usage.lastTrialAt && now - usage.lastTrialAt < 86_400_000))) continue;
+    if (!manual && !ready && ((usage.trialFailures ?? 0) >= 3 || (usage.lastTrialAt && now - usage.lastTrialAt < 86_400_000))) continue;
     trials.push({ skill, playbook: pb, bundleId: version, expires: now + 600_000, local: true,
-      ready });
+      ready, verifiedApp: usage.verifiedApp });
   }
   return trials;
 }

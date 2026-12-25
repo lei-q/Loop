@@ -77,19 +77,23 @@ fn serial_of(state: &AppState, phone_id: &str) -> R<(String, bool)> {
 
 /// Start recording on a phone: take it over and read its screen.
 #[tauri::command]
-pub async fn loop_teach_start(state: State<'_, AppState>, phone_id: String) -> R<TeachState> {
-    teach_start_impl(&state, phone_id).await
+pub async fn loop_teach_start(state: State<'_, AppState>, phone_id: String, expected_app: Option<String>) -> R<TeachState> {
+    start_recording(&state, phone_id, expected_app.as_deref()).await
 }
 
 /// `loop_teach_start` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn teach_start_impl(state: &AppState, phone_id: String) -> R<TeachState> {
+    start_recording(state, phone_id, None).await
+}
+
+async fn start_recording(state: &AppState, phone_id: String, expected_app: Option<&str>) -> R<TeachState> {
+    static START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _start = START.try_lock().map_err(|_| "正在准备示范")?;
     let (serial, cloud) = serial_of(state, &phone_id)?;
     if cloud {
         return Err("云手机暂时不能示范：这一版只支持 USB / 无线连接的手机".into());
     }
-    if let Some(old) = SESSION.lock().unwrap().take() {
-        old.stop.store(true, Ordering::Relaxed);
-    }
+    let held = state.engine.orch.takeover(&phone_id).is_held();
     // Showing Loop how takes the phone, as this window.
     crate::takeover::set(
         &state.engine,
@@ -99,13 +103,20 @@ pub async fn teach_start_impl(state: &AppState, phone_id: String) -> R<TeachStat
         false,
     )?;
     let dev = Device::new(serial.clone(), state.mgr.clone());
-    let first = dev
-        .ui_dump()
-        .await
-        .map_err(|e| format!("读不到手机屏幕，没法开始示范：{e:#}"))?;
+    let observed = dev.observe(loop_device::device::ObserveMode::Tree).await;
+    let first = match observed.tree {
+        Some(tree) if expected_app.is_none_or(|app| tree.package() == Some(app) &&
+            observed.foreground.as_deref().and_then(|s| s.split('/').next()) == Some(app)) => tree,
+        other => {
+            if !held { let _ = crate::takeover::end_setup(&state.engine, &phone_id); }
+            return Err(if other.is_some() { "请先在所选手机上打开这个应用，再开始示范" }
+                else { "读不到手机屏幕，请检查连接后再开始示范" }.into());
+        }
+    };
     let stop = Arc::new(AtomicBool::new(false));
     {
         let mut g = SESSION.lock().unwrap();
+        if let Some(old) = g.take() { old.stop.store(true, Ordering::Relaxed); }
         *g = Some(Session {
             phone_id: phone_id.clone(),
             serial: serial.clone(),

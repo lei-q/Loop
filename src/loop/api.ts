@@ -170,6 +170,14 @@ export interface DeviceInfo {
 }
 /** An app the user installed on a phone. */
 export interface PhoneApp { package: string; name: string; version: string }
+export interface AppAbility {
+  id: string; name: string; version: string; steps: number; source: "local" | "user" | "maintainer" | "public" | "saved";
+  verified: boolean; verifiedAt: number | null; verifiedApp: string | null; trial: string | null;
+}
+export interface AppKnowledge {
+  app: string; version: string; scope: string; profiles: number; paths: number; pages: number;
+  covered: number; templates: number; attempts: number; independent: number; skills: AppAbility[];
+}
 /** A phone as adb sees it right now (`list_devices`). `state`: device | unauthorized | offline | absent (known but not connected) … */
 export interface LiveDevice { serial: string; online: boolean; model: string | null; state: string; transport?: string }
 /** One step of 连接排查. */
@@ -277,7 +285,12 @@ export type TeachEvent =
   | { t: "key"; key: "back" | "home" | "recents" | "enter" | "backspace" };
 
 export const loop = {
-  teachStart: (phoneId: string) => invoke<TeachState>("loop_teach_start", { phoneId }),
+  teachStart: (phoneId: string, expectedApp?: string) => invoke<TeachState>("loop_teach_start", { phoneId, ...(expectedApp ? { expectedApp } : {}) }),
+  appKnowledge: (phoneId: string, app: PhoneApp, locale: string, accountId?: string) =>
+    desktopSetting<AppKnowledge>("loop_app_knowledge", { phoneId, package: app.package, version: app.version, locale, accountId }),
+  verifyNavigation: (phoneId: string, data: AppKnowledge, skill: AppAbility, requestId: string, accountId?: string) =>
+    desktopSetting<string>("loop_verify_navigation", { request: { phoneId, package: data.app, scope: data.scope, accountId,
+      version: data.version, requestId, trial: { playbookId: skill.trial, skillId: skill.id, version: skill.version } } }),
   teachEvent: (event: TeachEvent) => invoke<TeachState>("loop_teach_event", { event }),
   teachUndo: () => invoke<TeachState>("loop_teach_undo"),
   teachState: () => invoke<TeachState>("loop_teach_state"),
