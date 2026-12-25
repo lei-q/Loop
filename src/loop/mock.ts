@@ -431,6 +431,7 @@ function saveMockModel(cap: CapView["id"], route: RouteCfg, provider: ProviderIn
 }
 let experienceEnabled = true;
 let feedbackView: import("./api").LearningFeedback = {
+  canErase: true, erasePending: false,
   mode: "off", sinceMs: null, scope: "", destination: "https://feedback.example.invalid", idleEnabled: true,
   partitions: q0.has("first") ? [] : [
     { scope: "demo-100001", phone: "测试手机", app: "小红书", lastSync: null, failed: false, pending: 0 },
@@ -521,6 +522,12 @@ const handlers: Record<string, (a: any) => any> = {
   loop_experience: ({ enabled }) => {
     if (typeof enabled === "boolean") experienceEnabled = enabled;
     return { enabled: experienceEnabled, destination: "", lastSent: null, failed: false };
+  },
+  loop_erase_feedback: () => {
+    const offline = !feedbackView.erasePending && q0.get("feedback") === "offline";
+    feedbackView = { ...feedbackView, erasePending: offline, mode: "off", scope: "", sinceMs: null };
+    if (offline) throw Error("同步已关闭，云端撤回未确认，联网后请重试");
+    return "已关闭同步，云端已确认撤回本次安装的反馈包和使用回执";
   },
   loop_learning_feedback: ({ change }) => {
     if (change) {

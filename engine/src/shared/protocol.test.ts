@@ -44,6 +44,8 @@ const VALID: Record<string, unknown> = {
   "evolution.cycle.reply": { report: { cycleId: "cyc-1", processed: 0 } },
   "feedback.evolution": { packageId: "pkg-0123456789abcdef0123", createdAt: "2026-12-17T02:00:00.000Z", schema: 1, package: { schema: 1 } },
   "feedback.sync": { mode:"aggregate",sinceMs:1,port:18787 },
+  "feedback.eraseRequest": { origin: "https://example.invalid", throughMs: 123 },
+  "feedback.eraseRequest.reply": { request: null },
   "feedback.sync.reply": { report:{ran:false} },
   "feedback.http": {path:"/v1/evolution/ingest",body:"{}",at:"123",keyId:"inst-1",signature:"sig"},
   "feedback.http.result": {ok:false},

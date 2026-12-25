@@ -4,9 +4,23 @@ import { dirname, join } from "node:path";
 import { newInstallation } from "./cloud-contract.ts";
 
 /** 同一部署、同一安装下的不同手机与账号共享一个投票身份。队列仍属于各分区。 */
-export function deploymentIdentity(dataDir: string, origin: string) {
+function installationFile(dataDir: string, origin: string) {
   const service = createHash("sha256").update(origin).digest("hex");
-  return ensureInstallation(join(dirname(dataDir), ".installations", service + ".json"));
+  return join(dirname(dataDir), ".installations", service + ".json");
+}
+
+export function deploymentIdentity(dataDir: string, origin: string) {
+  return ensureInstallation(installationFile(dataDir, origin));
+}
+
+export function eraseRequest(dataDir: string, origin: string, throughMs: number) {
+  if (!Number.isSafeInteger(throughMs) || throughMs < 1 || throughMs > Date.now() + 300_000) throw Error("撤回时间无效");
+  const path = installationFile(dataDir, origin);
+  if (!existsSync(path)) return null;
+  const identity = readInstallation(path);
+  return signCloudRequest(identity, "/v1/evolution/installations/erase", {
+    installationId: identity.anonymousId, publicKey: identity.publicKeyPem, throughMs,
+  });
 }
 
 export function ensureInstallation(file: string) {

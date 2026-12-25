@@ -227,6 +227,10 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     fields: { dryRun: { type: B }, rebuild: { type: B, optional: true }, maxRuns: { type: N, optional: true }, force: { type: B, optional: true } },
   },
   {
+    name: "feedback.eraseRequest", direction: "host->engine",
+    fields: { origin: { type: S() }, throughMs: { type: N } },
+  },
+  {
     name: "feedback.sync", direction: "host->engine",
     fields: { mode: { type: S(["aggregate", "samples", "receive"]) }, sinceMs: { type:N }, port: {type:N},
       origin: { type: S(), optional: true }, releaseKeys: { type: ANY, optional: true } },
@@ -340,6 +344,10 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     name: "run.event",
     direction: "engine->host",
     fields: { runId: { type: S() }, event: { type: ANY } },
+  },
+  {
+    name: "feedback.eraseRequest.reply", direction: "engine->host",
+    fields: { request: { type: nullable(obj({ path: {type:S()}, body: {type:S()}, at: {type:S()}, keyId: {type:S()}, signature: {type:S()} })) } },
   },
   {
     name: "android.plan.reply", direction: "engine->host",

@@ -1609,6 +1609,15 @@ fn offline_routes() -> Value {
     json!({"consent":{"screenshots":false,"uiTree":false,"acknowledgedAt":"local"},"endpoints":{},"roles":{}})
 }
 
+pub async fn feedback_erasure_request(engine_root: &Path, data_dir: &Path, origin: &str, through_ms: i64) -> Result<Option<Value>> {
+    let params = json!({"origin":origin, "throughMs":through_ms});
+    let response = tokio::time::timeout(Duration::from_secs(15),
+        ask_engine_once(engine_root, &offline_routes(), data_dir, "local", "feedback.eraseRequest", params))
+        .await.context("生成撤回请求超时")??;
+    let request = response.get("request").context("当前引擎不支持材料撤回")?;
+    Ok((!request.is_null()).then(|| request.clone()))
+}
+
 pub async fn knowledge_inventory(engine_root: &Path, data_dir: &Path, serial: &str, app: &str, version: &str, locale: &str) -> Result<Value> {
     let params = json!({"app":app, "version":version, "locale":locale});
     let result = tokio::time::timeout(Duration::from_secs(20),

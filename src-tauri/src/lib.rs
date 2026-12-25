@@ -511,6 +511,7 @@ pub fn run() {
             loop_cmds::loop_files_from_phone,
             experience::loop_experience,
             idle_feedback::loop_learning_feedback,
+            idle_feedback::loop_erase_feedback,
             settings_cmds::loop_cloud_status,
             settings_cmds::loop_set_cloud_keys,
             settings_cmds::loop_settings,

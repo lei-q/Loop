@@ -28,7 +28,7 @@ export interface InstallationRecord {
 
 export interface AuditEntry {
   at: string;
-  kind: "ingest" | "duplicate" | "reject" | "rate_limit" | "bundle" | "pull" | "receipt" | "release" | "retention" | "register" | "revoke" | "rotate";
+  kind: "ingest" | "duplicate" | "reject" | "rate_limit" | "bundle" | "pull" | "receipt" | "release" | "retention" | "register" | "revoke" | "rotate" | "erase";
   installationId?: string;
   packageId?: string;
   bundleId?: string;
@@ -174,6 +174,24 @@ export class CloudStore {
   evaluation(id: string): Evaluation | null { return this.get("evaluations", id); }
   saveEvaluation(report: Evaluation): void { this.set("evaluations", report.reportId, report); }
   releases(): Release[] { return this.all("releases"); }
+
+  erasedThrough(installationId: string): number { return this.get<number>("erased", installationId) ?? 0; }
+
+  eraseFeedback(installationId: string, through: number) {
+    const packages = this.db.prepare("DELETE FROM records WHERE collection='packages' AND json_extract(content,'$.installationId')=?")
+      .run(installationId).changes;
+    const receipts = this.db.prepare("DELETE FROM records WHERE collection='receipts' AND json_extract(content,'$.installationId')=?")
+      .run(installationId).changes;
+    this.db.prepare("DELETE FROM records WHERE collection='installations' AND id=?").run(installationId);
+    this.db.prepare("DELETE FROM audit WHERE json_extract(content,'$.installationId')=?").run(installationId);
+    for (const r of this.releases()) {
+      if (!r.baseline?.[installationId]) continue;
+      delete r.baseline[installationId];
+      this.saveRelease(r);
+    }
+    this.set("erased", installationId, through);
+    return { packages: Number(packages), receipts: Number(receipts) };
+  }
 
   prune(cutoff: string): void {
     for (const [collection, field] of [["packages", "receivedAt"], ["receipts", "at"], ["installations", "lastSeenAt"]]) {

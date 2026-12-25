@@ -31,6 +31,7 @@ import { ProposalQueue } from "../../src/evolution/proposals.ts";
 import { eligibleSkills, trialPlanner, trialSucceeded, type SkillTrial } from "../../src/feedback/skill-trial.ts";
 import { firstUsePlanner, recordFirstUse } from "../../src/feedback/first-use.ts";
 import { syncIdleFeedback, type IdleSyncConfig } from "../../src/feedback/idle-sync.ts";
+import { eraseRequest } from "../../src/feedback/cloud-request.ts";
 import { runEvolutionCycle } from "../../src/evolution/cycle.ts";
 import { clusterContext, clusterFailedRuns } from "../../src/evolution/research/clusters.ts";
 import { researchRun, unprocessedFailedRuns, type ResearchResult } from "../../src/evolution/research/research.ts";
@@ -442,6 +443,15 @@ export class Engine {
       }
       const cost = results.reduce((n, r) => n + (typeof r["cost"] === "number" ? r["cost"] : 0), 0);
       return reply({ at: now, ran: !dryRun, dryRun, processed: results.filter((x) => x["ok"]).length, failed: results.filter((x) => !x["ok"]).length, remaining, cost, clusters, results });
+    });
+
+    this.endpoint.on("feedback.eraseRequest", raw => {
+      assertMessage("feedback.eraseRequest", raw);
+      if (!this.hello || this.active) throw new RpcError(RPC_ERRORS.refused, "请在空闲握手后申请撤回");
+      const { origin, throughMs } = raw as { origin: string; throughMs: number };
+      const reply = { request: eraseRequest(this.hello.dataDir, origin, throughMs) };
+      assertMessage("feedback.eraseRequest.reply", reply);
+      return reply;
     });
 
     this.endpoint.on("feedback.sync", async (raw) => {

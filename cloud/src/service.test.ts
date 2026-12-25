@@ -427,6 +427,24 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.equal(canonicalJson({ b: 1, a: 2 }), '{"a":2,"b":1}');
   });
 
+  test("撤销已提交的贡献会重算候选、撤回缺少证据的包并拒绝旧队列", () => {
+    const a = newInstall(), b = newInstall();
+    const service = makeService([a, b]);
+    const old = pkgFor(a, "a");
+    for (const pkg of [old, pkgFor(b, "b")]) assert.equal(ingest(service, pkg).body.status, "accepted");
+    const bundle = service.bundleRecords()[0]!;
+    assert.equal(service.eraseFeedback(a.keyId, b.anonymousId, NOW).ok, false);
+    const result = service.eraseFeedback(a.keyId, a.anonymousId, NOW);
+    assert.ok("packages" in result && result.packages === 1);
+    assert.equal(service.status().installs, 1);
+    assert.equal(service.status().aggregate?.skills[0]?.status, "observing");
+    assert.deepEqual(service.withdrawals().ids, [bundle.bundleId]);
+    assert.equal(ingest(service, old).body.status, "rejected");
+    assert.equal(service.eraseFeedback(a.keyId, a.anonymousId, NOW).duplicate, true);
+    assert.equal(service.status().packages, 1);
+    service.close();
+  });
+
   test("发布按阶段核对样本和成本，重复回执幂等，事故触发撤回", () => {
     const a = newInstall(), b = newInstall(), c = newInstall();
     let now = NOW;

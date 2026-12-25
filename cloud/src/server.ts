@@ -67,9 +67,10 @@ export function createCloudServer(config: CloudServiceConfig) {
       const register = config.registration && method === "POST" && path === "/v1/evolution/installations";
       const rotate = method === "POST" && path === "/v1/evolution/installations/rotate";
       const revoke = method === "POST" && path === "/v1/evolution/installations/revoke";
+      const erase = method === "POST" && path === "/v1/evolution/installations/erase";
       const pull = method === "GET" && url.pathname === "/v1/evolution/bundles";
       const receipt = method === "POST" && /^\/v1\/evolution\/bundles\/(bnd-[a-f0-9]{16})\/receipt$/.exec(path);
-      if (!ingest && !pull && !receipt && !register && !rotate && !revoke) return send(res, 404, { error: "not_found" });
+      if (!ingest && !pull && !receipt && !register && !rotate && !revoke && !erase) return send(res, 404, { error: "not_found" });
       if (method === "POST" && req.headers["content-type"]?.split(";")[0] !== "application/json")
         return send(res, 415, { error: "bad_content_type" });
       const body = await read(req, ingest ? (config.maxPackageBytes ?? MAX_PACKAGE_BYTES) : 1024);
@@ -79,8 +80,9 @@ export function createCloudServer(config: CloudServiceConfig) {
       const signature = String(req.headers["x-request-signature"] ?? "");
       const identity = service.resolveIdentity(key);
       const registration = register ? JSON.parse(body) : null;
-      const id = identity?.installationId ?? registration?.installationId;
-      const pem = identity?.publicKey ?? publicKey(registration?.publicKey);
+      const erasure = erase ? JSON.parse(body) : null;
+      const id = identity?.installationId ?? registration?.installationId ?? erasure?.installationId;
+      const pem = identity?.publicKey ?? publicKey(registration?.publicKey ?? erasure?.publicKey);
       if (
         !id || !pem ||
         !/^\d{13}$/.test(at) ||
@@ -99,6 +101,18 @@ export function createCloudServer(config: CloudServiceConfig) {
         }
         const ok = service.register(key, id, pem);
         return send(res, ok ? 200 : 403, { ok });
+      }
+      if (erase) {
+        if (erasure?.installationId !== id || Object.keys(erasure).sort().join(" ") !== "installationId publicKey throughMs" ||
+            publicKey(erasure.publicKey) !== pem) return send(res, 403, { ok: false });
+        if (!identity) {
+          if (service.knownIdentity(key) || typeof id !== "string" || !/^anon-[a-f0-9]{24}$/.test(id) || key !== "inst-" + id.slice(5)) {
+            return send(res, 403, {ok:false});
+          }
+          return send(res, 200, { ok: true, packages: 0, receipts: 0 });
+        }
+        const result = service.eraseFeedback(key, id, erasure.throughMs);
+        return send(res, result.ok ? 200 : 400, result);
       }
       if (rotate || revoke) {
         const change = JSON.parse(body);

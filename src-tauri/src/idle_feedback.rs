@@ -172,58 +172,63 @@ impl<F: Fn() -> bool + Sync> IdleFeedback for LocalFeedback<F> {
     }
     fn request(&self, params: Value) -> BoxFut<'_, Result<Value>> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct Request {
-                path: String,
-                body: String,
-                key_id: String,
-                at: String,
-                signature: String,
-            }
             let r: Request = serde_json::from_value(params)?;
             ensure!(permitted(&r.path, &r.body, &self.grant), "不允许的回流请求");
             ensure!((self.still_idle)(), "同步授权已变化或手机正在使用");
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(4))
-                .build()?;
             let origin = self
                 .grant
                 .origin
                 .clone()
                 .unwrap_or_else(|| format!("http://127.0.0.1:{}", self.grant.port));
-            let url = format!("{origin}{}", r.path);
-            let req = if r.body.is_empty() {
-                client.get(url)
-            } else {
-                client.post(url).body(r.body)
-            };
-            let mut response = req
-                .header("Content-Type", "application/json")
-                .header("X-Client-Key-Id", r.key_id)
-                .header("X-Request-Time", r.at)
-                .header("X-Request-Signature", r.signature)
-                .send()
-                .await?;
-            // 保留上报的业务拒绝与限流原因，交给引擎分别隔离或退避。
-            ensure!(
-                response.status().is_success()
-                    || (r.path == "/v1/evolution/ingest"
-                        && matches!(response.status().as_u16(), 400 | 413 | 422 | 429)),
-                "回流服务未成功应答"
-            );
-            let mut data = Vec::new();
-            while let Some(chunk) = response.chunk().await? {
-                ensure!(data.len() + chunk.len() <= 1024 * 1024, "回流应答过大");
-                data.extend_from_slice(&chunk);
-            }
+            let result = send_request(&origin, r).await?;
             ensure!((self.still_idle)(), "空闲窗口已关闭");
-            Ok(serde_json::from_slice(&data)?)
+            Ok(result)
         })
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    path: String,
+    body: String,
+    key_id: String,
+    at: String,
+    signature: String,
+}
+async fn send_request(origin: &str, r: Request) -> Result<Value> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(4))
+        .build()?;
+    let url = format!("{origin}{}", r.path);
+    let req = if r.body.is_empty() {
+        client.get(url)
+    } else {
+        client.post(url).body(r.body)
+    };
+    let mut response = req
+        .header("Content-Type", "application/json")
+        .header("X-Client-Key-Id", r.key_id)
+        .header("X-Request-Time", r.at)
+        .header("X-Request-Signature", r.signature)
+        .send()
+        .await?;
+    // 保留上报的业务拒绝与限流原因，交给引擎分别隔离或退避。
+    ensure!(
+        response.status().is_success()
+            || (r.path == "/v1/evolution/ingest"
+                && matches!(response.status().as_u16(), 400 | 413 | 422 | 429)),
+        "回流服务未成功应答"
+    );
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(data.len() + chunk.len() <= 1024 * 1024, "回流应答过大");
+        data.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&data)?)
 }
 
 pub(crate) fn for_partition<'a>(
@@ -294,12 +299,110 @@ pub(crate) fn save_sync_status(dir: &std::path::Path, result: &Result<Value, Str
     let _ = std::fs::write(dir.join("sync-status.json"), status.to_string());
 }
 
+static EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn erase_path(settings: &std::path::Path) -> std::path::PathBuf {
+    settings.with_file_name("feedback-erasure.json")
+}
+
+fn validate_erasure(request: &Request, through: i64) -> Result<()> {
+    let body: Value = serde_json::from_str(&request.body)?;
+    let id = body["installationId"].as_str().unwrap_or_default();
+    ensure!(
+        request.path == "/v1/evolution/installations/erase"
+            && request.body.len() <= 512
+            && body.as_object().is_some_and(|m| m.len() == 3)
+            && body["publicKey"].as_str().is_some_and(|s| s.starts_with("-----BEGIN PUBLIC KEY-----"))
+            && body["throughMs"] == through
+            && id.len() == 29
+            && id.starts_with("anon-")
+            && id[5..].bytes().all(|c| c.is_ascii_hexdigit())
+            && request.key_id == format!("inst-{}", &id[5..]),
+        "撤回请求不匹配"
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn loop_erase_feedback(
+    state: tauri::State<'_, crate::AppState>,
+    expected_since: Option<i64>,
+) -> Result<String, String> {
+    static ERASING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _erasing = ERASING.try_lock().map_err(|_| "撤回正在进行，请稍后重新读取")?;
+    let (origin, _) = deployment().ok_or("当前版本未配置进化服务")?;
+    let path = &state.engine.paths.settings;
+    let pending = erase_path(path);
+    let root = state.engine.paths.runs.with_file_name("phone-engine");
+    let (through, engine_root) = {
+        let _lock = EDIT.lock().map_err(|_| "反馈设置暂时不可用")?;
+        let mut settings = crate::phone_engine_settings::load(path)?;
+        let old = settings
+            .extra
+            .get("idleFeedback")
+            .cloned()
+            .unwrap_or(Value::Null);
+        if old["sinceMs"].as_i64() != expected_since {
+            return Err("设置已变化，请重新读取".into());
+        }
+        if old["enabled"] == true && old["origin"] != origin {
+            return Err("当前设置指向另一项联调服务".into());
+        }
+        let engine_root = crate::phone_engine_settings::local_engine(
+            &settings,
+            &crate::phone_engine_settings::default_root(),
+        )?;
+        let through = if pending.exists() {
+            let raw = std::fs::read(&pending).map_err(|_| "读取撤回进度失败")?;
+            let job: Value = serde_json::from_slice(&raw).map_err(|_| "撤回进度格式错误")?;
+            if job["origin"] != origin {
+                return Err("待撤回材料属于其他服务，请恢复原服务配置".into());
+            }
+            job["throughMs"].as_i64().ok_or("撤回时间无效")?
+        } else {
+            let now = now_ms();
+            let temp = pending.with_extension("tmp");
+            std::fs::write(&temp, json!({"origin":origin,"throughMs":now}).to_string())
+                .and_then(|_| std::fs::rename(temp, &pending))
+                .map_err(|_| "无法保存撤回进度")?;
+            now
+        };
+        settings.extra.remove("idleFeedback");
+        loop_core::settings::save(path, &settings).map_err(|_| "关闭同步失败，请重试")?;
+        for part in loop_core::idle::list_partitions(&root) {
+            if !part.dir.is_symlink() {
+                clear_pending(&part.dir).map_err(|_| "待发队列清理失败，请重试")?;
+            }
+        }
+        (through, engine_root)
+    };
+    let data_dir = root.join(".erasure");
+    let request =
+        loop_core::engine_host::feedback_erasure_request(&engine_root, &data_dir, &origin, through)
+            .await
+            .map_err(|_| "同步已关闭，无法生成撤回请求，请重试")?;
+    let message = if let Some(value) = request {
+        let request: Request = serde_json::from_value(value).map_err(|_| "撤回请求无效")?;
+        validate_erasure(&request, through).map_err(|e| e.to_string())?;
+        let response = send_request(&origin, request)
+            .await
+            .map_err(|_| "同步已关闭，云端撤回未确认，联网后请重试")?;
+        if response["ok"] != true {
+            return Err("云端撤回未确认，请重试".into());
+        }
+        "已关闭同步，云端已确认撤回本次安装的反馈包和使用回执"
+    } else {
+        "本机尚未生成该服务的安装身份，已关闭同步"
+    };
+    std::fs::remove_file(pending).map_err(|_| "未能清理撤回进度，请重试")?;
+    Ok(message.into())
+}
+
 #[tauri::command]
 pub(crate) fn loop_learning_feedback(
     state: tauri::State<'_, crate::AppState>,
     change: Option<FeedbackChange>,
 ) -> Result<Value, String> {
-    static EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _lock = EDIT.lock().map_err(|_| "反馈设置暂时不可用")?;
     let path = &state.engine.paths.settings;
     let mut settings = crate::phone_engine_settings::load(path)?;
@@ -333,6 +436,9 @@ pub(crate) fn loop_learning_feedback(
         .unwrap_or(Value::Null);
     let destination = deployment().map(|(url, _)| url).unwrap_or_default();
     if let Some(change) = change {
+        if change.mode != "off" && erase_path(path).exists() {
+            return Err("请先完成已提交的撤回请求".into());
+        }
         if old["sinceMs"].as_i64() != change.expected_since {
             return Err("设置已变化，请重新读取后再保存".into());
         }
@@ -395,6 +501,7 @@ pub(crate) fn loop_learning_feedback(
         json!({"destination":if active { saved["origin"].as_str().unwrap_or("本机联调") } else { &destination },
         "idleEnabled":IdleLearning::from_settings(&settings).enabled,"scope":saved["scope"].as_str().unwrap_or_default(),
         "mode":if active {saved["mode"].as_str().unwrap_or("off")} else {"off"},
+        "erasePending":erase_path(path).exists(),"canErase":!destination.is_empty() && (!active || saved["origin"]==destination),
         "sinceMs":saved["sinceMs"],"partitions":partitions}),
     )
 }
@@ -411,6 +518,27 @@ mod tests {
             json!({"enabled":true,"scope":"phone","port":18787,"mode":"samples","sinceMs":1}),
         );
         s
+    }
+
+    #[test]
+    fn erasure_is_bound_to_identity_and_time_and_excluded_from_background_sync() {
+        let mut request = Request {
+            path: "/v1/evolution/installations/erase".into(),
+            body: json!({"installationId":"anon-0123456789abcdef01234567","throughMs":42,"publicKey":"-----BEGIN PUBLIC KEY-----"})
+                .to_string(),
+            key_id: "inst-0123456789abcdef01234567".into(),
+            at: "".into(),
+            signature: "".into(),
+        };
+        assert!(validate_erasure(&request, 42).is_ok());
+        assert!(validate_erasure(&request, 41).is_err());
+        assert!(!permitted(
+            &request.path,
+            &request.body,
+            &consent(&settings(), "phone").unwrap()
+        ));
+        request.key_id = "other".into();
+        assert!(validate_erasure(&request, 42).is_err());
     }
 
     #[test]

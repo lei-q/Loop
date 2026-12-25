@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { trialSmoke } from "../scripts/trial-smoke.ts";
 import { createCloudServer } from "./server.ts";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { deploymentIdentity, signCloudRequest } from "../../engine/src/feedback/cloud-request.ts";
+import { deploymentIdentity, eraseRequest, signCloudRequest } from "../../engine/src/feedback/cloud-request.ts";
 import { syncIdleFeedback } from "../../engine/src/feedback/idle-sync.ts";
 
 test("新安装仅接收更新，服务保留公钥；轮换、吊销和调试台权限独立", async t => {
@@ -52,6 +52,11 @@ test("新安装仅接收更新，服务保留公钥；轮换、吊销和调试�
   const next = generateKeyPairSync("ed25519");
   const path = "/v1/evolution/installations";
   const body = { installationId: id.anonymousId };
+  const erase = eraseRequest(join(dir, "user"), origin, Date.now())!;
+  assert.equal((await request(erase)).status, 200);
+  assert.equal((await (await request(erase)).json()).duplicate, true);
+  const wrong = signCloudRequest(id, path + "/erase", { installationId: "other", throughMs: Date.now() });
+  assert.equal((await request(wrong)).status, 403);
   const rotate = signCloudRequest(id, path + "/rotate", { ...body, publicKey: next.publicKey.export({ type: "spki", format: "pem" }).toString() });
   assert.equal((await request(rotate)).status, 200);
   assert.equal((await request(signCloudRequest(id, path + "/revoke", body))).status, 401);

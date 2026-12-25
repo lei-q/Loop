@@ -148,6 +148,36 @@ export class EvolutionCloudService {
     });
   }
 
+  knownIdentity(keyId: string) {
+    return !!this.store.identity(keyId) || Object.hasOwn(this.cfg.clientInstallations, keyId);
+  }
+
+  eraseFeedback(keyId: string, installationId: string, through: number) {
+    return this.store.transaction(() => {
+      const now = this.now();
+      if (this.resolveIdentity(keyId)?.installationId !== installationId || !Number.isSafeInteger(through) ||
+          through < 1 || through > now + 300_000) return { ok: false };
+      if (this.store.erasedThrough(installationId) >= through) return { ok: true, duplicate: true };
+      const old = this.store.latestAggregate() as AggregateResult | null;
+      const affected = new Set(old?.skills.filter(s => s.installs.includes(installationId)).map(s => s.id));
+      const deleted = this.store.eraseFeedback(installationId, through);
+      const { aggregate } = this.aggregate(now);
+      const trusted = new Set(aggregate.skills.filter(s => s.status === "candidate").map(s => s.id));
+      for (const bundle of this.bundleRecords()) {
+        if (!bundle.candidates.some(c => affected.has(c.id) && !trusted.has(c.id))) continue;
+        const current = this.store.release(bundle.bundleId) ?? initialRelease(bundle);
+        if (current.stage === "withdrawn") continue;
+        const at = new Date(now).toISOString();
+        const revision = current.revision + 1;
+        this.store.saveRelease({ ...current, at, stage: "withdrawn", revision });
+        this.store.audit({ kind: "release", at, bundleId: bundle.bundleId,
+          detail: { actor: "贡献撤回后证据不足", action: "withdraw", revision, stage: "withdrawn" } });
+      }
+      this.store.audit({ at: new Date(now).toISOString(), kind: "erase", detail: deleted });
+      return { ok: true, ...deleted };
+    });
+  }
+
   /** 接收一个客户端上报包；所有应用层结果都以 CloudIngestResponse 形式返回。 */
   ingest(input: { headers: Record<string, string | undefined>; rawBody: string }): IngestResult {
     return this.store.transaction(() => this.ingestOnce(input));
@@ -200,6 +230,10 @@ export class EvolutionCloudService {
 
     if (identity?.installationId !== pkg.installation.anonymousId) {
       return this.rejected(null, "wrong_installation", "安装公钥不匹配", at);
+    }
+    const erased = this.store.erasedThrough(identity.installationId);
+    if (erased && Date.parse(pkg.sampleWindow.from) <= erased) {
+      return this.rejected(null, "erased", "已撤销的时间范围", at);
     }
     // 幂等：同一 packageId 重试返回 duplicate，不重复计数
     const existing = this.store.packages().find((p) => p.packageId === pkg.packageId);
@@ -467,6 +501,7 @@ export class EvolutionCloudService {
     if (release && !receipts.some(r => r.status === "downloaded")) return { ok: false, error: "not_in_cohort" };
     if (status === "usage") {
       const { counters, sinceMs, throughMs } = body;
+      if (sinceMs !== undefined && sinceMs <= this.store.erasedThrough(installationId)) return { ok: false, error: "erased" };
       if (!validUsage(counters) || !Number.isSafeInteger(sinceMs) || !Number.isSafeInteger(throughMs) || !sinceMs || !throughMs ||
           sinceMs > throughMs || sinceMs < 1 || throughMs > this.now() + 300_000 || !receipts.some(r => r.status === "installed") ||
           Object.keys(body).some(k => !["installationId", "status", "counters", "sinceMs", "throughMs"].includes(k))) {

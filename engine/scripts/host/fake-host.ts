@@ -240,6 +240,8 @@ if (argv.includes("--plan-scroll") && deviceKind === "fake") {
   console.log(JSON.stringify(result));
 }
 if (argv.includes("--inventory")) {
+  const erase = await endpoint.request("feedback.eraseRequest", { origin: "https://example.invalid", throughMs: Date.now() });
+  assertMessage("feedback.eraseRequest.reply", erase);
   const result = await endpoint.request("knowledge.inventory", { app: flag("--app") ?? "com.demo.app",
     version: flag("--version") ?? "", locale: flag("--locale") ?? "zh-CN" });
   assertMessage("knowledge.inventory.reply", result);

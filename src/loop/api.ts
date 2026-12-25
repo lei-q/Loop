@@ -232,6 +232,8 @@ export interface IdleLearningView {
 
 export type FeedbackMode = "off" | "receive" | "aggregate" | "samples";
 export interface LearningFeedback {
+  canErase: boolean;
+  erasePending: boolean;
   destination: string;
   idleEnabled: boolean;
   scope: string;
@@ -316,6 +318,7 @@ export const loop = {
   idleLearning: () => desktopSetting<IdleLearningView>("loop_idle_learning"),
   learningFeedback: (change?: { scope: string; mode: FeedbackMode; expectedSince: number | null }) =>
     desktopSetting<LearningFeedback>("loop_learning_feedback", { change: change ?? null }),
+  eraseFeedback: (expectedSince: number | null) => desktopSetting<string>("loop_erase_feedback", { expectedSince }),
   setIdleLearning: (config: IdleLearningConfig) =>
     desktopSetting<IdleLearningView>("loop_set_idle_learning", { config }),
   saveModel: (cap: Exclude<CapView["id"], "phone">, route: RouteCfg, provider: ProviderInput) =>
