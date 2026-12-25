@@ -2,7 +2,6 @@ import { PlanReview, type useApproval } from "../ui/Approval";
 import { useAccount, useIndependentChat } from "../ui/Account";
 import { replyBlocks, type Post } from "../replyBlocks";
 import {dailyBrief} from "../brief";
-import {Guided} from "../ui/Guided";
 import {AskRow, DraftRow} from "./Today";
 import {phase} from "../cycle";
 import { singleQuestion } from "../phoneDecision";
@@ -261,7 +260,6 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
     if(target){target.open=true;target.scrollIntoView({block:"start"})}
   };
   const need = data ? participation(data).total : 0;
-  const guided=st.context?.key.startsWith("guided:") ? st.context.key.split(":")[1] : "";
 
   const firstWork=first && data?.cycle?.work.find(w=>w.id===first.id || w.draftId===first.id);
   const status=({id,lastMessageId,planStatus}:ThreadView)=>{
@@ -323,7 +321,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
               <Icon name="panelRight" size={19}/>
             </button>
           </div>
-          <div className="m">和 Loop · {sel===TODAY?"工作汇报与待办":cur ? `开始于 ${ago(cur.createdAt)}` : guided?"确认需求后生成计划":"说清楚想要的结果"}</div>
+          <div className="m">和 Loop · {sel===TODAY?"工作汇报与待办":cur ? `开始于 ${ago(cur.createdAt)}` : "说清楚想要的结果"}</div>
         </div>
         {plan.length > 0 && <PlanBar plan={plan} />}
         <div className="msgs" ref={box} onScroll={e=>{
@@ -332,8 +330,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
           setAway(!follow.current);
         }}>
           {computerTasks.filter(t => t.threadId === sel).map((t) => <ComputerTaskCard key={t.id} task={t} onChange={() => loop.computerTasks(sel).then(setComputerTasks).catch(() => {})} />)}
-          {guided && <Guided key={st.context?.key} initial={st.context?.accountId} id={guided} ctx={ctx} project={projectId} refresh={loadThreads}/>}
-          {!guided && st.context && !works.length && <div className="op-block card topic-context"><b>{st.context.title}</b>{st.context.routineAccounts && <p>正在讨论 {st.context.routineAccounts.length} 个账号 · 变更前需逐项核对范围</p>}<p>{st.context.evidence}</p><button className="btn sm" onClick={()=>select("")}>另开话题</button></div>}
+          {st.context?.evidence && !works.length && <div className="op-block card topic-context"><b>{st.context.title}</b>{st.context.routineAccounts && <p>正在讨论 {st.context.routineAccounts.length} 个账号 · 变更前需逐项核对范围</p>}<p>{st.context.evidence}</p><button className="btn sm" onClick={()=>select("")}>另开话题</button></div>}
           {sel===TODAY && data && day && data.accounts.length>0 && !waiting.length && <div className="morning">
             <small>{when(data.updatedAt)} · 运营简报</small>
             <h2>{new Date(data.updatedAt).getHours()<12?"早上好":new Date(data.updatedAt).getHours()<18?"下午好":"晚上好"}。{day.headline}</h2>
@@ -405,7 +402,6 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
           {active && <span className="typing" role="status" aria-label="任务进行中"><i/><i/><i/></span>}
           {away && <button className="ibtn chat-bottom" title="回到底部" aria-label="回到底部" onClick={jump}><Icon name="arrowDown" size={18}/></button>}
         </div>
-        {guided?<div className="qr"><button onClick={()=>select("")}>退出引导，另开话题</button></div>:<>
         {receipt?.key===draftId && <div className="rt-receipt">
           <span title={receipt.text}>{receipt.ids.length?"已更新 "+receipt.ids.length+" 个账号的运营方案":"已保存接入默认方案"} · {receipt.text}</span>
           <button className="btn sm" onClick={()=>ctx.go(receipt.ids.length===1?{page:"acct",id:receipt.ids[0],tab:"jobs"}:{page:"space",id:"ops",tab:"automation"})}>查看方案</button>
@@ -414,8 +410,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
         {assistance.map(task => <PhoneHelp key={task.id} task={task} ctx={ctx}/>)}
         {!assistance.length && <TakenBanner ctx={ctx} send={send} />}
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => {setDraft([text,q].filter(Boolean).join("\n")); input.current?.focus()}}>{q}</button>)}</div>
-        <Composer active={active} stopping={stopping === sel} stop={stop} modes={modes} toggle={key => void changeModes(sel, {...modes, [key]: !modes[key]})} stage={stage} reuse={reuse} key={draftId} draftId={draftId} ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
-        </>}
+        <Composer initialSkill={st.context?.skill} active={active} stopping={stopping === sel} stop={stop} modes={modes} toggle={key => void changeModes(sel, {...modes, [key]: !modes[key]})} stage={stage} reuse={reuse} key={draftId} draftId={draftId} ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
       </div>
 
       {routine&&<RoutineEditor ctx={ctx} initial={routine.draft} rows={routine.rows} done={ids=>recordRoutine({key:draftId,ids,text:routine.draft.text??""})} close={()=>propose(undefined)}/>}
@@ -800,8 +795,8 @@ type Cand = { key: string; label: string; sub: string; icon: React.ReactNode; pi
  * 「/」 picks a skill for the model (写文档, 网页搜索 …, from skills/ai), 📎 attaches local images,
  * videos and files. Enter sends, Shift+Enter is a new line.
  */
-function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId, ctx, data, input, text, send, capsTick }: {
-  active: boolean; stopping: boolean; stop: () => void;
+function Composer({ initialSkill, active, stopping, stop, modes, toggle, stage, reuse, draftId, ctx, data, input, text, send, capsTick }: {
+  initialSkill?: AiSkill; active: boolean; stopping: boolean; stop: () => void;
   modes: typeof defaultModes; toggle: (key: keyof typeof defaultModes) => void;
   stage:(value:{key:string;files:string[]})=>void;
   reuse:React.RefObject<((path:string)=>void)|null>;
@@ -815,7 +810,7 @@ function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId
   const needsAccount = !account?.loggedIn || account.key !== "ok" || account.outOfCredits;
   const independent = useIndependentChat(needsAccount);
   const needsCredits = account?.loggedIn && account.key === "ok" && account.outOfCredits;
-  const [skills, setSkills] = useSessionDraft<AiSkill[]>("skills."+draftId,[]);
+  const [skills, setSkills] = useSessionDraft<AiSkill[]>("skills."+draftId,initialSkill ? [initialSkill] : []);
   const [files, setFiles, importing] = useFileDraft(draftId);
   const accountAction = (ctx.installed.includes("ops") && !files.length && !skills.length && isRoutine(text)) || !needsAccount || independent ? null : !account?.loggedIn ? "登录 Loop"
     : needsCredits ? "去充值" : "连接 AI";

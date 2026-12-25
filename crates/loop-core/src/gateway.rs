@@ -190,6 +190,19 @@ impl<P: Phone> Gateway<P> {
                             under.contains(&target.idx) && !covered_like(&target.bounds)
                         })
                 });
+                // On the XHS home tab bar the central “发布” opens the editor. The
+                // final editor submit and any overlapping protected control stay gated.
+                if kind == "发布" && hit && self.commit_buttons.iter().any(|(k, _)| k == "publish")
+                    && under.iter().any(|&i| {
+                        let n = &tree.nodes[i];
+                        n.desc == "发布" && n.text.is_empty() && n.bounds.top > screen.height() * 3 / 4
+                    })
+                    && tree.nodes.iter().any(|n| n.desc.starts_with("首页"))
+                    && tree.nodes.iter().any(|n| n.desc == "我")
+                    && !tree.nodes.iter().any(|n| n.class.ends_with("EditText") || n.text == "发笔记")
+                {
+                    return false;
+                }
                 // 「评论 12」是打开评论区的按钮，不是提交；真正提交评论时输入框在焦点里（提交键通常是「发送」）。
                 hit && !(kind == "评论"
                     && !tree

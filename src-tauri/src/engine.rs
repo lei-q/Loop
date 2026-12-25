@@ -40,6 +40,7 @@ const SPENDING: &[&str] = &[
     "caption",
     "chat",
     "explore_step",
+    "skill_step",
     "errand_step",
     "errand_skill",
     "errand_verify",
@@ -510,7 +511,9 @@ impl Engine {
             .filter(|d| d.path().is_dir())
             .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
             .filter(|f| f.path().extension().is_some_and(|x| x == "yaml"))
-            .filter_map(|f| loop_core::skill::Skill::load(&f.path()).ok())
+            .map(|f| f.path())
+            .chain(loop_core::skill::prompt_files(&self.paths.skills))
+            .filter_map(|file| loop_core::skill::Skill::load(&file).ok())
             .collect()
     }
 

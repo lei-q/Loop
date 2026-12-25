@@ -1080,8 +1080,8 @@ async fn sma_preserves_keywords_and_likes_and_leaves_follow_to_the_skill() {
         .unwrap()
         .insert(skill.id.clone(), Arc::new(skill));
     for params in [
-        json!({"topics":["猫"]}),
-        json!({"like":true}),
+        json!({"topics":["猫"],"run_seconds":60}),
+        json!({"like":true,"run_seconds":60}),
         json!({"follow":"是"}),
     ] {
         let job =
@@ -1115,6 +1115,10 @@ async fn sma_publish_uses_the_confirmed_album_once() {
     )
     .unwrap();
     let scheduled = crate::publish::confirm(&e.store, &draft, None, None, None).unwrap();
+    // A new confirmation selects the prompt. Simulate an older already-approved SMA run.
+    let previous = crate::sma::schedule::confirmed_post(&crate::publish::get(&e.store, &id).unwrap()).unwrap();
+    assert_eq!(e.store.conn().execute("UPDATE run SET mcp_call=?2 WHERE id=?1 AND mcp_call='null'",
+        params![scheduled.run_id,serde_json::to_string(&previous).unwrap()]).unwrap(),1);
     e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(move |run| {
         assert_eq!(run.call.arguments["script"], "xhs/base/xhs_note_publisher");
         assert_eq!(run.call.arguments["params"]["folder_name"], folder);

@@ -301,6 +301,14 @@ let mockRuns: any[] = [
 ];
 
 let mockSkills: any[] = [
+  ...[
+    ["warmup", "养号", "按话题浏览笔记，默认只看。"],
+    ["reply_comments", "回评论", "核对留言并按账号口吻拟回复。"],
+    ["read_stats", "读数据", "刷新粉丝和近期作品表现。"],
+    ["morning_check", "晨检", "检查登录状态和本人主页。"],
+    ["profile_sync", "同步账号资料", "同步账号名、简介和头像。"],
+    ["publish", "发布", "核对素材和文案，确认发布范围。"],
+  ].map(([key,name,description]) => ({id: "xhs."+key, name, description, icon: "◇", tools: [], source: "builtin", path: "skills/xhs/"+key+"/SKILL.md", enabled: true, instructions: description})),
   { id: "write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/general/write-doc/SKILL.md", enabled: true, instructions: "把用户给的想法整理成结构清楚的文档……" },
   { id: "web-search", name: "网页搜索", description: "上网查最新的信息（热点、平台规则、同类账号、行业数据），回答时附上来源", icon: "⌕", tools: ["web_search", "fetch_page"], source: "builtin", path: "/Applications/Loop.app/skills/general/web-search/SKILL.md", enabled: true, instructions: "先搜再答，附上来源……" },
   { id: "xhs-copy", name: "小红书文案", description: "按账号人设写笔记标题、正文和话题标签，给几个版本挑", icon: "✦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/xhs-copy.md", enabled: true, instructions: "按人设写……" },
@@ -864,7 +872,9 @@ const handlers: Record<string, (a: any) => any> = {
     const list = mockExtraMsgs[threadId] ??= [];
     list.push({id:"m"+ ++mockMsgId,role:"user",text:a.text,action:null,meta:{files:(a.files||[]).map((p:string)=>p.split(/[\\/]/).pop()),localFiles:a.files},at:Date.now()});
     const account=accounts.find(x=>question.includes(x.handle)) ?? accounts.find(x=>a.mentions?.some((m:any)=>m.kind==="account"&&m.id===x.id)) ?? accounts[1];
-    const action=/回(复)?评论/.test(question) ? {kind:"assign",skillId:"xhs.reply_comments",accountId:account.id,
+    const morning = a.skills?.includes("xhs.morning_check") && question.match(/每天\s*(\d{2}:\d{2})/);
+    const action=morning ? {kind:"assign",skillId:"xhs.morning_check",accountId:account.id,
+      schedule:"at "+morning[1],label:"演示晨检安排"} : /回(复)?评论/.test(question) ? {kind:"assign",skillId:"xhs.reply_comments",accountId:account.id,
       schedule:question.includes("一次性")?"manual":"every 2h",label:"演示回复安排"} : null;
     const text=action ? "演示计划，请核对后再确认。" : "演示模式，未调用模型或操作手机。";
     const messageId="m"+ ++mockMsgId;

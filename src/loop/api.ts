@@ -84,7 +84,7 @@ export interface ChatAction {
   guidedDetail?: string;
   kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
   /** plan: the skills handed over together, one per step */
-  steps?: { skillId: string; accountId: string; schedule?: string | null; runSeconds?: number }[] | null;
+  steps?: { skillId: string; accountId: string; guidedDetail?: string; schedule?: string | null; runSeconds?: number }[] | null;
   /** do: a task card (交代一件事); errandId once started */
   goal?: string | null; phoneId?: string | null; app?: string | null; errandId?: string;
   /** errand: what this message from the task is (ask / need_you / done / failed / stopped), and answers to pick */
@@ -756,7 +756,7 @@ export function setSkillNames(list: { id: string; title: string }[]): boolean {
 }
 export const skillTitle = (id: string) => smaSpecTitles.get(id) ?? (id.startsWith("sma.") ? `SMA · ${id.slice(4)}` : id.startsWith("mine.")
     ? savedNames.get(id) ?? "我存的流程"
-    : ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id);
+    : ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检", profile_sync: "同步账号资料" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id);
 /** Human words for a job schedule (`every 2h jitter 15m`, `at 07:30,19:30`, `manual`). */
 export const schedText = (s: string) => {
   const m = s.replace(/ jitter .*/, "");

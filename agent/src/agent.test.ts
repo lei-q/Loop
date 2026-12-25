@@ -126,10 +126,10 @@ describe("router", () => {
       const phone = { provider: "gw", model: "m", json: "object" };
       const consent = { providerId: "gw", model: "m", confirmedBaseUrl: baseUrl, screenshots: false, acknowledgedAt: "2026-12-14" };
       const current = { phoneEngineConsent: { ...consent, protocol: "openai" } };
-      const input = { ...req, goal: "读页面", history: [], app: "test", result: "已读", screenshotB64: "QUJDRA==" };
+      const input = { ...req, skill: "xhs.morning_check", instructions: "检查登录", goal: "读页面", history: [], app: "test", result: "已读", screenshotB64: "QUJDRA==" };
       for (const record of [current, { phoneEngineManagedModel: consent }]) {
         const h = handlers(new Router({ providers, models: { phone }, ...record }));
-        for (const method of ["errand_verify", "errand_progress", "explore_step", "locate"]) {
+        for (const method of ["errand_verify", "errand_progress", "explore_step", "skill_step", "locate"]) {
           await h[method](input);
           expect(JSON.parse(sent.at(-1)!).stream).toBe(true);
           expect(sent.at(-1)).toContain("首页");
@@ -138,10 +138,10 @@ describe("router", () => {
         }
       }
       const stale = handlers(new Router({ providers, models: { phone: { ...phone, model: "changed" } }, ...current }));
-      for (const method of ["errand_step", "errand_verify", "errand_progress", "explore_step", "locate", "errand_skill", "errand_playbook"]) {
+      for (const method of ["errand_step", "errand_verify", "errand_progress", "explore_step", "skill_step", "locate", "errand_skill", "errand_playbook"]) {
         await expect(stale[method](input)).rejects.toThrow("重新确认");
       }
-      expect(sent).toHaveLength(8);
+      expect(sent).toHaveLength(10);
       for (const settings of [
         { models: { phone } },
         { models: { phone, locate: phone }, ...current },
@@ -159,7 +159,7 @@ describe("router", () => {
     const answers = {
       locate: { found: true, node: 7, x: null, y: null, confidence: 1 },
       triage: { state: "loading", action: "wait", node: null, x: null, y: null, confidence: 1 },
-      explore_step: { kind: "done" }, errand_verify: { verdict: "ok" }, errand_progress: { read: "完成" },
+      skill_step: { kind: "done" }, explore_step: { kind: "done" }, errand_verify: { verdict: "ok" }, errand_progress: { read: "完成" },
       errand_lessons: { lessons: [] }, errand_skill: { title: "读取", yaml: "steps: []" },
       errand_playbook: { markdown: "打开首页" }, reply: { action: "skip" }, caption: { title: "标题", body: "正文" },
       dream: { ops: [] }, aliases: { aliases: [] }, summary: { summary: "已完成" },
@@ -175,7 +175,7 @@ describe("router", () => {
       const route = { provider: "gw", model: "m" };
       const h = handlers(new Router({ providers: { gw: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k" } },
         models: { phone: route, triage: route, reply: route, caption: route, summary: route } }));
-      const input = { ...req, goal: "读首页", app: "demo", apps: [], history: [], result: "读完了", known: [], map: {},
+      const input = { ...req, skill: "xhs.morning_check", instructions: "检查登录", goal: "读首页", app: "demo", apps: [], history: [], result: "读完了", known: [], map: {},
         messages: [], conversations: [], memories: [], persona: { name: "店主", rules: [] }, account: { handle: "店主" },
         examples: [], rules: [], comment: { user: "访客", text: "你好" } };
       for (const [method, answer] of Object.entries(answers)) {
@@ -191,7 +191,7 @@ describe("router", () => {
   test("phone callers report 手机操作 when the selected provider is not configured", async () => {
     const h = handlers(new Router({ providers: {}, models: { phone: { provider: "gw", model: "m" } } }));
     expect(await h.locate(req)).toMatchObject({ found: false, reason: expect.stringContaining("手机操作") });
-    for (const method of ["errand_step", "errand_verify", "errand_progress", "errand_skill", "errand_playbook", "explore_step"]) {
+    for (const method of ["errand_step", "errand_verify", "errand_progress", "errand_skill", "errand_playbook", "explore_step", "skill_step"]) {
       await expect(h[method]({})).rejects.toThrow("设置 → 用哪个模型 → 手机操作");
     }
   });
@@ -629,6 +629,8 @@ test("chat: parses answer and keeps only real actions", () => {
   expect(buildChatPrompt(req)).toContain("回评论=xhs.reply_comments");
   const ok = parseChat('{"text":"好","action":{"kind":"assign","skillId":"xhs.reply_comments","accountId":null,"schedule":"every 2h","page":null,"label":"交给 Loop"},"title":"回评论"}');
   expect(checkAction(ok, req).action?.accountId).toBe("acc1");
+  const plan = parseChat(JSON.stringify({text:"安排", action:{kind:"plan",steps:[{skillId:"xhs.reply_comments", guidedDetail:"7", schedule:"every 2h"}]}}));
+  expect(checkAction(plan, req).action?.guidedDetail).toBe("7");
   const bad = parseChat('{"text":"好","action":{"kind":"assign","skillId":"xhs.nope","accountId":"acc1","schedule":null,"page":null,"label":"x"}}');
   expect(checkAction(bad, req).action).toBeNull();
   expect(parseChat("纯文本回答").text).toBe("纯文本回答");

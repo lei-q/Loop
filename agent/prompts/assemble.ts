@@ -65,7 +65,7 @@ function matching(req: ChatRequest): Set<Capability> {
   if (/小红书|养号|运营空间|内容表现|xhs/i.test(recent) || req.sma?.app === xhsApp) ids.add("xhs");
   const ongoing = req.latestTask && !["done", "failed", "stopped"].includes(req.latestTask.status);
   const resume = followUp && req.messages.slice(-4).some(m => m.calls?.some(c => /^(phone_|run_skill|run_sma)/.test(c.name)));
-  const phoneSkill = req.aiSkills?.some(k => k.id === "phone-execution" || k.id === "execution.phone-operation");
+  const phoneSkill = req.aiSkills?.some(k => k.id.startsWith("xhs.") || k.id === "phone-execution" || k.id === "execution.phone-operation");
   if (req.wake || ongoing || resume || phoneSkill || req.plan?.trim() || req.sma || req.mentions?.some(m => m.kind === "phone") ||
       phoneTarget(latest, req.phones?.flatMap(p => p.apps ?? [])) !== undefined ||
       /手机|屏幕|当前页面|app\b|打开|启动|接管|交还|发布|发给|发一|发到|私信|发送|下单|搜索|刷视频|养号|评论|点赞|关注|微信|淘宝|美团|采集|同步|流程|接着做|继续|停下|别发/i.test(recent)) {

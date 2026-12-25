@@ -122,7 +122,7 @@ pub(crate) fn claim(store: &Store, now: i64) -> Result<Option<Job>> {
 impl Job {
     pub(crate) fn request(&self, store: &Store, dir: &Path) -> Result<Value> {
         let mut methods = Vec::new();
-        for skill in crate::chat::ai_skills(dir, true) {
+        for skill in crate::chat::ai_skills(dir, false) {
             if skill.source != "builtin"
                 || !["operations.", "learning.", "platforms."]
                     .iter()
@@ -130,6 +130,7 @@ impl Job {
             {
                 continue;
             }
+            let skill = skill.load_instructions()?;
             let Some(root) = skill.dir() else { continue };
             let mut references = serde_json::Map::new();
             for path in crate::chat::skill_files(&root)

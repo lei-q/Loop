@@ -49,7 +49,9 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
   const repeatable = skills.filter((s) => !s.id.endsWith(".publish"));
   const cur = skills.find((s) => s.id === skill);
   const isWarmup = cur?.id.endsWith(".warmup");
-  const pure = !!ctx.sma.state?.phase && kind === "rep" && cur?.id === "xhs.warmup" && !topics.trim();
+  const [useSma, setUseSma] = useState(false);
+  const canTime = !!ctx.sma.state?.phase && kind === "rep" && cur?.id === "xhs.warmup" && !topics.trim();
+  const pure = canTime && useSma;
   const browseSeconds = seconds ?? "600";
   const validTime = /^\d+$/.test(browseSeconds) && Number(browseSeconds) >= 10 && Number(browseSeconds) <= 1800;
   const pureSpec = ctx.sma.specs.find((spec) => spec.platform === "xhs" && spec.intent === "browse" && spec.browse);
@@ -212,8 +214,9 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
           )}
           {isWarmup && (
             <div className="step">
-              <div className="lab">刷什么<small>关键词，用顿号分开；每次随机挑一个</small></div>
-              <input className="tin" value={topics} onChange={(e) => setTopics(e.target.value)} placeholder="留空只刷推荐流；填关键词按原流程搜索" />
+              <div className="lab">刷什么<small>多个话题用顿号分开</small></div>
+              <input className="tin" value={topics} onChange={(e) => setTopics(e.target.value)} placeholder="留空只刷推荐流；填关键词按话题浏览" />
+              {canTime && <label><input type="checkbox" checked={useSma} onChange={e => setUseSma(e.target.checked)}/> 用 SMA 限时浏览</label>}
               {pure && <>
                 <div className="lab" style={{ marginTop: 12 }}>SMA 纯浏览<small>每次 10–1800 秒，不点赞、不关注、不收藏</small></div>
                 <input className="tin" aria-label="每次纯浏览秒数" type="number" min={10} max={1800} value={browseSeconds} onChange={e => setSeconds(e.target.value)} />

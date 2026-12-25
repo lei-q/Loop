@@ -276,6 +276,38 @@ pub fn confirm(
     })
 }
 
+pub(crate) fn checked_post(store: &Store, id: &str, account: &str, checkpoint: Option<&Value>) -> Result<Content> {
+    let send = &checkpoint.context("缺少已确认发布内容")?["send"];
+    let post = &send["content"];
+    let content_id = post["id"].as_str().context("缺少发布内容编号")?;
+    let content = get(store, content_id)?;
+    let linked: bool = store.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM content WHERE id=?1 AND run_id=?2 AND status='scheduled')",
+        params![content_id, id],
+        |row| row.get(0),
+    )?;
+    anyhow::ensure!(
+        linked
+            && content.account_id == account
+            && post["kind"] == content.kind
+            && post["title"] == content.title
+            && post["body"] == content.body
+            && post["count"] == content.media.len()
+            && !content.media.is_empty()
+            && content.device_media.len() == content.media.len()
+            && post["device_media"] == json!(content.device_media),
+        "发布授权、素材或内容已变化，请重新确认"
+    );
+    let folder = format!("LoopPost-{content_id}");
+    let prefix = format!("/sdcard/Pictures/{folder}/");
+    anyhow::ensure!(
+        content.device_media.iter().all(|f| f.starts_with(&prefix)),
+        "旧排期未隔离素材，请重新确认素材"
+    );
+    ensure!(send["target"] == content_id, "发布目标已变化");
+    Ok(content)
+}
+
 fn queue_publish(
     tx: &rusqlite::Connection,
     content_id: &str,
@@ -286,14 +318,13 @@ fn queue_publish(
     let c = read_content(tx, content_id)?;
     let id = new_id("run");
     // The publish run reads its post from the checkpoint (like a confirmed reply).
-    let call=crate::sma::schedule::confirmed_post(&c).map(|call|serde_json::to_string(&call)).transpose()?;
     let send = json!({ "send": { "target": content_id, "content": {
         "id": c.id, "title": c.title, "body": c.body, "kind": c.kind, "count": c.media.len(), "device_media": c.device_media,
     } } });
     tx.execute(
         "INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, checkpoint,mcp_call)
-         VALUES (?1, ?2, ?3, 'xhs.publish', 0, ?4, 'queued', ?5, ?6,?7)",
-        params![id, account_id, phone_id, PRIO_PUBLISH, at, send.to_string(),call],
+         VALUES (?1, ?2, ?3, 'xhs.publish', 0, ?4, 'queued', ?5, ?6, 'null')",
+        params![id, account_id, phone_id, PRIO_PUBLISH, at, send.to_string()],
     )?;
     tx.execute(
         "UPDATE content SET run_id=?2 WHERE id=?1",

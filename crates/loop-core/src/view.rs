@@ -171,6 +171,7 @@ pub fn skill_title(skill_id: &str) -> String {
         "read_stats" => "读数据",
         "warmup" => "养号",
         "morning_check" => "晨检",
+        "profile_sync" => "同步账号资料",
         _ => "其他",
     }
     .into()

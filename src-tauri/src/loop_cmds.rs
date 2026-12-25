@@ -1542,10 +1542,11 @@ pub async fn chat_impl(
     };
     let picked: Vec<loop_core::chat::AiSkill> = {
         let want = skills.unwrap_or_default();
-        loop_core::chat::ai_skills(&engine.paths.skills, true)
+        loop_core::chat::ai_skills(&engine.paths.skills, false)
             .into_iter()
             .filter(|k| want.contains(&k.id))
-            .collect()
+            .map(|k| k.load_instructions().map_err(e))
+            .collect::<R<_>>()?
     };
     let phones = view::phones(s).map_err(e)?;
     let accounts_v = view::accounts(s).map_err(e)?;
@@ -1814,7 +1815,8 @@ pub(crate) fn chat_request(
         .collect();
     // 用存库的原话预选，既不依赖模型是否先调用 prepare_task，也不使用附件/通知文本。
     let mut sma = None;
-    if wake.is_none() && crate::sma_setup::for_chat()
+    let picked_account_skill = picked.iter().any(|k| k.id.starts_with("xhs."));
+    if !picked_account_skill && wake.is_none() && crate::sma_setup::for_chat()
         && let Some((script, text)) = crate::sma::routes::original(s, tid)?
     {
         let script = if script.is_publish()
@@ -1860,7 +1862,7 @@ pub(crate) fn chat_request(
             .into_iter()
             .next()
     };
-    if sma_enabled && wake.is_none()
+    if !picked_account_skill && sma_enabled && wake.is_none()
         && history.last().is_some_and(|m| m["role"] == "user")
         && let Some((script, scope)) =
             crate::sma::recovery::metrics_scope(s, tid, original_input.as_deref().unwrap_or(input))?
@@ -1880,10 +1882,10 @@ pub(crate) fn chat_request(
         .or_else(|| loop_core::chat::thread_project(s, tid).ok().flatten());
     let project =
         loop_core::chat::project_context(s, project_id.as_deref(), tid).unwrap_or(Value::Null);
-    let catalog = loop_core::chat::ai_skills(&engine.paths.skills, true);
+    let catalog = loop_core::chat::ai_skills(&engine.paths.skills, false);
     let phone_policy = catalog.iter()
         .find(|k| k.source == "builtin" && k.id == "phone-execution")
-        .map(|k| k.instructions.clone());
+        .map(|k| k.clone().load_instructions().map(|k| k.instructions)).transpose()?;
     if let Err(err) = loop_core::chat::usage::observe(s, &catalog) {
         log::warn!("observe chat skills: {err:#}");
     }

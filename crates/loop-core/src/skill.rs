@@ -1,7 +1,7 @@
-//! Skill scripts: declarative YAML that says how to do one job in one app (TECH_DESIGN §3.4).
+//! Account skills use Markdown instructions. Saved scripts use the legacy YAML format.
 //!
 //! ```yaml
-//! id: xhs.morning_check
+//! id: mine.example
 //! app: com.xingin.xhs
 //! version: 1
 //! steps:
@@ -26,13 +26,18 @@ use std::time::Duration;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Skill {
+    /// Only an installed Markdown file can opt into model-directed execution.
+    #[serde(skip)]
+    pub prompt: Option<std::path::PathBuf>,
     pub id: String,
     pub app: String,
     #[serde(default = "any_version")]
     pub app_versions: String,
     pub version: u32,
-    #[serde(default)]
+    #[serde(default, alias = "name")]
     pub title: String,
+    #[serde(default)]
+    pub description: String,
     #[serde(default)]
     pub budget: Budget,
     /// Irreversible submits this skill may perform, and the button that performs each one.
@@ -583,6 +588,15 @@ pub struct FailStep {
     pub reason: String,
 }
 
+pub fn prompt_files(dir: &std::path::Path) -> impl Iterator<Item = std::path::PathBuf> {
+    std::fs::read_dir(dir.join("xhs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path().join("SKILL.md"))
+        .filter(|path| path.is_file())
+}
+
 impl Skill {
     pub fn parse(yaml: &str) -> Result<Skill> {
         // Go through JSON: serde_norway maps enums to YAML tags (`!launch`), while skills are
@@ -594,6 +608,25 @@ impl Skill {
     }
 
     pub fn load(path: &std::path::Path) -> Result<Skill> {
+        if path.ends_with("SKILL.md") {
+            let header = crate::chat::skill_header(path)?;
+            let mut meta: serde_json::Value = serde_norway::from_str(&header)?;
+            let fields = meta.as_object_mut().context("技能元数据无效")?;
+            let runs = fields.remove("runs");
+            anyhow::ensure!(
+                runs.is_none_or(|id| Some(&id) == fields.get("id")),
+                "技能标识不一致"
+            );
+            anyhow::ensure!(
+                !fields.contains_key("steps") && !fields.contains_key("recover"),
+                "提示词技能不能包含脚本步骤"
+            );
+            fields.insert("steps".into(), serde_json::json!([]));
+            let mut skill: Skill = serde_json::from_value(meta)?;
+            skill.prompt = Some(path.to_owned());
+            skill.validate()?;
+            return Ok(skill);
+        }
         let text =
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         Skill::parse(&text).with_context(|| format!("skill {}", path.display()))
@@ -736,10 +769,16 @@ impl Skill {
 
     /// Selectors of every commit button: the gateway blocks taps on these without a token.
     pub fn commit_buttons(&self) -> Vec<(String, Selector)> {
-        self.commits
+        let mut buttons: Vec<_> = self
+            .commits
             .iter()
             .map(|(k, d)| (k.clone(), d.button.clone()))
-            .collect()
+            .collect();
+        if self.prompt.is_some() {
+            // Keep the more specific selectors first so their one-shot tokens win ties.
+            buttons.extend(crate::phone_task::commit_buttons());
+        }
+        buttons
     }
 }
 
@@ -1128,7 +1167,7 @@ steps:
     fn the_bundled_ops_skills_declare_their_params_and_keep_old_job_params_working() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/xhs");
         let load = |n: &str| Skill::load(&dir.join(n)).unwrap();
-        let warm = load("warmup.yaml");
+        let warm = load("warmup/SKILL.md");
         assert_eq!(
             warm.params
                 .iter()
@@ -1146,11 +1185,11 @@ steps:
         );
         // None of the bundled skills needs a value to start: a job with no params must still run.
         for f in [
-            "warmup.yaml",
-            "read_stats.yaml",
-            "reply_comments.yaml",
-            "morning_check.yaml",
-            "publish.yaml",
+            "warmup/SKILL.md",
+            "read_stats/SKILL.md",
+            "reply_comments/SKILL.md",
+            "morning_check/SKILL.md",
+            "publish/SKILL.md",
         ] {
             let k = load(f);
             assert!(
@@ -1159,11 +1198,11 @@ steps:
             );
         }
         assert_eq!(
-            load("read_stats.yaml").bind(&json!({})).unwrap()["notes"],
+            load("read_stats/SKILL.md").bind(&json!({})).unwrap()["notes"],
             json!(10)
         );
         assert_eq!(
-            load("reply_comments.yaml")
+            load("reply_comments/SKILL.md")
                 .bind(&json!({ "limit": "5" }))
                 .unwrap()["limit"],
             json!(5)
@@ -1200,8 +1239,15 @@ mod emit_tests {
     #[test]
     fn every_bundled_skill_still_parses() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/xhs");
-        for f in std::fs::read_dir(dir).unwrap().flatten() {
-            Skill::load(&f.path()).unwrap_or_else(|e| panic!("{}: {e:#}", f.path().display()));
+        let files = super::prompt_files(dir.parent().unwrap()).collect::<Vec<_>>();
+        assert_eq!(files.len(), 6);
+        for file in files {
+            let skill = Skill::load(&file).unwrap();
+            assert!(skill.steps.is_empty() && skill.prompt.is_some());
+            assert_eq!(
+                file,
+                crate::orchestrator::skill_path(dir.parent().unwrap(), &skill.id)
+            );
         }
     }
 }

@@ -82,7 +82,7 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
       skill.id.endsWith(".publish") ? "请先在内容页核对素材并确认发布" :
       skill.params?.some(f=>f.required && !f.default) ? "需要补充流程参数，请在账号的「运营」中设置" :
       !/^(manual|(every [1-9]\d*[smhd]|at (?:[01]?\d|2[0-3]):[0-5]\d(,(?:[01]?\d|2[0-3]):[0-5]\d)*)( jitter \d+[smhd])?)$/.test(schedule) ? "执行时间未识别" : "";
-    const detail=action.kind==="assign"?action.guidedDetail?.trim():"";
+    const detail=step.guidedDetail?.trim();
     const param=step.skillId==="xhs.warmup"?"topics":step.skillId==="xhs.reply_comments"?"limit":step.skillId==="xhs.read_stats"?"notes":"";
     const params=param && detail?{[param]:detail}:null;
     return {a,p,skill,schedule,trust,invalid,job,params,browse,seconds:step.runSeconds,id:step.accountId+"/"+step.skillId};

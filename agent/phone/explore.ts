@@ -84,9 +84,14 @@ export function parseAction(text: string): ExploreAction {
 
 export async function exploreStep(router: Router, req: ExploreStepRequest) {
   requirePhoneModel(router);
+  const { text, ...answer } = await phoneJson(router, req, EXPLORE_SYSTEM, buildExplorePrompt(req));
+  return { ...answer, action: parseAction(text) };
+}
+
+export async function phoneJson(router: Router, req: Pick<ExploreStepRequest, "screenshotB64" | "screenshotMime">, system: string, prompt: string) {
   const { model, route } = router.model("phone");
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [
-    { type: "text", text: buildExplorePrompt(req) },
+    { type: "text", text: prompt },
   ];
   if (route.screenshots !== false && req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
   const jsonMode = route.json;
@@ -94,7 +99,7 @@ export async function exploreStep(router: Router, req: ExploreStepRequest) {
   // nullable fields. Missing fields are filled before validation.
   const res = await streamJson({
     model,
-    system: EXPLORE_SYSTEM,
+    system,
     messages: [{ role: "user", content }],
     // json(): JSON mode without a strict schema; we validate (and fill defaults) ourselves.
     ...(jsonMode === "none" ? {} : { output: Output.json() }),
@@ -106,6 +111,5 @@ export async function exploreStep(router: Router, req: ExploreStepRequest) {
     outputTokens: res.usage.outputTokens,
     cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens,
   };
-  const action = parseAction(res.text);
-  return { action, costCny: cost(route.price, usage), model: route.model, usage };
+  return { text: res.text, costCny: cost(route.price, usage), model: route.model, usage };
 }

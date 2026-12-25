@@ -13,6 +13,7 @@ import { dream, type DreamRequest } from "../reflection/dream";
 import { summarize, type SummaryRequest } from "../reflection/summary";
 import { takeHostReply, notifyHost } from "./host";
 import { errandSkill, type ErrandSkillRequest, errandStep, type ErrandStepRequest, errandVerify, type ErrandVerifyRequest, errandProgress, type ErrandProgressRequest, errandLessons, type ErrandLessonsRequest, errandPlaybook, type ErrandPlaybookRequest } from "../phone/errand";
+import { skillStep } from "../phone/skill";
 import { exploreStep, type ExploreStepRequest } from "../phone/explore";
 import { locate, type LocateRequest } from "../phone/locate";
 import { reply, type ReplyRequest } from "../operations/reply";
@@ -52,6 +53,7 @@ export function handlers(router: Router): Record<string, Handler> {
       return { text: res.text, model: route.model, usage, costCny: cost(route.price, usage) };
     },
     triage: (p: TriageRequest) => triage(router, p),
+    skill_step: (p) => skillStep(router, p),
     explore_step: (p: ExploreStepRequest) => exploreStep(router, p),
     errand_step: (p: ErrandStepRequest) => errandStep(router, p),
     errand_skill: (p: ErrandSkillRequest) => errandSkill(router, p),

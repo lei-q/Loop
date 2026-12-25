@@ -25,8 +25,12 @@ async fn run_skill<A: Agent>(
     opts: RunOptions,
 ) -> (Outcome, Vec<Action>, Store, String) {
     let store = store_with_account();
+    let phone = FakePhone::new(screens);
+    if skill.prompt.is_some() {
+        phone.focus(&skill.app);
+    }
     let gw = Gateway::new(
-        FakePhone::new(screens),
+        phone,
         Takeover::default(),
         skill.commit_buttons(),
         extra_human_only(skill),
@@ -801,6 +805,14 @@ impl Agent for Writer {
         Box::pin(async { anyhow::bail!("no") })
     }
     fn call<'a>(&'a self, method: &'a str, params: Value) -> BoxFut<'a, anyhow::Result<Value>> {
+        if method == "skill_step" {
+            let action = if params["progress"]["processed"] == 0 {
+                json!({"kind":"reply","node":6})
+            } else {
+                json!({"kind":"done"})
+            };
+            return Box::pin(async move { Ok(json!({"action":action})) });
+        }
         let text = params["comment"]["text"]
             .as_str()
             .unwrap_or_default()
@@ -1101,108 +1113,276 @@ steps:
   - finish: { result: { ok: true } }
 "#;
 
+fn bundled(name: &str) -> Skill {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/xhs");
+    Skill::load(&dir.join(name).join("SKILL.md")).unwrap()
+}
+
+struct Decisions(std::sync::Mutex<std::collections::VecDeque<Value>>);
+impl Agent for Decisions {
+    fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, anyhow::Result<LocateResult>> {
+        NoAgent.locate(req)
+    }
+    fn call<'a>(&'a self, method: &'a str, params: Value) -> BoxFut<'a, anyhow::Result<Value>> {
+        assert_eq!(method, "skill_step");
+        let name = params["skill"].as_str().unwrap().strip_prefix("xhs.").unwrap();
+        let file = bundled(name).prompt.unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        assert_eq!(params["instructions"], text.split_once("\n---").unwrap().1.trim());
+        assert!(!params["instructions"].as_str().unwrap().contains("steps:"));
+        let action = self.0.lock().unwrap().pop_front().unwrap();
+        Box::pin(async move { Ok(json!({"action":action})) })
+    }
+}
+
 #[tokio::test]
-async fn warmup_live_like_is_not_a_note() {
-    let yaml = include_str!("../../../../skills/xhs/warmup.yaml");
-    let (header, each) = yaml.split_once("  - foreach:").unwrap();
-    let mut skill = Skill::parse(&format!(
-        "{}  - foreach:{}",
-        header.split_once("  - launch:").unwrap().0,
-        each.replace("chance: 0.25", "chance: 0.0")
-    ))
-    .unwrap();
-    let Step::Foreach(f) = &mut skill.steps[0] else {
-        panic!()
-    };
-    f.scroll = None;
-    let live = screen(&[(
-        "",
-        "点赞，已有123456人点赞，双击直播间",
-        [700, 700, 900, 900],
-        true,
-    )]);
-    let (out, actions, _, _) = run_skill(&skill, &[live], &NoAgent, RunOptions::default()).await;
-    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
-    assert!(actions.is_empty(), "{actions:?}");
+async fn prompt_reads_real_nodes_only_and_rejects_unapproved_submits() {
+    let page = screen(&[
+        ("1.2万", "", [40, 300, 140, 380], false),
+        ("发送", "", [40, 400, 140, 480], true),
+    ]);
+    let skill = bundled("morning_check");
+    for (action, ok) in [
+        (
+            json!({"kind":"done","fields":{"followers":1,"published":"bad"}}),
+            true,
+        ),
+        (json!({"kind":"done","fields":{"followers":12000}}), false),
+        (json!({"kind":"tap","node":2}), false),
+        (json!({"kind":"publish"}), false),
+    ] {
+        let agent = Decisions(std::sync::Mutex::new([action].into()));
+        let (out, actions, _, _) = run_skill(
+            &skill,
+            std::slice::from_ref(&page),
+            &agent,
+            RunOptions::default(),
+        )
+        .await;
+        assert!(actions.is_empty());
+        if ok {
+            assert_eq!(
+                out,
+                Outcome::Done {
+                    result: json!({"followers":12000})
+                }
+            );
+        } else {
+            assert!(matches!(out, Outcome::Failed { .. }));
+        }
+    }
 }
 
 #[tokio::test]
 async fn warmup_only_likes_when_enabled_and_skips_missing_buttons() {
-    let yaml = include_str!("../../../../skills/xhs/warmup.yaml");
-    let mut skill = Skill::parse(
-        &yaml
-            .replace("chance: 0.15", "chance: 1.0")
-            .replace("chance: 0.04", "chance: 1.0")
-            .replace("chance: 0.25", "chance: 0.0")
-            .replace("chance: 0.4", "chance: 0.0"),
-    )
-    .unwrap();
-    skill
-        .steps
-        .retain(|s| matches!(s, Step::Foreach(_) | Step::Finish(_)));
-    let Step::Foreach(f) = &mut skill.steps[0] else {
-        panic!()
-    };
-    f.scroll = None;
-    f.max = 1;
-    f.body
-        .retain(|s| !matches!(s, Step::Sleep(_) | Step::Wait(_)));
+    let skill = bundled("warmup");
     for (like, button, expected) in [
         (true, "点赞 8", true),
         (false, "点赞 8", false),
         (true, "已点赞", false),
         (true, "", false),
+        (true, "点赞，已有123456人点赞，双击直播间", false),
     ] {
         let page = screen(&[
             ("", "笔记 第一篇", [10, 300, 500, 800], true),
             ("", button, [700, 1400, 800, 1500], true),
-            ("关注", "", [200, 100, 400, 200], true),
         ]);
-        let vars = skill.bind(&json!({"like":like,"follow":false})).unwrap();
+        let agent = Decisions(std::sync::Mutex::new(
+            [
+                json!({"kind":"note","node":1}),
+                json!({"kind":"like"}),
+                json!({"kind":"done"}),
+            ]
+            .into(),
+        ));
+        let vars = skill
+            .bind(&json!({"like":like,"topics":"泡泡玛特新品"}))
+            .unwrap();
+        assert_eq!(vars["topics"], json!(["泡泡玛特新品"]));
         let (out, actions, _, _) = run_skill(
             &skill,
             &[page],
-            &NoAgent,
+            &agent,
             RunOptions {
                 vars,
                 ..Default::default()
             },
         )
         .await;
-        assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
-        let mut want = vec![Action::Tap { x: 255, y: 550 }];
+        assert_eq!(matches!(out, Outcome::Done { .. }), like, "{out:?}");
+        assert_eq!(actions.len(), 1 + usize::from(expected));
         if expected {
-            want.push(Action::Tap { x: 750, y: 1450 });
+            assert!(matches!(
+                actions.last(),
+                Some(Action::Tap { x: 750, y: 1450 })
+            ));
         }
-        want.push(Action::Back);
-        assert_eq!(
-            serde_json::to_value(actions).unwrap(),
-            serde_json::to_value(want).unwrap()
-        );
     }
 }
 
 #[tokio::test]
-async fn warmup_pick_ignores_unfilled_topic_slots() {
-    let mut skill = Skill::parse(include_str!("../../../../skills/xhs/warmup.yaml")).unwrap();
-    skill.steps.retain(|s| matches!(s, Step::Pick(_)));
-    let vars = skill.bind(&json!({"topics":"泡泡玛特新品"})).unwrap();
-    let (_, _, store, run) = run_skill(
-        &skill,
-        &[feed()],
-        &NoAgent,
-        RunOptions {
-            vars,
+async fn prompt_job_uses_live_nodes_and_saves_the_snapshot_with_plugin_installed() -> Result<()> {
+    use crate::orchestrator::{Config, Orchestrator};
+    use std::sync::{Arc, Mutex};
+    let store = Arc::new(store_with_account());
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let description =
+        crate::assistant::tool(&store, &dir, "skill", &json!({"id":"xhs.read_stats"}))?;
+    assert_eq!(description["runs"]["id"], "xhs.read_stats");
+    assert!(
+        description["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("逐篇记录")
+    );
+    let agent = Arc::new(Decisions(Mutex::new(
+        [
+            json!({"kind":"account","fields":{"followers":1}}),
+            json!({"kind":"tap","node":2}),
+            json!({"kind":"post","fields":{"comments":1,"saves":2}}),
+            json!({"kind":"done"}),
+        ]
+        .into(),
+    )));
+    let orch = Orchestrator::new(
+        store.clone(),
+        agent,
+        Arc::new(|_| {
+            let phone = FakePhone::new(&[
+                screen(&[
+                    ("粉丝 1.2万", "", [0, 200, 200, 300], false),
+                    (
+                        "",
+                        "笔记,早餐3种,来自小鹿,8赞，35阅读",
+                        [0, 400, 600, 700],
+                        true,
+                    ),
+                ]),
+                screen(&[
+                    ("评论 5", "", [0, 1200, 200, 1300], true),
+                    ("收藏 7", "", [300, 1200, 500, 1300], true),
+                ]),
+            ]);
+            phone.focus("com.xingin.xhs");
+            Box::new(phone)
+        }),
+        Config {
+            skills_dir: dir,
             ..Default::default()
         },
-    )
-    .await;
-    assert!(
-        trace(&store, &run)
-            .unwrap()
-            .iter()
-            .any(|s| s.reason.contains("泡泡玛特新品"))
     );
+    orch.register_mcp(
+        "sma",
+        crate::sma::schedule::resolve,
+        Arc::new(|_| panic!("unexpected plugin execution")),
+    );
+    let job = crate::spaces::assign(
+        &store,
+        "a1",
+        "xhs.read_stats",
+        "at 09:00",
+        None,
+        json!({"notes":1}),
+    )?;
+    let run = orch.trigger(&job)?;
+    orch.tick(crate::runlog::now_ms() + 100)?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !orch.is_idle() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let snapshot = crate::stats::latest(&store, "a1")?.unwrap();
+    assert_eq!(snapshot.followers, Some(12000));
+    let post = &snapshot.posts[0];
+    assert_eq!(post.title, "早餐3种");
+    assert_eq!(
+        (post.likes, post.comments, post.saves, post.views),
+        (Some(8), Some(5), Some(7), Some(35))
+    );
+    assert_eq!(trace(&store, &run)?.len(), 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn prompt_publication_rechecks_approval_and_only_finishes_after_receipt() -> Result<()> {
+    let store = store_with_account();
+    let skill = bundled("publish");
+    for changed in [true, false] {
+        let content = crate::publish::create(
+            &store,
+            "a1",
+            &[skill.prompt.as_ref().unwrap().display().to_string()],
+            "早饭",
+        )?;
+        let draft = crate::publish::propose_caption(&store, &content, "早饭", "米粥")?;
+        crate::publish::set_device_media(
+            &store,
+            &content,
+            &[format!("/sdcard/Pictures/LoopPost-{content}/001.jpg")],
+        )?;
+        let run = crate::publish::confirm(&store, &draft, None, None, None)?.run_id;
+        let checkpoint: String =
+            store
+                .conn()
+                .query_row("SELECT checkpoint FROM run WHERE id=?1", [&run], |r| {
+                    r.get(0)
+                })?;
+        if changed {
+            store
+                .conn()
+                .execute("UPDATE content SET title='已修改' WHERE id=?1", [&content])?;
+        }
+        let phone = FakePhone::new(&[
+            screen(&[
+                ("", "首页", [0,1700,200,1850], true),
+                ("", "发布", [460,1700,620,1850], true),
+                ("", "我", [850,1700,1060,1850], true),
+            ]),
+            screen(&[
+                ("早饭", "", [0, 100, 200, 200], false),
+                ("米粥", "", [0, 220, 200, 300], false),
+                ("公开可见", "", [0, 500, 200, 600], false),
+                ("发笔记", "", [0, 1700, 500, 1850], true),
+            ]),
+            screen(&[("发布成功", "", [300, 500, 600, 650], false)]),
+        ]);
+        phone.focus(&skill.app);
+        let gw = Gateway::new(
+            phone,
+            Takeover::default(),
+            skill.commit_buttons(),
+            extra_human_only(&skill),
+        );
+        let log = RunLog::resume(&store, &run, None)?;
+        let agent = Decisions(std::sync::Mutex::new([json!({"kind":"tap","node":2}), json!({"kind":"publish"})].into()));
+        let out = Runtime::new(
+            &gw,
+            &agent,
+            log,
+            &skill,
+            RunOptions {
+                phone_id: "B".into(),
+                resume: Some(serde_json::from_str(&checkpoint)?),
+                ..Default::default()
+            },
+        )
+        .run()
+        .await;
+        let actions = gw.phone_ref().actions.lock().unwrap();
+        if changed {
+            assert!(actions.is_empty() && matches!(out, Outcome::Failed { .. }));
+        } else {
+            assert_eq!(actions.len(), 2, "{out:?}");
+            assert_eq!(
+                out,
+                Outcome::Done {
+                    result: json!({"published":content})
+                }
+            );
+        }
+    }
+    Ok(())
 }
 
 fn feed() -> String {
@@ -1740,15 +1920,7 @@ fn step_paths_drop_foreach_numbers() {
 
 #[tokio::test]
 async fn xhs_notification_review_and_rule_routing() {
-    let mut skill =
-        Skill::parse(include_str!("../../../../skills/xhs/reply_comments.yaml")).unwrap();
-    skill
-        .steps
-        .retain(|s| matches!(s, Step::Foreach(_) | Step::Finish(_)));
-    let Step::Foreach(f) = &mut skill.steps[0] else {
-        panic!()
-    };
-    f.scroll = None;
+    let skill = bundled("reply_comments");
     let s = store_with_account();
     s.conn().execute_batch(
         "INSERT INTO skill(id, app) VALUES ('xhs.reply_comments','x');
@@ -1789,6 +1961,7 @@ async fn xhs_notification_review_and_rule_routing() {
         let (s, skill, dir, writer, png) = (&s, &skill, &dir, &writer, png.get_ref().clone());
         async move {
             let phone = FakePhone::new(&screens);
+            phone.focus(&skill.app);
             *phone.screenshot.lock().unwrap() = Some(png);
             let gw = Gateway::new(phone, Takeover::default(), skill.commit_buttons(), vec![]);
             let log = RunLog::start(
@@ -1810,6 +1983,7 @@ async fn xhs_notification_review_and_rule_routing() {
                 log,
                 skill,
                 RunOptions {
+                    phone_id: "B".into(),
                     trust,
                     resume,
                     ..Default::default()

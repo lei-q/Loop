@@ -224,7 +224,9 @@ fn write_job(
     }
     if let Some(seconds) = sma::queued(skill, &args) {
         seconds?;
-        ensure!(sma_ready, "纯浏览环境尚未就绪，请先准备 SMA 或取消纯浏览");
+        if skill == sma::BROWSE_JOB || args.get("run_seconds").is_some() {
+            ensure!(sma_ready, "纯浏览环境尚未就绪，请先准备 SMA 或取消纯浏览");
+        }
     } else {
         ensure!(
             edit.seconds.is_none() || (skill == "xhs.warmup" && sma::warmup(&args).is_some()),
@@ -237,10 +239,12 @@ fn write_job(
     if let Some(job) = old {
         // Preserve the target's authorization, reply rules and history.
         c.execute(
-            "UPDATE job SET schedule=?2,params=?3,enabled=1,next_at=NULL WHERE id=?1",
-            params![job.id, edit.schedule, args.to_string()],
+            "UPDATE job SET schedule=?2,enabled=1,next_at=NULL WHERE id=?1",
+            params![job.id, edit.schedule],
         )?;
-        spaces::sync_job_call(c, &job.id, skill, args != job.params, sma_ready)?;
+        if args != job.params {
+            spaces::set_job_params(c, &job.id, skill, &args, sma_ready)?;
+        }
         c.execute("UPDATE run SET status='cancelled', ended_at=?2, error='日常已调整' WHERE job_id=?1 AND status='queued' AND manual=0 AND checkpoint IS NULL AND held=0",params![job.id,now])?;
     } else {
         if skill == sma::BROWSE_JOB {
@@ -561,6 +565,10 @@ mod tests {
                 json!([{"skill":"xhs.read_stats","schedule":"at 22:00","enabled":true,"count":n}]),
             );
             apply(&s, &dir(), true, vec![edit])?;
+            if n == 10 {
+                let call = sma::schedule::planned("xhs.read_stats", &json!({"notes":10}))?.unwrap();
+                assert_eq!(s.conn().execute("UPDATE job SET mcp_call=?1 WHERE skill_id='xhs.read_stats' AND mcp_call='null'",[serde_json::to_string(&call)?])?,1);
+            }
             let count: i64 = s.conn().query_row(
                 "SELECT json_extract(mcp_call, '$.arguments.params.analyze_n_posts')
                  FROM job WHERE account_id=?1 AND skill_id='xhs.read_stats'",

@@ -212,7 +212,9 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
         .find(|s| s.id == space)
         .map(|s| s.skill_prefixes.as_slice())
         .unwrap_or(&[]);
+    let disabled = crate::chat::disabled_skill_ids();
     let mut files: Vec<_> = walk(dir);
+    files.extend(crate::skill::prompt_files(dir));
     files.sort();
     // The user's own (示范的) skills show in every space: they are about whatever app was shown.
     let mine: Vec<_> = crate::teach::user_dir().map(walk).unwrap_or_default();
@@ -221,13 +223,13 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
     let since = crate::runlog::now_ms() - 30 * 86_400_000;
     let mut out = vec![];
     for f in files {
-        let Ok(text) = std::fs::read_to_string(&f) else {
-            continue;
-        };
-        let Ok(sk) = Skill::parse(&text) else {
+        let Ok(sk) = Skill::load(&f) else {
             log::warn!("skip skill {}", f.display());
             continue;
         };
+        if sk.prompt.is_some() && disabled.contains(&sk.id) {
+            continue;
+        }
         if !ops && sk.id.starts_with("xhs.") {
             continue;
         }
@@ -257,7 +259,11 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
             },
             app: sk.app.clone(),
             version: sk.version,
-            about: about(&text),
+            about: if sk.prompt.is_some() {
+                sk.description.clone()
+            } else {
+                about(&std::fs::read_to_string(&f).unwrap_or_default())
+            },
             schedule: schedule.into(),
             trust,
             commits: sk.commits.keys().cloned().collect(),
@@ -401,33 +407,40 @@ pub(crate) fn assign_conn(c: &rusqlite::Connection, account_id: &str, skill_id: 
         default_priority(skill_id),
         trust.unwrap_or(def_trust),
     )?;
-    if !params_json.is_null() {
-        c.execute(
-            "UPDATE job SET params=?2 WHERE id=?1",
-            params![id, params_json.to_string()],
-        )?;
-    }
-    sync_job_call(c, &id, skill_id, !params_json.is_null(), plugins)?;
+    set_job_params(c, &id, skill_id, &params_json, plugins)?;
     Ok(id)
 }
 
-pub(crate) fn sync_job_call(
+/// Read the previous executor before changing params. The database invalidates
+/// any saved plugin call on that write, so rebuild it within the same transaction.
+pub(crate) fn set_job_params(
     c: &rusqlite::Connection,
     id: &str,
     skill_id: &str,
-    params_changed: bool,
+    values: &Value,
     plugins: bool,
 ) -> Result<()> {
-    if matches!(skill_id,"xhs.warmup"|"xhs.read_stats"|crate::sma::BROWSE_JOB) {
-        let (params,previous):(String,Option<String>)=c.query_row("SELECT params,mcp_call FROM job WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        if params_changed || previous.is_none() {
-            let effective:Value=serde_json::from_str(&params)?;
-            let call=if plugins || skill_id==crate::sma::BROWSE_JOB || effective.get("run_seconds").is_some(){
-                crate::sma::schedule::planned(skill_id,&effective)?
-            }else{None};
-            // SQL NULL denotes an old schedule. JSON null explicitly selects the native skill.
-            c.execute("UPDATE job SET mcp_call=?2 WHERE id=?1",params![id,serde_json::to_string(&call)?])?;
-        }
+    let (params, previous): (String, Option<String>) = c.query_row(
+        "SELECT params, mcp_call FROM job WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))
+    )?;
+    if values.is_null() && previous.is_some() {
+        return Ok(());
+    }
+    let effective = if values.is_null() {
+        serde_json::from_str(&params)?
+    } else {
+        c.execute("UPDATE job SET params=?2 WHERE id=?1", params![id, values.to_string()])?;
+        values.clone()
+    };
+    if matches!(skill_id, "xhs.warmup" | "xhs.read_stats" | crate::sma::BROWSE_JOB) {
+        let saved_plugin = previous.as_deref().is_some_and(|value| value != "null");
+        let call = if (plugins && saved_plugin) || skill_id == crate::sma::BROWSE_JOB
+            || effective.get("run_seconds").is_some() {
+            crate::sma::schedule::planned(skill_id, &effective)?
+        } else {
+            None
+        };
+        c.execute("UPDATE job SET mcp_call=?2 WHERE id=?1",params![id,serde_json::to_string(&call)?])?;
     }
     Ok(())
 }

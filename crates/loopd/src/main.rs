@@ -9,9 +9,9 @@
 //! loopd act      <serial> '<action json>'                   # e.g. '{"type":"tap","x":540,"y":1200}'
 //! loopd probe    <serial> <minutes> [interval_s] [--package com.xingin.xhs]
 //!                # risk probe: periodic dumps while an app stays foreground; logs failures
-//! loopd run      <serial> <skill.yaml> [--db PATH] [--shots DIR] [--agent "bun agent/src/main.ts"] [--account ID] [--param name=value]... [--repair]
+//! loopd run      <serial> <SKILL.md|skill.yaml> [--db PATH] [--shots DIR] [--agent "bun agent/src/main.ts"] [--account ID] [--param name=value]... [--repair]
 //!                # run a skill script through the gateway, print outcome and trace
-//! loopd check    <skill.yaml>...                            # validate skill files
+//! loopd check    <SKILL.md|skill.yaml>...                            # validate skill files
 //! loopd explore  <serial> <package> "<goal>" --agent CMD [--steps N] [--out draft.yaml] [--db PATH]
 //!                # read-only exploration; the model drafts a skill YAML from what worked
 //! loopd errand   <serial> "<goal>" --agent CMD [--app PKG] [--steps N] [--save DIR] [--from ERRAND_ID] [--db PATH]
@@ -143,7 +143,7 @@ async fn main() -> Result<()> {
             probe(&device(1)?, minutes, interval, flag("--package")).await?;
         }
         Some("run") => {
-            let skill_path = PathBuf::from(arg(2).context("missing <skill.yaml>")?);
+            let skill_path = PathBuf::from(arg(2).context("missing <SKILL.md|skill.yaml>")?);
             // --param name=value (any number): the skill's params, checked like a run from 对话.
             let mut given = serde_json::Map::new();
             for (i, a) in args.iter().enumerate() {
@@ -362,10 +362,10 @@ async fn main() -> Result<()> {
             for p in args.iter().skip(1) {
                 match loop_core::skill::Skill::load(std::path::Path::new(p)) {
                     Ok(s) => println!(
-                        "ok   {p}  ({} v{}, {} steps)",
+                        "ok   {p}  ({} v{}, {})",
                         s.id,
                         s.version,
-                        s.steps.len()
+                        if s.prompt.is_some() { "prompt".into() } else { format!("{} steps", s.steps.len()) }
                     ),
                     Err(e) => {
                         bad += 1;
@@ -379,7 +379,7 @@ async fn main() -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: loopd devices | info <s> | observe <s> [tree|screen|both] [--out DIR] | bench <s> [N] | act <s> <json> | probe <s> <min> [interval_s] [--package P] | run <s> <skill.yaml> [--db P] [--shots DIR] [--agent CMD] | check <skill.yaml>..."
+                "usage: loopd devices | info <s> | observe <s> [tree|screen|both] [--out DIR] | bench <s> [N] | act <s> <json> | probe <s> <min> [interval_s] [--package P] | run <s> <SKILL.md|skill.yaml> [--db P] [--shots DIR] [--agent CMD] | check <SKILL.md|skill.yaml>..."
             );
             std::process::exit(2);
         }
@@ -1375,7 +1375,7 @@ async fn post_cmd(
             let serial: String = store.phone_serial_of(&c.account_id)?;
             let dev = Device::new(serial, mirrors.clone());
             let files: Vec<PathBuf> = c.media.iter().map(PathBuf::from).collect();
-            let paths = dev.push_media(publish::DEVICE_DIR, &files).await?;
+            let paths = dev.push_media(&format!("/sdcard/Pictures/LoopPost-{}", c.id), &files).await?;
             publish::set_device_media(&store, &s.content_id, &paths)?;
             println!(
                 "scheduled {} at {} (slipped {} min), run {}",

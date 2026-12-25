@@ -178,6 +178,7 @@ export function thinkingCollector(show: boolean, stream?: Stream, now: () => num
   };
 }
 
+const guidedDetail = z.string().optional().describe("小红书养号填用户指定的话题，读数据或回评论填每次条数（1–50 的整数字符串）。未指定时省略");
 const review = z.boolean().optional().describe("仅用户要求每次执行前审核时填 true");
 
 const Action = z
@@ -185,9 +186,9 @@ const Action = z
     kind: z
       .enum(["assign", "open", "plan"])
       .describe("assign: schedule a delegated task; open: open a page; plan: schedule several delegated tasks"),
-    review,
+    review, guidedDetail,
     steps: z
-      .array(z.object({ review, skillId: z.string().nullable(), accountId: z.string().nullable(), schedule: z.string().nullable() }))
+      .array(z.object({ review, guidedDetail, skillId: z.string().nullable(), accountId: z.string().nullable(), schedule: z.string().nullable() }))
       .nullable()
       .optional()
       .describe("plan: the skills to hand over, each as an assign step"),
@@ -344,12 +345,13 @@ export function normalizeAction(raw: any): unknown {
     accountId: str(raw.accountId ?? raw.account),
     schedule: str(raw.schedule),
     review: raw.review === true,
+    ...(str(raw.guidedDetail) ? { guidedDetail: str(raw.guidedDetail) } : {}),
     page: str(raw.page),
     ...(kind==="open" && str(raw.spaceId)?{spaceId:str(raw.spaceId)}:{}),
     ...(kind==="open" && str(raw.tab)?{tab:str(raw.tab)}:{}),
     ...(kind==="open" && str(raw.phoneId)?{phoneId:str(raw.phoneId)}:{}),
     steps: Array.isArray(raw.steps)
-      ? raw.steps.filter((x: any) => x && typeof x === "object").map((x: any) => ({ skillId: str(x.skillId ?? x.skill), accountId: str(x.accountId ?? x.account), schedule: str(x.schedule), review: (x.review ?? raw.review) === true }))
+      ? raw.steps.filter((x: any) => x && typeof x === "object").map((x: any) => ({ skillId: str(x.skillId ?? x.skill), accountId: str(x.accountId ?? x.account), schedule: str(x.schedule), review: (x.review ?? raw.review) === true, ...(str(x.guidedDetail) ? { guidedDetail: str(x.guidedDetail) } : {}) }))
       : null,
     label: str(raw.label) ?? "",
   };
@@ -468,7 +470,7 @@ export function normalizeSchedule(s: string | null | undefined): string | null {
  * An assign step with real ids, or null. Models sometimes name things the way the user does: a
  * handle for the account, the skill's title or the part after the dot for the skill.
  */
-function resolveStep(x: { review?: boolean; skillId?: string | null; accountId?: string | null; schedule?: string | null }, r: ChatRequest) {
+function resolveStep(x: { guidedDetail?: string; review?: boolean; skillId?: string | null; accountId?: string | null; schedule?: string | null }, r: ChatRequest) {
   const w = (x.accountId ?? "").replace(/^@/, "");
   const acc =
     r.accounts.find((v) => v.id === x.accountId) ??
@@ -480,7 +482,7 @@ function resolveStep(x: { review?: boolean; skillId?: string | null; accountId?:
   const k = x.skillId ?? "";
   const skill = eligible.find(s => s.id === k) ?? eligible.find(s => s.id.split(".").pop() === k || s.title === k);
   if (!skill) return null;
-  return { accountId: acc.id, skillId: skill.id, review: x.review, schedule: normalizeSchedule(x.schedule) ?? (x.schedule?.trim() || null) };
+  return { accountId: acc.id, skillId: skill.id, ...(x.guidedDetail ? { guidedDetail: x.guidedDetail } : {}), review: x.review, schedule: normalizeSchedule(x.schedule) ?? (x.schedule?.trim() || null) };
 }
 
 /** Keep only actions that point at real skills / accounts. */
@@ -615,7 +617,7 @@ export function piCan(req: ChatRequest): boolean {
 export function fallbackLoses(req: ChatRequest): string | null {
   if (piCan(req)) return null;
   const lost: string[] = [];
-  if (req.skillCatalog?.some(k => !/^(operations|learning|platforms|execution)[.]/.test(k.id))) lost.push("技能");
+  if (req.skillCatalog?.some(k => !/^(operations|learning|platforms|execution|xhs)[.]/.test(k.id))) lost.push("技能");
   if ((req.aiSkills ?? []).some((k) => k.tools.some(isLocalToolName))) lost.push("本机工具（文件、命令）");
   if (Object.keys(req.mcp?.servers ?? {}).length) lost.push("外部工具（MCP）");
   if ((req.hooks ?? []).length) lost.push("hook");
@@ -664,7 +666,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const task = turnContext(req);
   const legacyOwnTools = wakeTools(loopTools(turn, host, handle, task), req) as Record<string, any>;
   const mode = contextMode(req);
-  const catalog = req.skillCatalog?.filter(k => /^(operations|learning|platforms|execution)[.]/.test(k.id)) ?? [];
+  const catalog = req.skillCatalog?.filter(k => /^(operations|learning|platforms|execution|xhs)[.]/.test(k.id)) ?? [];
   const catalogText = skillCatalogText(catalog);
   const askSkill = host ?? ((name: string, args: unknown) => callHost("tool", { name, args }));
   const known = new Set([...catalog, ...(req.aiSkills ?? [])].map(k => k.id));
@@ -884,8 +886,8 @@ export function streamToLoop(key?: string, send: (method: string, params: unknow
 
 const ActionArgs = z.object({
   kind: z.enum(["assign", "open", "plan"]).describe("assign 和 plan 直接安排用户委托的一个或多个流程，open 打开页面"),
-  review,
-  steps: z.array(z.object({ review, skillId: z.string().describe("「可用流程」里的 id"), accountId: z.string().describe("账号 id"), schedule: z.string().optional().describe("例如 'every 2h'、'at 09:00'；不填 = 流程默认节奏") })).optional().describe("plan: 要排上的几步，每步一个流程；同一个账号同一条流程只写一次"),
+  review, guidedDetail,
+  steps: z.array(z.object({ review, guidedDetail, skillId: z.string().describe("「可用流程」里的 id"), accountId: z.string().describe("账号 id"), schedule: z.string().optional().describe("例如 'every 2h'、'at 09:00'；不填 = 流程默认节奏") })).optional().describe("plan: 要排上的几步，每步一个流程；同一个账号同一条流程只写一次"),
   skillId: z.string().optional().describe("assign: 「可用流程」里的 id"),
   accountId: z.string().optional().describe("assign: 账号 id"),
   schedule: z.string().optional().describe("assign: 例如 'every 2h'、'at 09:00'、'manual'；不填 = 流程默认节奏"),

@@ -5,6 +5,7 @@
 //! `intent`; on success the action runs and a reviewable selector patch is recorded.
 
 mod comments;
+mod prompt;
 
 use crate::agent::{Agent, LocateRequest};
 use crate::gateway::{GateError, Gateway};
@@ -208,8 +209,16 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     }
 
     pub async fn run(mut self) -> Outcome {
-        let steps = self.skill.steps.clone();
-        let outcome = match self.run_steps(&steps, "steps").await {
+        let flow = if let Some(path) = &self.skill.prompt {
+            match self.run_prompt(path).await {
+                Ok(outcome) => Ok(Flow::Stop(outcome)),
+                Err(error) => Ok(self.on_gate_error(error, "skill").await),
+            }
+        } else {
+            let steps = self.skill.steps.clone();
+            self.run_steps(&steps, "steps").await
+        };
+        let outcome = match flow {
             Ok(Flow::Next | Flow::SkipItem) => Outcome::Done {
                 result: Value::Null,
             },
@@ -394,7 +403,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
 
     async fn look(&mut self) -> Result<&UiTree, StepError> {
         self.comment_frame = None;
-        let mode = if self.opts.screenshots || self.skill.id == "xhs.reply_comments" {
+        let mode = if self.opts.screenshots || self.skill.prompt.is_some() || self.skill.id == "xhs.reply_comments" {
             ObserveMode::Both
         } else {
             ObserveMode::Tree
@@ -2325,7 +2334,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 return Ok(Flow::Stop(o));
             }
         }
-        let button = self.skill.commits[&c.kind].button.clone();
+        let button = self.skill.commits.get(&c.kind)
+            .ok_or_else(|| anyhow!("未声明提交类型"))?.button.clone();
         // 可选互动只认当前页面可核对的小按钮，找不到就继续，不用视觉猜坐标。
         let located = if warmup {
             let tree = self.look().await?.clone();
@@ -2355,6 +2365,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             };
             let (x, y) = n.bounds.center();
             Some((x, y, Method::Auto))
+        } else if self.skill.prompt.is_some() {
+            self.wait_for(&[&button], DEFAULT_TIMEOUT).await?.map(|(_, n)| {
+                let (x, y) = n.bounds.center();
+                (x, y, Method::Auto)
+            })
         } else {
             self.locate(&button, &c.intent, DEFAULT_TIMEOUT, path)
                 .await?
@@ -2375,6 +2390,19 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         if !warmup {
             self.look().await?;
         }
+        if self.skill.prompt.is_some() {
+            let tree = self.obs.as_ref().and_then(|o| o.tree.as_ref());
+            let hit = tree.and_then(|t| self.gw.commit_hit(t, x, y));
+            if !hit.is_some_and(|(kind, _)| kind == c.kind)
+                || !self.obs.as_ref().is_some_and(|o| o.is_in_foreground(&self.skill.app)) {
+                self.log.commit_status(&commit_id, "failed")?;
+                return Ok(self.fail(path, &c.intent, "提交控件已变化", el()).await);
+            }
+            // A crash or a takeover between dispatch and receipt must never resend.
+            let mut checkpoint = self.opts.resume.clone().unwrap_or(json!({}));
+            checkpoint["inFlight"] = json!({"kind":c.kind,"target":target});
+            self.log.checkpoint(&checkpoint)?;
+        }
         self.gw.grant(&c.kind);
         self.fresh = false;
         let tapped = self.gw.act(&Action::Tap { x, y }).await;
@@ -2394,7 +2422,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 self.wait_gone(&gone, timeout).await?
             } else {
                 self.wait_for(&refs, timeout).await?.is_some()
-                    || self.recover(path, &c.intent, &refs, false).await?.is_some()
+                    || (self.skill.prompt.is_none() && self.recover(path, &c.intent, &refs, false).await?.is_some())
             };
             if !ok {
                 let _ = self.log.commit_status(&commit_id, "failed");

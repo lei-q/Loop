@@ -1004,8 +1004,40 @@ pub fn user_ai_dir() -> Option<std::path::PathBuf> {
     crate::settings::path().parent().map(|p| p.join("skills"))
 }
 
+/// Read just the front matter for discovery. Only a selected skill needs its body.
+pub(crate) fn skill_header(file: &std::path::Path) -> Result<String> {
+    use std::io::{BufRead, BufReader};
+    let mut lines = BufReader::new(std::fs::File::open(file)?).lines();
+    let first = lines.by_ref().find(|line| !line.as_ref().is_ok_and(|s| s.trim().is_empty()))
+        .transpose()?.unwrap_or_default();
+    anyhow::ensure!(first.trim().trim_start_matches('\u{feff}') == "---", "缺少技能元数据");
+    let mut header = String::new();
+    for line in lines {
+        let line = line?;
+        if line.trim_end() == "---" {
+            return Ok(header);
+        }
+        header.push_str(&line);
+        header.push('\n');
+    }
+    anyhow::bail!("技能元数据不完整")
+}
+
+impl AiSkill {
+    pub fn load_instructions(mut self) -> Result<Self> {
+        let text = std::fs::read_to_string(&self.path)?;
+        self.instructions = parse_ai_skill(&self.id, &text)
+            .ok_or_else(|| anyhow::anyhow!("技能文件无效：{}", self.id))?.instructions;
+        Ok(self)
+    }
+}
+
 /// Skills in one folder: `*.md`, and `<sub>/SKILL.md`. `prefix` goes before each id.
 pub(crate) fn skills_in(dir: &std::path::Path, prefix: &str, source: &str) -> Vec<AiSkill> {
+    scan_skills(dir, prefix, source, true)
+}
+
+fn scan_skills(dir: &std::path::Path, prefix: &str, source: &str, with_body: bool) -> Vec<AiSkill> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return vec![];
     };
@@ -1024,10 +1056,12 @@ pub(crate) fn skills_in(dir: &std::path::Path, prefix: &str, source: &str) -> Ve
             } else {
                 return None;
             };
-            let mut k = parse_ai_skill(
-                &format!("{prefix}{id}"),
-                &std::fs::read_to_string(&file).ok()?,
-            )?;
+            let text = if with_body {
+                std::fs::read_to_string(&file).ok()?
+            } else {
+                format!("---\n{}---", skill_header(&file).ok()?)
+            };
+            let mut k = parse_ai_skill(&format!("{prefix}{id}"), &text)?;
             k.source = source.into();
             k.path = file.to_string_lossy().into_owned();
             Some(k)
@@ -1042,11 +1076,11 @@ pub fn ai_skills_from(
     user: Option<&std::path::Path>,
     with_body: bool,
 ) -> Vec<AiSkill> {
-    let mut v = skills_in(&skills_dir.join("ai"), "", "builtin");
+    let mut v = scan_skills(&skills_dir.join("ai"), "", "builtin", with_body);
     // General skills retain their original IDs for saved picks and disabled lists.
-    for group in ["general", "operations", "platforms", "execution", "learning"] {
+    for group in ["general", "operations", "platforms", "execution", "learning", "xhs"] {
         let prefix = if group == "general" { String::new() } else { format!("{group}.") };
-        for skill in skills_in(&skills_dir.join(group), &prefix, "builtin") {
+        for skill in scan_skills(&skills_dir.join(group), &prefix, "builtin", with_body) {
             if !v.iter().any(|old| old.id == skill.id) {
                 v.push(skill);
             }

@@ -150,9 +150,6 @@ pub async fn loop_cycle_generate(state: State<'_, AppState>, id: String, revisio
 
 pub async fn schedule(h: &AppState, id: String, revision: i64, at: Option<i64>) -> R<Value> {
     let s = &h.engine.store;
-    if !crate::sma_setup::enabled() {
-        return Err("此发布排程需要 SMA 插件，请在设置中启用后再确认".into());
-    }
     let w = cycle::reserve(s, &id, revision, at).map_err(e)?;
     let result: R<publish::Scheduled> = async {
         let serial = s.phone_serial_of(&w.account_id).map_err(e)?;

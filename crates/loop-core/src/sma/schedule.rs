@@ -2,7 +2,6 @@
 use super::{BROWSE_JOB, Script, queued};
 use crate::{Store, orchestrator::McpCall};
 use anyhow::{Context, Result};
-use rusqlite::params;
 use serde_json::{Value, json};
 
 fn select(
@@ -59,32 +58,8 @@ pub fn resolve(
         if !script.is_publish() {
             return Ok(descriptor(script, params));
         }
-        let post = &checkpoint.context("缺少已确认发布内容")?["send"]["content"];
-        let content_id = post["id"].as_str().context("缺少发布内容编号")?;
-        let content = crate::publish::get(store, content_id)?;
-        let linked: bool = store.conn().query_row(
-            "SELECT EXISTS(SELECT 1 FROM content WHERE id=?1 AND run_id=?2 AND status='scheduled')",
-            params![content_id, id],
-            |row| row.get(0),
-        )?;
-        anyhow::ensure!(
-            linked
-                && content.account_id == account
-                && content.kind == script.spec().media
-                && post["title"] == content.title
-                && post["body"] == content.body
-                && post["count"] == content.media.len()
-                && !content.media.is_empty()
-                && content.device_media.len() == content.media.len()
-                && post["device_media"] == json!(content.device_media),
-            "发布授权、素材或内容已变化，请重新确认"
-        );
-        let folder = format!("LoopPost-{content_id}");
-        let prefix = format!("/sdcard/Pictures/{folder}/");
-        anyhow::ensure!(
-            content.device_media.iter().all(|f| f.starts_with(&prefix)),
-            "旧排期未隔离素材，请重新确认素材"
-        );
+        let content = crate::publish::checked_post(store, id, account, checkpoint)?;
+        let folder = format!("LoopPost-{}", content.id);
         let params = super::publication(
             script,
             &content.title,
@@ -93,7 +68,7 @@ pub fn resolve(
             &folder,
         );
         let mut call = descriptor(script, params);
-        call.publication = Some(content_id.to_owned());
+        call.publication = Some(content.id);
         Ok(call)
     })
 }
@@ -118,6 +93,7 @@ pub(crate) fn planned(skill: &str, params: &Value) -> Result<Option<McpCall>> {
         .transpose()
 }
 
+#[cfg(test)]
 pub(crate) fn confirmed_post(post: &crate::publish::Content) -> Option<McpCall> {
     let script = Script::publisher("com.xingin.xhs", &post.kind)?;
     let params = super::publication(

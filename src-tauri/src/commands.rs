@@ -383,15 +383,13 @@ pub struct SkillRunView {
     trace: Vec<loop_core::runlog::TraceStep>,
 }
 
-/// Run a skill YAML file on one phone through the gateway. Vision fallback is off here until
-/// the agent process is bundled; use `loopd run --agent` for that in W1.
+/// Run a local skill on one phone through the gateway.
 #[tauri::command]
 pub async fn run_skill(
     state: State<'_, AppState>,
     serial: String,
     path: String,
 ) -> CmdResult<SkillRunView> {
-    use loop_core::agent::NoAgent;
     use loop_core::gateway::{Gateway, Takeover};
     use loop_core::runlog::{NewRun, RunLog, trace};
     use loop_core::runtime::{RunOptions, Runtime, extra_human_only};
@@ -422,7 +420,7 @@ pub async fn run_skill(
     let run_id = log.run_id.clone();
     let outcome = Runtime::new(
         &gw,
-        &NoAgent,
+        state.engine.agent.as_ref(),
         log,
         &skill,
         RunOptions {

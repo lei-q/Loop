@@ -276,10 +276,10 @@ fn update_job(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resu
             }
             serde_json::to_value(skill.bind(&merged)?)?
         };
-        store.conn().execute(
-            "UPDATE job SET params=?2 WHERE id=?1",
-            params![job.id, serde_json::to_string(&bound)?],
-        )?;
+        let mut conn = store.conn();
+        let tx = conn.transaction()?;
+        crate::spaces::set_job_params(&tx, &job.id, &job.skill_id, &bound, true)?;
+        tx.commit()?;
         what.push("参数");
     }
     let after_job = crate::view::jobs(store, &a.id)?
@@ -1078,7 +1078,7 @@ pub fn tool(
             Ok(json!({
                 "flows": flows,
                 "installedSkills": installed,
-                "note": "flows（流程）：在手机上跑的，id 给 run_skill 的 skill、assign 的 skillId 用；每条带 can / cannot（能做 / 不能做什么，以它为准）、params、commits（提交类动作）、trust（默认信任级别）、schedule（默认节奏）、needsAccount（要不要账号）。installedSkills（技能）：用户在设置里装的说明书，enabled 为 false 的现在用不了；用 use_skill 读，不要当流程去 run_skill。",
+                "note": "flows（流程）：在手机上跑的，id 给 run_skill 的 skill、assign 的 skillId 用；每条带 can / cannot（能做 / 不能做什么，以它为准）、params、commits（提交类动作）、trust（默认信任级别）、schedule（默认节奏）、needsAccount（要不要账号）。installedSkills（技能）：用户在设置里装的说明书，enabled 为 false 的现在用不了；用 use_skill 读。带 runs 的技能可用对应 id 执行。",
             }))
         }
         "list_jobs" => list_jobs(store, args),
@@ -1234,7 +1234,7 @@ pub fn tool(
         "remember_about_user" => remember_about_user(store, args),
         "skill" => {
             let id = s(args, "id").ok_or_else(|| anyhow!("id 不能为空"))?;
-            let all = crate::chat::ai_skills(skills_dir, true);
+            let all = crate::chat::ai_skills(skills_dir, false);
             let Some(k) = all.iter().find(|k| k.id == id || k.name == id) else {
                 // Not a 技能 of 设置: maybe a 流程 (saved, shown on the phone, or one that comes with Loop). Its steps are
                 // what a task on the phone can follow.
@@ -1252,6 +1252,7 @@ pub fn tool(
             if args["replay"] != true {
                 crate::chat::usage::record(store, &k.id);
             }
+            let k = k.clone().load_instructions()?;
             let dir = k.dir();
             // The phone skill this one is for: how it is started (`run_skill`) and what it takes.
             let runs = k.runs.as_ref().map(|id| match crate::spaces::skills(store, skills_dir, "").ok().and_then(|all| all.into_iter().find(|p| &p.id == id)) {
@@ -1310,7 +1311,9 @@ fn flow_text(store: &Store, skills_dir: &std::path::Path, id: &str) -> Result<Va
         .into_iter()
         .find(|k| k.id == id || k.title == id)
         .ok_or_else(|| anyhow!("流程里也没有"))?;
-    let text = std::fs::read_to_string(crate::orchestrator::skill_path(skills_dir, &card.id))
+    let path = crate::orchestrator::skill_path(skills_dir, &card.id);
+    anyhow::ensure!(!path.ends_with("SKILL.md"), "该技能已停用");
+    let text = std::fs::read_to_string(path)
         .map_err(|_| anyhow!("读不到这条流程的脚本"))?;
     Ok(json!({
         "id": card.id, "name": card.title, "kind": "流程",
@@ -1375,6 +1378,9 @@ fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resul
         .ok_or_else(|| anyhow!("skill 不能为空：用 list_skills 里的 id"))?;
     let skill = crate::skill::Skill::load(&crate::orchestrator::skill_path(skills_dir, id))
         .map_err(|_| anyhow!("没有这个流程：{id}（用 list_skills 看有哪些）"))?;
+    anyhow::ensure!(skill.id == id, "技能标识已变化");
+    anyhow::ensure!(skill.prompt.is_none() || !crate::chat::disabled_skill_ids().contains(&skill.id), "技能已停用");
+    anyhow::ensure!(id != "xhs.publish", "请通过内容审核确认文案和素材后发布");
     let title = if skill.title.is_empty() {
         skill.id.clone()
     } else {

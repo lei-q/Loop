@@ -59,6 +59,12 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 Ok((saved, provider.execute.clone()))
             })());
         }
+        // Only an explicit saved plugin call or a duration-based SMA job overrides a
+        // bundled prompt. Older jobs with SQL NULL have no saved provider choice.
+        if run.skill_id.starts_with("xhs.") && run.params.get("run_seconds").is_none()
+            && skill_path(&self.cfg.skills_dir, &run.skill_id).ends_with("SKILL.md") {
+            return None;
+        }
         for (server, provider) in providers.iter() {
             if let Some(result) = (provider.resolve)(
                 &self.store,

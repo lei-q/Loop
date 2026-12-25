@@ -516,6 +516,13 @@ impl<A: Agent + 'static> Orchestrator<A> {
             {
                 continue;
             }
+            if next.skill_id.starts_with("xhs.") && crate::chat::disabled_skill_ids().contains(&next.skill_id) {
+                self.store.conn().execute(
+                    "UPDATE run SET status='cancelled',ended_at=?2,error='技能已停用' WHERE id=?1 AND status IN ('queued','yielded')",
+                    params![next.id,now],
+                )?;
+                continue;
+            }
             if matches!(next.skill_id.as_str(), "xhs.read_stats" | "xhs.publish")
                 && !crate::cycle::can_start(&self.store, &next.id, now)?
             {
@@ -743,7 +750,8 @@ impl<A: Agent + 'static> Orchestrator<A> {
             }
         }
         self.tell_thread(run, &skill, &outcome);
-        self.after(run, &outcome, true)
+        let retry = skill.prompt.is_none() || skill.commits.is_empty();
+        self.after(run, &outcome, retry)
     }
 
     /// The same run once more, with the skill's new version: same phone, account, params, topic.
@@ -950,7 +958,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 .checkpoint
                 .as_ref()
                 .is_some_and(|c| c.get("send").is_some());
-        if retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() && !single_reply {
+        if retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() && !single_reply && run.skill_id != "xhs.publish" {
             let delay = RETRY_DELAYS_MS[(attempt - 1).clamp(0, 1) as usize];
             let id = new_id("run");
             self.store.conn().execute(
@@ -1178,10 +1186,18 @@ fn only_echoes(result: &Value, params: &Value) -> bool {
 }
 
 /// Where a skill's file is: 示范的 / 存下来的 (`mine.*`) in the user's folder, the rest in `dir`
-/// (`xhs.read_stats` → `<dir>/xhs/read_stats.yaml`).
+/// (`xhs.read_stats` → `<dir>/xhs/read_stats/SKILL.md`).
 pub fn skill_path(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
     let (app, name) = id.split_once('.').unwrap_or(("", id));
-    crate::teach::user_skill_path(id).unwrap_or_else(|| dir.join(app).join(format!("{name}.yaml")))
+    if let Some(path) = crate::teach::user_skill_path(id) {
+        return path;
+    }
+    let folder = dir.join(app);
+    let prompt = folder.join(name).join("SKILL.md");
+    if app == "xhs" && prompt.is_file() {
+        return prompt;
+    }
+    folder.join(format!("{name}.yaml"))
 }
 
 /// 跑一次 from 对话: a run of `skill` on a phone now, with values for its params, telling

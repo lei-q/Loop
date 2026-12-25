@@ -499,7 +499,7 @@ fn focused_editable(frame: &Observation) -> Option<&loop_device::uitree::Node> {
     })
 }
 
-fn xhs_search_input(frame: &Observation) -> bool {
+pub(crate) fn xhs_search_input(frame: &Observation) -> bool {
     frame.foreground_package() == Some("com.xingin.xhs")
         && frame
             .foreground
