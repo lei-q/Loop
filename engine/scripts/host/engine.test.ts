@@ -79,6 +79,7 @@ const MODEL_ROUTES = {
 };
 
 interface HarnessOptions {
+  waitUntil?: (params: unknown) => unknown;
   dataDir?: string;
   useModel?: boolean;
   modelRoutes?: Record<string, unknown>;
@@ -146,6 +147,7 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
   const waiters: ((r: Record<string, unknown>) => void)[] = [];
 
   host.on("device.observe", (raw) => device.observe((raw as { deviceId: string }).deviceId));
+  if (opts.waitUntil) host.on("device.waitUntil", opts.waitUntil);
   host.on("device.act", async (raw) => {
     const r = raw as { deviceId: string; actionId: string; action: { kind: string } };
     actRequests.push({ actionId: r.actionId, action: r.action });
@@ -178,7 +180,7 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
     protocolVersion: PROTOCOL_VERSION,
     hostVersion: "test",
     deviceIds: ["fake-device"],
-    primitiveManifest: ["act.tap"],
+    primitiveManifest: opts.waitUntil ? ["act.tap", "device.waitUntil"] : ["act.tap"],
     safetyFloor: { commitWords: [], humanOnlyKinds: [], taintedPolicy: true },
     modelRoutes: opts.modelRoutes ?? MODEL_ROUTES,
     dataDir,
@@ -204,6 +206,27 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
 }
 
 describe("假宿主 × 引擎：握手与运行", () => {
+  test("条件等待只发一次只读请求，之后使用新观察", async () => {
+    let calls = 0;
+    const fallback = scriptedPlanner();
+    const condition = { kind: "text", value: "设置" };
+    const planner: Planner = { async next(view) {
+      if (calls) return fallback.next(view);
+      return { kind: "act", action: { primitive: "act.wait", channel: "L0", args: { condition, timeoutMs: 5000 },
+        target: null, targetKey: null, inverse: null } };
+    } };
+    const { reply, events, actRequests, fin } = await runOnce({ planner, waitUntil(params) {
+      calls++;
+      assert.deepEqual(params, { condition, timeoutMs: 5000, deviceId: "fake-device", runId: "run-test-1" });
+      return { status: "matched", polls: 3, ms: 520 };
+    } });
+    assert.equal(calls, 1);
+    assert.ok((reply["capabilities"] as string[]).includes("device.waitUntil"));
+    assert.equal(fin["outcome"], "success", String(fin["result"]));
+    assert.deepEqual(actRequests.map((r) => r.action.kind), ["tap"]);
+    assert.equal(events.find((e) => e.type === "ActionExecuted")?.payload["device_ms"], 520);
+  });
+
   test("运行准备阶段出错也会回报 run.finished，不让宿主只看到 EOF", async (t) => {
     const dataDir = mkdtempSync(join(tmpdir(), "loop-host-crash-"));
     // KnowledgeStore.open must fail before runTask starts. This used to become
@@ -581,6 +604,40 @@ describe("假宿主 × 引擎：续跑与待确认", () => {
 });
 
 describe("假宿主 × 引擎：宿主底线", () => {
+  test("派发后断线：持久化不确定回执，停止运行且不再读取或重发", async () => {
+    const backend = new FakeBackend();
+    let dispatched = false;
+    const { events, fin, actRequests } = await runOnce({ backend: {
+      async observe(id) {
+        assert.equal(dispatched, false, "断线后不能依赖再次观察才能保存回执");
+        return backend.observe(id);
+      },
+      async act() {
+        dispatched = true;
+        return { ok: false, outcomeUnknown: true, error: "掉线", errorCode: "device_offline", ms: 23, suggestion: "请核对手机" };
+      },
+    } });
+    assert.equal(fin["outcome"], "fail");
+    assert.match(String(fin["result"]), /核对手机/);
+    assert.equal(actRequests.length, 1);
+    const receipt = events.find((e) => e.type === "ActionExecuted")!.payload;
+    assert.equal(receipt["outcome_unknown"], true);
+    assert.equal(receipt["error_code"], "device_offline");
+    assert.equal(receipt["device_ms"], 23);
+    assert.equal(receipt["suggestion"], "请核对手机");
+  });
+
+  test("成功与结果未知互斥，回执损坏时也不能派发第二个动作", async () => {
+    const malformed = { ok: true, outcomeUnknown: true };
+    assert.equal(validate(message("device.act.result")!, malformed).ok, false);
+    const backend = new FakeBackend();
+    backend.act = async () => malformed;
+    const { events, fin, actRequests } = await runOnce({ backend });
+    assert.equal(fin["outcome"], "fail");
+    assert.equal(actRequests.length, 1);
+    assert.equal(events.find((e) => e.type === "ActionExecuted")?.payload["error_code"], "receipt_unavailable");
+  });
+
   test("提交词被宿主拦下：引擎记成守卫拦截，不原样重试", async () => {
     const { events, fin, actRequests } = await runOnce({ floor: new HostFloor(["设置"]) });
     const blocked = events.filter((e) => e.type === "GuardDecided" && (e.payload["matched_rules"] as string[]).includes("host_floor"));

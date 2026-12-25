@@ -45,9 +45,9 @@ describe("固化：可信流程 → 技能候选", () => {
   test("步骤转成技能步骤：保留原语、参数与文字定位；不带坐标", () => {
     const steps = stepsFromPlaybook(STEPS);
     assert.deepEqual(steps, [
-      { primitive: "act.tap", target: { content_desc: "我" } },
-      { primitive: "act.input", args: { text: "{{参数}}" } },
-      { primitive: "act.tap", target: { text: "设置" } },
+      { from: "home", to: "mine", primitive: "act.tap", target: { content_desc: "我" } },
+      { from: "mine", to: "mine", primitive: "act.input", args: { text: "{{参数}}" } },
+      { from: "mine", to: "settings", primitive: "act.tap", target: { text: "设置" } },
     ]);
   });
 

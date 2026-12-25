@@ -1,8 +1,61 @@
 import type { PrimitiveGateway } from "../governance/gateway.ts";
 import { toGuardDecidedPayload, type GuardContext, type GuardInput } from "../governance/guard.ts";
-import type { Observation, Observer, PlannedAction } from "./loop.ts";
+import type { Observation, Observer, PlannedAction, Planner, TaskSpec } from "./loop.ts";
 import { recordObservation } from "./observation-record.ts";
-import type { RunRecorder } from "./run.ts";
+import { actionOutcome, type RunRecorder } from "./run.ts";
+import { templateOf } from "../knowledge/playbook.ts";
+import { isCaptureScreen } from "../shared/screen-privacy.ts";
+
+const XHS = "com.xingin.xhs";
+const DOUYIN = "com.ss.android.ugc.aweme";
+
+/** 只从目标应用、用户原话和内置模板产生导航参数。任意模型文字不能变成 URI。 */
+export function searchDestination(task: TaskSpec): Record<string, string> | null {
+  const app = task.targetApp;
+  const text = task.taskText;
+  if (!task.executeTask || task.readOnly || task.trigger !== "user" || task.demonstrationRunId || task.subgoals[0]?.launchOnly) return null;
+  if (/(输入|键入|打字|搜索框|不要搜|不搜|别搜|禁止|不要点击|手动|只打开|不操作)/.test(text)) return null;
+  const match = /(?:搜索|搜一下|搜|查找)\s*[「“"]([^」”"]+)[」”"]/.exec(text);
+  if (!match || templateOf(text).params.length !== 1) return null;
+  if (app === XHS) return { package: app, destination: "search" };
+  if (app !== DOUYIN) return null;
+  const keyword = match[1]!;
+  if (!keyword.trim() || [...keyword].length > 100 || /[\x00-\x1f\x7f]/.test(keyword)) return null;
+  // 避免把“搜索猫咪视频”里的视频误作必须选中的分类。
+  const category = /(?:切换到|选择|点击)[「“"]?(综合|视频|直播|用户)/.exec(text)?.[1];
+  return { package: app, destination: "search_results", keyword, ...(category ? { category } : {}) };
+}
+
+export function searchLanding(args: Record<string, unknown>, o: Observation): boolean {
+  if (o.package !== args["package"] || o.popup || o.popupDismiss || o.screenOnly || isCaptureScreen(o)) return false;
+  if (args["destination"] === "search") {
+    return o.package === XHS && o.inputFocused && !!o.activity?.endsWith(".GlobalSearchActivity");
+  }
+  if (o.package !== DOUYIN || args["destination"] !== "search_results") return false;
+  const keyword = args["keyword"];
+  const elements = o.elements ?? [];
+  const found = elements.some(e => (e.editable || e.bounds[1] < (o.screen?.height ?? 0) * 0.2) && e.text === keyword);
+  const tabs = ["综合", "视频", "直播", "用户"].filter(t => o.texts.includes(t));
+  return found && tabs.length >= 2 && (!args["category"] || elements.some(e => e.selected && e.text === args["category"]));
+}
+
+/** 每次任务至多试一次。落点由正常观察核对，模型接手时能看到偏离原因。 */
+export function withSearchRoute(inner: Planner, args: Record<string, string>): Planner {
+  let first = true;
+  return {
+    async next(view) {
+      if (first) {
+        first = false;
+        const o = view.observation;
+        if (o.package === args["package"] && o.fingerprint && !o.inputFocused && !o.popup && !o.popupDismiss &&
+            !o.screenOnly && !isCaptureScreen(o) && !searchLanding(args, o)) {
+          return { kind: "act", action: { primitive: "act.deeplink", channel: "L0", args, target: null, targetKey: null, inverse: null } };
+        }
+      }
+      return inner.next(view);
+    },
+  };
+}
 
 /** 导航知识端口（知识上下文提供）：某个页面能否直达、从首页怎么走过去。 */
 export interface NavigationKnowledge {
@@ -46,7 +99,9 @@ export async function navigateTo(deps: NavigationDeps, rec: RunRecorder, target:
   if (at(obs)) return { ok: true, level: null, observation: obs };
 
   const tryLevel = async (level: 1 | 2 | 3 | 4, body: () => Promise<boolean>): Promise<boolean> => {
+    if (rec.run.outcomeUnknown) return false;
     const reached = await body();
+    if (rec.run.outcomeUnknown) return false;
     obs = await observe(deps, rec);
     const ok = reached && at(obs);
     rec.record({ type: "NavigationFallback", source: "execution", causation_id: null, subgoal_id: null, payload: { level, target_node_id: target, ok } });
@@ -67,7 +122,7 @@ export async function navigateTo(deps: NavigationDeps, rec: RunRecorder, target:
 
   // 第 2 级：deep link 直达
   const uri = deps.knowledge.deepLinkFor(target);
-  if (uri && (await tryLevel(2, () => perform(deps, rec, { primitive: "act.deeplink", channel: "L0", args: { uri }, target: null, targetKey: null, inverse: null })))) {
+  if (uri && (await tryLevel(2, () => perform(deps, rec, { primitive: "act.deeplink", channel: "L0", args: { uri, package: app }, target: null, targetKey: null, inverse: null })))) {
     return { ok: true, level: 2, observation: obs };
   }
 
@@ -133,7 +188,9 @@ async function perform(deps: NavigationDeps, rec: RunRecorder, a: PlannedAction)
   const auth = await deps.gateway.authorize(input, ctx, null);
   rec.record({ type: "GuardDecided", source: "governance", causation_id: req.event_id, subgoal_id: null, payload: toGuardDecidedPayload(auth.decision) });
   if (!auth.ticket) return false;
-  const r = await deps.gateway.execute(auth.ticket);
-  rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: null, payload: { ok: r.ok, error: r.error, screen_changed: true, duration_ms: 0 } });
+  const started = Date.now();
+  const r = await deps.gateway.execute(auth.ticket, req.event_id);
+  rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: null,
+    payload: actionOutcome(r, r.ok, Date.now() - started) });
   return r.ok;
 }

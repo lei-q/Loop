@@ -19,7 +19,7 @@ function stateRank(s: SkillView): number {
 export function buildSkillBlock(
   manager: SkillManager,
   opts: { app?: string | null; limit?: number; maxChars?: number } = {},
-): { block: string; count: number } {
+): { block: string; count: number; refs: Array<{ skill_id: string; version: string }> } {
   const limit = opts.limit ?? DEFAULT_SKILL_RECALL_LIMIT;
   const maxChars = opts.maxChars ?? DEFAULT_SKILL_RECALL_CHARS;
   const candidates = manager
@@ -29,6 +29,7 @@ export function buildSkillBlock(
     .sort((a, b) => stateRank(a) - stateRank(b) || b.updatedAt - a.updatedAt);
 
   const lines: string[] = [];
+  const refs: Array<{ skill_id: string; version: string }> = [];
   let used = 0;
   let count = 0;
   for (const s of candidates) {
@@ -39,10 +40,10 @@ export function buildSkillBlock(
     if (remaining <= 0) break;
     const clipped = line.length > remaining ? `${line.slice(0, Math.max(0, remaining - 1))}…` : line;
     lines.push(clipped);
+    refs.push({ skill_id: s.id, version: s.version });
     used += clipped.length + 1;
     count++;
     if (clipped.length < line.length) break;
   }
-  if (count === 0) return { block: "", count: 0 };
-  return { block: lines.join("\n"), count };
+  return { block: lines.join("\n"), count, refs };
 }

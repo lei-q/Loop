@@ -125,6 +125,10 @@ export class AdbDevice implements Observer, Executor {
       case "act.tap": {
         const p = await this.pointFor(args, target);
         if (!p) return { ok: false, error: "找不到目标控件" };
+        if (args["longPress"] === true) {
+          const point = p.map(String);
+          return this.shell(["input", "swipe", ...point, ...point, "650"]);
+        }
         return this.shell(["input", "tap", String(p[0]), String(p[1])]);
       }
       case "act.swipe": {

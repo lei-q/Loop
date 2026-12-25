@@ -23,6 +23,9 @@ function elementLine(e: ScreenElement, i: number): string {
   if (e.text) bits.push(`文字「${clipLabel(e.text)}」`);
   if (e.desc && e.desc !== e.text) bits.push(`描述「${clipLabel(e.desc)}」`);
   if (e.editable) bits.push("输入框");
+  if (e.scrollable) bits.push("可滚动容器");
+  if (e.longClickable) bits.push("可长按");
+  if (e.resourceId) bits.push(`id=${clipLabel(e.resourceId)}`);
   if (e.focused) bits.push("焦点");
   if (e.checked !== undefined) bits.push(e.checked ? "开关：开" : "开关：关");
   if (e.selected) bits.push("已选中");
@@ -42,6 +45,7 @@ function elementPriority(e: ScreenElement): number {
   if (e.desc) p += 3;
   if (e.editable) p += 4;
   if (e.focused) p += 3;
+  if (e.scrollable) p += 9;
   if (e.clickable) p += 2;
   if (e.enabled === false) p += 1;
   if (e.checked !== undefined || e.selected) p += 2;

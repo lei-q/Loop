@@ -67,6 +67,26 @@ function view(o: Observation, over: Partial<PlannerView> = {}): PlannerView {
 }
 
 describe("技能规划器：声明式步骤接入执行路径", () => {
+  test("绑定页面图的技能按 ID 重新定位，最后一页不符也留下可追溯的偏离事件", async () => {
+    const flow = skill({ steps: [{ primitive: "act.tap", from: "home", to: "settings", target: { resource_id: "app:id/open" } }] });
+    const p = new SkillPlanner({ skill: { ...flow, bundleId: "b1" }, inner: inner([]),
+      pages: { lookup: () => ({ nodeId: "home", kind: null, name: "首页" }) } });
+    const o = obs();
+    o.elements![1]!.resourceId = "app:id/open";
+    const step = await p.next(view(o));
+    assert.ok(step.kind === "act");
+    assert.deepEqual(step.action.target?.bounds, [0, 100, 100, 200]);
+    assert.equal(step.action.replay?.bundle_id, "b1");
+    let recorded = false;
+    await p.next(view(o, { lastExecution: { primitive: "act.tap", ok: true, error: null },
+      recordDeviation(ref, reason) {
+        assert.deepEqual(ref, step.action.replay);
+        assert.match(reason, /终点/);
+        recorded = true;
+      } }));
+    assert.equal(recorded, true);
+    assert.equal(p.deviationInfo?.step, 1);
+  });
   test("按定位符唯一定位控件，动作带 via_skill 与 bounds；走完后交给内层", async () => {
     const calls: string[] = [];
     const p = new SkillPlanner({ skill: skill(), inner: inner(calls) });
@@ -127,8 +147,8 @@ describe("技能规划器：声明式步骤接入执行路径", () => {
     const p = new SkillPlanner({ skill: sw, inner: inner([]) });
     const step = await p.next(view(obs({ screen: { width: 1080, height: 1920 } })));
     const a = (step as { action: PlannedAction }).action;
-    assert.equal(a.args["y1"], 1440);
-    assert.equal(a.args["y2"], 480);
+    assert.equal(a.args["y1"], 1382);
+    assert.equal(a.args["y2"], 288);
 
     const calls: string[] = [];
     const p2 = new SkillPlanner({ skill: skill(), inner: inner(calls) });

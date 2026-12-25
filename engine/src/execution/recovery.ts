@@ -66,6 +66,7 @@ export interface RecoveryDeps {
 
 export interface RecoveryResult {
   runId: string;
+  outcomeUnknown?: boolean;
   plan: RecoveryPlan;
   compensated: number;
   /** 补偿失败的动作（请求事件 ID），需要告知用户。 */
@@ -97,13 +98,16 @@ export async function recoverRun(
 
   // 1. 补偿（按执行的逆序），失败的照样记下，不阻塞后续
   const failed: string[] = [];
+  let compensated = 0;
   for (const c of plan.compensations) {
-    if (!(await compensateAndVerify(deps, rec, c))) failed.push(c.actionEventId);
+    if (await compensateAndVerify(deps, rec, c)) compensated++;
+    else failed.push(c.actionEventId);
+    if (rec.run.outcomeUnknown) break;
   }
-  if (plan.compensations.length > 0) {
+  if (plan.compensations.length > 0 && !rec.run.outcomeUnknown) {
     rec.record({ type: "CompensationCompleted", source: "execution", causation_id: null, subgoal_id: null, payload: { total: plan.compensations.length, failed } });
   }
-  const base = { runId, plan, compensated: plan.compensations.length - failed.length, compensationFailed: failed, acceptedSubgoals: accepted };
+  const base = { runId, plan, compensated, compensationFailed: failed, acceptedSubgoals: accepted };
 
   const end = (): void => {
     const events = readRun(deps.root, scope, runId).events;
@@ -113,6 +117,10 @@ export async function recoverRun(
   };
 
   // 2. 按计划收尾
+  if (rec.run.outcomeUnknown) {
+    end();
+    return { ...base, outcome: "ended_notify", outcomeUnknown: true };
+  }
   switch (plan.next.kind) {
     case "end":
       end();

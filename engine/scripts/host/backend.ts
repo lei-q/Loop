@@ -29,7 +29,10 @@ export type HostAction = Record<string, unknown> & { kind: string };
 export interface ActResult {
   ok: boolean;
   ms?: number;
-  via?: "ime" | "input" | "paste";
+  via?: "ime" | "input" | "paste" | "scrcpy-text";
+  outcomeUnknown?: boolean;
+  errorCode?: string;
+  suggestion?: string;
   /** 执行中值得记下的事（自动切回输入法、清空改用逐字删除等）。 */
   notes?: string[];
   error?: string;
@@ -51,7 +54,7 @@ export class HostFloor {
 
   /** 点这些词要用户放行；返回被拦下的词。 */
   deny(action: HostAction): { reason: "commit_denied"; word: string } | null {
-    if (action["kind"] !== "tap") return null;
+    if (action["kind"] !== "tap" && action["kind"] !== "longPress") return null;
     const target = action["target"] as { text?: string; desc?: string } | undefined;
     const words = [target?.text, target?.desc].filter((x): x is string => typeof x === "string");
     for (const w of words) {
@@ -115,6 +118,10 @@ export class AdbBackend implements DeviceBackend {
     return {
       ok: r.ok,
       ms: Date.now() - started,
+      ...(r.outcomeUnknown ? { outcomeUnknown: true } : {}),
+      ...(r.errorCode ? { errorCode: r.errorCode } : {}),
+      ...(r.suggestion ? { suggestion: r.suggestion } : {}),
+      ...(r.via ? { via: r.via } : {}),
       ...(r.notes?.length ? { notes: r.notes } : {}),
       ...(r.error ? { error: r.error } : {}),
       ...(r.gate ? { gate: r.gate } : {}),
@@ -197,6 +204,18 @@ function hierarchy(pkg: string, activity: string, nodes: { text: string; bounds:
 /** 协议动作 → 引擎原语（宿主内部用，不出现在协议里）。 */
 function toPrimitive(action: HostAction): { primitive: string; args: Record<string, unknown>; target: TargetElement | null } | null {
   switch (action["kind"]) {
+    case "navigate": {
+      const app = action["package"];
+      if (app === "com.xingin.xhs" && action["destination"] === "search") {
+        return { primitive: "act.deeplink", args: { package: app, uri: "xhsdiscover://search/recommend" }, target: null };
+      }
+      if (app === "com.ss.android.ugc.aweme" && action["destination"] === "search_results" && typeof action["keyword"] === "string") {
+        const uri = "snssdk1128://search/result?keyword=" + encodeURIComponent(action["keyword"]);
+        return { primitive: "act.deeplink", args: { package: app, uri }, target: null };
+      }
+      return null;
+    }
+    case "longPress":
     case "tap": {
       const t = action["target"] as { text?: string; desc?: string; resource_id?: string; bounds?: [number, number, number, number] } | undefined;
       const target: TargetElement | null = t
@@ -208,6 +227,7 @@ function toPrimitive(action: HostAction): { primitive: string; args: Record<stri
           }
         : null;
       const args: Record<string, unknown> = {};
+      if (action.kind === "longPress") args["longPress"] = true;
       if (action["x"] !== undefined) {
         args["x"] = action["x"];
         args["y"] = action["y"];

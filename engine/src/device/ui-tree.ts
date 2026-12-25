@@ -17,6 +17,7 @@ export interface UiNode {
   bounds: [number, number, number, number] | null;
   /** 可滚动的容器（列表）；旧的测试数据没有这个字段。 */
   scrollable?: boolean;
+  longClickable?: boolean;
   /** 开关：能不能切换、当前是开还是关（真机：模型本来只能从截图猜）。 */
   checkable?: boolean;
   checked?: boolean;
@@ -80,6 +81,7 @@ export function parseUiTree(xml: string): UiNode[] {
       password: a["password"] === "true",
       bounds: parseBounds(a["bounds"]),
       scrollable: a["scrollable"] === "true",
+      longClickable: a["long-clickable"] === "true",
       checkable: a["checkable"] === "true",
       checked: a["checked"] === "true",
       enabled: a["enabled"] !== "false",
@@ -201,6 +203,9 @@ export function parseResumedActivity(dumpsys: string): { package: string; activi
 
 /** 给规划方看的屏幕元素（与 execution 的 ScreenElement 结构一致）。 */
 export interface Element {
+  longClickable?: boolean;
+  resourceId?: string;
+  scrollable?: boolean;
   text: string;
   desc: string;
   clickable: boolean;
@@ -249,11 +254,14 @@ export function screenElements(nodes: readonly UiNode[], limit = 120): Element[]
       text = (childTexts.get(i) ?? []).join(" ");
       fromChildren = text !== "";
     }
-    if (!text && !desc && !n.clickable && !editable) return;
+    if (!text && !desc && !n.clickable && !editable && !n.scrollable && !n.longClickable) return;
     out.push({
       text,
       desc,
       clickable: n.clickable,
+      ...(n.resourceId ? { resourceId: n.resourceId } : {}),
+      ...(n.scrollable ? { scrollable: true } : {}),
+      ...(n.longClickable ? { longClickable: true } : {}),
       editable,
       focused: n.focused,
       bounds: n.bounds,

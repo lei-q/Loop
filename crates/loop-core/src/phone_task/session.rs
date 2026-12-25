@@ -173,7 +173,9 @@ impl<'a> TaskSession<'a> {
                     self.submitted_clicks += 1;
                 }
                 self.submitting = false;
-                let step = if submitted {
+                let step = if p["outcome_unknown"] == true {
+                    format!("{label}，结果待核对，请先查看手机")
+                } else if submitted {
                     format!("已点击提交 {} 次，正在核验", self.submitted_clicks)
                 } else if ok {
                     label
@@ -184,7 +186,12 @@ impl<'a> TaskSession<'a> {
                     .as_str()
                     .unwrap_or_default()
                     .trim_start_matches("act.");
-                let item = json!({"kind":kind, "summary":step, "target":action["target"], "direction":action["args"]["direction"]});
+                let mut item = json!({"kind":kind, "summary":step, "target":action["target"], "direction":action["args"]["direction"]});
+                for field in ["outcome_unknown", "via", "device_ms", "error_code", "suggestion"] {
+                    if let Some(value) = p.get(field) {
+                        item[field] = value.clone();
+                    }
+                }
                 self.log.step(&StepRecord {
                     step_path: format!("engine.{}", task.steps.len()),
                     intent: step.clone(),
@@ -440,6 +447,21 @@ mod tests {
         assert_eq!(task.status, "failed");
         assert_eq!(task.error.as_deref(), Some("证据不足"));
         assert_eq!(task.result, None);
+    }
+
+    #[tokio::test]
+    async fn uncertain_action_is_visible_in_history() -> Result<()> {
+        let store = Store::memory()?;
+        store.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&store, "t", &[])?;
+        let id = create(&store, &thread, "m1", "fake", "核对", None)?;
+        let mut session = TaskSession::begin(&store, &id, "example.app", 7., 480)?;
+        session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.tap","target":{"text":"提交"}}}))?;
+        session.event(&json!({"type":"ActionExecuted","payload":{"ok":false,"outcome_unknown":true,"error_code":"device_offline"}}))?;
+        let task = get(&store, &id)?;
+        assert!(task.steps[0].contains("结果待核对"));
+        assert_eq!(task.history[0]["action"]["error_code"], "device_offline");
+        Ok(())
     }
 
     #[tokio::test]

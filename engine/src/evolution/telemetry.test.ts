@@ -46,6 +46,29 @@ function failedRun(runId: string, app: string, tag: string): AnyTrajectoryEvent[
 }
 
 describe("进化周期遥测摘要（Task 1）", () => {
+  test("同一技能推荐、实际回放、偏离后模型补做、人工接管分开统计，只计一次", () => {
+    const ref = { kind: "skill", id: "xhs.search", version: "v1", total: 1, step: 1, bundle_id: "pack-1" };
+    const action = ev("ActionRequested", { replay: ref });
+    const events = [
+      ev("RunStarted", { recommended_skills: [{ skill_id: ref.id, version: ref.version }] }),
+      action,
+      { ...ev("ActionExecuted", { ok: true }), causation_id: action.event_id },
+      ev("RunFinished", { outcome: "success", verification: "passed" }),
+    ];
+    const result = () => summarizeRun({ runId: "r1", events })!.usage!;
+    assert.equal(result().replays.length, 1);
+    assert.equal(result().replays[0]!.independent, true);
+    assert.equal(result().replays[0]!.bundleId, "pack-1");
+    events.splice(3, 0, ev("Escalated", { replay: ref, reason: "页面偏离" }));
+    assert.equal(result().replays[0]!.independent, false);
+    assert.equal(result().replays[0]!.deviationAt, 1);
+    events.splice(3, 1, ev("TakeoverStarted", {}));
+    assert.equal(result().human, true);
+    assert.equal(result().replays[0]!.independent, false);
+    assert.equal(result().verification, "passed");
+    assert.ok(!JSON.stringify(buildSnapshot([summarizeRun({ runId: "r1", events })!], "now")).includes(ref.id));
+  });
+
   test("从轨迹提取聚合事实；任务原文、输入文字、控件文字、args、截图引用都不进入摘要", () => {
     const s = summarizeRun({ runId: "r1", events: successRun("r1") });
     assert.ok(s);

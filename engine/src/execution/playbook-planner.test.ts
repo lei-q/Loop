@@ -192,7 +192,7 @@ describe("滑动步骤：方向换算成像素", () => {
     const p = new PlaybookPlanner({ playbook: pb, params: [], inner: inner(), pages: pages({ "fp-search": "n-search" }) });
     const step = await p.next(view({ ...obs("fp-search"), screen: { width: 1080, height: 2400 } }));
     assert.equal(step.kind, "act");
-    assert.deepEqual((step as { action: PlannedAction }).action.args, { x1: 540, y1: 1800, x2: 540, y2: 600 });
+    assert.deepEqual((step as { action: PlannedAction }).action.args, { x1: 540, y1: 1728, x2: 540, y2: 360 });
   });
 
   test("拿不到屏幕尺寸：判走偏，不瞎猜坐标", async () => {

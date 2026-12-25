@@ -13,6 +13,12 @@ export interface Executor {
 export interface ExecResult {
   ok: boolean;
   error: string | null;
+  /** 派发后未取得可靠回执。停止当前运行，包括补偿和自动续做。 */
+  outcomeUnknown?: boolean;
+  errorCode?: string;
+  suggestion?: string;
+  ms?: number;
+  via?: "ime" | "input" | "paste" | "scrcpy-text";
   /** 失败原因是设备环境不满足（如输入法不对），操作手机解决不了，需要人处理；附上关口说明。 */
   gate?: EnvironmentGate;
   /** 执行过程中值得记下的事（如自动切回了输入法），写入 ActionExecuted。 */

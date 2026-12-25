@@ -85,7 +85,9 @@ JSON 字段：
   - back：返回键；home：回到桌面
   - launch：启动 app，需给 package（包名）
   - swipe：滑动屏幕，需给 direction（手指移动方向：up 表示看下面的内容）
+  - scroll：在指定的可滚动容器内滑一次，需给 element 和手指移动方向 direction，可给 ratio（0.1~0.9）。scroll_until 还需给要找的 text，可给 maxSwipes（默认 5，最多 10），遇到目标或重复内容就停。
   - wait：等待页面加载
+  - wait_until：等待明确的就绪条件。condition 示例 {"kind":"text","value":"加载中","gone":true}。text、id 支持出现或消失，package、activity 要给 value，input_focused、list_updated、stable 只给 kind。timeoutMs 最多 10000。等待后根据新画面确认。
   - done：当前子目标已完成
   - fail：当前子目标用现在的方法做不下去
   - partial：已有可报告的进展但无法完成全部要求。reason 写出实际看到的部分、缺项及原因，禁止编造，不算完成

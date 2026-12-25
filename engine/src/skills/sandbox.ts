@@ -12,6 +12,9 @@ import type { TargetElement } from "../trajectory/events.ts";
  */
 
 export interface SkillStep {
+  /** 从页面图固化的步骤同时携带起点及终点。早期手写技能可省略。 */
+  from?: string;
+  to?: string;
   primitive: string;
   args?: Record<string, unknown>;
   target?: TargetElement | null;

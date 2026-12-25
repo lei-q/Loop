@@ -17,6 +17,7 @@ import { resolveModelsConfig } from "../../src/models/config.ts";
 import { PROTOCOL_VERSION, assertMessage } from "../../src/shared/protocol.ts";
 import { RpcEndpoint } from "../../src/shared/rpc.ts";
 import { newRunId } from "../../src/execution/ids.ts";
+import { focusedInput, parseUiTreeSafe } from "../../src/device/ui-tree.ts";
 import { AdbBackend, FakeBackend, HostFloor, type DeviceBackend } from "./backend.ts";
 
 const argv = process.argv.slice(2);
@@ -86,6 +87,25 @@ const traceMsg = (dir: string, method: string, body: unknown) => {
 };
 
 // 设备原语：引擎唯一能碰到设备的地方
+// 只在内存设备上模拟条件检查。直连 ADB 后端使用旧宿主短等待兼容路径。
+endpoint.on("device.waitUntil", async (raw) => {
+  assertMessage("device.waitUntil", raw);
+  const { condition } = raw as { condition: { kind: string; value?: string; gone?: boolean } };
+  const frame = await device.observe(deviceId);
+  const nodes = parseUiTreeSafe(frame.treeXml ?? "");
+  if (!nodes.length) return { status: "tree_unavailable", ms: 0, polls: 1 };
+  let matched = false;
+  switch (condition.kind) {
+    case "text": matched = nodes.some((n) => n.text === condition.value || n.contentDesc === condition.value) !== !!condition.gone; break;
+    case "id": matched = nodes.some((n) => n.resourceId === condition.value) !== !!condition.gone; break;
+    case "package": matched = frame.package === condition.value; break;
+    case "activity": matched = frame.activity === condition.value; break;
+    case "input_focused": matched = !!focusedInput(nodes); break;
+    case "stable": matched = true; break;
+  }
+  return { status: matched ? "matched" : "timeout", ms: 0, polls: 1 };
+});
+
 endpoint.on("device.observe", async (raw) => {
   const r = raw as { deviceId: string };
   const result = await device.observe(r.deviceId);
@@ -198,7 +218,8 @@ const hello = {
   protocolVersion: PROTOCOL_VERSION,
   hostVersion: "fake-host/0.1",
   deviceIds: [deviceId],
-  primitiveManifest: ["act.tap", "act.swipe", "act.input", "act.clear_input", "act.key", "act.back", "act.home", "act.launch", "act.force_stop", "act.wait"],
+  primitiveManifest: ["act.tap", "act.swipe", "act.input", "act.clear_input", "act.key", "act.back", "act.home", "act.launch", "act.force_stop", "act.wait",
+    ...(deviceKind === "fake" ? ["device.waitUntil"] : [])],
   safetyFloor: { commitWords: ["发送", "发布", "购买", "支付", "关注"], humanOnlyKinds: ["captcha", "payment", "face", "login"], taintedPolicy: true },
   modelRoutes,
   dataDir,

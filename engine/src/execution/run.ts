@@ -1,8 +1,27 @@
 import type { AnyTrajectoryEvent, BlobRef, EventType, Payloads, Scope } from "../trajectory/events.ts";
+import type { ExecResult } from "../governance/gateway.ts";
 import { readRun, type EventDraft, type TrajectoryWriter } from "../trajectory/writer.ts";
 
 /** 续做窗口：中断后用户任务允许从断点继续的时限（D-12）。 */
 export const RESUME_WINDOW_MS = 10 * 60 * 1000;
+
+export const UNKNOWN_OUTCOME = "手机动作结果未知，请先核对手机上的实际结果，避免重复操作";
+
+export function actionOutcome(result: ExecResult, changed: boolean, duration: number): Payloads["ActionExecuted"] {
+  return {
+    ok: result.ok,
+    error: result.error,
+    screen_changed: changed,
+    duration_ms: Math.max(0, duration),
+    ...(result.ms !== undefined ? { device_ms: result.ms } : {}),
+    ...(result.via ? { via: result.via } : {}),
+    ...(result.outcomeUnknown ? { outcome_unknown: true } : {}),
+    ...(result.errorCode ? { error_code: result.errorCode } : {}),
+    ...(result.suggestion ? { suggestion: result.suggestion } : {}),
+    ...(result.notes?.length ? { notes: result.notes } : {}),
+    ...(result.gate ? { gate_id: result.gate.id } : {}),
+  };
+}
 
 export class RunError extends Error {
   readonly code: string;
@@ -106,6 +125,11 @@ export class Run {
   private readonly executedReversible: ExecutedReversible[] = [];
   private readonly compensated = new Set<string>();
   private compensationCompleted = false;
+  private uncertain = false;
+
+  get outcomeUnknown(): boolean {
+    return this.uncertain;
+  }
   private pausedBefore: RunStatus = "running";
 
   private constructor(started: AnyTrajectoryEvent & { type: "RunStarted" }) {
@@ -169,6 +193,9 @@ export class Run {
       throw new RunError("interrupted", `运行已中断，恢复前只能补偿、续做或结束，不能执行 ${type}`);
     }
     const p = payload as Record<string, unknown>;
+    if (this.uncertain && (type === "ActionRequested" || type === "RunResumed" || (type === "RunFinished" && p["outcome"] === "success"))) {
+      throw new RunError("outcome_unknown", UNKNOWN_OUTCOME);
+    }
     switch (type) {
       case "SubgoalStarted":
         if (this.activeSubgoal !== null) throw new RunError("subgoal_active", `子目标 ${this.activeSubgoal} 尚未结束`);
@@ -229,7 +256,7 @@ export class Run {
         if (this.compensationsDue().length > 0) throw new RunError("compensation_incomplete", "续做前必须先完成补偿");
         break;
       case "RunFinished":
-        if (this.compensationsDue().length > 0 || (this.hadDueCompensation() && !this.compensationCompleted)) {
+        if (!this.uncertain && (this.compensationsDue().length > 0 || (this.hadDueCompensation() && !this.compensationCompleted))) {
           throw new RunError("compensation_incomplete", "结束前必须先完成补偿");
         }
         break;
@@ -275,6 +302,7 @@ export class Run {
       case "ActionExecuted": {
         const r = this.requests.get(e.causation_id!)!;
         r.executed = true;
+        if (e.payload.outcome_unknown) this.uncertain = true;
         if (e.payload.ok && r.primitive === "act.swipe" && r.subgoalId) {
           const id = r.subgoalId.split("#")[0]!;
           this.swipes.set(id, this.swipeCount(id) + 1);
@@ -298,6 +326,7 @@ export class Run {
         this._status = this.pausedBefore;
         break;
       case "CompensationExecuted":
+        if (e.payload.outcome_unknown) this.uncertain = true;
         this.compensated.add(e.payload.for_event_id);
         break;
       case "CompensationCompleted":
@@ -332,6 +361,8 @@ export class Run {
    *   已验收子目标中的动作是用户想要的结果，不补偿。
    */
   compensationsDue(): ExecutedReversible[] {
+    // 位于哪个页面、哪些副作用生效都待核对，逆操作也可能误触。
+    if (this.uncertain) return [];
     const all = this.trigger === "revalidation" || this.trigger === "compensation";
     return this.executedReversible
       .filter((x) => !this.compensated.has(x.actionEventId))
@@ -351,6 +382,7 @@ export class Run {
     if (this._status === "finished") return null;
     // 中断时进行中的子目标视为未验收，它的副作用也属于要补偿的弯路
     const compensations = this.compensationsDue();
+    if (this.uncertain) return { compensations, next: { kind: "end_and_notify", acceptedSubgoals: [...this.acceptedOrder] } };
     if (this.trigger === "submission") return { compensations, next: { kind: "return_pending", pendingActionId: this.pendingActionId } };
     if (this._mode === "learning" || this.trigger === "revalidation" || this.trigger === "compensation") {
       return { compensations, next: { kind: "end", outcome: "aborted" } };

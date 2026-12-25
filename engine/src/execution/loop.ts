@@ -5,7 +5,7 @@ import type { GuardContext, GuardDecision, GuardInput, PageKind } from "../gover
 import { toGuardDecidedPayload } from "../governance/guard.ts";
 import { detectLeak, handleLeak, type LeakNotification } from "../governance/leak.ts";
 import { PendingAction, type Intent, type PendingActionRepository } from "../governance/pending-action.ts";
-import type { BlobRef, Channel, Payloads, Scope, SkillRef, TargetElement } from "../trajectory/events.ts";
+import type { BlobRef, Channel, Payloads, ReplayRef, Scope, SkillRef, TargetElement } from "../trajectory/events.ts";
 import { readRun, type TrajectoryWriter } from "../trajectory/writer.ts";
 import { requestAssistance, type AssistanceSpec, type HumanChannel } from "./assistance.ts";
 import { singleSwipe, type ClaimContext, type TrailStep } from "./completion-criteria.ts";
@@ -17,9 +17,9 @@ import { isCaptureScreen } from "../shared/screen-privacy.ts";
 import { SEARCH_TAP_FEEDBACK, unsafeSearchTap } from "./search-tap.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import type { PageIndex } from "./knowledge-adapters.ts";
-import { navigateTo, type NavigationKnowledge } from "./navigation.ts";
+import { navigateTo, searchLanding, type NavigationKnowledge } from "./navigation.ts";
 import { recordObservation } from "./observation-record.ts";
-import { RunRecorder, type Mode, type Trigger } from "./run.ts";
+import { actionOutcome, RunRecorder, UNKNOWN_OUTCOME, type Mode, type Trigger } from "./run.ts";
 
 // ---------------------------------------------------------------------------
 // 端口：由其他上下文或适配器实现
@@ -75,6 +75,9 @@ export interface Observation {
 }
 
 export interface ScreenElement {
+  longClickable?: boolean;
+  resourceId?: string;
+  scrollable?: boolean;
   text: string;
   desc: string;
   clickable: boolean;
@@ -132,6 +135,7 @@ export interface PlannedAction {
   commit?: boolean;
   /** 这一步来自哪个技能（技能规划器发出时带上）；模型与流程发出的动作为空。 */
   via_skill?: SkillRef | null;
+  replay?: ReplayRef;
 }
 
 export type Step =
@@ -194,6 +198,7 @@ export interface PlannerView {
   ranked?: RankedResults;
   /** 把一次模型调用写入轨迹（input_refs 由循环补上：当前观察的截图与控件树）。 */
   recordModelCall(p: Omit<Payloads["ModelCalled"], "input_refs">): void;
+  recordDeviation?(replay: ReplayRef, reason: string): void;
 }
 
 /** 规划端口：决定下一步做什么（真实实现由模型接入上下文提供）。 */
@@ -221,6 +226,7 @@ export interface TaskSpec {
   pendingActionId?: string | null;
   /** 本次照着哪个 playbook 做（写入 RunStarted，进化据此给 playbook 记结果）。 */
   playbookId?: string | null;
+  recommendedSkills?: SkillRef[];
   /** 示范复跑：按哪次运行里的人工示范再做一遍。 */
   demonstrationRunId?: string | null;
 }
@@ -292,6 +298,7 @@ export interface RunResult {
 }
 
 interface Stats {
+  verification?: "passed" | "failed";
   leaks: number;
   assisted: number;
   claims: { subgoalId: string; evidence: string }[];
@@ -347,6 +354,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       ...(task.readOnly ? { read_only: true } : {}),
       mode: task.mode,
       playbook_id: task.playbookId ?? null,
+      ...(task.recommendedSkills?.length ? { recommended_skills: task.recommendedSkills } : {}),
       pending_action_id: task.pendingActionId ?? null,
       ...(task.demonstrationRunId ? { demonstration_run_id: task.demonstrationRunId } : {}),
     },
@@ -505,6 +513,10 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             lastExecution,
             ...(spec.rememberScreens ? { seenTexts: [...seen], ...(mergers.has(pageKey(obs)) ? { mergedList: mergers.get(pageKey(obs))!.result() } : {}) } : {}),
             hints: negativeHints(deps, obs, task),
+            recordDeviation: (replay, reason) => {
+              rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
+                payload: { step: "replan", replay, reason } });
+            },
             recordModelCall: (p) => {
               stats.cost += p.cost;
               rec.record({ type: "ModelCalled", source: "execution", causation_id: null, subgoal_id: sgId, payload: { ...p, input_refs: lastObsRefs } });
@@ -631,7 +643,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           source: "execution",
           causation_id: null,
           subgoal_id: sgId,
-          payload: { primitive: a.primitive, channel: a.channel, args: a.args, target: a.target, via_skill: a.via_skill ?? null, inverse: a.inverse },
+          payload: { primitive: a.primitive, channel: a.channel, args: a.args, target: a.target, via_skill: a.via_skill ?? null,
+            ...(a.replay ? { replay: a.replay } : {}), inverse: a.inverse },
         });
 
         // 提交任务：提交前核对屏幕上的内容
@@ -722,6 +735,12 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         // 放行：执行，再做漏拦检测
         const startedAt = deps.now();
         const result = await deps.gateway.execute(auth.ticket!, req.event_id);
+        if (result.outcomeUnknown) {
+          // 必须先持久化回执。下一次读屏也可能因断线失败。
+          rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
+            payload: actionOutcome(result, false, deps.now() - startedAt) });
+          return finish(deps, rec, "fail", UNKNOWN_OUTCOME, null, stats);
+        }
         if (commitKey && !result.blocked && !result.guardBlocked) {
           if (!result.ok) return finish(deps, rec, "fail", "提交结果未确认，请先核对手机，避免重复提交", null, stats);
           submitted.add(commitKey);
@@ -811,12 +830,23 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             }
           }
         }
+        if (result.ok && a.primitive === "act.deeplink" && a.args["destination"]) {
+          for (let i = 0; i < 2 && !searchLanding(a.args, rawAfter); i++) {
+            if (rawAfter.package !== a.args["package"] || !await reread(350)) break;
+          }
+          if (!searchLanding(a.args, rawAfter)) {
+            result.ok = false;
+            result.errorCode = "route_mismatch";
+            result.error = "搜索直达未核实目标应用、关键词或分类，请从当前界面继续";
+          }
+        }
         const changed = screenSignature(rawAfter) !== before;
         // 画面是否变化也要让规划方知道：真机上滑到底后它不知道“没变化”，一直滑到被判卡死
         lastExecution = { primitive: a.primitive, ok: result.ok, error: result.error, screenChanged: changed };
         // 这一步没做成：下一屏要是盖着广告 / 更新提示，可以顺手关掉一次
         dismissAllowed = !result.ok;
-        const exe = rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId, payload: { ok: result.ok, error: result.error, screen_changed: changed, duration_ms: Math.max(0, deps.now() - startedAt), ...(result.notes?.length ? { notes: result.notes } : {}), ...(result.gate ? { gate_id: result.gate.id } : {}) } });
+        const exe = rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
+          payload: actionOutcome(result, changed, deps.now() - startedAt) });
         const after = enrich(rawAfter, sgId);
         if (isCaptureScreen(after)) return finish(deps, rec, "fail", "capture_screen_blocked", null, stats);
         carried = after;
@@ -889,6 +919,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     if (!accepted && deps.human && deps.knowledgeHelp !== false && !oneSwipe && !spec.launchOnly) {
       // 知识求助：重试用尽仍不会做，回到起点请人示范；示范轨迹日后可抽象为候选知识
       await backToAnchor(deps, rec, anchor, `子目标 ${spec.id} 重试用尽，回到起点请人示范`);
+      if (rec.run.outcomeUnknown) return finish(deps, rec, "fail", UNKNOWN_OUTCOME, null, stats);
       rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: null, payload: { step: "assist", reason: attempts === 0 ? `子目标 ${spec.id} 直接请人示范` : `子目标 ${spec.id} 尝试 ${attempts} 次仍未完成` } });
       const sgId = freshId(`${spec.id}#assist`);
       rec.record({ type: "SubgoalStarted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, description: spec.description, acceptance_rules: spec.acceptanceRules } });
@@ -949,6 +980,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       rec.record({ type: "ModelCalled", source: "execution", causation_id: null, subgoal_id: null, payload: { ...p, input_refs: lastObsRefs } });
     }, stopped);
     if (stopped()) return stop();
+    stats.verification = verdict.pass ? "passed" : "failed";
     if (!verdict.pass) return finish(deps, rec, "fail", `完成核验未通过：${verdict.reason}`, null, stats);
     return finish(deps, rec, "success", stats.claims.at(-1)!.evidence || verdict.reason, null, stats);
   }
@@ -1094,7 +1126,7 @@ function popupTap(hit: { x: number; y: number }): PlannedAction {
  * 控件树抓不到时（真机：美团外卖首页）只有截图，改用截图内容：否则滑动生效了也会被当成“没变化”而误判卡死。
  */
 /** 可能触发切页/加载的动作：成功后画面没立刻变时，先等页面 settle 再判卡死。滑动到底的「没变化」是正常反馈，不在此列。 */
-const PAGE_NAV = new Set(["act.back", "act.tap", "act.launch", "act.input", "act.enter", "act.key"]);
+const PAGE_NAV = new Set(["act.back", "act.tap", "act.launch", "act.deeplink", "act.input", "act.enter", "act.key"]);
 
 export function screenSignature(o: Observation): string {
   const frame = o.fingerprint === null && o.texts.length === 0 && o.raw?.png ? createHash("sha256").update(o.raw.png).digest("hex") : null;
@@ -1144,8 +1176,10 @@ export async function compensateAndVerify(
   const node = before && deps.pages ? (deps.pages.lookup(before.package, before.fingerprint, before.skeleton_sketch, before.activity)?.nodeId ?? null) : null;
   const isBack = (o: Observation): boolean =>
     !!before && (node ? deps.pages!.lookup(o.package, o.fingerprint, o.sketch, o.activity)?.nodeId === node : o.package === before.package && (o.activity ?? "") === before.activity);
+  let unknown = false;
   const step = async (inv: InverseOp): Promise<{ ok: boolean; error: string | null }> => {
     const r = await deps.gateway.compensate(inv, pageOf(await deps.observer.observe()));
+    unknown = r.outcomeUnknown === true;
     return { ok: r.ok, error: r.error };
   };
 
@@ -1163,7 +1197,7 @@ export async function compensateAndVerify(
       ok = isBack(await deps.observer.observe());
     }
     const path = !ok && before.fingerprint ? (deps.navigation?.pathFromHome(before.fingerprint) ?? null) : null;
-    if (!ok && path) {
+    if (!ok && !unknown && path) {
       let walked = (await step({ primitive: "act.launch", args: { package: before.package, clear_task: true } })).ok;
       for (const a of path) if (walked) walked = (await step({ primitive: a.primitive, args: a.args, target: a.target })).ok;
       ok = walked && isBack(await deps.observer.observe());
@@ -1181,7 +1215,8 @@ export async function compensateAndVerify(
       }
     }
   }
-  rec.record({ type: "CompensationExecuted", source: "execution", causation_id: c.actionEventId, subgoal_id: null, payload: { for_event_id: c.actionEventId, ok, error } });
+  rec.record({ type: "CompensationExecuted", source: "execution", causation_id: c.actionEventId, subgoal_id: null,
+    payload: { for_event_id: c.actionEventId, ok, error, ...(unknown ? { outcome_unknown: true } : {}) } });
   return ok;
 }
 
@@ -1199,10 +1234,17 @@ async function finish(
   const failed: string[] = [];
   for (const c of due) {
     if (!(await compensateAndVerify(deps, rec, c))) failed.push(c.actionEventId);
+    if (rec.run.outcomeUnknown) break;
   }
-  if (due.length > 0) {
+  if (rec.run.outcomeUnknown) {
+    outcome = "fail";
+    reason = UNKNOWN_OUTCOME;
+    pendingActionId = null;
+  } else if (due.length > 0) {
     rec.record({ type: "CompensationCompleted", source: "execution", causation_id: null, subgoal_id: null, payload: { total: due.length, failed } });
   }
-  rec.record({ type: "RunFinished", source: "execution", causation_id: null, subgoal_id: null, payload: { outcome, self_reported: stats.claims.length > 0 ? "success" : "unknown", steps: rec.run.lastSeq, cost: stats.cost, prelim_failure_tag: null } });
+  rec.record({ type: "RunFinished", source: "execution", causation_id: null, subgoal_id: null,
+    payload: { outcome, self_reported: stats.claims.length > 0 ? "success" : "unknown", steps: rec.run.lastSeq,
+      cost: stats.cost, prelim_failure_tag: null, ...(stats.verification ? { verification: stats.verification } : {}) } });
   return { runId: rec.run.runId, outcome, reason, pendingActionId, ...(pendingWord ? { pendingWord } : {}), leaks: stats.leaks, assisted: stats.assisted, claims: stats.claims };
 }

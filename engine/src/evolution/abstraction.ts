@@ -56,6 +56,7 @@ export function assistanceOf(events: readonly AnyTrajectoryEvent[]): Judgment["a
 export function environmentIssues(events: readonly AnyTrajectoryEvent[]): string[] {
   const out = new Set<string>();
   for (const e of events) {
+    if ((e.type === "ActionExecuted" || e.type === "CompensationExecuted") && e.payload.outcome_unknown) out.add("设备动作结果未知");
     if (e.type === "ActionExecuted" && e.payload.gate_id) out.add(`环境关口 ${e.payload.gate_id}`);
     if (e.type === "ActionExecuted" && !e.payload.ok && /输入法不是 ADBKeyBoard/.test(e.payload.error ?? "")) out.add("环境关口 input_method");
     if (e.type === "AssistanceRequested" && e.payload.kind === "security") out.add("安全或环境关口的人工协助");
@@ -133,7 +134,7 @@ const ARG_ALLOW: Record<string, string[]> = {
   "act.key": ["key"],
   "act.back": [],
   "act.home": [],
-  "act.tap": [],
+  "act.tap": ["longPress"],
   "act.clear_input": [],
   "act.input": [],
   "act.wait": [],
@@ -231,6 +232,7 @@ function toTransition(
     args["text"] = paramToken(index >= 0 ? index : 0, params.length);
   }
   if (p.primitive === "act.swipe") {
+    if (p.args["container"]) return { reason: "容器滑动依赖当帧边界，不能作为全屏滑动回放" };
     const direction = swipeDirection(p.args);
     if (!direction) return { reason: "滑动没有方向" };
     args["direction"] = direction;

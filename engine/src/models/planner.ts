@@ -5,6 +5,8 @@ import type { TargetElement } from "../trajectory/events.ts";
 import type { ModelResponse, Part } from "./client.ts";
 import { firstJsonObject } from "./json.ts";
 import { isCaptureScreen } from "../shared/screen-privacy.ts";
+import { validWait, type WaitCondition } from "../shared/protocol.ts";
+import { ScrollSequence, swipePixels } from "../execution/scroll.ts";
 import { SEARCH_TAP_FEEDBACK, unsafeSearchTap } from "../execution/search-tap.ts";
 import type { ModelRouter } from "./router.ts";
 import { classifyModelError } from "./errors.ts";
@@ -27,7 +29,7 @@ export { describeElements };
  * 输出约定为一段 JSON（不用工具调用：OpenAI 兼容接口对工具调用的支持参差不齐）。
  */
 
-export const ACTIONS = ["tap", "input", "clear", "enter", "back", "home", "launch", "swipe", "wait", "done", "fail", "need_human", "ask_user", "partial"] as const;
+export const ACTIONS = ["tap", "long_press", "input", "clear", "enter", "back", "home", "launch", "swipe", "scroll", "scroll_until", "wait", "wait_until", "done", "fail", "need_human", "ask_user", "partial"] as const;
 export type ModelAction = (typeof ACTIONS)[number];
 
 export interface Decision {
@@ -35,6 +37,10 @@ export interface Decision {
   action: ModelAction;
   /** 当前截图里看清的缺失字段；不改变动作协议。 */
   rows?: unknown[];
+  condition?: WaitCondition;
+  timeoutMs?: number;
+  maxSwipes?: number;
+  ratio?: number;
   element?: number;
   /** 没有屏幕元素时按截图点击：屏幕宽、高的千分比（0~1000）。 */
   point?: [number, number];
@@ -50,6 +56,7 @@ const MAX_HISTORY = 8;
 const MAX_LABEL = 40;
 
 export interface ModelPlannerOptions {
+  allowLongPress?: boolean;
   router: ModelRouter;
   /** 解析失败时重问的次数。 */
   retries?: number;
@@ -62,6 +69,7 @@ export interface ModelPlannerOptions {
 }
 
 export class ModelPlanner implements Planner {
+  private readonly allowLongPress: boolean;
   private readonly router: ModelRouter;
   private readonly retries: number;
   private readonly memory: { block: string; count: number } | null;
@@ -69,8 +77,10 @@ export class ModelPlanner implements Planner {
   private readonly maxPromptChars: number;
   /** 每个子目标每次尝试的历史，键为“子目标#尝试”。 */
   private readonly history = new Map<string, string[]>();
+  private scrolling?: { key: string; sequence: ScrollSequence };
 
   constructor(opts: ModelPlannerOptions) {
+    this.allowLongPress = opts.allowLongPress === true;
     this.router = opts.router;
     this.retries = opts.retries ?? 1;
     this.memory = opts.memory && opts.memory.block ? opts.memory : null;
@@ -91,12 +101,27 @@ export class ModelPlanner implements Planner {
     const png = this.router.canSeeScreens("execution_decision") ? (obs.raw?.png ?? null) : null;
 
     let note: string | null = null;
+    if (this.scrolling) {
+      const { key: prior, sequence } = this.scrolling;
+      this.scrolling = undefined;
+      if (prior === key && view.lastExecution?.ok && view.lastExecution.primitive === "act.swipe" &&
+          view.lastDecision?.verdict === "allow" && !view.feedback) {
+        const next = sequence.next(obs);
+        if ("args" in next) {
+          this.scrolling = { key, sequence };
+          return { kind: "act", action: { primitive: "act.swipe", channel: "L0", args: next.args,
+            target: null, targetKey: null, inverse: null } };
+        }
+        note = next.reason;
+      }
+    }
     let budget = this.maxPromptChars;
     let compacted = false;
     for (let i = 0; i <= this.retries; i++) {
       const parts: Part[] = [{ type: "text", text: describe(view, hist, elements, note, this.router.mayShareUiTree, !!png, this.memory?.block ?? null, budget, this.skills?.block ?? null) }];
       if (png) parts.push({ type: "image", data: png, mimeType: "image/png" });
-      const res = await this.router.call("execution_decision", { system: SYSTEM_PROMPT, parts });
+      const system = this.allowLongPress ? SYSTEM_PROMPT + "\n需要长按时用 long_press，element 必须是可长按控件编号。" : SYSTEM_PROMPT;
+      const res = await this.router.call("execution_decision", { system, parts });
       view.recordModelCall({
         role: "execution_decision",
         model: res.model,
@@ -123,7 +148,11 @@ export class ModelPlanner implements Planner {
         note = parsed;
         continue;
       }
-      const step = toStep(parsed, obs, elements, view);
+      if (parsed.action === "long_press" && !this.allowLongPress) {
+        note = "当前宿主不支持长按";
+        continue;
+      }
+      const step = toStep(parsed, obs, elements, view, (sequence) => { this.scrolling = { key, sequence }; });
       if (typeof step === "string") {
         note = step;
         continue;
@@ -248,6 +277,20 @@ export function parseDecision(text: string): Decision | string {
   if (typeof action !== "string" || !(ACTIONS as readonly string[]).includes(action)) return `action 必须是 ${ACTIONS.join("/")} 之一`;
   const d: Decision = { observe: String(r["observe"] ?? ""), action: action as ModelAction, reason: String(r["reason"] ?? "") };
   if (Array.isArray(r["rows"])) d.rows = r["rows"];
+  if (d.action === "scroll" || d.action === "scroll_until") {
+    const ratio = r["ratio"] ?? 0.6;
+    const limit = r["maxSwipes"] ?? 5;
+    if (typeof ratio !== "number" || ratio < 0.1 || ratio > 0.9) return "ratio 需在 0.1~0.9 之间";
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 10) return "maxSwipes 需为 1~10 的整数";
+    d.ratio = ratio;
+    d.maxSwipes = limit;
+  }
+  if (d.action === "wait_until") {
+    const timeoutMs = r["timeoutMs"] ?? 5000;
+    if (!validWait(r["condition"], timeoutMs)) return "wait_until 需要合法条件和 1~10000 毫秒的等待时限";
+    d.condition = r["condition"];
+    d.timeoutMs = Number(timeoutMs);
+  }
   if (r["element"] !== undefined && r["element"] !== null) {
     const n = Number(r["element"]);
     if (!Number.isInteger(n)) return "element 必须是整数编号";
@@ -302,7 +345,7 @@ function elementAt(elements: readonly ScreenElement[], x: number, y: number): Sc
 }
 
 /** 把模型决策转成循环的一步；参数不全时返回问题描述（让模型重答）。 */
-export function toStep(d: Decision, obs: Observation, elements: readonly ScreenElement[], view: PlannerView): Step | string {
+export function toStep(d: Decision, obs: Observation, elements: readonly ScreenElement[], view: PlannerView, onScroll?: (sequence: ScrollSequence) => void): Step | string {
   // 意图内容取要提交的内容（输入框里的文字）；没有输入框时才用控件文字。守卫转草稿时展示给用户确认的就是它
   const intent = (content: string) => ({ content: submittedContent(obs) || content, target: "", location: `${obs.package}/${obs.activity ?? ""}` });
   const act = (primitive: string, args: Record<string, unknown>, target: TargetElement | null, content: string): Step => {
@@ -310,7 +353,9 @@ export function toStep(d: Decision, obs: Observation, elements: readonly ScreenE
     return { kind: "act", action: a };
   };
   switch (d.action) {
+    case "long_press":
     case "tap": {
+      if (d.action === "long_press" && (d.element === undefined || !elements[d.element]?.longClickable)) return "请指定可长按的控件";
       const w = obs.screen?.width;
       const h = obs.screen?.height;
       const xy = d.point && w && h ? ([Math.round((d.point[0] / 1000) * w), Math.round((d.point[1] / 1000) * h)] as const) : null;
@@ -334,7 +379,7 @@ export function toStep(d: Decision, obs: Observation, elements: readonly ScreenE
       const [left, top, right, bottom] = e.bounds;
       if (unsafeSearchTap(obs, (left + right) / 2, (top + bottom) / 2)) return SEARCH_TAP_FEEDBACK;
       if (e.enabled === false) return `编号 ${d.element} 的元素已禁用，不能点击；请根据当前状态选择其他操作`;
-      return act("act.tap", {}, targetFor(e, elements), e.text || e.desc);
+      return act("act.tap", d.action === "long_press" ? { longPress: true } : {}, targetFor(e, elements), e.text || e.desc);
     }
     case "input":
       if (!d.text) return "input 需要 text";
@@ -353,22 +398,30 @@ export function toStep(d: Decision, obs: Observation, elements: readonly ScreenE
       return act("act.launch", { package: d.package }, null, "");
     case "swipe": {
       if (!d.direction) return "swipe 需要 direction";
-      const w = obs.screen?.width ?? 1080;
-      const h = obs.screen?.height ?? 2400;
-      // 端点留在安全区：不碰顶部状态栏，也不碰底部系统手势区。
-      // 真机：1440x2560 的屏幕上，从中心 ±25% 高度算出的 y1=1920 恰好等于这台机器**物理屏**的底边
-      // （wm size: physical 1080x1920 / override 1440x2560），上滑被系统当成「回桌面 / 切换应用」，
-      // 一次滑动就把前台从抖音搜索结果页切到了小红书。手势识别按物理屏算，override 尺寸给不出安全感。
-      const top = Math.round(h * 0.15);
-      const bottom = Math.round(h * 0.72);
-      const [cx, cy] = [Math.round(w / 2), Math.round((top + bottom) / 2)];
-      const dy = Math.round((bottom - top) / 2);
-      const dx = Math.round((w * 0.9 - w * 0.1) / 2);
-      const v = { up: [cx, cy + dy, cx, cy - dy], down: [cx, cy - dy, cx, cy + dy], left: [cx + dx, cy, cx - dx, cy], right: [cx - dx, cy, cx + dx, cy] }[d.direction];
-      return act("act.swipe", { x1: v[0], y1: v[1], x2: v[2], y2: v[3] }, null, "");
+      const args = swipePixels({ direction: d.direction }, obs.screen ?? { width: 1080, height: 2400 });
+      return args ? act("act.swipe", args, null, "") : "屏幕尺寸不足以滑动";
+    }
+    case "scroll":
+    case "scroll_until": {
+      const container = d.element === undefined ? undefined : elements[d.element];
+      if (!container?.scrollable || container.enabled === false) return "需要当前屏幕上可用的滚动容器编号";
+      if (!d.direction) return "滚动需要 direction";
+      if (d.action === "scroll_until") {
+        if (!d.text?.trim()) return "请指定要滚动查找的文字";
+        const sequence = new ScrollSequence(obs, container, d.text.trim(), d.direction, d.ratio ?? 0.6, d.maxSwipes ?? 5);
+        const first = sequence.next(obs);
+        if ("reason" in first) return first.reason;
+        onScroll?.(sequence);
+        return act("act.swipe", first.args, null, "");
+      }
+      const args = swipePixels({ direction: d.direction, ratio: d.ratio }, obs.screen, container.bounds);
+      if (!args) return "容器可滑动区域不足";
+      return act("act.swipe", { ...args, container: container.bounds }, null, "");
     }
     case "wait":
       return act("act.wait", { ms: 1500 }, null, "");
+    case "wait_until":
+      return act("act.wait", { condition: d.condition, timeoutMs: d.timeoutMs }, null, "");
     case "done":
       return { kind: "claim_done", evidence: d.reason || d.observe };
     case "fail":

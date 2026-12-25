@@ -62,6 +62,17 @@ export interface SkillRef {
   version: string;
 }
 
+export interface ReplayRef {
+  kind: "playbook" | "skill";
+  id: string;
+  version: string;
+  bundle_id?: string;
+  step: number;
+  total: number;
+  from?: string;
+  to?: string;
+}
+
 // ---- 各事件的 payload ----
 
 export interface Payloads {
@@ -75,6 +86,7 @@ export interface Payloads {
     read_only?: boolean;
     mode: "learning" | "execution";
     playbook_id: string | null;
+    recommended_skills?: SkillRef[];
     pending_action_id: string | null;
     /** 示范复跑：按哪次运行里的人工示范自己再做一遍（知识来源标为人工示范）。 */
     demonstration_run_id?: string;
@@ -83,6 +95,7 @@ export interface Payloads {
   Escalated: {
     step: "replan" | "navigate_back" | "downgrade" | "assist" | "report";
     reason: string;
+    replay?: ReplayRef;
   };
   RunInterrupted: { last_seq: number; detected_at: string };
   RunResumed: { from_subgoal_id: string };
@@ -92,6 +105,7 @@ export interface Payloads {
     steps: number;
     cost: number;
     prelim_failure_tag: FailureTag | null;
+    verification?: "passed" | "failed";
   };
 
   // 3.2 观察与模型调用
@@ -134,6 +148,7 @@ export interface Payloads {
     args: Sensitive<Record<string, unknown>>;
     target: TargetElement | null;
     via_skill: SkillRef | null;
+    replay?: ReplayRef;
     /** 可逆动作必填，供补偿使用。 */
     inverse: { primitive: string; args: Sensitive<Record<string, unknown>>; target?: TargetElement | null } | null;
   };
@@ -153,7 +168,19 @@ export interface Payloads {
     inverse_reason?: string;
   };
   /** notes：执行过程中值得记下的事，如自动切回了输入法；gate_id：失败原因是设备环境（环境关口），而不是做法不对。 */
-  ActionExecuted: { ok: boolean; error: string | null; screen_changed: boolean; duration_ms: number; notes?: string[]; gate_id?: string };
+  ActionExecuted: {
+    ok: boolean;
+    error: string | null;
+    screen_changed: boolean;
+    duration_ms: number;
+    device_ms?: number;
+    via?: string;
+    outcome_unknown?: boolean;
+    error_code?: string;
+    suggestion?: string;
+    notes?: string[];
+    gate_id?: string;
+  };
   /** 永不包含验证码本身。 */
   OtpFilled: { app: string; source: "notification" };
 
@@ -163,7 +190,7 @@ export interface Payloads {
   SubgoalAccepted: { subgoal_id: string; rule_results: Record<string, boolean>; claim?: string };
   SubgoalFailed: { subgoal_id: string; rule_results: Record<string, boolean> };
   NavigationFallback: { level: 1 | 2 | 3 | 4; target_node_id: string | null; ok: boolean };
-  CompensationExecuted: { for_event_id: string; ok: boolean; error: string | null };
+  CompensationExecuted: { for_event_id: string; ok: boolean; error: string | null; outcome_unknown?: boolean };
   CompensationCompleted: { total: number; failed: string[] };
 
   // 3.5 人机协作

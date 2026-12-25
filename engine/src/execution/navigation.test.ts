@@ -10,11 +10,36 @@ import { TrajectoryPendingActions } from "../governance/pending-action.ts";
 import type { Payloads, Scope, TargetElement } from "../trajectory/events.ts";
 import { readRun, TrajectoryWriter } from "../trajectory/writer.ts";
 import { runTask, type Observation, type Observer, type PlannedAction, type Planner } from "./loop.ts";
-import { navigateTo, type NavigationKnowledge } from "./navigation.ts";
+import { navigateTo, searchDestination, searchLanding, withSearchRoute, type NavigationKnowledge } from "./navigation.ts";
+import type { PlannerView, TaskSpec } from "./loop.ts";
 import { Run, RunRecorder } from "./run.ts";
 
 const ACC: Scope = { kind: "account", account_id: "acc-1" };
 const APP = "com.sankuai.meituan";
+
+test("直达只使用用户指定的关键词，保留手动输入，错误落点只尝试一次", async () => {
+  const task: TaskSpec = { runId: "search", scope: ACC, deviceId: "dev", trigger: "user", executeTask: true,
+    mode: "learning", targetApp: "com.ss.android.ugc.aweme", taskText: "抖音搜索「猫咪」，切换到视频", subgoals: [] };
+  const destination = searchDestination(task)!;
+  assert.deepEqual(destination, { package: task.targetApp, destination: "search_results", keyword: "猫咪", category: "视频" });
+  for (const taskText of ["搜索框输入「猫咪」", "不要搜「猫咪」", "搜索「猫咪」再搜索「小狗」"]) {
+    assert.equal(searchDestination({ ...task, taskText }), null);
+  }
+  assert.equal(searchDestination({ ...task, readOnly: true }), null);
+  const observed: Observation = { package: task.targetApp!, activity: ".Search", fingerprint: "f", texts: ["视频", "综合"],
+    inputFocused: false, composerText: null, pageKind: null, elements: [
+      { text: "猫咪", desc: "", bounds: [0, 0, 400, 100], editable: true, focused: false, clickable: true },
+      { text: "视频", desc: "", bounds: [0, 100, 240, 180], editable: false, focused: false, clickable: true },
+    ] };
+  assert.equal(searchLanding(destination, observed), false);
+  const planner = withSearchRoute({ async next() { return { kind: "give_up", reason: "fallback" }; } }, destination);
+  const view = { observation: observed } as PlannerView;
+  assert.equal((await planner.next(view)).kind, "act");
+  assert.equal((await planner.next(view)).kind, "give_up");
+  observed.elements![1]!.selected = true;
+  assert.equal(searchLanding(destination, observed), true);
+  assert.equal(searchLanding(destination, { ...observed, package: APP }), false);
+});
 
 /** 带返回栈的假美团：首页 → 美食 → 奶茶店；首页 → 超市。 */
 class StackPhone implements Observer, Executor {

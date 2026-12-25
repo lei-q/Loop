@@ -339,7 +339,7 @@ function cloudEvents(events: readonly AnyTrajectoryEvent[]): AnyTrajectoryEvent[
       case "ActionRequested": {
         const { primitive, target, args } = e.payload;
         const label = target?.text ?? target?.content_desc ?? "";
-        payload = { primitive, target: NAV_LABELS.has(label) ? { text: label } : null,
+        payload = { primitive, target: !args.longPress && NAV_LABELS.has(label) ? { text: label } : null,
           args: { ...(args.text !== undefined ? { text: PARAM_PLACEHOLDER } : {}),
             ...(typeof args.x === "number" ? { x: args.x } : {}), ...(typeof args.y === "number" ? { y: args.y } : {}) } };
         break;

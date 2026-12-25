@@ -79,6 +79,24 @@ function expectRun(fn: () => unknown, code: string): void {
 }
 
 describe("子目标与运行模式", () => {
+  test("未知结果写盘后崩溃，重建运行仍拒绝补偿、续做、重发或重提确认", () => {
+    for (const trigger of ["user", "submission", "revalidation"] as const) {
+      const rec = start(trigger, trigger, "execution");
+      subgoal(rec, "s1");
+      act(rec, { reversible: true });
+      const request = act(rec, { execute: false });
+      rec.record({ type: "ActionExecuted", source: "execution", causation_id: request, subgoal_id: "s1",
+        payload: { ok: false, error: "断线", outcome_unknown: true, screen_changed: false, duration_ms: 6 } });
+      const restored = RunRecorder.resume(root, writer, ACC, trigger);
+      assert.equal(restored.run.outcomeUnknown, true);
+      assert.equal(restored.run.recoveryPlan(clock)?.next.kind, "end_and_notify");
+      assert.deepEqual(restored.run.compensationsDue(), []);
+      expectRun(() => act(restored), "outcome_unknown");
+      expectRun(() => finish(restored), "outcome_unknown");
+      finish(restored, "fail");
+    }
+  });
+
   test("同一时刻只有一个子目标在进行，只能验收当前子目标", () => {
     const r = start("r1");
     subgoal(r, "s1");

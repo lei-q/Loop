@@ -21,7 +21,8 @@ export function recordSkillOutcomes(
   outcome: string,
   now: number,
 ): Array<{ id: string; ok: boolean; state?: string; error?: string }> {
-  if (outcome === "aborted") return [];
+  if (outcome === "aborted" || events.some((e) =>
+    (e.type === "ActionExecuted" || e.type === "CompensationExecuted") && e.payload.outcome_unknown)) return [];
   const executed = new Set(events.flatMap(e =>
     e.type === "ActionExecuted" && e.payload.ok && e.causation_id ? [e.causation_id] : []));
   return skillsUsedIn(events).map((u) => {
@@ -29,7 +30,9 @@ export function recordSkillOutcomes(
     if (!skill || skill.version !== u.version) return { id: u.id, ok: false, error: "技能已删除或版本变化" };
     const requests = events.filter(e => e.type === "ActionRequested" && e.payload.via_skill?.skill_id === u.id);
     // The model can still finish a task after the skill deviated. Credit only this version's own steps.
-    const ok = outcome === "success" && requests.length === skill.content.steps.length &&
+    const deviated = events.some((e) => e.type === "Escalated" && e.payload.replay?.kind === "skill" &&
+      e.payload.replay.id === u.id && e.payload.replay.version === u.version);
+    const ok = outcome === "success" && !deviated && requests.length === skill.content.steps.length &&
       requests.every((e, index) => e.type === "ActionRequested" && e.payload.via_skill?.version === u.version &&
         e.payload.primitive === skill.content.steps[index]!.primitive && executed.has(e.event_id));
     const r = manager.recordOutcome(u.id, { ok, at: now, runId: requests[0]?.run_id });

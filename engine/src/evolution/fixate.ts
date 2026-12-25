@@ -23,6 +23,8 @@ import { contentVersion } from "../skills/skill-port.ts";
 
 export function stepsFromPlaybook(
   steps: readonly {
+    from?: string;
+    to?: string;
     action: {
       primitive: string;
       args?: Record<string, unknown>;
@@ -39,6 +41,10 @@ export function stepsFromPlaybook(
     if (t?.resource_id) locator["resource_id"] = t.resource_id;
     const args = a.args && Object.keys(a.args).length > 0 ? a.args : undefined;
     const step: SkillStep = { primitive: a.primitive };
+    if (s.from && s.to) {
+      step.from = s.from;
+      step.to = s.to;
+    }
     if (args) step.args = args;
     if (Object.keys(locator).length > 0) step.target = locator;
     return step;

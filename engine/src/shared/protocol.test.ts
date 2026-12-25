@@ -57,6 +57,8 @@ const VALID: Record<string, unknown> = {
     timings: { screencapMs: 10, dumpMs: 20, foregroundMs: 5, totalMs: 35 },
   },
   "device.act": { deviceId: "172.25.58.1:5555", runId: "task-1", actionId: "e12", action: { kind: "tap", x: 100, y: 200 } },
+  "device.waitUntil": { deviceId: "fake", runId: "r1", timeoutMs: 3000, condition: { kind: "text", value: "加载中", gone: true } },
+  "device.waitUntil.result": { status: "matched", ms: 120, polls: 2 },
   "device.act.result": { ok: false, blocked: { reason: "commit_denied", word: "发送" } },
   "assistance.request": {
     runId: "task-1", requestId: "task-1:1",
@@ -88,8 +90,8 @@ const VALID: Record<string, unknown> = {
 };
 
 describe("协议 schema：每条消息都有可校验的样本", () => {
-  test("29 条消息都有样本，且都能通过", () => {
-    assert.equal(MESSAGES.length, 29);
+  test("协议的每个方法都与一条合法样本对应", () => {
+    assert.equal(MESSAGES.length, Object.keys(VALID).length);
     for (const m of MESSAGES) {
       const sample = VALID[m.name];
       assert.ok(sample !== undefined, `缺少样本：${m.name}`);
@@ -100,6 +102,13 @@ describe("协议 schema：每条消息都有可校验的样本", () => {
 });
 
 describe("协议 schema：拒绝不合规的消息", () => {
+  test("等待条件明确指定匹配方式，限制等待预算", () => {
+    const base = VALID["device.waitUntil"] as Record<string, unknown>;
+    for (const invalid of [{ timeoutMs: 10001 }, { timeoutMs: 0 }, { condition: { kind: "text" } },
+      { condition: { kind: "stable", gone: true } }, { condition: { kind: "id", value: "" } }]) {
+      assert.equal(validate(message("device.waitUntil")!, { ...base, ...invalid }).ok, false);
+    }
+  });
   const failing = (name: string, value: unknown): string[] => {
     const schema = message(name) as MessageSchema;
     const r = validate(schema, value);

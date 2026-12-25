@@ -140,6 +140,7 @@ export function eligibleSkills(
       const skill = {
         id: c.id,
         version: b.bundleId,
+        bundleId: b.bundleId,
         content: { ...content, app, name: "已验证的导航技能", notes: `任务模板：${pb.template}` },
       };
       out.push({ skill, playbook: pb, bundleId: b.bundleId, expires: Date.parse(b.expiresAt) });

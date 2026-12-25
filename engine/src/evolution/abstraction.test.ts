@@ -807,7 +807,7 @@ describe("滑动进流程", () => {
     const step = await planner.next(view);
     assert.ok(step.kind === "act");
     assert.equal(step.action.primitive, "act.swipe");
-    assert.deepEqual(step.action.args, { x1: 720, y1: 1920, x2: 720, y2: 640 });
+    assert.deepEqual(step.action.args, { x1: 720, y1: 1843, x2: 720, y2: 384 });
   });
 });
 

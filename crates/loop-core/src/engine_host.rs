@@ -2,7 +2,7 @@ use crate::gateway::{GateError, Gateway, Takeover};
 use crate::phone::{BoxFut, Phone};
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use loop_device::device::{ActResult, Action, Device, Observation, ObserveMode};
+use loop_device::device::{ActResult, Action, Device, Observation, ObserveMode, SearchRouteUnavailable, search_route};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
+
+mod wait;
 
 /// 读屏可以在重连后重试，已派发的动作则无论结果如何都不重发。
 pub fn single_dispatch(device: Device) -> impl Phone {
@@ -108,6 +110,7 @@ impl ShadowPolicy {
                 "act.clear_input",
                 "act.swipe",
                 "act.key",
+                "device.waitUntil",
             ]
         } else {
             &["act.tap", "act.back"]
@@ -124,6 +127,7 @@ struct ShadowDevice<P: Phone> {
     audit: File,
     halted: bool,
     policy: Option<ShadowPolicy>,
+    search_app: Option<String>,
 }
 
 impl<P: Phone> ShadowDevice<P> {
@@ -172,6 +176,7 @@ impl<P: Phone> ShadowDevice<P> {
             audit,
             halted: false,
             policy: None,
+            search_app: None,
         })
     }
 
@@ -192,6 +197,7 @@ impl<P: Phone> ShadowDevice<P> {
             "设备不属于当前影子运行"
         );
         match method {
+            "device.waitUntil" => self.wait_until(params).await,
             "device.observe" => {
                 self.last_frame = None;
                 let mode: ObserveMode = serde_json::from_value(params["mode"].clone())?;
@@ -263,16 +269,32 @@ impl<P: Phone> ShadowDevice<P> {
                 if raw["kind"] == "text" && raw["clear"] == true {
                     return self.clear_focused(id, raw, sequence, frame).await;
                 }
-                let action = shadow_action(raw, frame.as_ref(), self.policy.as_ref());
+                let action = if raw["kind"] == "navigate" {
+                    search_action(raw, self.search_app.as_deref(), frame.as_ref())
+                } else {
+                    shadow_action(raw, frame.as_ref(), self.policy.as_ref())
+                };
                 // 点按依赖页面位置，派发前必须确认当前页与最后一次观察一致；
                 // 输入只要求同一前台、聚焦输入框仍在（键盘弹出本身会改动控件树）。
                 let mut search_enter = false;
                 let action = match action {
-                    Some(Action::Tap { .. }) => {
+                    Some(Action::Swipe { .. }) if raw.get("container").is_some() => {
+                        let before = frame.as_ref().unwrap();
+                        let current = self.gateway.observe(ObserveMode::Tree).await;
+                        if !current.as_ref().is_ok_and(|now| before.foreground == now.foreground && valid_container(raw, now)) {
+                            return self.complete(id, raw, sequence,
+                                json!({"ok":false,"error":"滚动区域已经变化，请重新观察"}),
+                                "rejected", Some("element_stale"));
+                        }
+                        action
+                    }
+                    Some(Action::Tap { .. } | Action::LongPress { .. }) => {
                         let before = frame.as_ref().unwrap();
                         let point = tap_target(raw).unwrap_or((-1, -1));
                         match self.gateway.observe(ObserveMode::Both).await {
-                            Ok(now) if same_target(before, &now, point.0, point.1) => action,
+                            Ok(now) if same_target(before, &now, point.0, point.1)
+                                && (raw["kind"] != "longPress" || now.tree.as_ref().and_then(|tree|
+                                    crate::selector::node_at(tree, point.0, point.1)).is_some_and(|n| n.long_clickable)) => action,
                             Err(GateError::TakenOver) => {
                                 return self.complete(
                                     id,
@@ -305,7 +327,7 @@ impl<P: Phone> ShadowDevice<P> {
                     }
                     Some(Action::Text { .. }) => match self.gateway.observe(ObserveMode::Both).await
                     {
-                        Ok(now) if text_ready(&now) => action,
+                        Ok(now) if frame.as_ref().is_some_and(|before| same_input(before, &now)) => action,
                         Err(GateError::TakenOver) => {
                             return self.complete(
                                 id,
@@ -360,7 +382,13 @@ impl<P: Phone> ShadowDevice<P> {
                     } else {
                         self.gateway.act(&action).await
                     } {
-                        Ok(result) => (json!({"ok": true, "ms": result.ms}), "succeeded", None),
+                        Ok(result) => {
+                            let mut reply = json!({"ok": true, "ms": result.ms});
+                            if let Some(via) = result.via {
+                                reply["via"] = json!(via);
+                            }
+                            (reply, "succeeded", None)
+                        }
                         Err(GateError::TakenOver) => {
                             (blocked("takeover"), "blocked", Some("takeover"))
                         }
@@ -372,8 +400,16 @@ impl<P: Phone> ShadowDevice<P> {
                             "blocked",
                             Some("commit_denied"),
                         ),
-                        Err(GateError::Device(_)) => (
-                            json!({"ok": false, "error": "设备动作结果未知，宿主停止本轮", "outcomeUnknown": true}),
+                        Err(GateError::Device(error)) if error.to_string().contains("这部手机上没有安装") => (
+                            json!({"ok":false, "error":"这部手机上没有安装目标应用"}),
+                            "rejected", Some("app_not_installed"),
+                        ),
+                        Err(GateError::Device(error)) if error.is::<SearchRouteUnavailable>() => (
+                            json!({"ok":false, "error":"当前版本未提供搜索路由，请从页面进入搜索"}),
+                            "rejected", Some("route_unavailable"),
+                        ),
+                        Err(GateError::Device(error)) => (
+                            unknown_action(&error),
                             "unknown",
                             Some("device_error"),
                         ),
@@ -395,10 +431,20 @@ impl<P: Phone> ShadowDevice<P> {
         id: &str,
         raw: &Value,
         sequence: usize,
-        result: Value,
+        mut result: Value,
         phase: &str,
         reason: Option<&str>,
     ) -> Result<Value> {
+        if phase == "rejected" {
+            let code = reason.unwrap_or("unsupported_kind");
+            result["errorCode"] = json!(code);
+            result["suggestion"] = json!(match code {
+                "text_focus_lost" | "no_focused_field" => "请重新选中输入框",
+                "app_not_installed" => "请在目标手机安装应用后重试",
+                "unsupported_kind" | "clear_unsupported" => "请改用支持的操作",
+                _ => "请重新读取当前页面并定位目标",
+            });
+        }
         self.record(sequence, phase, reason)?;
         self.actions
             .insert(id.to_owned(), (raw.clone(), result.clone()));
@@ -435,7 +481,7 @@ impl<P: Phone> ShadowDevice<P> {
             );
         };
         match self.gateway.observe(ObserveMode::Both).await {
-            Ok(now) if text_ready(&now) => {}
+            Ok(now) if same_input(&frame, &now) => {}
             Err(GateError::TakenOver) => {
                 return self.complete(
                     id,
@@ -475,7 +521,9 @@ impl<P: Phone> ShadowDevice<P> {
                 Err(GateError::TakenOver) => return self.complete(id, raw, sequence, blocked("takeover"), "blocked", Some("takeover")),
                 Err(GateError::HumanOnly(_)) => return self.complete(id, raw, sequence, blocked("human_only"), "blocked", Some("human_only")),
                 Err(GateError::CommitDenied { .. }) => return self.complete(id, raw, sequence, blocked("commit_denied"), "blocked", Some("commit_denied")),
-                Err(GateError::Device(_)) => return self.complete(id, raw, sequence, json!({"ok":false,"error":"清空时设备动作结果未知，宿主停止本轮","outcomeUnknown":true}), "unknown", Some("device_error")),
+                Err(GateError::Device(error)) => {
+                    return self.complete(id, raw, sequence, unknown_action(&error), "unknown", Some("device_error"));
+                }
             }
         }
         let result = json!({"ok": true, "ms": ms, "notes": [format!("清空输入框：逐字删除 {count} 个字符")]});
@@ -508,8 +556,10 @@ pub(crate) fn xhs_search_input(frame: &Observation) -> bool {
         && focused_editable(frame).is_some()
 }
 
-fn text_ready(frame: &Observation) -> bool {
-    frame.foreground.is_some() && focused_editable(frame).is_some()
+fn same_input(before: &Observation, now: &Observation) -> bool {
+    let (Some(old), Some(current)) = (focused_editable(before), focused_editable(now)) else { return false };
+    before.foreground == now.foreground && old.id == current.id && old.text == current.text
+        && (!old.id.is_empty() || old.bounds == current.bounds)
 }
 
 fn clear_count(frame: &Observation) -> Option<usize> {
@@ -603,6 +653,25 @@ fn same_target(before: &Observation, now: &Observation, x: i32, y: i32) -> bool 
     }
 }
 
+fn unknown_action(error: &anyhow::Error) -> Value {
+    let detail = format!("{error:#}").to_ascii_lowercase();
+    let code = if detail.contains("unauthorized") {
+        "device_unauthorized"
+    } else if loop_device::adb::is_lost(&detail) {
+        "device_offline"
+    } else if detail.contains("dump timed out") || detail.contains("reader timed out") {
+        "tree_timeout"
+    } else if detail.contains("input method") || detail.contains("输入法") {
+        "input_unavailable"
+    } else if detail.contains("has crashed") || detail.contains("process crashed") {
+        "app_crashed"
+    } else {
+        "device_error"
+    };
+    json!({"ok": false, "error": "设备动作结果未知，宿主停止本轮", "outcomeUnknown": true,
+        "errorCode": code, "suggestion": "请先核对手机上的实际结果，避免重复操作"})
+}
+
 fn blocked(reason: &str) -> Value {
     json!({"ok": false, "blocked": {"reason": reason}})
 }
@@ -620,6 +689,8 @@ pub fn action_summary(payload: &Value) -> Option<String> {
     };
     let args = &payload["args"];
     match primitive {
+        "act.deeplink" => Some("直达搜索页".into()),
+        "act.tap" if args["longPress"] == true => Some("长按控件".into()),
         "act.tap" => Some(
             match label("text")
                 .or_else(|| label("content_desc"))
@@ -794,6 +865,22 @@ fn tap_on_system_dialog(frame: &Observation, raw: &Value) -> bool {
         .is_some_and(|hit| (hit.x - x).abs() <= 40 && (hit.y - y).abs() <= 40)
 }
 
+fn valid_container(raw: &Value, frame: &Observation) -> bool {
+    let Some(tree) = frame.tree.as_ref() else { return false };
+    let Some([left, top, right, bottom]) = serde_json::from_value::<[i32; 4]>(raw["container"].clone()).ok() else {
+        return false;
+    };
+    let hits = tree.nodes.iter().filter(|n| {
+        let b = n.bounds;
+        n.scrollable && n.enabled && !n.password && frame.is_in_foreground(&n.package)
+            && [b.left,b.top,b.right,b.bottom] == [left,top,right,bottom]
+    }).count();
+    hits == 1 && [("x1","y1"),("x2","y2")].iter().all(|(x,y)| {
+        raw[*x].as_i64().is_some_and(|v| (i64::from(left)..i64::from(right)).contains(&v)) &&
+        raw[*y].as_i64().is_some_and(|v| (i64::from(top)..i64::from(bottom)).contains(&v))
+    })
+}
+
 fn screen_dims(frame: &Observation) -> Option<(u32, u32)> {
     let png = frame.screenshot.as_deref()?;
     Some((
@@ -842,6 +929,20 @@ fn any_tappable(
 }
 
 // 有同帧证据才放行；批次额外放行目标 App 内的输入、滑动与返回，不透传提交、任意键或跨 App 启动。
+fn search_action(raw: &Value, target: Option<&str>, frame: Option<&Observation>) -> Option<Action> {
+    let package = target?;
+    if raw["package"] != package || !frame?.is_in_foreground(package) || raw.get("uri").is_some() {
+        return None;
+    }
+    let keyword = match raw["destination"].as_str()? {
+        "search" if raw.get("keyword").is_none() => None,
+        "search_results" => Some(raw["keyword"].as_str()?),
+        _ => return None,
+    };
+    search_route(package, keyword)?;
+    Some(Action::OpenSearch { package: package.to_owned(), keyword: keyword.map(str::to_owned) })
+}
+
 fn shadow_action(
     raw: &Value,
     frame: Option<&Observation>,
@@ -862,6 +963,9 @@ fn shadow_action(
         }
         "swipe" if batch => {
             let frame = frame?;
+            if raw.get("container").is_some() && !valid_container(raw, frame) {
+                return None;
+            }
             if !policy?.matches_app(frame.foreground_package()) {
                 return None;
             }
@@ -929,7 +1033,7 @@ fn shadow_action(
             "BACK" => Some(Action::Key { code: 4 }),
             _ => None,
         },
-        "tap" => {
+        "tap" | "longPress" => {
             let frame = frame?;
             let (width, height) = screen_dims(frame)?;
             let tree = frame.tree.as_ref()?;
@@ -962,6 +1066,12 @@ fn shadow_action(
                 && !matches!(node.desc.as_str(), "我" | "我的")
             {
                 return None;
+            }
+            if raw["kind"] == "longPress" {
+                if !batch || on_dialog || policy?.package.is_some() || !node.long_clickable {
+                    return None;
+                }
+                return Some(Action::LongPress { x, y, ms: Some(650) });
             }
             Some(Action::Tap { x, y })
         }
@@ -1191,6 +1301,17 @@ async fn run_engine<P: Phone>(
         read_only,
     )?;
     device.policy = Some(policy.clone());
+    let mut primitives = policy.primitives().to_vec();
+    if matches!(origin, RunOrigin::Chat { .. }) && !read_only {
+        primitives.push("act.longPress");
+        if matches!(package, "com.xingin.xhs" | "com.ss.android.ugc.aweme")
+            && !["输入", "键入", "打字", "搜索框", "不要搜索", "不搜索"].iter().any(|word| goal.contains(word))
+            && (goal.contains("搜") || goal.contains("查找"))
+        {
+            device.search_app = Some(package.to_owned());
+            primitives.push("act.deeplink");
+        }
+    }
     if reset_app {
         // 与任务集的 prelude 等价：回桌面，再停掉那三个 App；只做前台复位，不碰账号内容。
         let reset = async {
@@ -1316,7 +1437,7 @@ async fn run_engine<P: Phone>(
         .spawn()?;
     let serial = device.gateway.serial();
     let hello = json!({
-        "protocolVersion":"1", "hostVersion":env!("CARGO_PKG_VERSION"), "deviceIds":[serial], "primitiveManifest":policy.primitives(),
+        "protocolVersion":"1", "hostVersion":env!("CARGO_PKG_VERSION"), "deviceIds":[serial], "primitiveManifest":primitives,
         "safetyFloor":{"commitWords":if read_only { crate::phone_task::COMMIT_WORDS } else { &[] },"humanOnlyKinds":[],"taintedPolicy":true},
         "modelRoutes":routes, "dataDir":data_dir,
     });
@@ -1894,6 +2015,7 @@ where
         let mut lines = reader.lines();
         let mut ready = false;
         let mut accepted = false;
+        let mut receipt_deadline = None;
         let mut claims = Vec::new();
         let mut action_steps: Vec<String> = Vec::new();
         let mut assistance = Assistance::default();
@@ -1902,7 +2024,10 @@ where
         let mut reuse_feedback: Option<Value> = None;
         loop {
             // 协助期间引擎仍会观察，甚至自行判定完成。优先处理已到达的结束事件。
-            let line = if let (Some(chat), Some(deadline)) = (&mut desktop, assistance.deadline) {
+            let line = if let Some(deadline) = receipt_deadline {
+                tokio::time::timeout_at(deadline, lines.next_line()).await
+                    .context("动作结果未知，请先核对手机，避免重复操作")??
+            } else if let (Some(chat), Some(deadline)) = (&mut desktop, assistance.deadline) {
                 tokio::select! {
                     biased;
                     line = lines.next_line() => line?,
@@ -1946,9 +2071,13 @@ where
             anyhow::ensure!(msg["jsonrpc"] == "2.0", "引擎消息不是 JSON-RPC 2.0");
             if let Some(method) = msg["method"].as_str() {
                 let params = &msg["params"];
+                if device.halted {
+                    anyhow::ensure!(matches!(method, "run.event" | "run.finished") && msg.get("id").is_none(),
+                        "动作结果未知，请先核对手机，避免重复操作");
+                }
                 if let Some(id) = msg.get("id") {
                     anyhow::ensure!(ready, "握手前收到引擎请求");
-                    anyhow::ensure!(accepted || method != "device.act", "引擎接受运行前不得请求设备动作");
+                    anyhow::ensure!(accepted || !matches!(method, "device.act" | "device.waitUntil"), "引擎接受运行前不得请求设备动作");
                     if method == "assistance.request" && let Some(chat) = &mut desktop {
                         anyhow::ensure!(accepted, "引擎接受运行前不得请求协助");
                         let result = assistance.request(chat, id, params, &device.run_id)?;
@@ -1958,7 +2087,11 @@ where
                         continue;
                     }
                     let prior = stage;
-                    stage = if method == "device.observe" { "读取手机画面" } else { "执行手机动作（结果未知，请先核对手机）" };
+                    stage = match method {
+                        "device.observe" => "读取手机画面",
+                        "device.waitUntil" => "等待手机页面就绪",
+                        _ => "执行手机动作（结果未知，请先核对手机）",
+                    };
 
                     let response = match device.request(method, params).await {
                         Ok(value) => json!({"jsonrpc":"2.0", "id":id, "result":value}),
@@ -1972,12 +2105,22 @@ where
                         }
                     };
                     stage = if assistance.deadline.is_some() {prior} else {"等待引擎下一步"};
+                    if device.halted {
+                        // 仅接收收尾事件，让引擎把本次回执落盘、任务卡记录核对提示。
+                        anyhow::ensure!(response["result"]["outcomeUnknown"] == true,
+                            "动作审计失败，请先核对手机，避免重复操作");
+                        receipt_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+                    }
                     send(&mut writer, response).await?;
-                    anyhow::ensure!(!device.halted, "宿主停止影子运行：动作结果未知或审计写入失败");
                 } else if method == "run.finished" {
                     let rid = params["runId"].as_str().unwrap_or_default();
                     anyhow::ensure!(accepted && (rid == device.run_id.as_str()), "收到不匹配的结束通知");
                     let mut result = params.clone();
+                    if device.halted {
+                        return Ok(json!({"runId":rid,"outcome":"fail","outcomeUnknown":true,
+                            "result":"手机动作结果未知，请先核对手机上的实际结果，避免重复操作",
+                            "actionSteps":action_steps,"acceptedClaims":[]}));
+                    }
                     result["acceptedClaims"] = json!(claims);
                     result["actionSteps"] = json!(action_steps);
                     if let Some(reuse) = &reuse_feedback {
@@ -2088,6 +2231,9 @@ mod tests {
     #[derive(Default)]
     struct FakePhone {
         calls: AtomicUsize,
+        tree_reads: AtomicUsize,
+        full_reads: AtomicUsize,
+        slow_tree: bool,
         disconnect: bool,
         changed: std::sync::atomic::AtomicBool,
         /// 模拟点击「设置」后真正进入另一个页面。
@@ -2106,8 +2252,16 @@ mod tests {
             "fixture"
         }
 
-        fn observe(&self, _: ObserveMode) -> BoxFut<'_, Observation> {
-            Box::pin(async {
+        fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation> {
+            Box::pin(async move {
+                if matches!(mode, ObserveMode::Tree) {
+                    self.tree_reads.fetch_add(1, Ordering::Relaxed);
+                    if self.slow_tree {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                } else {
+                    self.full_reads.fetch_add(1, Ordering::Relaxed);
+                }
                 let page = if self.navigate && self.changed.load(Ordering::Relaxed) {
                     "账号与安全"
                 } else {
@@ -2495,6 +2649,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wait_until_uses_tree_only_and_invalidates_prior_frame() -> Result<()> {
+        let dir = TestDir::new();
+        let takeover = Takeover::default();
+        let mut device = ShadowDevice::new(FakePhone::default(), takeover.clone(), "r1".into(), &dir.0.join("audit"))?;
+        device.request("device.observe", &json!({"deviceId":"fixture","mode":"both"})).await?;
+        let request = |condition| json!({"deviceId":"fixture","runId":"r1","timeoutMs":1000,"condition":condition});
+        for condition in [json!({"kind":"text","value":"设置"}),json!({"kind":"text","value":"加载","gone":true}),
+            json!({"kind":"package","value":"com.example"}),json!({"kind":"activity","value":".Main"}),json!({"kind":"input_focused"})] {
+            let result = device.request("device.waitUntil", &request(condition)).await?;
+            assert_eq!(result["status"], "matched", "{result}");
+            assert_eq!(result["polls"], 1);
+        }
+        let stable = request(json!({"kind":"stable"}));
+        let result = device.request("device.waitUntil", &stable).await?;
+        assert_eq!(result["polls"], 2);
+        assert_eq!(result["status"], "matched");
+        assert!(device.last_frame.is_none());
+        assert_eq!(device.gateway.phone_ref().full_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(device.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 7);
+        takeover.take();
+        let result = device.request("device.waitUntil", &stable).await?;
+        assert_eq!(result["status"], "takeover");
+        assert_eq!(device.gateway.phone_ref().calls.load(Ordering::Relaxed), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wait_until_bounds_slow_reads_and_never_interprets_failure_as_gone() -> Result<()> {
+        let dir = TestDir::new();
+        let phone = FakePhone { slow_tree: true, ..Default::default() };
+        let mut device = ShadowDevice::new(phone, Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let mut request = json!({"deviceId":"fixture","runId":"r1","timeoutMs":20,
+            "condition":{"kind":"id","value":"loader","gone":true}});
+        let result = device.request("device.waitUntil", &request).await?;
+        assert_eq!(result["status"], "tree_timeout");
+        request["timeoutMs"] = json!(10001);
+        assert!(device.request("device.waitUntil", &request).await.is_err());
+        assert_eq!(device.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn shadow_disconnect_leaves_durable_unknown_and_never_dispatches_again() {
         let dir = TestDir::new();
         let path = dir.0.join("audit.jsonl");
@@ -2513,6 +2709,8 @@ mod tests {
         bridge.request("device.observe", &observe).await.unwrap();
         let first = bridge.request("device.act", &act("first")).await.unwrap();
         assert_eq!(first["outcomeUnknown"], true);
+        assert_eq!(first["errorCode"], "device_offline");
+        assert!(first["suggestion"].as_str().unwrap().contains("核对"));
         assert_eq!(
             bridge.request("device.act", &act("first")).await.unwrap(),
             first
@@ -2527,6 +2725,33 @@ mod tests {
             .map(|line| serde_json::from_str::<Value>(line).unwrap()["phase"].clone())
             .collect();
         assert_eq!(phases, vec!["started", "unknown"]);
+    }
+
+    #[tokio::test]
+    async fn unknown_receipt_drains_final_events_but_never_accepts_success() -> Result<()> {
+        let dir = TestDir::new();
+        let phone = FakePhone { disconnect: true, ..Default::default() };
+        let mut device = ShadowDevice::new(phone, Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let replies = r#"{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}
+{"jsonrpc":"2.0","id":2,"result":{"accepted":true,"runId":"r1"}}
+{"jsonrpc":"2.0","id":"a","method":"device.act","params":{"deviceId":"fixture","runId":"r1","actionId":"step1","action":{"kind":"back"}}}
+{"jsonrpc":"2.0","method":"run.event","params":{"runId":"r1","event":{"type":"ActionExecuted","payload":{"outcome_unknown":true,"ok":false}}}}
+{"jsonrpc":"2.0","method":"run.finished","params":{"runId":"r1","outcome":"success"}}
+"#;
+        let received = AtomicUsize::new(0);
+        let events = |event: &Value| {
+            if event["payload"]["outcome_unknown"] == true {
+                received.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(())
+        };
+        let desktop = Desktop { data_dir: &dir.0, events: &events, control: tokio::sync::mpsc::unbounded_channel().1 };
+        let result = run_stdio(&mut device, replies.as_bytes(), tokio::io::sink(), json!({}),
+            json!({"runId":"r1"}), Duration::from_secs(5), Some(desktop)).await?;
+        assert_eq!(result["outcome"], "fail");
+        assert_eq!(result["outcomeUnknown"], true);
+        assert_eq!(received.load(Ordering::Relaxed), 1);
+        Ok(())
     }
 
     #[tokio::test]
@@ -3263,6 +3488,24 @@ exec sleep 15
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn search_and_long_press_respect_application_and_target() {
+        let search = json!({"kind":"navigate","package":"com.xingin.xhs","destination":"search"});
+        let mut frame = Observation { foreground: Some("com.xingin.xhs/.Main".into()), ..Default::default() };
+        assert!(matches!(search_action(&search, Some("com.xingin.xhs"), Some(&frame)), Some(Action::OpenSearch { .. })));
+        assert!(search_action(&search, None, Some(&frame)).is_none());
+        let mut unsafe_route = search.clone();
+        unsafe_route["uri"] = json!("other://page");
+        assert!(search_action(&unsafe_route, Some("com.xingin.xhs"), Some(&frame)).is_none());
+        frame.foreground = Some("com.example/.Main".into());
+        assert!(search_action(&search, Some("com.xingin.xhs"), Some(&frame)).is_none());
+        frame.screenshot = Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x09\x60".to_vec());
+        frame.tree = Some(UiTree::parse(r#"<hierarchy><node text="选项" long-clickable="true" package="com.example" bounds="[0,10][200,110]"/></hierarchy>"#).unwrap());
+        let hold = json!({"kind":"longPress","x":100,"y":60});
+        assert!(matches!(shadow_action(&hold, Some(&frame), Some(&ShadowPolicy::delegated())), Some(Action::LongPress { .. })));
+        assert!(shadow_action(&hold, Some(&frame), Some(&ShadowPolicy::batch("com.example"))).is_none());
     }
 
     #[test]

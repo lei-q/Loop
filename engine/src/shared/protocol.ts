@@ -8,6 +8,24 @@
 
 export const PROTOCOL_VERSION = "1" as const;
 
+const WAIT_KINDS = ["text", "id", "package", "activity", "input_focused", "list_updated", "stable"] as const;
+export interface WaitCondition {
+  kind: (typeof WAIT_KINDS)[number];
+  value?: string;
+  gone?: boolean;
+}
+
+export function validWait(condition: unknown, timeoutMs: unknown): condition is WaitCondition {
+  if (!condition || typeof condition !== "object" || !Number.isSafeInteger(timeoutMs) || Number(timeoutMs) < 1 || Number(timeoutMs) > 10_000) return false;
+  const c = condition as WaitCondition;
+  if (!WAIT_KINDS.includes(c.kind) || Object.keys(c).some((k) => !["kind", "value", "gone"].includes(k))) return false;
+  if (c.gone !== undefined && (typeof c.gone !== "boolean" || !["text", "id"].includes(c.kind))) return false;
+  if (["text", "id", "package", "activity"].includes(c.kind)) {
+    return typeof c.value === "string" && c.value.trim().length > 0 && Buffer.byteLength(c.value) <= 512;
+  }
+  return c.value === undefined;
+}
+
 export type Type =
   | { kind: "string"; enum?: readonly string[] }
   | { kind: "number" }
@@ -231,6 +249,23 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     },
   },
   {
+    name: "device.waitUntil",
+    direction: "engine->host",
+    fields: {
+      deviceId: { type: S() }, runId: { type: S() }, timeoutMs: { type: N },
+      condition: { type: obj({ kind: { type: S(WAIT_KINDS) }, value: { type: S(), optional: true }, gone: { type: B, optional: true } }) },
+    },
+    check: (v) => validWait(v["condition"], v["timeoutMs"]) ? null : "等待条件或时限无效",
+  },
+  {
+    name: "device.waitUntil.result",
+    direction: "host->engine",
+    fields: {
+      status: { type: S(["matched", "timeout", "tree_timeout", "tree_unavailable", "device_offline", "popup", "takeover", "human_only", "outside_target_app"]) },
+      ms: { type: N }, polls: { type: N },
+    },
+  },
+  {
     name: "device.act",
     direction: "engine->host",
     fields: {
@@ -239,7 +274,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
       actionId: { type: S() },
       action: {
         type: obj({
-          kind: { type: S(["tap", "longPress", "swipe", "text", "key", "back", "home", "launch", "stop", "keyboard"]) },
+          kind: { type: S(["tap", "longPress", "swipe", "text", "key", "back", "home", "launch", "stop", "keyboard", "navigate"]) },
         }),
       },
     },
@@ -250,7 +285,10 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     fields: {
       ok: { type: B },
       ms: { type: N, optional: true },
-      via: { type: S(["ime", "input", "paste"]), optional: true },
+      via: { type: S(["ime", "input", "paste", "scrcpy-text"]), optional: true },
+      outcomeUnknown: { type: B, optional: true },
+      errorCode: { type: S(), optional: true },
+      suggestion: { type: S(), optional: true },
       // 执行过程中值得记下的事（如自动切回输入法、清空改用逐字删除）：引擎写进轨迹，排障要用
       notes: { type: arr(S()), optional: true },
       error: { type: S(), optional: true },
@@ -261,7 +299,11 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
       },
     },
     // 契约 §2.2：blocked 与 error 严格分开——一个是底线拦截，一个是设备故障
-    check: (v) => (v["blocked"] !== undefined && v["error"] !== undefined ? "blocked 与 error 不能同时出现：一个是被底线拦下，一个是设备故障" : null),
+    check: (v) => {
+      if (v["blocked"] !== undefined && v["error"] !== undefined) return "blocked 与 error 不能同时出现：一个是被底线拦下，一个是设备故障";
+      if (v["outcomeUnknown"] && (v["ok"] || v["blocked"] || v["gate"])) return "结果未知的动作不能同时成功、被拦截或等待环境处理";
+      return null;
+    },
   },
   {
     name: "assistance.request",

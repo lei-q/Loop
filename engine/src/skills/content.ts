@@ -60,6 +60,13 @@ export function validateSkillContent(c: SkillContent): string | null {
   for (let i = 0; i < c.steps.length; i++) {
     const s = c.steps[i] as SkillStep | undefined;
     if (!s || typeof s !== "object") return `第 ${i + 1} 步不是对象`;
+    if (s.from !== undefined || s.to !== undefined) {
+      if (!c.app || typeof s.from !== "string" || !s.from.trim() || typeof s.to !== "string" || !s.to.trim()) {
+        return `第 ${i + 1} 步缺少应用或完整的起止页`;
+      }
+      const previous = c.steps[i - 1];
+      if (previous?.to && previous.to !== s.from) return `第 ${i + 1} 步起点与上一步终点不符`;
+    }
     if (typeof s.primitive !== "string" || !ALLOWED_SKILL_PRIMITIVES.includes(s.primitive)) {
       return `第 ${i + 1} 步的原语 ${String(s.primitive)} 不在技能白名单内`;
     }

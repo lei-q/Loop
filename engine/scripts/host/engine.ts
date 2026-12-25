@@ -17,6 +17,8 @@ import { runTask, type LoopDeps } from "../../src/execution/loop.ts";
 import { criteriaFor, launchOnly } from "../../src/execution/completion-criteria.ts";
 import { newPendingActionId } from "../../src/execution/ids.ts";
 import { PlaybookPlanner } from "../../src/execution/playbook-planner.ts";
+import { UNKNOWN_OUTCOME } from "../../src/execution/run.ts";
+import { searchDestination, withSearchRoute } from "../../src/execution/navigation.ts";
 import { SkillPlanner } from "../../src/execution/skill-planner.ts";
 import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
 import { recoverRun } from "../../src/execution/recovery.ts";
@@ -224,7 +226,11 @@ export class Engine {
       this.rulebook ??= loadRuleBook(join(cfg.dataDir, "trajectory"), { signed: this.hooks.constitution }).rulebook;
       this.models = models;
       this.hello = cfg;
-      const reply = { kernelVersion: "0.1.0", capabilities: ["shadow", "resume", "sandbox"], schemaVersion: 1 };
+      const capabilities = ["shadow", "resume", "sandbox"];
+      for (const feature of ["device.waitUntil", "act.longPress", "act.deeplink"]) {
+        if (cfg.primitiveManifest.includes(feature)) capabilities.push(feature);
+      }
+      const reply = { kernelVersion: "0.1.0", capabilities, schemaVersion: 1 };
       assertMessage("engine.hello.reply", reply);
       return reply;
     });
@@ -498,6 +504,7 @@ export class Engine {
     const { task, hit } = this.buildTask(req, prep.knowledge);
     const recall = this.recallFor(req, hit);
     const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(req.targetApp ?? hit?.playbook.app ?? null);
+    if (skills) task.recommendedSkills = skills.refs;
     if (trial) {
       task.playbookId = null;
       task.subgoals = [{id:"task",description:"严格只读复验",acceptanceRules:["页面指纹逐步一致"],accept:()=>false,plannerMayAccept:true,maxAttempts:1}];
@@ -595,7 +602,7 @@ export class Engine {
     const knowledge = KnowledgeStore.open(join(this.hello!.dataDir, "knowledge"));
     const rulebook = this.rulebook!;
     const observable = new RpcObserver(this.endpoint, deviceId, this.hooks.rpcTimeoutMs);
-    const executor = new RpcExecutor(this.endpoint, deviceId, runId, this.hooks.rpcTimeoutMs);
+    const executor = new RpcExecutor(this.endpoint, deviceId, runId, this.hello!.primitiveManifest, this.hooks.rpcTimeoutMs);
     const gateway = new PrimitiveGateway(
       new GuardService({ rulebook, manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 1000 }),
       executor,
@@ -628,6 +635,7 @@ export class Engine {
       // Only short, independently trusted navigation can precede model judgment.
       if (req.origin !== "revalidation" && (x.state !== "trusted" || !req.targetApp ||
           isStale(x.playbook, now) || isSuspect(x.playbook, now) ||
+          x.playbook.steps.some(({action}) => action.args["longPress"] === true) ||
           x.playbook.steps.length > 5 || !x.playbook.steps.every(({ action, from, to }) =>
             from !== to && action.primitive === "act.tap" && NAV_LABELS.has(action.target?.text ?? action.target?.content_desc ?? "")))) return false;
       const check = knowledge.playbookPrecondition(x.playbook);
@@ -746,7 +754,7 @@ export class Engine {
   }
 
   /** 技能说明层召回（P3）：按当前 app 取可用技能的说明，进规划提示词；影子与复验不注入。 */
-  private skillsFor(app: string | null): { block: string; count: number } | null {
+  private skillsFor(app: string | null): ReturnType<typeof buildSkillBlock> | null {
     if (!this.hello) return null;
     try {
       const manager = SkillManager.open(join(this.hello.dataDir, "skills"));
@@ -775,7 +783,9 @@ export class Engine {
   /** 规划方按需构造：注入了就用注入的；playbook 走不通退给模型，没有模型路由就明确报错。 */
   private buildPlanner(task: TaskSpec, knowledge: KnowledgeStore, req: RunStartRequest, hit: PlaybookHit, memory: { block: string; count: number } | null = null, skills: { block: string; count: number } | null = null): Planner {
     const custom = this.hooks.plannerFactory?.({ task, knowledge, deviceId: req.deviceId }) ?? null;
-    const model = !custom && this.models ? new ModelPlanner({ router: new ModelRouter(this.models, piClient), ...(memory ? { memory } : {}), ...(skills ? { skills } : {}) }) : null;
+    const manifest = this.hello!.primitiveManifest;
+    const model = !custom && this.models ? new ModelPlanner({ router: new ModelRouter(this.models, piClient),
+      allowLongPress: manifest.includes("act.longPress"), ...(memory ? { memory } : {}), ...(skills ? { skills } : {}) }) : null;
     const inner: Planner = model ?? {
       async next() {
         return { kind: "give_up", reason: "没有模型路由，playbook 走不通时无法继续" };
@@ -786,39 +796,12 @@ export class Engine {
     const local = !custom && !hit && req.origin === "chat" && !task.subgoals[0]?.launchOnly ? this.skillForTask(template, req.targetApp) : null;
     const promoted = !local && !custom && req.origin==="chat" && hit && this.hello
       ? eligibleSkills(knowledge,this.hello.dataDir,this.hello.hostVersion,"promoted").find(t=>t.playbook.id===hit.playbook.id) : null;
-    const skill=local ?? promoted?.skill;
-    if (skill) return new SkillPlanner({ skill, inner, applies: (id) => id.startsWith("task") });
-    const follower =
-      !custom && hit ? new PlaybookPlanner({
-          playbook: hit.playbook,
-          params,
-          inner,
-          pages: knowledge,
-          navigator: startNavigatorFrom(knowledge),
-          applies: (id) => id.startsWith("task"),
-        }) : null;
-    if (follower) {
-      // 入库时去掉了坐标，桌面宿主却需要同帧 bounds。先定位再交守卫；不能唯一命中就交回模型。
-      let deviated = false;
-      return {
-        async next(view) {
-          if (deviated) return inner.next(view);
-          const step = await follower.next(view);
-          if (step.kind !== "act" || step.action.primitive !== "act.tap" || step.action.target?.bounds) return step;
-          const target = step.action.target;
-          const matches = view.observation.elements?.filter((e) =>
-            target && !target.resource_id && (target.text || target.content_desc) &&
-            (!target.text || (!e.labelFromChildren && e.text === target.text)) &&
-            (!target.content_desc || e.desc === target.content_desc));
-          if (matches?.length === 1 && matches[0]!.enabled !== false) {
-            step.action.target = { ...target, bounds: matches[0]!.bounds };
-            return step;
-          }
-          deviated = true;
-          return inner.next({ ...view, feedback: "当前屏幕无法唯一定位经验中的点击目标，请重新判断" });
-        },
-      };
-    }
+    const skill = local ?? promoted?.skill;
+    const playback = { inner, pages: knowledge, navigator: startNavigatorFrom(knowledge), applies: (id: string) => id.startsWith("task") };
+    if (skill) return new SkillPlanner({ skill, ...playback });
+    if (!custom && hit) return new PlaybookPlanner({ playbook: hit.playbook, params, ...playback });
+    const route = manifest.includes("act.deeplink") && !custom ? searchDestination(task) : null;
+    if (route && model) return withSearchRoute(model, route);
     return (
       custom ??
       model ?? {
@@ -917,7 +900,7 @@ export class Engine {
       }
       result = rec.resumed ?? null;
       if (rec.outcome === "returned_pending" && rec.plan.next.kind === "return_pending") pendingActionId = rec.plan.next.pendingActionId;
-      if (rec.outcome === "ended_notify") failure = "超出续做窗口：只补偿并结束，未续做";
+      if (rec.outcome === "ended_notify") failure = rec.outcomeUnknown ? UNKNOWN_OUTCOME : "超出续做窗口：只补偿并结束，未续做";
     } catch (e) {
       failure = failureText(e);
     }
@@ -1249,7 +1232,10 @@ class RpcExecutor implements Executor {
   private readonly runId: string;
   private readonly timeoutMs: number | undefined;
 
-  constructor(endpoint: RpcEndpoint, deviceId: string, runId: string, timeoutMs?: number) {
+  private readonly manifest: readonly string[];
+
+  constructor(endpoint: RpcEndpoint, deviceId: string, runId: string, manifest: readonly string[], timeoutMs?: number) {
+    this.manifest = manifest;
     this.endpoint = endpoint;
     this.deviceId = deviceId;
     this.runId = runId;
@@ -1262,34 +1248,49 @@ class RpcExecutor implements Executor {
     target: Parameters<Executor["execute"]>[2],
     actionId?: string,
   ): Promise<ExecResult> {
-    // 等待不是副作用：引擎自己睡，不占宿主
     if (primitive === "act.wait") {
+      if (args["condition"] && this.manifest.includes("device.waitUntil")) {
+        const payload = { deviceId: this.deviceId, runId: this.runId, condition: args["condition"], timeoutMs: args["timeoutMs"] ?? 5000 };
+        try {
+          assertMessage("device.waitUntil", payload);
+          const raw = await this.endpoint.request("device.waitUntil", payload, Number(payload.timeoutMs) + 1500);
+          assertMessage("device.waitUntil.result", raw);
+          const { status, ms, polls } = raw as { status: string; ms: number; polls: number };
+          const notes = [`等待条件检查 ${polls} 次，耗时 ${ms} 毫秒`];
+          if (status === "matched") return { ok: true, error: null, ms, notes };
+          return { ok: false, error: `等待条件未满足（${status}）`, errorCode: status, ms, notes };
+        } catch (e) {
+          return { ok: false, error: failureText(e), errorCode: "wait_unavailable" };
+        }
+      }
+      // 老宿主沿用短等待，交回新画面判断条件。
       const ms = Math.min(Number(args["ms"] ?? 1000), 10_000);
       await new Promise((r) => setTimeout(r, ms));
       return { ok: true, error: null };
     }
     const action = toHostAction(primitive, args, target);
     if (!action) return { ok: false, error: `协议里没有这个原语：${primitive}` };
+    if (action["kind"] === "longPress" && !this.manifest.includes("act.longPress")) return { ok: false, error: "当前宿主不支持长按" };
+    if (action["kind"] === "navigate" && !this.manifest.includes("act.deeplink")) return { ok: false, error: "当前宿主不支持应用直达" };
     const payload = { deviceId: this.deviceId, runId: this.runId, actionId: actionId ?? newPendingActionId(), action };
     assertMessage("device.act", payload);
-    let raw: unknown;
+    let r: ExecResult;
     try {
-      raw = await this.endpoint.request("device.act", payload, this.timeoutMs);
+      const raw = await this.endpoint.request("device.act", payload, this.timeoutMs);
+      assertMessage("device.act.result", raw);
+      r = raw as ExecResult;
     } catch (e) {
-      // 超时不重试：动作可能已经生效（契约 §2.3）
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      // 超时、断线和不可解析的回执都无法证明手机没有执行动作。
+      return { ok: false, outcomeUnknown: true, errorCode: "receipt_unavailable", error: failureText(e) };
     }
-    assertMessage("device.act.result", raw);
-    const r = raw as {
-      ok: boolean;
-      error?: string;
-      notes?: string[];
-      gate?: { id: string; what: string; why: string; completionCondition: string };
-      blocked?: { reason: "commit_denied" | "takeover" | "human_only" | "tainted"; word?: string; askId?: string };
-    };
     return {
       ok: r.ok,
       error: r.error ?? null,
+      ...(r.outcomeUnknown ? { outcomeUnknown: true } : {}),
+      ...(r.errorCode ? { errorCode: r.errorCode } : {}),
+      ...(r.suggestion ? { suggestion: r.suggestion } : {}),
+      ...(r.ms !== undefined ? { ms: r.ms } : {}),
+      ...(r.via ? { via: r.via } : {}),
       ...(r.notes?.length ? { notes: r.notes } : {}),
       ...(r.gate ? { gate: r.gate } : {}),
       ...(r.blocked ? { blocked: r.blocked } : {}),
@@ -1310,10 +1311,22 @@ function toHostAction(
     ? { text: target.text, desc: target.content_desc, resource_id: target.resource_id, bounds: target.bounds }
     : undefined;
   switch (primitive) {
+    case "act.deeplink": {
+      // 历史页面图只允许已知的无参搜索入口；其余路由交给页面导航回退。
+      const app = args["package"];
+      if (app === "com.xingin.xhs" && (args["destination"] === "search" || args["uri"] === "xhsdiscover://search/recommend")) {
+        return { kind: "navigate", package: app, destination: "search" };
+      }
+      if (app === "com.ss.android.ugc.aweme" && args["destination"] === "search_results" && typeof args["keyword"] === "string") {
+        return { kind: "navigate", package: app, destination: "search_results", keyword: args["keyword"] };
+      }
+      return null;
+    }
     case "act.tap":
-      return { kind: "tap", ...(args["x"] !== undefined ? { x: args["x"], y: args["y"] } : {}), ...(t ? { target: t } : {}) };
+      return { kind: args["longPress"] === true ? "longPress" : "tap", ...(args["x"] !== undefined ? { x: args["x"], y: args["y"] } : {}), ...(t ? { target: t } : {}) };
     case "act.swipe":
-      return { kind: "swipe", x1: args["x1"], y1: args["y1"], x2: args["x2"], y2: args["y2"], durationMs: args["durationMs"] ?? 300 };
+      return { kind: "swipe", x1: args["x1"], y1: args["y1"], x2: args["x2"], y2: args["y2"], durationMs: args["durationMs"] ?? 300,
+        ...(args["container"] ? { container: args["container"] } : {}) };
     case "act.input":
       return { kind: "text", text: String(args["text"] ?? "") };
     case "act.clear_input":

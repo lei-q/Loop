@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { AnyTrajectoryEvent, FailureTag } from "../trajectory/events.ts";
+import type { AnyTrajectoryEvent, FailureTag, ReplayRef } from "../trajectory/events.ts";
 
 /**
  * 进化周期数据模型（12-15 计划 Task 1）：从轨迹里只提取结构化聚合事实，供周期快照与脱敏外发使用。
@@ -8,6 +8,8 @@ import type { AnyTrajectoryEvent, FailureTag } from "../trajectory/events.ts";
  */
 
 export interface RunSummary {
+  /** 仅分析账本保存。外发快照继续从白名单字段构造。 */
+  usage?: RunUsage;
   runId: string;
   /** 作用域键：账号 ID 已哈希，快照不会成为账号索引。 */
   scopeKey: string;
@@ -26,6 +28,106 @@ export interface RunSummary {
   steps: number;
   changedActions: number;
   at: string;
+}
+
+interface RunUsage {
+  durationMs: number | null;
+  screenshots: number;
+  decisionCalls: number;
+  reviewCalls: number;
+  tokens: { input: number; output: number };
+  missingCost: boolean;
+  verification: "passed" | "failed" | "unknown";
+  human: boolean;
+  uncertain: boolean;
+  replays: Array<{
+    kind: ReplayRef["kind"];
+    id: string;
+    version: string;
+    bundleId?: string;
+    recommended: boolean;
+    attempted: number;
+    completed: number;
+    expected: number;
+    deviationAt?: number;
+    independent: boolean;
+  }>;
+}
+
+function runUsage(events: readonly AnyTrajectoryEvent[]): RunUsage {
+  const start = events.find(e => e.type === "RunStarted");
+  const end = events.find(e => e.type === "RunFinished");
+  const duration = Date.parse(end?.ts ?? "") - Date.parse(start?.ts ?? "");
+  const usage: RunUsage = {
+    durationMs: Number.isFinite(duration) && duration >= 0 ? duration : null,
+    screenshots: 0, decisionCalls: 0, reviewCalls: 0, tokens: { input: 0, output: 0 },
+    missingCost: false, verification: end?.payload.verification ?? "unknown", human: false, uncertain: false, replays: [],
+  };
+  type Entry = RunUsage["replays"][number];
+  const byVersion = new Map<string, Entry>();
+  function entry(ref: ReplayRef): Entry {
+    const key = JSON.stringify([ref.kind, ref.id, ref.version]);
+    let item = byVersion.get(key);
+    if (!item) {
+      item = { kind: ref.kind, id: ref.id, version: ref.version, recommended: false, attempted: 0,
+        completed: 0, expected: ref.total, independent: false };
+      byVersion.set(key, item);
+    }
+    if (ref.bundle_id) item.bundleId = ref.bundle_id;
+    if (ref.total) item.expected = ref.total;
+    return item;
+  }
+  for (const skill of start?.payload.recommended_skills ?? []) {
+    entry({ kind: "skill", id: skill.skill_id, version: skill.version, step: 0, total: 0 }).recommended = true;
+  }
+  const requests = new Map<string, Entry>();
+  for (const event of events) {
+    switch (event.type) {
+      case "ObservationTaken":
+        if (event.payload.frame) usage.screenshots++;
+        break;
+      case "ModelCalled":
+        if (event.payload.role === "execution_decision") usage.decisionCalls++;
+        if (event.payload.role === "judging") usage.reviewCalls++;
+        usage.tokens.input += event.payload.tokens?.input ?? 0;
+        usage.tokens.output += event.payload.tokens?.output ?? 0;
+        if (!event.payload.cost) usage.missingCost = true;
+        break;
+      case "TakeoverStarted":
+      case "HumanActionObserved":
+      case "AssistanceRequested":
+        usage.human = true;
+        break;
+      case "ActionRequested": {
+        const ref = event.payload.replay;
+        if (!ref || requests.has(event.event_id)) break;
+        const item = entry(ref);
+        item.attempted++;
+        requests.set(event.event_id, item);
+        break;
+      }
+      case "ActionExecuted": {
+        const id = event.causation_id;
+        const item = id && requests.get(id);
+        if (item && event.payload.ok) item.completed++;
+        if (id) requests.delete(id);
+        if (event.payload.outcome_unknown) usage.uncertain = true;
+        break;
+      }
+      case "CompensationExecuted":
+        if (event.payload.outcome_unknown) usage.uncertain = true;
+        break;
+      case "Escalated":
+        if (event.payload.replay) entry(event.payload.replay).deviationAt = event.payload.replay.step;
+        break;
+    }
+  }
+  usage.replays = [...byVersion.values()];
+  for (const item of usage.replays) {
+    item.independent = item.expected > 0 && item.attempted === item.expected && item.completed === item.expected &&
+      item.deviationAt === undefined && !usage.human && !usage.uncertain && end?.payload.outcome === "success";
+  }
+  return usage;
 }
 
 export interface SuccessExperience {
@@ -113,6 +215,7 @@ export function summarizeRun(input: { runId: string; events: readonly AnyTraject
   const fin = finished.payload;
   return {
     runId,
+    usage: runUsage(events),
     scopeKey: scopeKeyOf(events),
     app,
     mode: startPayload?.mode ?? null,

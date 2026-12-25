@@ -114,6 +114,11 @@ pub enum Action {
     Launch {
         package: String,
     },
+    /// 只接受内置搜索路由，调用方无法构造任意 Intent。
+    OpenSearch {
+        package: String,
+        keyword: Option<String>,
+    },
     /// Force-stop an app (used to reset to a known state before a skill).
     Stop {
         package: String,
@@ -550,26 +555,27 @@ impl Device {
                     });
                 let mut pasted = false;
                 if let Some(session) = &session {
-                    if !pasted && session.paste_text(text).await.is_ok() {
-                        if custom_editor {
-                            // QQ/TIM do not expose the pasted value through
-                            // UiAutomator. The clipboard ack is the single
-                            // success signal for this custom editor.
-                            pasted = true;
-                            via = Some("paste");
-                        } else {
-                            tokio::time::sleep(Duration::from_millis(180)).await;
-                            if let Ok(tree) = self.ui_dump_full().await {
-                                pasted = tree.nodes.iter().any(|node| {
-                                    node.class.ends_with("EditText")
-                                        && node.enabled
-                                        && node.text == *text
-                                });
-                            }
+                    let before = if custom_editor { None } else { Some(self.ui_dump_full().await?) };
+                    // 即使确认超时，手机也可能已经粘贴。先核对同一输入框，再决定是否允许改用别的通道。
+                    let ack = session.paste_text(text).await;
+                    if custom_editor {
+                        ack?;
+                        pasted = true;
+                    } else {
+                        for delay in [180, 320] {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            let after = self.ui_dump_full().await?;
+                            pasted = paste_verified(before.as_ref(), &after, text)?;
+                            if pasted { break; }
                         }
+                        if !pasted { ack?; }
                     }
                 }
-                if !pasted && !text.is_ascii() {
+                if !pasted && !text.is_ascii() && session.is_none() && self.type_with_adb_ime(text).await? {
+                    via = Some("ime");
+                    let after = self.ui_dump_full().await?;
+                    anyhow::ensure!(paste_verified(None, &after, text)?, "无法核对输入法输入结果");
+                } else if !pasted && !text.is_ascii() {
                     let owner = self
                         .foreground()
                         .await
@@ -577,15 +583,12 @@ impl Device {
                         .flatten()
                         .and_then(|activity| activity.split('/').next().map(str::to_owned))
                         .unwrap_or_else(|| "com.android.shell".into());
-                    if self.paste_via_shell_clipboard(text, &owner).await.is_ok() {
-                        pasted = true;
-                        via = Some("paste");
-                    }
-                }
-                if pasted {
-                    if via.is_none() {
-                        via = Some("paste");
-                    }
+                    self.paste_via_shell_clipboard(text, &owner).await?;
+                    let after = self.ui_dump_full().await?;
+                    anyhow::ensure!(paste_verified(None, &after, text)?, "无法核对中文输入结果");
+                    via = Some("paste");
+                } else if pasted {
+                    via = Some("paste");
                 } else if let Some(session) = &session {
                     session.inject_text(text).await?;
                     tokio::time::sleep(Duration::from_millis(350)).await;
@@ -624,22 +627,36 @@ impl Device {
             Action::Launch { package } => {
                 check_package(package)?;
                 // monkey exits non-zero when the app is missing; say so plainly.
-                let out = match self
+                let launched = self
                     .shell(&format!(
                         "monkey -p {package} -c android.intent.category.LAUNCHER 1"
                     ))
-                    .await
-                {
-                    Ok(o) => o,
-                    Err(e) => format!("{e:#}"),
+                    .await;
+                let missing = match &launched {
+                    Ok(out) => out.contains("No activities found"),
+                    Err(e) => format!("{e:#}").contains("No activities found"),
                 };
-                if out.contains("No activities found") {
+                if missing {
                     let name = if package == "com.xingin.xhs" {
                         "小红书"
                     } else {
                         package.as_str()
                     };
                     bail!("这部手机上没有安装{name}（{package}），请先在手机上安装并登录");
+                }
+                launched?;
+            }
+            Action::OpenSearch { package, keyword } => {
+                let uri = search_route(package, keyword.as_deref()).context("目标应用没有匹配的搜索路由")?;
+                let result = self.shell(&format!(
+                    "am start -W -a android.intent.action.VIEW -p {package} -d {}", sh_quote(&uri)
+                )).await;
+                let out = match result {
+                    Err(e) if format!("{e:#}").contains("unable to resolve Intent") => return Err(SearchRouteUnavailable.into()),
+                    other => other?,
+                };
+                if out.lines().any(|line| line.starts_with("Error:") || line.contains("unable to resolve Intent")) {
+                    return Err(SearchRouteUnavailable.into());
                 }
             }
             Action::Stop { package } => {
@@ -746,6 +763,49 @@ fn is_ime_id(s: &str) -> bool {
     s.contains('/')
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '$'))
+}
+
+/// false 仅表示同一可读输入框仍为空。其他不确定情况交给上层停止并核对。
+fn paste_verified(before: Option<&UiTree>, after: &UiTree, text: &str) -> Result<bool> {
+    fn field(tree: &UiTree) -> Option<&crate::uitree::Node> {
+        let mut fields = tree.nodes.iter().filter(|n| {
+            n.class.ends_with("EditText") && n.focused && n.enabled && !n.password
+        });
+        let first = fields.next()?;
+        fields.next().is_none().then_some(first)
+    }
+    let current = field(after).context("输入后无法核对聚焦输入框")?;
+    let Some(before) = before.and_then(field) else {
+        anyhow::ensure!(current.text == text, "无法确认输入结果");
+        return Ok(true);
+    };
+    anyhow::ensure!(before.package == current.package && before.id == current.id && before.class == current.class
+        && (!current.id.is_empty() || before.bounds == current.bounds), "输入过程中焦点发生变化");
+    if before.text.is_empty() && current.text.is_empty() && !text.is_empty() { return Ok(false); }
+    anyhow::ensure!(current.text == text || (current.text != before.text && current.text.contains(text)), "无法核对输入结果");
+    Ok(true)
+}
+
+#[derive(Debug)]
+pub struct SearchRouteUnavailable;
+
+impl std::fmt::Display for SearchRouteUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("当前应用版本无法打开搜索链接")
+    }
+}
+
+impl std::error::Error for SearchRouteUnavailable {}
+
+pub fn search_route(package: &str, keyword: Option<&str>) -> Option<String> {
+    match (package, keyword) {
+        ("com.xingin.xhs", None) => Some("xhsdiscover://search/recommend".into()),
+        ("com.ss.android.ugc.aweme", Some(query)) if !query.trim().is_empty()
+            && query.chars().count() <= 100 && !query.chars().any(char::is_control) => {
+            Some(format!("snssdk1128://search/result?keyword={}", urlencoding::encode(query)))
+        }
+        _ => None,
+    }
 }
 
 fn check_package(p: &str) -> Result<()> {
@@ -918,6 +978,28 @@ mod tests {
         assert!(is_ime_id(ADB_IME));
         assert!(!is_ime_id("null"));
         assert!(!is_ime_id("a/b; reboot"));
+    }
+
+    #[test]
+    fn paste_checks_only_the_same_focused_field_before_retrying() {
+        let tree = |text: &str, id: &str| UiTree::parse(&format!(r#"<hierarchy>
+            <node class="android.widget.EditText" resource-id="{id}" text="{text}" focused="true"/>
+            <node class="android.widget.EditText" text="猫咪"/></hierarchy>"#)).unwrap();
+        let empty = tree("", "s");
+        assert!(!paste_verified(Some(&empty), &empty, "猫咪").unwrap());
+        assert!(paste_verified(Some(&empty), &tree("猫咪", "s"), "猫咪").unwrap());
+        assert!(paste_verified(Some(&tree("宠物", "s")), &tree("宠物猫咪", "s"), "猫咪").unwrap());
+        assert!(paste_verified(Some(&empty), &tree("", "other"), "猫咪").is_err());
+        assert!(paste_verified(Some(&empty), &tree("猫", "s"), "猫咪").is_err());
+    }
+
+    #[test]
+    fn search_routes_bind_package_and_encode_only_the_query() {
+        let uri = search_route("com.ss.android.ugc.aweme", Some("猫&x=1 #")).unwrap();
+        assert_eq!(uri, "snssdk1128://search/result?keyword=%E7%8C%AB%26x%3D1%20%23");
+        assert!(search_route("com.xingin.xhs", Some("词")).is_none());
+        assert!(search_route("other.app", None).is_none());
+        assert!(search_route("com.ss.android.ugc.aweme", Some(" ")).is_none());
     }
 
     #[test]
