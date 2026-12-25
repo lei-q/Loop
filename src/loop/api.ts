@@ -171,7 +171,7 @@ export interface DeviceInfo {
 /** An app the user installed on a phone. */
 export interface PhoneApp { package: string; name: string; version: string }
 export interface AppAbility {
-  id: string; name: string; version: string; steps: number; source: "local" | "user" | "maintainer" | "public" | "saved";
+  id: string; name: string; version: string; steps: number; source: "local" | "user" | "maintainer" | "public" | "saved" | "demonstration";
   verified: boolean; verifiedAt: number | null; verifiedApp: string | null; trial: string | null;
 }
 export interface AppKnowledge {
@@ -279,7 +279,7 @@ export interface PhoneFile { path: string; name: string; size: number; modified:
 
 /** 示范给它看: one recorded step (loop-core teach.rs `TaughtStep`). */
 export interface TaughtStep { kind: string; label: string; intent: string; text?: string; sure: boolean; package?: string }
-export interface TeachState { phoneId: string | null; serial: string | null; startPackage: string | null; steps: TaughtStep[]; ready: boolean }
+export interface TeachState { phoneId: string | null; serial: string | null; startPackage: string | null; steps: TaughtStep[]; ready: boolean; searchCandidate?: boolean }
 export type TeachEvent =
   | { t: "tap"; x: number; y: number; long?: boolean }
   | { t: "swipe"; x1: number; y1: number; x2: number; y2: number }
@@ -287,7 +287,8 @@ export type TeachEvent =
   | { t: "key"; key: "back" | "home" | "recents" | "enter" | "backspace" };
 
 export const loop = {
-  teachStart: (phoneId: string, expectedApp?: string) => invoke<TeachState>("loop_teach_start", { phoneId, ...(expectedApp ? { expectedApp } : {}) }),
+  teachStart: (phoneId: string, expectedApp?: string, accountId?: string) => invoke<TeachState>("loop_teach_start", { phoneId, expectedApp, accountId }),
+  teachSearch: () => desktopSetting<void>("loop_teach_search", {}),
   appKnowledge: (phoneId: string, app: PhoneApp, locale: string, accountId?: string) =>
     desktopSetting<AppKnowledge>("loop_app_knowledge", { phoneId, package: app.package, version: app.version, locale, accountId }),
   verifyNavigation: (phoneId: string, data: AppKnowledge, skill: AppAbility, requestId: string, accountId?: string) =>

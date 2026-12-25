@@ -699,7 +699,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         lastDecision = decision;
         rec.record({ type: "GuardDecided", source: "governance", causation_id: req.event_id, subgoal_id: sgId, payload: toGuardDecidedPayload(decision, auth.inverseDecision) });
 
-        if (a.replay?.bundle_id && !deps.strictTrial && (decision.verdict !== "allow" || decision.riskTier !== "R0" || decision.uncertain)) {
+        if ((a.replay?.bundle_id || a.replay?.id.startsWith("fix.demo.")) && !deps.strictTrial &&
+            (decision.verdict !== "allow" || decision.riskTier !== "R0" || decision.uncertain)) {
           feedback = "公共导航不满足只读要求，已停止回放，请根据当前页面重新判断";
           rec.record({ type: "Escalated", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
             payload: { step: "replan", replay: a.replay, reason: feedback } });

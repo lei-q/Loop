@@ -219,6 +219,7 @@ function toTransition(
 ): Transition | { reason: string } {
   const p = req.payload;
   if (p.replay?.bundle_id) return { reason: "公共导航由来源包管理" };
+  if (p.replay?.id.startsWith("fix.demo.")) return { reason: "示范导航复用只更新原有证据" };
   if (p.primitive === "act.tap" && p.args.category) return { reason: "搜索分类需要实时核对关键词和分类栏" };
   if (!after.payload.fingerprint) return { reason: "页面没有指纹" };
   const crossApp = !before || before.payload.package !== after.payload.package;

@@ -214,6 +214,80 @@ async fn android_stdio_readonly_search() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires LOOP_ANDROID_TEST_PHONE on the Xiaohongshu home page, opens search twice"]
+async fn demonstrated_search_trial() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use loop_core::{engine_host, gateway::Gateway, teach::TeachEvent};
+    use loop_device::device::{Action, Device, ObserveMode};
+    use std::time::Duration;
+    let (state, home, _) = isolated_phones().await?;
+    let phone = std::env::var("LOOP_ANDROID_TEST_PHONE")?;
+    let app = "com.xingin.xhs";
+    let result = async {
+        loop_core::settings::save(&state.engine.paths.settings, &Default::default())?;
+        let (part, serial) = crate::app_knowledge::partition(&state, &phone, app, None)?;
+        let device = Device::new(serial.clone(), state.mgr.clone());
+        let env = device.app_environment(app).await?;
+        let gw = Gateway::read_only(engine_host::single_dispatch(device), Default::default());
+        let restore = || async {
+            for _ in 0..3 {
+                let screen = gw.observe(ObserveMode::Tree).await?;
+                ensure!(screen.is_in_foreground(app), "请先打开小红书");
+                let activity = screen.foreground.as_deref().unwrap_or_default();
+                if activity.ends_with(".IndexActivityV2") { return Ok(()); }
+                ensure!(activity.ends_with(".GlobalSearchActivity"), "请先回到小红书首页");
+                gw.act(&Action::Back).await?;
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+            }
+            anyhow::bail!("返回小红书首页超时")
+        };
+        restore().await?;
+        crate::teach_cmds::start_recording(&state, phone.clone(), Some(app), None)
+            .await.map_err(anyhow::Error::msg)?;
+        let frame = gw.observe(ObserveMode::Tree).await?;
+        ensure!(frame.is_in_foreground(app) && frame.foreground.as_deref()
+            .is_some_and(|s| s.ends_with(".IndexActivityV2")), "请先回到小红书首页");
+        let tree = frame.tree.context("读屏失败")?;
+        let targets: Vec<_> = tree.interesting().filter(|n| n.package == app && n.enabled &&
+            n.clickable && (n.text == "搜索" || n.desc == "搜索")).collect();
+        ensure!(targets.len() == 1, "搜索入口不唯一");
+        let (x, y) = targets[0].bounds.center();
+        let bounds = tree.root_bounds();
+        let event = TeachEvent::Tap {
+            x: f64::from(x - bounds.left) / f64::from(bounds.width()),
+            y: f64::from(y - bounds.top) / f64::from(bounds.height()),
+            long: false,
+        };
+        crate::teach_cmds::teach_event_impl(event).map_err(anyhow::Error::msg)?;
+        gw.act(&Action::Tap { x, y }).await?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        crate::teach_cmds::save_search(&state).await?;
+        let root = crate::phone_engine_settings::default_root();
+        let inventory = || engine_host::knowledge_inventory(
+            &root, &part.dir, &serial, app, &env.version, &env.locale);
+        let pending = inventory().await?;
+        let skill = &pending["skills"][0];
+        ensure!(skill["source"] == "demonstration" && skill["verified"] == false, "没有待复验的示范");
+        let request = serde_json::from_value(json!({
+            "phoneId": phone, "package": app, "scope": part.scope, "version": env.version,
+            "requestId": loop_core::runlog::new_id("demo"),
+            "trial": {"skillId":skill["id"],"playbookId":skill["trial"],"version":skill["version"]}
+        }))?;
+        restore().await?;
+        crate::takeover::end_setup(&state.engine, &phone).map_err(anyhow::Error::msg)?;
+        let reply = crate::app_knowledge::verify(&state, request).await?;
+        ensure!(inventory().await?["skills"][0]["verified"] == true, "{reply}");
+        ensure!(!state.engine.orch.is_reserved(&phone), "复验未释放设备");
+        eprintln!("{} {reply}", env.version);
+        Ok(())
+    }.await;
+    let _ = crate::teach_cmds::teach_cancel_impl();
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 #[ignore = "requires a foreground Meituan fixture with one visible scroll container"]
 async fn android_meituan_scroll() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};

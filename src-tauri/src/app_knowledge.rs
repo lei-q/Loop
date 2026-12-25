@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tauri::State;
 
-fn partition(
+pub(crate) fn partition(
     state: &AppState,
     phone_id: &str,
     app: &str,
@@ -22,10 +22,6 @@ fn partition(
         .find(|p| p.id == phone_id)
         .context("手机已移除")?;
     let (scope, accounts) = app_scope(&state.store, phone_id, app, account)?;
-    ensure!(
-        account.is_none() || accounts.len() == 1,
-        "账号已变更，请重新选择"
-    );
     let dir = state
         .engine
         .paths
@@ -119,7 +115,7 @@ pub async fn loop_verify_navigation(
     verify(&state, request).await.map_err(|e| e.to_string())
 }
 
-async fn verify(state: &AppState, request: TrialRequest) -> Result<String> {
+pub(crate) async fn verify(state: &AppState, request: TrialRequest) -> Result<String> {
     let (_session, stop) =
         crate::diagnose::Inspection::start(request.request_id).map_err(anyhow::Error::msg)?;
     let _guard = crate::idle::TRIAL
@@ -189,7 +185,7 @@ async fn verify(state: &AppState, request: TrialRequest) -> Result<String> {
                     s["id"] == trial.skill_id
                         && s["version"] == trial.version
                         && s["trial"] == trial.playbook_id
-                        && s["source"] == "local"
+                        && (s["source"] == "local" || s["source"] == "demonstration")
                 })
             })
             .context("该技能已变更，请刷新后再试")?;

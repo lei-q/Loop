@@ -578,6 +578,7 @@ pub fn run() {
             teach_cmds::loop_teach_state,
             teach_cmds::loop_teach_finish,
             teach_cmds::loop_teach_save,
+            teach_cmds::loop_teach_search,
             teach_cmds::loop_teach_cancel,
             loop_cmds::loop_billing,
             loop_cmds::loop_set_budget,

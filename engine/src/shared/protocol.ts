@@ -199,6 +199,12 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     fields: { runId: { type: S() }, requestId: { type: S() }, answer: { type: S(["done", "skip", "cancel"]) } },
   },
   {
+    name: "knowledge.demonstrateSearch", direction: "host->engine",
+    fields: { app: { type: S(["com.xingin.xhs", "com.ss.android.ugc.aweme"]) }, version: { type: S() }, locale: { type: S() },
+      from: { type: obj({ activity: { type: S() }, treeXml: { type: S() } }) },
+      to: { type: obj({ activity: { type: S() }, treeXml: { type: S() } }) } },
+  },
+  {
     name: "knowledge.inventory", direction: "host->engine",
     fields: { app: { type: S() }, version: { type: S() }, locale: { type: S() } },
   },
@@ -356,11 +362,14 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     fields: { action: { type: ANY } },
   },
   {
+    name: "knowledge.demonstrateSearch.reply", direction: "engine->host", fields: { id: { type: S() } },
+  },
+  {
     name: "knowledge.inventory.reply", direction: "engine->host",
     fields: { app: { type: S() }, version: { type: S() }, pages: { type: N }, paths: { type: N }, profiles: { type: N },
       templates: { type: N }, covered: { type: N }, attempts: { type: N }, independent: { type: N },
       skills: { type: arr(obj({ id: { type: S() }, name: { type: S() }, version: { type: S() }, steps: { type: N },
-        source: { type: S(["local", "user", "maintainer", "public"]) }, verified: { type: B }, verifiedApp: { type: nullable(S()) },
+        source: { type: S(["local", "user", "maintainer", "public", "demonstration"]) }, verified: { type: B }, verifiedApp: { type: nullable(S()) },
         verifiedAt: { type: nullable(N) }, trial: { type: nullable(S()) } })) } },
   },
   {

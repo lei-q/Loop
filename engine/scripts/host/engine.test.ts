@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { signConstitution, type SignedConstitutionOptions } from "../../src/governance/constitution.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -319,7 +319,7 @@ describe("假宿主 × 引擎：握手与运行", () => {
   test("握手应答符合契约，运行从 RunStarted 走到 RunFinished", async () => {
     const { reply, events, fin } = await runOnce();
     assert.equal(typeof reply["kernelVersion"], "string");
-    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category"]);
+    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch"]);
     assert.equal(events[0]?.type, "RunStarted");
     // ReuseRecorded 是回写结果，不属于运行轨迹；看轨迹最后一条是不是结束
     assert.equal(events.filter((e) => e.type !== "ReuseRecorded").at(-1)?.type, "RunFinished", "最后一条轨迹事件是结束");
@@ -721,6 +721,49 @@ const done = { action: "done", reason: "看到了账号与安全" };
 const pass = { verdict: "pass", reason: "已进入设置" };
 
 describe("桌面对话：核验与学习", () => {
+  test("搜索示范只在当前分区保存结构，独立复验通过后可复用，错版本和错目标不派发", async t => {
+    const d = desktop(t);
+    const app = "com.xingin.xhs";
+    const env = { version: "9.49.0", locale: "zh-CN" };
+    writeFileSync(join(d.dataDir, "scope.json"), JSON.stringify({ app }));
+    const xml = (body: string) => '<hierarchy><node package="com.xingin.xhs" bounds="[0,0][1080,2400]">' + body + '</node></hierarchy>';
+    const from = { activity: ".IndexActivityV2", treeXml: xml('<node text="搜索" clickable="true" bounds="[50,100][200,200]"/><node text="私人文字" bounds="[0,250][100,300]"/>') };
+    const to = { activity: ".GlobalSearchActivity", treeXml: xml('<node class="android.widget.EditText" focused="true" bounds="[20,50][800,140]"/>') };
+    const input = { app, ...env, from, to };
+    const fresh = () => connect({ dataDir: d.dataDir, modelRoutes: d.modelRoutes, useModel: true,
+      backend: new FakeBackend({ screens: [from, to].map(frame => ({ ...frame, package: app })) }) });
+    const conn = await fresh();
+    const save = (params: object) => conn.host.request("knowledge.demonstrateSearch", params) as Promise<{ id: string }>;
+    await assert.rejects(save({ ...input, to: from }));
+    await assert.rejects(save({ ...input, app: "com.ss.android.ugc.aweme" }));
+    const { id } = await save(input);
+    assert.equal((await save(input)).id, id);
+    assert.doesNotMatch(readFileSync(join(d.dataDir, "demonstrations/search.json"), "utf8"), /私人文字|treeXml|<node/);
+    const info = async () => (await conn.host.request("knowledge.inventory", { app, ...env }) as {
+      skills: Array<{ id: string; source: string; verified: boolean; version: string }> }).skills;
+    const pending = await info();
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]?.source, "demonstration");
+    assert.equal(pending[0]?.verified, false);
+    const task = { runId: "verify-demo", deviceId: "fake-device", targetApp: app, appEnvironment: env,
+      scope: { kind: "account", account_id: "fake" }, taskText: "只读复验导航技能", budget: { maxSteps: 5 },
+      origin: "revalidation", readOnly: true, trialSkillId: id, playbookId: id, manualTrialVersion: pending[0]!.version };
+    await assert.rejects(conn.host.request("run.start", { ...task, appEnvironment: { ...env, version: "10.0.0" } }));
+    await assert.rejects(conn.host.request("run.start", { ...task, manualTrialVersion: undefined }));
+    assert.equal(conn.actRequests.length, 0);
+    await conn.host.request("run.start", task);
+    const result = await conn.nextFinished();
+    assert.equal(result.outcome, "success", JSON.stringify(result));
+    assert.equal(conn.actRequests.length, 1);
+    assert.equal(d.requests.length, 0);
+    assert.equal((await info())[0]?.verified, true);
+    d.answers.push({action:"fail", reason:"已核对入口，结束模拟"});
+    const again = await fresh();
+    await again.host.request("run.start", { runId: "reuse-demo", deviceId: task.deviceId, targetApp: app,
+      appEnvironment: env, scope: task.scope, taskText: "在小红书搜索「咖啡」", budget: { maxSteps: 2 }, origin: "chat" });
+    await again.nextFinished();
+    assert.deepEqual(again.events.find(e => e.type === "ActionRequested")?.payload.via_skill, { skill_id: id, version: pending[0]!.version });
+  });
   test("三次独立核验形成页面经验，空闲复验通过才能调用固化技能，版本变化交回模型", async (t) => {
     const d = desktop(t);
     const app = "com.demo.app";

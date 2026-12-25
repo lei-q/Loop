@@ -11,8 +11,12 @@ import { appHashOf, canonicalJson } from "./cloud-contract.ts";
 import { replay, shape } from "./bundle-fixture.ts";
 import type { NavigationSample } from "./navigation-sample.ts";
 import type { AppEnvironment } from "../shared/page-features.ts";
+import type { PageIndex } from "../execution/knowledge-adapters.ts";
+import { pageFeatures } from "../execution/page-features.ts";
 
 export interface SkillTrial {
+  pages?: PageIndex;
+  checkedAt?: number;
   navigation?: NavigationSample;
   local?: boolean;
   ready?: boolean;
@@ -134,10 +138,11 @@ export function eligibleSkills(
 /** 只有严格回放到最后一个已知节点才允许验收；绝不转给模型补做。 */
 export function trialPlanner(trial: SkillTrial, store: KnowledgeStore): Planner {
   const { skill, playbook: pb } = trial;
+  const pages = trial.pages ?? store;
   const stop: Step = { kind: "give_up", reason: "候选技能复验未通过页面或动作核对" };
   const follower = new SkillPlanner({
     skill,
-    pages: store,
+    pages,
     inner: {
       async next() {
         return stop;
@@ -159,7 +164,14 @@ export function trialPlanner(trial: SkillTrial, store: KnowledgeStore): Planner 
         !o.fingerprint
       )
         return stop;
-      const page = store.lookup(pb.app, o.fingerprint);
+      if (trial.navigation) {
+        const expected = index ? trial.navigation.to : trial.navigation.from;
+        const actual = pageFeatures(o);
+        if (!actual || expected.layout !== actual.layout || expected.input !== actual.input ||
+            !expected.anchors.every(a => actual.anchors.includes(a)) || !expected.containers.every(c => actual.containers.includes(c)) ||
+            (index && !o.inputFocused)) return stop;
+      }
+      const page = pages.lookup(pb.app, o.fingerprint);
       if (!page || page.matchedBy !== "exact" || page.nodeId !== (index ? pb.steps[index - 1]!.to : pb.steps[0]!.from)) return stop;
       if (index && (!view.lastExecution?.ok || !view.lastExecution.screenChanged || view.lastDecision?.verdict !== "allow")) return stop;
       if (index === pb.steps.length) return { kind: "claim_done", evidence: "已逐步核对页面指纹和只读导航终点" };
@@ -186,7 +198,7 @@ export function trialSucceeded(trial: SkillTrial, events: readonly AnyTrajectory
     end?.type !== "RunFinished" ||
     end.payload.outcome !== "success" ||
     events.some((e) =>
-      ["ModelCalled", "LeakDetected", "PendingActionCreated", "AssistanceRequested", "ModeDowngraded", "Escalated"].includes(e.type),
+      ["ModelCalled", "LeakDetected", "PendingActionCreated", "AssistanceRequested", "ModeDowngraded", "Escalated", "RunInterrupted", "TakeoverStarted"].includes(e.type),
     )
   )
     return false;
@@ -211,8 +223,10 @@ export function trialSucceeded(trial: SkillTrial, events: readonly AnyTrajectory
       g?.type === "GuardDecided" &&
       g.payload.verdict === "allow" &&
       g.payload.risk_tier === "R0" &&
+      !g.payload.uncertain &&
       runs.length === 1 &&
       r?.type === "ActionExecuted" &&
+      !r.payload.outcome_unknown && !r.payload.gate_id &&
       r.payload.ok &&
       r.payload.screen_changed
     );

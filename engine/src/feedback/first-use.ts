@@ -2,6 +2,7 @@ import type { Observation, Planner, TaskSpec } from "../execution/loop.ts";
 import { pageFeatures } from "../execution/page-features.ts";
 import { SkillPlanner } from "../execution/skill-planner.ts";
 import { navigationIntent } from "../evolution/navigation-skills.ts";
+import { demonstratedSearches, recordDemonstrationTrial } from "../evolution/demonstrated-search.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import type { KnowledgeStore } from "../knowledge/store.ts";
 import type { AnyTrajectoryEvent, Payloads } from "../trajectory/events.ts";
@@ -22,13 +23,14 @@ function matchesFeatures(fingerprint: string | null, features: PageFeatures | un
     expected.containers.every(c => features.containers.includes(c));
 }
 
-/** 当前任务最多使用一次签名包的只读入口。所有运行时参数仍由本机提供。 */
+/** 当前任务最多使用一次示范或签名包的只读入口。所有运行时参数仍由本机提供。 */
 export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVersion: string, task: TaskSpec, inner: Planner): Planner | null {
   if (task.origin !== "chat" || !task.targetApp || !task.appEnvironment || task.demonstrationRunId || task.subgoals[0]?.launchOnly ||
       navigationIntent(templateOf(task.taskText).template) !== "搜索") return null;
   const eligible = (state: "candidate" | "promoted") => eligibleSkills(store, dataDir, hostVersion, state, Date.now(), task.appEnvironment)
     .filter(t => t.navigation && t.playbook.app === task.targetApp);
-  const trials = [...eligible("promoted").reverse(), ...eligible("candidate").reverse()];
+  const demos = demonstratedSearches(dataDir, task.targetApp, task.appEnvironment, Date.now()).filter(t => t.ready);
+  const trials = [...demos, ...eligible("promoted").reverse(), ...eligible("candidate").reverse()];
   if (!trials.length) return null;
   const model: Planner = {
     next(view) {
@@ -36,7 +38,7 @@ export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVers
       if (obs.package !== task.targetApp || !obs.raw?.treeXml || view.hints?.length) return inner.next(view);
       const features = pageFeatures(obs);
       if (!features) return inner.next(view);
-      const pages = trials.filter(t => t.expires > Date.now()).flatMap(t => [t.navigation!.from, t.navigation!.to])
+      const pages = trials.filter(t => !t.local && t.expires > Date.now()).flatMap(t => [t.navigation!.from, t.navigation!.to])
         .filter(page => matchesFeatures(obs.fingerprint, features, page));
       if (!pages.length) return inner.next(view);
       // 同页多条路径只提示共同特征，仍走 Planner 的控件树授权门。
@@ -54,11 +56,11 @@ export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVers
         const trial = active;
         active = undefined;
         const nav = trial.navigation!;
-        if (obs.package !== task.targetApp || !matchesPage(obs, nav.to) || !view.lastExecution?.ok ||
+        if (obs.package !== task.targetApp || !matchesPage(obs, nav.to) || (trial.local && !obs.inputFocused) || !view.lastExecution?.ok ||
             !view.lastExecution.screenChanged || view.lastDecision?.verdict !== "allow" || view.lastDecision.riskTier !== "R0") {
-          const reason = "公共搜索入口未到达预期页面，按当前画面继续";
+          const reason = "搜索入口未到达预期页面，按当前画面继续";
           view.recordDeviation?.({ kind: "skill", id: trial.skill.id, version: trial.bundleId,
-            bundle_id: trial.bundleId, step: 1, total: 1, from: nav.from.skeleton, to: nav.to.skeleton }, reason);
+            ...(trial.local ? {} : { bundle_id: trial.bundleId }), step: 1, total: 1, from: nav.from.skeleton, to: nav.to.skeleton }, reason);
           return inner.next({ ...view, feedback: reason });
         }
       }
@@ -68,6 +70,7 @@ export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVers
       // 同一导航随多个版本分发时优先用本机验证过的版本，旧版撤回不影响新版。
       const matches = new Map<string, SkillTrial>();
       for (const trial of trials) {
+        if (!trial.local && matches.size && matches.values().next().value?.local) break;
         if (!matches.has(trial.skill.id) && trial.expires > Date.now() && matchesPage(obs, trial.navigation!.from)) {
           matches.set(trial.skill.id, trial);
         }
@@ -93,10 +96,13 @@ export function recordFirstUse(store: KnowledgeStore, dataDir: string, hostVersi
   const start = events.find(e => e.type === "RunStarted");
   const end = events.find(e => e.type === "RunFinished");
   if (!start || start.payload.origin !== "chat" || !end || end.payload.outcome === "aborted") return;
-  const action = events.find(e => e.type === "ActionRequested" && e.payload.replay?.bundle_id);
+  const action = events.find(e => e.type === "ActionRequested" && (e.payload.replay?.bundle_id || e.payload.replay?.id.startsWith("fix.demo.")));
   if (!action || action.type !== "ActionRequested") return;
   const ref = action.payload.replay!;
-  const trial = (["candidate", "promoted"] as const)
+  const trial = !ref.bundle_id && start.payload.target_app && start.payload.app_environment
+    ? demonstratedSearches(dataDir, start.payload.target_app, start.payload.app_environment, now)
+      .find(t => t.ready && t.skill.id === ref.id && t.skill.version === ref.version)
+    : (["candidate", "promoted"] as const)
     .flatMap(state => eligibleSkills(store, dataDir, hostVersion, state, now, start.payload.app_environment))
     .find(t => t.navigation && t.skill.id === ref.id && t.bundleId === ref.bundle_id && t.playbook.app === start.payload.target_app);
   if (!trial?.navigation) return;
@@ -118,6 +124,10 @@ export function recordFirstUse(store: KnowledgeStore, dataDir: string, hostVersi
     !events.some(e => e.type === "LeakDetected" || (e.type === "Escalated" && e.payload.replay?.id === ref.id));
   // 后续输入、网络或裁判失败不能当作入口失效。
   if (reached && (end.payload.outcome !== "success" || end.payload.verification !== "passed")) return;
+  if (trial.local) {
+    recordDemonstrationTrial(dataDir, ref.id, start.run_id, reached, now);
+    return;
+  }
   function node(frame: Payloads["ObservationTaken"], id: string, search: boolean) {
     return { id, name: search ? "搜索页" : "搜索入口", kind: search ? "search" as const : null,
       fingerprints: [frame.fingerprint!], activity: frame.activity, lastVerifiedVersion: nav.version,

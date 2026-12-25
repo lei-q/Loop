@@ -1601,6 +1601,10 @@ async fn ask_engine_once(
                     if method == "knowledge.inventory" {
                         anyhow::ensure!(supports_inventory(&msg), "请升级手机引擎后查看应用知识");
                     }
+                    if method == "knowledge.demonstrateSearch" {
+                        anyhow::ensure!(supports_inventory(&msg) && msg["result"]["capabilities"].as_array()
+                            .is_some_and(|caps| caps.iter().any(|cap| cap == method)), "请升级手机引擎后保存导航示范");
+                    }
                     if method == "android.plan" {
                         anyhow::ensure!(supports_android_plan(&msg, &request["params"]), "请升级手机引擎后使用此导航操作");
                     }
@@ -1640,6 +1644,22 @@ pub async fn feedback_erasure_request(engine_root: &Path, data_dir: &Path, origi
         .await.context("生成撤回请求超时")??;
     let request = response.get("request").context("当前引擎不支持材料撤回")?;
     Ok((!request.is_null()).then(|| request.clone()))
+}
+
+pub async fn demonstrate_search(engine_root: &Path, part: &crate::idle::Partition, serial: &str,
+    env: &loop_device::device::AppEnvironment, from: &Observation, to: &Observation) -> Result<String> {
+    let frame = |obs: &Observation| -> Result<Value> {
+        let tree = obs.tree.as_ref().context("未取得示范控件树")?;
+        anyhow::ensure!(obs.is_in_foreground(&part.app) && tree.package() == Some(&part.app)
+            && !tree.nodes.iter().any(|n| n.password), "示范页面已变化，请重新核对");
+        let activity = obs.foreground.as_deref().and_then(|s| s.split_once('/')).context("前台页面未知")?.1;
+        Ok(json!({"activity":activity,"treeXml":tree.raw_xml().context("示范缺少控件树")?}))
+    };
+    let params = json!({"app":part.app,"version":env.version,"locale":env.locale,"from":frame(from)?,"to":frame(to)?});
+    let reply = tokio::time::timeout(Duration::from_secs(15),
+        ask_engine_once(engine_root, &offline_routes(), &part.dir, serial, "knowledge.demonstrateSearch", params))
+        .await.context("保存搜索示范超时")??;
+    Ok(reply["id"].as_str().filter(|s| s.starts_with("fix.demo.")).context("保存示范应答无效")?.to_string())
 }
 
 pub async fn knowledge_inventory(engine_root: &Path, data_dir: &Path, serial: &str, app: &str, version: &str, locale: &str) -> Result<Value> {

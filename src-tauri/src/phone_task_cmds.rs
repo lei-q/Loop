@@ -340,8 +340,28 @@ pub(crate) fn app_scope(store: &loop_core::Store, phone_id: &str, app: &str, acc
         .filter(|a| a.phone_id == phone_id && account_id.is_none_or(|id| id == a.id))
         .map(|a| a.id).collect();
     accounts.sort();
-    let scope = format!("{:x}", Sha256::digest(serde_json::to_vec(&(phone_id, app, &accounts))?));
+    anyhow::ensure!(account_id.is_none() || accounts.len() == 1, "账号已变更，请重新选择");
+    let scope = knowledge_scope(phone_id, app, &accounts, account_id)?;
     Ok((scope, accounts))
+}
+
+fn knowledge_scope(phone_id: &str, app: &str, accounts: &[String], selected: Option<&str>) -> anyhow::Result<String> {
+    // 旧版单账号目录可能有账号专属内容，保留给显式选中该账号的任务。
+    let key = match (selected, accounts.len()) {
+        (None, 1) => serde_json::to_vec(&(phone_id, app, accounts, "unassigned"))?,
+        _ => serde_json::to_vec(&(phone_id, app, accounts))?,
+    };
+    Ok(format!("{:x}", Sha256::digest(key)))
+}
+
+#[test]
+fn explicit_account_never_shares_the_default_knowledge_scope() {
+    let accounts = vec!["a".to_owned()];
+    let default = knowledge_scope("phone", "a.app", &accounts, None).unwrap();
+    let legacy = serde_json::to_vec(&("phone", "a.app", &accounts)).unwrap();
+    let explicit = knowledge_scope("phone", "a.app", &accounts, Some("a")).unwrap();
+    assert_eq!(explicit, format!("{:x}", Sha256::digest(legacy)));
+    assert_ne!(default, explicit);
 }
 
 fn current_app(package: Option<&str>) -> anyhow::Result<&str> {

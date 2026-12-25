@@ -28,7 +28,7 @@ const flag = (name: string): string | null => {
 
 const taskText = flag("--task");
 // 空闲调度不需要指定任务：任务来自引擎给的复验队列
-const offlineProbe = argv.includes("--inventory") || argv.includes("--plan-scroll") || argv.includes("--plan-category");
+const offlineProbe = argv.includes("--inventory") || argv.includes("--plan-scroll") || argv.includes("--plan-category") || argv.includes("--demonstrate-search");
 if (!taskText && !argv.includes("--idle-revalidate") && !offlineProbe) {
   console.error("用法：node scripts/host/fake-host.ts --task \"要做的事\" [--device fake|adb] [--serial 序列号] [--models path] [--data-dir path] [--steps N] [--trace]");
   console.error("      node scripts/host/fake-host.ts --idle-revalidate [--device adb --serial 序列号] [--limit N] [--stale-days D]");
@@ -249,6 +249,13 @@ if (argv.includes("--plan-category") && deviceKind === "fake") {
   const result = await endpoint.request("android.plan", params);
   assertMessage("android.plan.reply", result);
   console.log(JSON.stringify(result));
+}
+if (argv.includes("--demonstrate-search") && deviceKind === "fake") {
+  const input = JSON.parse(readFileSync(flag("--demonstrate-search")!, "utf8"));
+  assertMessage("knowledge.demonstrateSearch", input);
+  const saved = await endpoint.request("knowledge.demonstrateSearch", input);
+  assertMessage("knowledge.demonstrateSearch.reply", saved);
+  console.log(JSON.stringify(saved));
 }
 if (argv.includes("--inventory")) {
   const erase = await endpoint.request("feedback.eraseRequest", { origin: "https://example.invalid", throughMs: Date.now() });

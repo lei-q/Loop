@@ -56,6 +56,7 @@ import { loadRuleBook } from "../../src/governance/leak.ts";
 import { TrajectoryPendingActions } from "../../src/governance/pending-action.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
 import { inventory } from "../../src/evolution/inventory.ts";
+import { demonstratedSearches, recordDemonstrationTrial, saveDemonstratedSearch, type DemonstratedSearch } from "../../src/evolution/demonstrated-search.ts";
 import { fillTemplate, templateKey, templateOf } from "../../src/knowledge/playbook.ts";
 import { resolveModelsConfig, type ModelsConfig } from "../../src/models/config.ts";
 import { piClient } from "../../src/models/pi-client.ts";
@@ -230,7 +231,7 @@ export class Engine {
       this.rulebook ??= loadRuleBook(join(cfg.dataDir, "trajectory"), { signed: this.hooks.constitution }).rulebook;
       this.models = models;
       this.hello = cfg;
-      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category"];
+      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch"];
       for (const feature of ["device.waitUntil", "act.longPress", "act.deeplink", "device.searchTab"]) {
         if (cfg.primitiveManifest.includes(feature)) capabilities.push(feature);
       }
@@ -252,10 +253,7 @@ export class Engine {
       if (req.trialSkillId !== undefined) {
         if(req.origin!=="revalidation" || req.demonstrationRunId || req.pendingActionId) throw new RpcError(RPC_ERRORS.refused,"复验入口不合法");
         const store=KnowledgeStore.open(join(this.hello.dataDir,"knowledge"));
-        const candidates = req.trialSkillId.startsWith("fix.")
-          ? localTrials(store, this.hello.dataDir, Date.now(), false, manual)
-            .filter(t => (manual ? t.skill.version === req.manualTrialVersion : !t.ready) && t.playbook.app === req.targetApp)
-          : eligibleSkills(store, this.hello.dataDir, this.hello.hostVersion, "candidate");
+        const candidates = this.trialCandidates(req, store, Date.now());
         trial = candidates.find(t => t.skill.id === req.trialSkillId && t.playbook.id === req.playbookId);
         if(!trial) throw new RpcError(RPC_ERRORS.refused,"技能候选不再符合复验条件");
       }
@@ -315,6 +313,13 @@ export class Engine {
       const reply = { action };
       assertMessage("android.plan.reply", reply);
       return reply;
+    });
+
+    this.endpoint.on("knowledge.demonstrateSearch", raw => {
+      assertMessage("knowledge.demonstrateSearch", raw);
+      if (!this.hello || this.active) throw new RpcError(RPC_ERRORS.refused, "引擎尚未就绪或正在运行");
+      const id = saveDemonstratedSearch(this.hello.dataDir, raw as DemonstratedSearch, Date.now());
+      return { id };
     });
 
     this.endpoint.on("knowledge.inventory", raw => {
@@ -543,6 +548,18 @@ export class Engine {
     });
   }
 
+  private trialCandidates(req: RunStartRequest, store: KnowledgeStore, now: number): SkillTrial[] {
+    const { dataDir, hostVersion } = this.hello!;
+    if (req.trialSkillId?.startsWith("fix.demo.")) {
+      if (!req.manualTrialVersion || !req.targetApp || !req.appEnvironment) return [];
+      return demonstratedSearches(dataDir, req.targetApp, req.appEnvironment, now).filter(t => t.skill.version === req.manualTrialVersion);
+    }
+    if (!req.trialSkillId?.startsWith("fix.")) return eligibleSkills(store, dataDir, hostVersion, "candidate", now);
+    const manual = req.manualTrialVersion !== undefined;
+    return localTrials(store, dataDir, now, false, manual)
+      .filter(t => (manual ? t.skill.version === req.manualTrialVersion : !t.ready) && t.playbook.app === req.targetApp);
+  }
+
   private async run(req: RunStartRequest, signal: AbortSignal, trial?: SkillTrial): Promise<void> {
     const prep = this.prepare(req.runId, req.deviceId);
     const { task, hit } = this.buildTask(req, prep.knowledge);
@@ -557,6 +574,7 @@ export class Engine {
 
     const deps = this.loopDeps(prep, planner, req, signal);
     if (trial) {deps.strictTrial=true; delete deps.human;}
+    if (trial?.pages) deps.pages = trial.pages;
     let review: Awaited<ReturnType<ModelJudge["review"]>> | undefined;
     if (req.origin === "chat") {
       const models = this.models!;
@@ -598,13 +616,14 @@ export class Engine {
         const {events,corruptLines}=readRun(prep.root,req.scope,req.runId);
         const store=KnowledgeStore.open(join(this.hello!.dataDir,"knowledge"));
         const manual = req.manualTrialVersion !== undefined;
-        const candidates = trial.local ? localTrials(store, this.hello!.dataDir, now, false, manual) :
-          eligibleSkills(store, this.hello!.dataDir, this.hello!.hostVersion, "candidate", now);
+        const candidates = this.trialCandidates(req, store, now);
         const valid = candidates.some(t => (manual || !t.ready) && t.bundleId === trial.bundleId && t.skill.id === trial.skill.id && t.playbook.id === trial.playbook.id);
         const passed=valid && !signal.aborted && result?.outcome==="success" && !corruptLines && trialSucceeded(trial,events);
         const executed = events.some(e => e.type === "ActionExecuted" && !e.payload.gate_id && !e.payload.outcome_unknown);
         if (!signal.aborted && result && result.outcome !== "aborted" && valid && (!manual || executed)) {
-          if (trial.local) {
+          if (trial.pages) {
+            promoted = recordDemonstrationTrial(this.hello!.dataDir, trial.skill.id, req.runId, passed, now);
+          } else if (trial.local) {
             const manager = SkillManager.open(join(this.hello!.dataDir, "skills"));
             promoted = manager.recordOutcome(trial.skill.id, { ok: passed, at: now, runId: req.runId,
               trialVersion: trial.skill.version, appVersion: req.appEnvironment?.version }).ok && passed;

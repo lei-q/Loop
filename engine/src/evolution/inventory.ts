@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { localTrials } from "./navigation-skills.ts";
+import { demonstratedSearches } from "./demonstrated-search.ts";
 import { summarizeRun } from "./telemetry.ts";
 import { eligibleSkills } from "../feedback/skill-trial.ts";
 import { SkillManager } from "../skills/manager.ts";
@@ -33,6 +34,11 @@ export function inventory(dataDir: string, hostVersion: string, app: string, ver
       verified, verifiedApp: verifiedApp ?? null, verifiedAt: s.usage.lastTrialAt ?? null,
       trial: trial?.playbook.id ?? null, steps: s.content.steps.length };
   });
+  for (const trial of demonstratedSearches(dataDir, app, { version, locale }, now)) {
+    skills.push({ id: trial.skill.id, version: trial.skill.version, name: trial.skill.content.name, source: "demonstration",
+      verified: !!trial.ready, verifiedApp: trial.ready ? version : null, verifiedAt: trial.checkedAt ?? null,
+      trial: trial.playbook.id, steps: trial.playbook.steps.length });
+  }
   for (const state of ["promoted", "candidate"] as const) {
     const trials = eligibleSkills(store, dataDir, hostVersion, state, now, { version, locale });
     for (const trial of trials.filter(t => t.playbook.app === app)) {

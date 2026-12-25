@@ -413,6 +413,7 @@ const mockT3 = () => smaMode === "setup" ? [
 ];
 
 let teach: any = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
+const searchDemos = new Map<string, number>();
 let phoneEngineSettings: PhoneEngineSettingsView = { enabled: false, source: "settings", screenshots: false, routesPath: null, error: null };
 let confirmedBaseUrl: string | null = null;
 const modelCap = (id: CapView["id"]) => settingsView.caps.find((c) => c.id === id)!;
@@ -1106,19 +1107,24 @@ const handlers: Record<string, (a: any) => any> = {
     const scope = [a.phoneId, a.package, a.accountId].join("-");
     const verified = verifiedAbilities.has(scope);
     const base = { scope, app: a.package, version: a.version };
-    if (a.accountId || q0.has("emptyKnowledge")) return { ...base, pages: 0, paths: 0, profiles: 0, attempts: 0, independent: 0, covered: 0, templates: 0, skills: [] };
+    const checked = searchDemos.get(scope);
+    const demo = checked === undefined ? [] : [{ id: "fix.demo.mock", version: "demo1", name: "打开搜索入口", steps: 1,
+      source: "demonstration", trial: "fix.demo.mock", verified: !!checked, verifiedAt: checked || null, verifiedApp: checked ? a.version : null }];
+    if (a.accountId || q0.has("emptyKnowledge")) return { ...base, pages: 0, paths: 0, profiles: 0, attempts: 0, independent: 0, covered: 0, templates: 0, skills: demo };
     return { ...base, pages: 7, paths: 5, profiles: 4, attempts: 8, independent: 6, covered: 2, templates: 3, skills: [
+      ...demo,
       { id: "fix.1", version: "v3", name: "设置", steps: 1, source: "local", trial: "demo", verified,
         verifiedAt: verified ? Date.now() : now - 2 * H, verifiedApp: verified ? a.version : "8.60.0" },
       { id: "shared", version: "v1", name: "进入搜索页", steps: 1, source: "public", trial: null, verified: true, verifiedAt: now-H, verifiedApp: a.version },
     ] };
   },
-  loop_verify_navigation: async ({ request }: { request: { requestId: string; scope: string } }) => {
+  loop_verify_navigation: async ({ request }: { request: { requestId: string; scope: string; trial: {skillId:string} } }) => {
     if (q0.has("busyTrial")) throw "手机正在使用，请先交还手机或等待任务完成";
     diagnosing.add(request.requestId);
     await new Promise(resolve => setTimeout(resolve, 1300));
     if (!diagnosing.delete(request.requestId)) return "复验已停止，请核对当前页面";
-    verifiedAbilities.add(request.scope);
+    if (request.trial.skillId === "fix.demo.mock") searchDemos.set(request.scope, Date.now());
+    else verifiedAbilities.add(request.scope);
     return "复验通过，已更新验证版本";
   },
   loop_watch_app: async ({ requestId, spec }: { requestId: string; spec: import("./api").WatchSpec }) => {
@@ -1260,7 +1266,21 @@ const handlers: Record<string, (a: any) => any> = {
   loop_recharge_orders: () => [],
 
   // 示范: labels the gesture like the real recorder would (no phone to read here).
-  loop_teach_start: (a: any) => { mockTaken.add(a.phoneId); teach = { phoneId: a.phoneId, serial: phones.find((p) => p.id === a.phoneId)?.serial ?? null, startPackage: "com.xingin.xhs", steps: [], ready: true }; return teach; },
+  loop_teach_start: (a: any) => {
+    mockTaken.add(a.phoneId);
+    teach = { phoneId: a.phoneId, serial: phones.find((p) => p.id === a.phoneId)?.serial ?? null,
+      startPackage: a.expectedApp ?? "com.xingin.xhs", scope: a.expectedApp && [a.phoneId, a.expectedApp, a.accountId].join("-"), steps: [], ready: true };
+    if (a.expectedApp === "com.xingin.xhs" && q0.has("searchDemo")) {
+      teach.steps.push({ kind: "tap", label: "点「搜索」", intent: "「搜索」", sure: true });
+      teach.searchCandidate = true;
+    }
+    return teach;
+  },
+  loop_teach_search: () => {
+    if (!teach.searchCandidate || q0.has("searchMismatch")) throw "请从唯一搜索入口进入空白搜索框后再保存";
+    if (!searchDemos.has(teach.scope)) searchDemos.set(teach.scope, 0);
+    teach = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
+  },
   loop_teach_event: (a: any) => {
     if (!teach.phoneId) throw "没有在示范";
     const e = a.event, last = teach.steps[teach.steps.length - 1];
@@ -1271,9 +1291,11 @@ const handlers: Record<string, (a: any) => any> = {
     else if (e.t === "key") teach.steps.push({ kind: e.key === "back" || e.key === "home" ? e.key : "note", label: { back: "返回", home: "回到桌面" }[e.key as string] ?? `按了「${e.key}」（脚本暂不支持，运行时会跳过）`, intent: "", sure: e.key === "back" || e.key === "home" });
     else if (e.t === "swipe") teach.steps.push({ kind: "swipe", label: e.y2 < e.y1 ? "往上滑（看更多）" : "往下滑", intent: "", sure: true });
     else { const n = NAMES[Math.floor(e.x * 7) % 7]; const sure = e.y > 0.1; teach.steps.push({ kind: e.long ? "long" : "tap", label: sure ? `${e.long ? "长按" : "点"}「${n}」` : "点屏幕右上方的位置", intent: `「${n}」`, sure }); }
-    return teach;
+    teach.searchCandidate = !!teach.scope && ["com.xingin.xhs", "com.ss.android.ugc.aweme"].includes(teach.startPackage)
+      && teach.steps.length === 1 && teach.steps[0].label === "点「搜索」";
+    return { ...teach, steps: [...teach.steps] };
   },
-  loop_teach_undo: () => { teach.steps.pop(); return teach; },
+  loop_teach_undo: () => { teach.steps.pop(); teach.searchCandidate = false; return { ...teach }; },
   loop_teach_state: () => teach,
   loop_teach_finish: (a: any) => `# ${a.title || "我示范的流程"}：你示范的，${teach.steps.length} 步。\nid: mine.tdemo\ntitle: ${a.title || "我示范的流程"}\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - launch: { fresh: true }\n${teach.steps.map((s: any) => s.kind === "input" ? `  - input: { text: ${JSON.stringify(s.text)} }` : s.kind === "swipe" ? "  - swipe: { dir: up, ratio: 0.5 }" : s.kind === "back" ? "  - back" : `  - tap: { sel: { text: ${s.intent.slice(1, -1)} }, intent: ${s.intent}, timeout: 10s }${s.sure ? "" : "  # 不确定：运行时可能要靠视觉兜底"}`).join("\n")}\n  - finish: {}\n`,
   loop_teach_save: () => { teach = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false }; return "mine.tdemo"; },

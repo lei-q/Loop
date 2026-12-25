@@ -6,7 +6,7 @@ import { Icon } from "./icons";
 import { startTeach, useTeach } from "./Teach";
 
 type Props = { ctx: Ctx; phone: PhoneView; app: PhoneApp; accounts: AccountView[]; locale: string; accountId?: string };
-const source = { local: "本机学习", public: "公共更新", saved: "自己保存", user: "手动创建", maintainer: "内置" };
+const source = { local: "本机学习", public: "公共更新", saved: "自己保存", user: "手动创建", maintainer: "内置", demonstration: "本机示范" };
 
 export function AppKnowledgeButton(props: Props) {
   const [open, setOpen] = useState(false);
@@ -56,7 +56,7 @@ function KnowledgeSheet({ ctx, phone, app, accounts, locale, accountId, close }:
   }
   async function demonstrate() {
     setBusy(true);
-    if (await startTeach(ctx, phone.id, app.package)) close();
+    if (await startTeach(ctx, phone.id, app.package, account || undefined)) close();
     else setBusy(false);
   }
   const verified = data?.skills.filter(s => s.verified).length;

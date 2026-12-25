@@ -67,10 +67,10 @@ function listen(targets: string[], m: ControlMsg) {
   }
 }
 
-export async function startTeach(ctx: Ctx, phoneId: string, expectedApp?: string) {
+export async function startTeach(ctx: Ctx, phoneId: string, expectedApp?: string, accountId?: string) {
   try {
     onError = (e) => ctx.toast(e, true);
-    set(await loop.teachStart(phoneId, expectedApp));
+    set(await loop.teachStart(phoneId, expectedApp, accountId));
     control.taps.add(listen);
     ctx.refresh();
     ctx.pip(phoneId);
@@ -108,6 +108,22 @@ export function TeachSheet({ ctx, close }: { ctx: Ctx; close: () => void }) {
 export function TeachPanel({ ctx }: { ctx: Ctx }) {
   const t = useTeach();
   const [review, setReview] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => { setError(""); setReview(false); }, [t.phoneId, t.steps.length]);
+  async function saveSearch() {
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await chain;
+      await loop.teachSearch();
+      stop();
+      ctx.refresh();
+      ctx.toast("搜索入口已存为本机候选。回到起始页并交还手机后，可在应用知识中复验。");
+    } catch (e) { setError(String(e)); }
+    finally { setSaving(false); }
+  }
   // After a reload the recorder may still be running in the app: pick it up again.
   useEffect(() => {
     loop.teachState().then((s) => { if (s.phoneId && !state.phoneId) { set(s); control.taps.add(listen); onError = (e) => ctx.toast(e, true); } }).catch(() => {});
@@ -137,11 +153,16 @@ export function TeachPanel({ ctx }: { ctx: Ctx }) {
           ))}
         </ol>
         {unsure > 0 && <div className="teach-warn">{unsure} 步不确定：运行时会按描述用视觉模型找，花一点钱，也可能找错。可以撤销后放慢重做。</div>}
+        {t.searchCandidate && <div className="teach-tip">
+          已到空白搜索页？保存后，在所选学习范围内复验通过即可复用。
+          <button className="btn sm" disabled={saving} onClick={saveSearch}>{saving ? "核对中…" : "确认并保存搜索入口"}</button>
+          {error && <div role="alert">{error}</div>}
+        </div>}
         <div className="teach-f">
-          <button className="btn sm gh" disabled={!t.steps.length} onClick={() => loop.teachUndo().then(set).catch((e) => ctx.toast(String(e), true))}>撤销一步</button>
-          <button className="btn sm gh" onClick={async () => { await loop.teachCancel().catch(() => {}); stop(); ctx.toast("示范已放弃 · 手机还在你手里，用完交还给 Loop"); }}>放弃</button>
+          <button className="btn sm gh" disabled={saving || !t.steps.length} onClick={() => loop.teachUndo().then(set).catch((e) => ctx.toast(String(e), true))}>撤销一步</button>
+          <button className="btn sm gh" disabled={saving} onClick={async () => { await loop.teachCancel().catch(() => {}); stop(); ctx.toast("示范已放弃 · 手机还在你手里，用完交还给 Loop"); }}>放弃</button>
           <span className="sp" />
-          <button className="btn sm rd" disabled={!t.steps.length} onClick={() => setReview(true)}>完成示范</button>
+          <button className="btn sm rd" disabled={saving || !t.steps.length} onClick={() => setReview(true)}>完成示范</button>
         </div>
       </div>
       {review && <TeachReview ctx={ctx} onBack={() => setReview(false)} onSaved={(id) => { setReview(false); stop(); ctx.newTask(id); }} />}
