@@ -6,9 +6,13 @@ use std::{path::PathBuf, sync::Mutex, time::Instant};
 
 const APP: &str = "com.xingin.xhs";
 
-async fn restore_start(device: &Device) -> Result<()> {
+type StartLayout = std::collections::BTreeSet<(u16, String, String)>;
+
+async fn restore_start(device: &Device, expected: &mut Option<StartLayout>) -> Result<()> {
     let gw = Gateway::read_only(single_dispatch(device.clone()), Takeover::default());
-    for _ in 0..4 {
+    let mut previous = None;
+    let mut backs = 0;
+    for _ in 0..12 {
         let frame = gw.observe(ObserveMode::Tree).await?;
         ensure!(frame.is_in_foreground(APP), "请先打开小红书首页");
         let activity = frame.foreground.as_deref().unwrap_or_default();
@@ -23,21 +27,40 @@ async fn restore_start(device: &Device) -> Result<()> {
                         && (n.text == "搜索" || n.desc == "搜索")
                 })
                 .count();
-            ensure!(targets == 1, "首页可用搜索控件数为 {targets}");
-            return Ok(());
+            ensure!(targets <= 1, "首页可用搜索控件数为 {targets}");
+            let layout: StartLayout = tree
+                .nodes
+                .into_iter()
+                .map(|n| (n.depth, n.class, n.id))
+                .collect();
+            if targets == 1
+                && previous.as_ref() == Some(&layout)
+                && expected.as_ref().is_none_or(|base| base == &layout)
+            {
+                *expected = Some(layout);
+                return Ok(());
+            }
+            previous = Some(layout);
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            continue;
         }
         ensure!(
             activity.ends_with(".GlobalSearchActivity"),
             "不在搜索页或首页，停止复位"
         );
+        ensure!(
+            previous.is_none() && backs < 3,
+            "首页切换中断或返回次数超限"
+        );
+        backs += 1;
         gw.act(&Action::Back).await?;
         tokio::time::sleep(Duration::from_millis(1100)).await;
     }
-    anyhow::bail!("回到首页超时")
+    anyhow::bail!("未取得与基线一致的稳定首页")
 }
 
 #[tokio::test]
-#[ignore = "requires LOOP_FIRST_USE_PHONE on Xiaohongshu home, six local read-only searches"]
+#[ignore = "requires LOOP_FIRST_USE_PHONE on Xiaohongshu home, eight local read-only searches"]
 async fn device_first_use_pairs() -> Result<()> {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -61,6 +84,7 @@ async fn device_first_use_pairs() -> Result<()> {
         Ok(())
     };
     let mut rows = Vec::new();
+    let mut layout = None;
     for (name, word) in [
         ("A", "露营"),
         ("B", "咖啡"),
@@ -68,11 +92,15 @@ async fn device_first_use_pairs() -> Result<()> {
         ("D1", "书桌"),
         ("D2", "书桌"),
         ("C2", "书桌"),
+        ("C3", "书桌"),
+        ("D3", "书桌"),
     ] {
         if name == "C1" {
             stage("prepare")?;
+        } else if name == "C3" {
+            stage("release")?;
         }
-        restore_start(&device).await?;
+        restore_start(&device, &mut layout).await?;
         let source = format!(
             "import {{pathToFileURL}} from 'node:url'; const {{deviceEngine}}=await import(pathToFileURL({}));deviceEngine({});",
             serde_json::to_string(&fixture)?,
@@ -144,11 +172,15 @@ async fn device_first_use_pairs() -> Result<()> {
             hits == u32::from(name.starts_with('C')),
             "公共入口命中数不符"
         );
+        std::fs::write(
+            root.0.join(name).join("device-result.json"),
+            serde_json::to_vec(&json!({"decisions":decisions, "hits":hits, "ms":elapsed}))?,
+        )?;
         rows.push(decisions);
     }
     stage("verify")?;
     ensure!(
-        rows[2] < rows[3] && rows[5] < rows[4],
+        rows[2] < rows[3] && rows[5] < rows[4] && rows[6] < rows[7],
         "未观察到成对的决策节省"
     );
     Ok(())

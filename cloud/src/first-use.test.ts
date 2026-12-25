@@ -1,3 +1,4 @@
+import { navigationChecks } from "./navigation-checks.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -182,12 +183,7 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
       const view = (observation: Observation): PlannerView => ({ task, observation, mode: "learning", attempt: 1,
         subgoal: {id: "task", description: "搜索", acceptanceRules: [], accept: () => false},
         lastDecision: null, pendingAction: null, feedback: null, lastExecution: null, recordModelCall: () => {} });
-      const fallback = async (patch: Partial<Observation>) => (await planner().next(view({...obs,...patch}))).kind === "give_up";
-      checks.oldLayout = await fallback({ fingerprint: "0123456789abcdef" });
-      checks.ambiguous = await fallback({ elements: [...obs.elements!, ...obs.elements!] });
-      checks.inputFocus = await fallback({ inputFocused: true });
-      checks.commit = await fallback({ elements: obs.elements!.map(e => e.text === "搜索" ? {...e,desc:"发送"} : e) });
-      checks.crossApp = await fallback({ package: "other.app" });
+      Object.assign(checks, await navigationChecks(planner, view(obs)));
       const hints: string[][] = [];
       const inspect = () => firstUsePlanner(local, rootC, version, task, { async next(v) {
         hints.push(v.hints ?? []);
@@ -198,8 +194,6 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
       await inspect().next(view({ ...obs, fingerprint: "0123456789abcdef" }));
       assert.match(hints[0]!.join(""), /公共页面参考.*搜索/);
       assert.deepEqual(hints.slice(1), [[], []]);
-      const once = planner();
-      checks.duplicate = (await once.next(view(obs))).kind === "act" && (await once.next(view(obs))).kind === "give_up";
     }
     const measure = async (arm: string, hit: boolean) => {
       const start = Date.now();
