@@ -742,6 +742,7 @@ export class Engine {
       taskText: req.taskText,
       brief: typeof req.brief === "string" ? req.brief : undefined,
       targetApp: req.targetApp,
+      loopVersion: this.hello!.hostVersion,
       appEnvironment: req.appEnvironment,
       origin: req.origin,
       executeTask: req.origin === "chat" && !req.readOnly,

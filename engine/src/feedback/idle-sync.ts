@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { authorizedRuns, authorizedTelemetry, bundleUsage, effectsFor } from "../evolution/cycle.ts";
+import { authorizedRuns, feedbackSnapshots, bundleUsage, effectsFor } from "../evolution/cycle.ts";
 import { effectKey, validEffect, validOpportunity, type SignedOpportunity } from "./effect.ts";
 import { KnowledgeStore } from "../knowledge/store.ts";
 import { installBuiltinBundle, type BuiltinBundle } from "./builtin-bundle.ts";
@@ -25,6 +25,7 @@ interface Receipt {
 interface SyncState {
   nextPoll: number;
   nextReport: number;
+  snapshotHashes?: Record<string, string>;
   pendingReceipt?: Receipt;
   acknowledged?: string;
   usageHash?: Record<string, string>;
@@ -92,22 +93,36 @@ export async function syncIdleFeedback(
     const key = publicKeys[body.keyId];
     return !!key && verify(null, Buffer.from(canonicalJson(body)), key, Buffer.from(signature, "base64"));
   }
+  const trajectory = join(dataDir, "trajectory");
+  let runs: ReturnType<typeof authorizedRuns> = [];
+  if (cfg.mode !== "receive") {
+    try { runs = authorizedRuns(trajectory, cfg.sinceMs, now); }
+    catch { warnings.push("trajectory"); }
+  }
   if (cfg.mode !== "receive" && now >= state.nextReport) {
     try {
-      const telemetry = authorizedTelemetry(join(dataDir, "trajectory"), cfg.sinceMs, now, cfg.mode === "samples");
-      if (telemetry) {
+      const groups = feedbackSnapshots(runs, app, cfg.mode === "samples", now);
+      const hashes = state.snapshotHashes ??= {};
+      for (const { telemetry, loop, version } of groups) {
+        const key = [loop, version].join("/");
         const pkg = buildCloudPackageFromTelemetry({
           telemetry,
-          ...(typeof app === "string" && app ? { scope: "app", app: { packageName: app, version: null } } : {}),
-          installation: { anonymousId: identity.anonymousId, clientVersion, engineVersion: clientVersion, platform: process.platform },
+          ...(app ? { scope: "app", app: { packageName: app, version } } : {}),
+          installation: { anonymousId: identity.anonymousId, clientVersion: loop, engineVersion: loop, platform: process.platform },
           consent: { mode: cfg.mode, policyVersion: CONSENT_POLICY_VERSION },
           installationSecret: identity.secret,
           signer: ed25519Signer(identity.keyId, identity.privateKeyPem),
         });
+        // 未变更的旧版本不能靠每日同步刷新留存期限。
+        const content = [{ ...pkg.stats, generatedAt: undefined }, pkg.failureClusters, pkg.cases];
+        const hash = createHash("sha256").update(canonicalJson(content)).digest("hex");
+        if (hashes[key] === hash) continue;
         const result = box.enqueue(pkg);
         if (!result.ok) throw new Error(result.code);
+        hashes[key] = hash;
+        save();
       }
-      state.nextReport = now + (telemetry ? DAY : POLL);
+      state.nextReport = now + (groups.length ? DAY : POLL);
       save();
     } catch {
       warnings.push("enqueue");
@@ -229,9 +244,7 @@ export async function syncIdleFeedback(
   if (cfg.mode !== "receive") {
     try {
       const hashes = state.usageHash ??= {};
-      const root = join(dataDir,"trajectory");
-      const runs = authorizedRuns(root,cfg.sinceMs,now);
-      const rows = bundleUsage(root, cfg.sinceMs, now, runs);
+      const rows = bundleUsage(trajectory, cfg.sinceMs, now, runs);
       let sent = 0;
       for (const [id, counters] of [...rows].sort((a,b) => b[1].incident - a[1].incident)) {
         const hash = createHash("sha256").update(canonicalJson(counters)).digest("hex");

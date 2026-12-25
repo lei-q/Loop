@@ -1,3 +1,4 @@
+import { rootOperationOf } from "../feedback/cloud-contract.ts";
 import { navigationIntent } from "./navigation-skills.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import { effectKey, type Opportunity, type Effect } from "../feedback/effect.ts";
@@ -235,16 +236,68 @@ export function bundleUsage(root: string, sinceMs: number, now: number, runs = a
 /** 云端授权与本地学习相互独立。不能直接发送包含授权前历史的本地累计快照。 */
 export function authorizedTelemetry(root: string, sinceMs: number, now: number, samples: boolean): TelemetryPackage | null {
   const rows = authorizedRuns(root, sinceMs, now);
-  if (!rows.length) return null;
+  return rows.length ? runTelemetry(rows, now, samples) : null;
+}
+
+/** 版本固定在任务启动时。老轨迹保留在未知版本桶，不能混入新版本的复查。 */
+export function feedbackSnapshots(
+  rows: ReturnType<typeof authorizedRuns>,
+  app: string | undefined,
+  samples: boolean,
+  now: number,
+) {
+  const groups = new Map<string, { loop: string; version: string | null; runs: typeof rows }>();
+  const valid = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
+  for (const row of rows) {
+    const start = row.events.find((e) => e.type === "RunStarted")?.payload;
+    if (
+      !start ||
+      start.read_only ||
+      start.demonstration_run_id ||
+      start.trigger === "compensation" ||
+      start.trigger === "submission"
+    )
+      continue;
+    if (app && (start.target_app ?? row.summary.app) !== app) continue;
+    const loop = start.loop_version && valid.test(start.loop_version) ? start.loop_version : "0.0.0";
+    const observed = start.app_environment?.version;
+    const version = samples && app && observed && valid.test(observed) ? observed : null;
+    const key = [loop, version].join("/");
+    const group = groups.get(key) ?? { loop, version, runs: [] };
+    group.runs.push(row);
+    groups.set(key, group);
+  }
+  return [...groups.values()].map(({ loop, version, runs }) => ({
+    loop,
+    version,
+    telemetry: runTelemetry(runs, now, samples),
+  }));
+}
+
+function runTelemetry(rows: ReturnType<typeof authorizedRuns>, now: number, samples: boolean): TelemetryPackage {
   const createdAt = new Date(now).toISOString();
-  const analysis = analyzeSummaries(rows.map(r=>r.summary),createdAt);
-  const runs = samples ? rows.sort((a, b) => b.summary.at.localeCompare(a.summary.at)).flatMap(({summary,events}) => {
-    const {outcome,runId} = summary;
-    if (events.some(e => e.type === "ActionRequested" && (e.payload.replay || e.payload.via_skill)) ||
-        summary.usage?.human || summary.usage?.uncertain || summary.playbookId) return [];
-    return outcome === "success" || outcome === "fail" ? [{runId,events,outcome}] : [];
-  }) : [];
-  return buildTelemetryPackage({analysis, runs, createdAt});
+  const summaries = rows.map(({ summary, events }) => {
+    const target = events.find((e) => e.type === "RunStarted")?.payload.target_app;
+    const rootOperation = samples && summary.outcome === "fail" ? rootOperationOf(events) : null;
+    return { ...summary, app: target ?? summary.app, rootOperation };
+  });
+  const analysis = analyzeSummaries(summaries, createdAt);
+  const runs = samples
+    ? rows
+        .sort((a, b) => b.summary.at.localeCompare(a.summary.at))
+        .flatMap(({ summary, events }) => {
+          const { outcome, runId } = summary;
+          if (
+            events.some((e) => e.type === "ActionRequested" && (e.payload.replay || e.payload.via_skill)) ||
+            summary.usage?.human ||
+            summary.usage?.uncertain ||
+            summary.playbookId
+          )
+            return [];
+          return outcome === "success" || outcome === "fail" ? [{ runId, events, outcome }] : [];
+        })
+    : [];
+  return buildTelemetryPackage({ analysis, runs, createdAt });
 }
 
 export async function runEvolutionCycle(opts: EvolutionCycleOptions): Promise<{ report: CycleReport; analysis: AnalysisResult }> {

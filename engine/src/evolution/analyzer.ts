@@ -57,13 +57,13 @@ export function analyzeSummaries(input: readonly RunSummary[], generatedAt: stri
     }
     if (s.outcome !== "fail") continue;
     const tag: FailureTag = s.failureTag ?? "other";
-    const key = `${tag}|${s.app ?? "?"}`;
+    const key = [tag, s.app ?? "?", ...(s.rootOperation ? [s.rootOperation] : [])].join("|");
     const c = clusters.get(key) ?? {
       key,
       primary: tag,
       secondary: null,
       app: s.app,
-      rootOperation: null,
+      rootOperation: s.rootOperation ?? null,
       count: 0,
       apps: [],
       runIds: [],

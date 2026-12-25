@@ -109,6 +109,7 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
     host.close();
     assert.equal(result.outcome, "success", JSON.stringify(result));
     const events = readRun(join(dataDir, "trajectory"), scope, runId).events;
+    assert.equal(events.find(e => e.type === "RunStarted")?.payload.loop_version, version);
     const first = events.find(e => e.type === "ActionRequested");
     assert.equal(!!first?.payload.replay?.bundle_id, expectPrefix);
     assert.deepEqual(phone.actions.map(a => a.kind), ["tap", "text", "tap"]);

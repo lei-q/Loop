@@ -19,6 +19,7 @@ export interface RunSummary {
   playbookId: string | null;
   outcome: "success" | "fail" | "partial" | "aborted";
   failureTag: FailureTag | null;
+  rootOperation?: string | null;
   modelCalls: number;
   modelTimeouts: number;
   actionCount: number;

@@ -208,7 +208,6 @@ const ROOT_OPERATIONS = new Set([
   "act.wait",
   "act.deeplink",
   "act.force_stop",
-  "observe",
 ]);
 
 /** 规范 JSON：键排序、去掉 undefined；摘要与签名都基于它，避免字段顺序影响。 */
@@ -322,7 +321,7 @@ export interface BuildCloudPackageInput {
   signer?: CloudSigner;
 }
 
-function rootOperationOf(events: readonly AnyTrajectoryEvent[]): string | null {
+export function rootOperationOf(events: readonly AnyTrajectoryEvent[]): string | null {
   let found: string | null = null;
   for (const e of events) {
     if (e.type === "ActionRequested" && ROOT_OPERATIONS.has(e.payload.primitive)) found = e.payload.primitive;
@@ -415,7 +414,7 @@ export function buildCloudPackage(input: BuildCloudPackageInput): CloudEvolution
   const sampleIds = cases?.map((c) => c.sampleId) ?? [];
   const packageId =
     input.packageId ??
-    `pkg-${createHash("sha256").update(canonicalJson([installation.anonymousId, input.createdAt, input.scope, input.consent, app, stats, failureClusters, sampleIds])).digest("hex").slice(0, 20)}`;
+    `pkg-${createHash("sha256").update(canonicalJson([installation, input.createdAt, input.scope, input.consent, app, stats, failureClusters, sampleIds])).digest("hex").slice(0, 20)}`;
 
   const body: Omit<CloudEvolutionPackage, "integrity"> = {
     schemaVersion: CLOUD_SCHEMA_VERSION,

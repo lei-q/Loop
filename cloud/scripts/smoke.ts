@@ -32,6 +32,7 @@ function init() {
   const clientPublicKeys: Record<string, string> = {};
   const clientInstallations: Record<string, string> = {};
   const at = new Date().toISOString();
+  const version = JSON.parse(readFileSync(new URL("../../engine/package.json", import.meta.url), "utf8")).version;
   for (const name of ["seed", "phone"]) {
     const id = run(name, "--print-public-key");
     clientPublicKeys[id.keyId] = id.publicKeyPem;
@@ -55,7 +56,7 @@ function init() {
           subgoal_id: null,
         } as AnyTrajectoryEvent);
       }
-      add("RunStarted", { mode: "learning", trigger: "user", origin: "chat", task_text: "合成任务，不得外发", playbook_id: null });
+      add("RunStarted", { loop_version: version, mode: "learning", trigger: "user", origin: "chat", task_text: "合成任务，不得外发", playbook_id: null });
       add("ObservationTaken", { package: "com.example.demo", frame: null, tree: null });
       add("ActionRequested", { primitive: "act.tap", target: { text: "设置" }, args: {} });
       add("ActionExecuted", { ok: !i, screen_changed: !i });
@@ -63,7 +64,7 @@ function init() {
       return { runId, events, outcome };
     });
     const analysis = analyzeSummaries(
-      runs.map((r) => summarizeRun(r)!),
+      runs.map((r) => ({ ...summarizeRun(r)!, rootOperation: r.outcome === "fail" ? "act.tap" : null })),
       at,
     );
     save(`${name}/telemetry.json`, buildTelemetryPackage({ analysis, runs, createdAt: at }));

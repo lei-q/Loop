@@ -215,6 +215,7 @@ export interface Notifier {
 }
 
 export interface TaskSpec {
+  loopVersion?: string;
   appEnvironment?: Payloads["RunStarted"]["app_environment"];
   origin?: Payloads["RunStarted"]["origin"];
   brief?: string;
@@ -358,6 +359,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       trigger: task.trigger,
       task_template: null,
       task_text: task.taskText,
+      ...(task.loopVersion ? { loop_version: task.loopVersion } : {}),
       ...(task.targetApp ? { target_app: task.targetApp } : {}),
       ...(task.appEnvironment ? { app_environment: task.appEnvironment } : {}),
       ...(task.origin ? { origin: task.origin } : {}),

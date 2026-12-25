@@ -29,7 +29,7 @@ function setup(t: TestContext) {
     }),
   );
   writeFileSync(join(cloud, "keys.json"), JSON.stringify({ release: release.publicKey.export({ type: "spki", format: "pem" }) }));
-  function run(at: number, id: string) {
+  function run(at: number, id: string, metadata: Record<string, unknown> = {}) {
     const writer = new TrajectoryWriter({ root: join(dir, "trajectory"), now: () => at, fsync: false });
     const base = {
       run_id: id,
@@ -44,6 +44,7 @@ function setup(t: TestContext) {
       type: "RunStarted",
       payload: {
         trigger: "user",
+        ...metadata,
         task_text: "不外发这段话",
         task_template: null,
         mode: "execution",
@@ -188,9 +189,41 @@ test("仅统计授权后启动的任务；断网后下个窗口续传同一个�
   assert.equal(pulls, 2);
   const pkg = JSON.parse(sent[0]!);
   assert.equal(pkg.stats.runs, 1);
+  assert.equal(pkg.installation.clientVersion, "0.0.0", "旧轨迹的版本未知");
   assert.equal(pkg.cases, undefined);
   assert.doesNotMatch(sent.join(""), /private-old|new-run|不外发这段话/);
 });
+test("按任务启动版本拆分贡献，升级后不重报旧快照，汇总档隐藏应用版本", async (t) => {
+  const { dir, run } = setup(t);
+  const app = "com.example.demo";
+  writeFileSync(join(dir, "scope.json"), JSON.stringify({ app }));
+  const metadata = { target_app: app, loop_version: "0.2.39", app_environment: { version: "9.49.0", locale: "zh" } };
+  run(now - 200, "old", metadata);
+  run(now - 200, "new", { ...metadata, loop_version: "0.2.40" });
+  run(now - 150, "changed", { ...metadata, app_environment: { version: "9.50.0", locale: "zh" } });
+  run(now - 100, "demo", { ...metadata, demonstration_run_id: "human" });
+  run(now - 100, "trial", { ...metadata, read_only: true });
+  run(now - 100, "other", { ...metadata, target_app: "other.app" });
+  const snapshots: string[] = [];
+  const send: CloudTransport = async ({ path, body }) => {
+    if (path.includes("bundles?")) return { bundles: [] };
+    const { installation, app, stats } = JSON.parse(body);
+    snapshots.push([installation.clientVersion, app.version, stats.runs].join("/"));
+    return { status: "accepted", feedbackId: "fb-ok" };
+  };
+  for (const mode of ["samples", "aggregate"] as const) {
+    snapshots.length = 0;
+    for (const offset of [0, 900_000, 1_800_000, 86_400_000]) {
+      const result = await syncIdleFeedback(dir, "0.2.41", { ...cfg, mode }, send, now + offset);
+      assert.deepEqual(result.warnings, []);
+      assert.equal(result.outbox?.quarantine, 0);
+    }
+    assert.deepEqual(snapshots.sort(), mode === "samples"
+      ? ["0.2.39/9.49.0/1", "0.2.39/9.50.0/1", "0.2.40/9.49.0/1"]
+      : ["0.2.39//2", "0.2.40//1"]);
+  }
+});
+
 test("降档不续传旧样本；没有新运行也会安装候选并在重启后补发回执", async (t) => {
   const { dir, bundle, run } = setup(t);
   run(now - 500, "new-run");
