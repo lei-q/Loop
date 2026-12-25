@@ -66,6 +66,7 @@ function ReleasePanel({ row, data, loading, submit }: {
       {row.health.rate === null ? " 暂无样本" : " " + (100 * row.health.rate).toFixed(1) + "%"} · 最低要求 {(100 * row.health.floor).toFixed(1)}%
       {!row.health.enough && " · 等待样本或观察期"}{row.health.missingPrice && " · 费用缺测"}</p>}
     {metrics.rejected > 0 && <p role="alert">{metrics.rejected} 个安装曾拒收此包</p>}
+    {metrics.available > 0 && <p>可参与分组的安装 {metrics.available} 个，含对照组</p>}
     <div className="stats">{([
       ["下载", metrics.downloaded], ["安装", metrics.installed], ["验证", metrics.verified], ["实际使用", metrics.used],
       ["独立成功", metrics.success], ["模型接手", metrics.fallback], ["失败", metrics.failed], ["已回退", metrics.reverted],
@@ -74,6 +75,22 @@ function ReleasePanel({ row, data, loading, submit }: {
       {metrics.averageCostMicros === null ? " 费用未知" : " 平均费用 $" + (metrics.averageCostMicros / 1_000_000).toFixed(4)}
       {metrics.runs > metrics.priced && `（${metrics.runs - metrics.priced} 次缺少价格）`}</p>}
     {metrics.incident > 0 && <p role="alert">{metrics.incident} 次任务报告了异常操作</p>}
+    {!!row.effects?.length && <>
+      <h3>搜索任务对照</h3>
+      <small>按批次、应用版本和页面布局分组，分母包含未命中任务。仅统计授权结构化样本的安装。</small>
+      <div className="table effects"><table><thead><tr><th>批次与环境</th><th>组别</th><th>通过 / 总计</th>
+        <th>命中 / 独立 / 回退</th><th>平均决策</th><th>平均用时</th><th>平均费用</th></tr></thead>
+        <tbody>{row.effects.map(e=><tr key={[e.revision,e.version,e.language,e.layout,e.arm].join("-")}>
+          <td>R{e.revision} · {e.version}<br/><small>{e.language} · {e.layout === "portrait" ? "竖屏" : e.layout === "landscape" ? "横屏" : "方屏"}</small></td>
+          <td>{e.arm === "control" ? "对照" : "更新"}<br/><small>{e.installs} 个安装</small></td>
+          <td>{e.verified} / {e.eligible} <details><summary>查看分项</summary>
+            <p>人工 {e.human} · 中止 {e.aborted}<br/>环境故障 {e.environment}<br/>{e.steps} 步 · {e.screenshots} 张截图<br/>{e.reviews} 次核验<br/>{e.tokens} Token</p>
+          </details></td>
+          <td>{e.arm === "control" ? "—" : <>{e.hit} / {e.independent} / {e.fallback}<br/><small>独立成功 {(100*e.independent/e.eligible).toFixed(1)}%</small></>}</td>
+          <td>{(e.decisions/e.eligible).toFixed(1)} 次</td><td>{(e.durationMs/e.eligible/1000).toFixed(2)} 秒</td>
+          <td>{e.priced ? "$"+(e.costMicros/e.priced/1e6).toFixed(5) : "—"}{e.priced < e.eligible && <><br/><small>缺 {e.eligible-e.priced} 次</small></>}</td>
+        </tr>)}</tbody></table></div>
+    </>}
     <h3>本次更新</h3>
     {row.entries.map(entry => {
       const { id, navigation: route } = entry;

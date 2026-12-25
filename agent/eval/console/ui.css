@@ -80,6 +80,8 @@ footer{justify-content:space-between;margin:20px 0;flex-wrap:wrap}
 .cloudWorkspace h2{margin:0 0 8px;font-size:17px}
 .cloudWorkspace>h2{margin-top:24px}
 .cloudWorkspace summary{font-size:14px;color:var(--dim)}
+.cloudWorkspace .effects table{white-space:nowrap;font-variant-numeric:tabular-nums}
+.cloudWorkspace .effects td{vertical-align:top}
 .cloudWorkspace .filters button{white-space:normal;overflow-wrap:anywhere}
 .cloudWorkspace .item[aria-pressed=true]{background:var(--hover)}
 .cloudVersions{margin:16px 0}

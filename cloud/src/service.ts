@@ -1,6 +1,7 @@
 import { aggregatePackages, researchFromClusters, type AggregateResult } from "./aggregate.ts";
 import { buildAppBundles } from "./bundle.ts";
 import { compare } from "./evaluation.ts";
+import { effectKey, searchProfiles, validEffect, type Effect, type Opportunity } from "../../engine/src/feedback/effect.ts";
 import {
   appHashOf,
   cmpVersion,
@@ -15,7 +16,7 @@ import {
 } from "./protocol.ts";
 import { CloudStore, type AuditEntry, type InstallationRecord, type ResearchItem, type Usage } from "./store.ts";
 import { validatePackageServer } from "./validate.ts";
-import { DEFAULT_ROLLOUT, initialRelease, inCohort, pauseIfRegressed, releaseDecision, releaseMetrics, rolloutHealth, type Member, type ReleaseAction, type RolloutPolicy } from "./release.ts";
+import { DEFAULT_ROLLOUT, initialRelease, inCohort, pauseIfRegressed, releaseDecision, releaseEffects, releaseMetrics, rolloutHealth, type Member, type ReleaseAction, type RolloutPolicy } from "./release.ts";
 
 /**
  * 云端进化服务（P0 本地实现）：接收上报包 → 服务端二次校验/隐私门 → 幂等入库 →
@@ -52,6 +53,7 @@ export interface IngestResult {
 }
 
 interface ReceiptInput {
+  effect?: Effect;
   installationId?: string;
   status?: string;
   reason?: string;
@@ -102,6 +104,8 @@ export class EvolutionCloudService {
         (this.policy.maxSuccessDrop !== undefined && this.policy.baselineSuccessRate === undefined) ||
         (this.policy.baselineCostMicros !== undefined && (!Number.isSafeInteger(this.policy.baselineCostMicros) || this.policy.baselineCostMicros < 0)) ||
         !Array.isArray(this.policy.internal) || this.policy.internal.some(id => typeof id !== "string" || !/^anon-[0-9a-f]{24}$/.test(id)) ||
+        (this.policy.internalControl !== undefined && (!Array.isArray(this.policy.internalControl) ||
+          this.policy.internalControl.some(id=>typeof id !== "string" || !/^anon-[0-9a-f]{24}$/.test(id) || this.policy.internal.includes(id)))) ||
         (config.retentionDays !== undefined && (!Number.isSafeInteger(config.retentionDays) || config.retentionDays < 1)) ||
         !Number.isFinite(this.policy.maxCostIncrease) || this.policy.maxCostIncrease < 0 ||
         !Number.isSafeInteger(this.policy.observationMs) || this.policy.observationMs < 0 ||
@@ -460,27 +464,30 @@ export class EvolutionCloudService {
               samples: fixtures.length, steps: (c.payload as { steps?: { primitive: string; target?: { text?: string } }[] }).steps
                 ?.map(s => s.target?.text ?? s.primitive) ?? [] };
           }),
-          metrics: releaseMetrics(this.store, release), fixtures: bundle.fixtures.length };
+          metrics: releaseMetrics(this.store, release), effects:releaseEffects(this.store,bundle.bundleId), fixtures: bundle.fixtures.length };
       }),
       audit: this.auditLog().filter(a => a.kind === "release").slice(-100).reverse(),
     };
   }
 
   /** 有新用户导航特征的包必须先过审核和内测，旧的本机联调服务仍可发送旧格式候选。 */
-  pullBundles(query: { installationId?: string; clientVersion?: string; engineMajor?: number; appHash?: string }): { bundles: BuiltinBundle[] } {
+  pullBundles(query: { installationId?: string; clientVersion?: string; engineMajor?: number; appHash?: string }): {
+    bundles: BuiltinBundle[]; opportunity?: Opportunity & {keyId:string;signature:string};
+  } {
     return this.store.transaction(() => this.selectBundles(query));
   }
 
   private selectBundles(query: Parameters<EvolutionCloudService["pullBundles"]>[0]) {
     const now = this.now();
     this.checkRollouts(now);
-    const bundles = this.store
+    const compatible = this.store
       .bundles()
       .map((b) => b.bundle)
       .filter(b => {
         const release = this.store.release(b.bundleId);
         if (!release && !this.cfg.registration && !this.cfg.members && !b.candidates.some(c => c.navigation)) return true;
-        return !!release && !!query.installationId && inCohort(release, query.installationId, this.policy);
+        return !!release && !!query.installationId && (release.stage === "live" || inCohort(release, query.installationId, this.policy) ||
+          (release.stage === "internal" && this.policy.internalControl?.includes(query.installationId)));
       })
       .filter((b) => Date.parse(b.expiresAt) > now)
       .filter(b => {
@@ -500,16 +507,48 @@ export class EvolutionCloudService {
         return true;
       })
       .sort((a, b) => Date.parse(b.issuedAt) - Date.parse(a.issuedAt));
-    if (query.installationId && bundles[0] && this.store.release(bundles[0].bundleId) &&
-        !this.store.receipts().some(r => r.bundleId === bundles[0]!.bundleId && r.installationId === query.installationId && r.status === "downloaded")) this.store.addReceipt({ bundleId: bundles[0].bundleId,
-      installationId: query.installationId, status: "downloaded", at: new Date(now).toISOString() });
+    const bundles = compatible.filter(b => {
+      const release = this.store.release(b.bundleId);
+      return !release || inCohort(release, query.installationId!, this.policy);
+    });
+    const { installationId, appHash } = query;
+    const newest = compatible[0];
+    const receipts = installationId ? this.store.receipts().filter(r => r.installationId === installationId) : [];
+    const at = new Date(now).toISOString();
+    let opportunity;
+    if (newest && installationId && appHash && newest.manifest?.appHash === appHash) {
+      const { bundleId } = newest;
+      const release = this.store.release(bundleId);
+      const profiles = searchProfiles(newest.candidates);
+      if (release && profiles.length) {
+        const arm = inCohort(release, installationId, this.policy) ? "update" : "control";
+        const { revision } = release;
+        const history = receipts.filter(r => r.bundleId === bundleId);
+        const prior = history.find(r => r.status === "available" && r.revision === revision);
+        // 更改内测名单时，不能把已领包的安装重新当成空白对照，也不能混用同一批次的两个组别。
+        const exposed = history.some(r => ["offered", "downloaded", "installed"].includes(r.status));
+        if ((!prior || prior.arm === arm) && !(arm === "control" && exposed)) {
+          const record: Opportunity & { keyId: string } = {
+            appHash, installationId, bundleId, revision, arm, profiles,
+            expires: Date.parse(newest.expiresAt), keyId: this.cfg.bundleKeyId,
+          };
+          opportunity = { ...record, signature: signEd25519(this.cfg.bundlePrivateKeyPem, Buffer.from(canonicalJson(record))) };
+          if (!prior) this.store.addReceipt({ installationId, status: "available", bundleId, revision, arm, at });
+        }
+      }
+    }
+    const offered = bundles[0]?.bundleId;
+    if (installationId && offered && this.store.release(offered) &&
+        !receipts.some(r => r.bundleId === offered && ["offered", "downloaded"].includes(r.status))) {
+      this.store.addReceipt({ bundleId: offered, installationId, status: "offered", at });
+    }
     this.store.audit({
       at: new Date(now).toISOString(),
       kind: "pull",
       ...(query.installationId ? { installationId: query.installationId } : {}),
       detail: { count: bundles.length, clientVersion: query.clientVersion ?? null, engineMajor: query.engineMajor ?? null },
     });
-    return { bundles };
+    return { bundles, ...(opportunity ? { opportunity } : {}) };
   }
 
   /** 撤回单与更新包独立，离线设备即使没有可下载的新包也能收到撤回。 */
@@ -530,7 +569,7 @@ export class EvolutionCloudService {
     const at = new Date(this.now()).toISOString();
     if (
       !body || typeof body.installationId !== "string" ||
-      !["installed", "rejected", "usage", "reverted"].includes(body.status ?? "") ||
+      !["installed", "rejected", "usage", "reverted", "effect"].includes(body.status ?? "") ||
       (!Object.values(this.cfg.clientInstallations).includes(body.installationId ?? "") &&
         this.resolveIdentity("inst-" + String(body.installationId).slice(5))?.installationId !== body.installationId)
     )
@@ -540,7 +579,40 @@ export class EvolutionCloudService {
     const installationId = typeof body.installationId === "string" ? body.installationId : "";
     const release = this.store.release(bundleId);
     const receipts = this.store.receipts().filter(r => r.bundleId === bundleId && r.installationId === installationId);
-    if (release && !receipts.some(r => r.status === "downloaded")) {
+    if (status === "effect") {
+      const { sinceMs, throughMs, effect } = body;
+      if (
+        !validEffect(effect) ||
+        !Number.isSafeInteger(sinceMs) ||
+        !Number.isSafeInteger(throughMs) ||
+        !sinceMs ||
+        !throughMs ||
+        sinceMs > throughMs ||
+        sinceMs < 1 ||
+        throughMs > this.now() + 300_000 ||
+        Object.keys(body).sort().join(" ") !== "effect installationId sinceMs status throughMs"
+      )
+        return { ok: false, error: "bad_effect" };
+      if (sinceMs <= this.store.erasedThrough(installationId)) return { ok: false, error: "erased" };
+      const offered = receipts.find((r) => r.status === "available" && r.revision === effect.revision);
+      if (!offered?.arm || !release || sinceMs + 300_000 < Date.parse(offered.at))
+        return { ok: false, error: "not_in_cohort" };
+      const supported = searchProfiles(bundle.bundle.candidates).some(
+        (p) => p.version === effect.version && p.layout === effect.layout && p.language === effect.language,
+      );
+      if (
+        !supported ||
+        (offered.arm === "control" && effect.hit) ||
+        (effect.hit && !receipts.some((r) => r.status === "installed"))
+      ) {
+        return { ok: false, error: "bad_effect" };
+      }
+      const prior = receipts.find((r) => r.effect && effectKey(r.effect) === effectKey(effect));
+      if (prior && (throughMs <= prior.throughMs! || sinceMs < prior.sinceMs!)) return { ok: true };
+      this.store.addReceipt({ installationId, status, bundleId, arm: offered.arm, effect, sinceMs, throughMs, at });
+      return { ok: true };
+    }
+    if (release && !receipts.some(r => r.status === "offered" || r.status === "downloaded")) {
       // 删除反馈或留存清理后，客户端仍须完成离线撤回，避免补写已删除的回执。
       if (release.stage === "withdrawn" && status === "reverted") return { ok: true };
       return { ok: false, error: "not_in_cohort" };

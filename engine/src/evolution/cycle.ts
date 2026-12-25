@@ -1,3 +1,6 @@
+import { navigationIntent } from "./navigation-skills.ts";
+import { templateOf } from "../knowledge/playbook.ts";
+import { effectKey, type Opportunity, type Effect } from "../feedback/effect.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -103,7 +106,7 @@ function readSummaries(trajectoryRoot: string, limit?: number): Array<{ summary:
   return out;
 }
 
-function authorizedRuns(root: string, sinceMs: number, now: number) {
+export function authorizedRuns(root: string, sinceMs: number, now: number) {
   return readSummaries(root).filter(({summary,events}) => {
     const start = events.find(e => e.type === "RunStarted");
     return start && start.payload.trigger !== "revalidation" && start.payload.origin !== "shadow" &&
@@ -111,11 +114,96 @@ function authorizedRuns(root: string, sinceMs: number, now: number) {
   });
 }
 
+export function effectsFor(
+  rows: readonly { summary: RunSummary; events: AnyTrajectoryEvent[] }[],
+  app: string,
+  offer: Opportunity,
+  sinceMs: number,
+): Effect[] {
+  const result = new Map<string, Effect>();
+  const seen = new Set<string>();
+  for (const { summary, events } of rows) {
+    const start = events.find((e) => e.type === "RunStarted");
+    const s = start?.payload,
+      u = summary.usage;
+    if (
+      !start ||
+      !s ||
+      !u ||
+      seen.has(summary.runId) ||
+      s.trigger !== "user" ||
+      s.origin !== "chat" ||
+      s.target_app !== app ||
+      s.demonstration_run_id ||
+      s.read_only ||
+      !s.app_environment ||
+      Date.parse(start.ts) < sinceMs ||
+      Date.parse(start.ts) >= offer.expires ||
+      navigationIntent(templateOf(s.task_text).template) !== "搜索"
+    )
+      continue;
+    const frame = events.find((e) => e.type === "ObservationTaken" && e.payload.package === app);
+    if (frame?.type !== "ObservationTaken") continue;
+    const { version, locale } = s.app_environment;
+    const language = locale.split(/[-_]/)[0]!,
+      layout = frame.payload.features?.layout;
+    const profile = offer.profiles.find((p) => p.version === version && p.language === language && p.layout === layout);
+    if (!profile) continue;
+    seen.add(summary.runId);
+    const key = effectKey({ ...profile, revision: offer.revision });
+    const row = result.get(key) ?? {
+      ...profile,
+      revision: offer.revision,
+      eligible: 0,
+      hit: 0,
+      independent: 0,
+      verified: 0,
+      fallback: 0,
+      human: 0,
+      aborted: 0,
+      environment: 0,
+      decisions: 0,
+      reviews: 0,
+      screenshots: 0,
+      steps: 0,
+      tokens: 0,
+      costMicros: 0,
+      priced: 0,
+      durationMs: 0,
+    };
+    const replay = u.replays.filter((r) => r.bundleId === offer.bundleId && r.attempted > 0);
+    const passed = summary.outcome === "success" && u.verification === "passed" && !u.uncertain;
+    row.eligible++;
+    if (passed) row.verified++;
+    if (replay.length) {
+      row.hit++;
+      if (passed && replay.every((r) => r.independent)) row.independent++;
+      else if (replay.some((r) => r.deviationAt !== undefined) && u.decisionCalls) row.fallback++;
+    }
+    if (u.human) row.human++;
+    if (summary.outcome === "aborted") row.aborted++;
+    if (summary.failureTag === "environment" || events.some((e) => e.type === "ActionExecuted" && e.payload.gate_id))
+      row.environment++;
+    row.decisions += u.decisionCalls;
+    row.reviews += u.reviewCalls;
+    row.screenshots += u.screenshots;
+    row.steps += summary.steps;
+    row.tokens += u.tokens.input + u.tokens.output;
+    row.durationMs += u.durationMs ?? 0;
+    if (!u.missingCost && summary.cost >= 0) {
+      row.priced++;
+      row.costMicros += Math.round(summary.cost * 1e6);
+    }
+    result.set(key, row);
+  }
+  return [...result.values()];
+}
+
 /** 每个包一份累计结果，无运行 ID、触发词、屏幕或动作正文。 */
-export function bundleUsage(root: string, sinceMs: number, now: number) {
+export function bundleUsage(root: string, sinceMs: number, now: number, runs = authorizedRuns(root, sinceMs, now)) {
   const rows = new Map<string, { success: number; failed: number; fallback: number; verified: number;
     incident: number; costMicros: number; priced: number; decisions: number; durationMs: number }>();
-  for (const { summary } of authorizedRuns(root, sinceMs, now)) {
+  for (const { summary } of runs) {
     const usage = summary.usage;
     if (!usage) continue;
     const packages = new Set(usage.replays.flatMap(r => r.bundleId && r.attempted ? [r.bundleId] : []));

@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { BuiltinBundle, CloudEvolutionPackage } from "./protocol.ts";
 import type { Release } from "./release.ts";
 import type { Evaluation } from "./evaluation.ts";
+import { effectKey, type Effect, type Opportunity } from "../../engine/src/feedback/effect.ts";
 
 export interface StoredPackage {
   packageId: string;
@@ -42,6 +43,9 @@ export interface BundleRecord {
 }
 
 export interface ReceiptRecord {
+  arm?: Opportunity["arm"];
+  revision?: number;
+  effect?: Effect;
   counters?: Usage;
   sinceMs?: number;
   throughMs?: number;
@@ -170,7 +174,8 @@ export class CloudStore {
   saveAggregate(snapshot: unknown): void { this.set("snapshots", "aggregate", snapshot); }
   receipts(): ReceiptRecord[] { return this.all("receipts"); }
   addReceipt(rec: ReceiptRecord): void {
-    this.set("receipts", [rec.bundleId, rec.installationId, rec.status].join("/"), rec);
+    const suffix = rec.effect ? "/" + effectKey(rec.effect) : rec.revision ? "/" + rec.revision : "";
+    this.set("receipts", [rec.bundleId, rec.installationId, rec.status].join("/") + suffix, rec);
   }
   release(id: string): Release | null { return this.get("releases", id); }
   identity(keyId: string): { installationId: string; publicKey: string; revoked: boolean } | null {

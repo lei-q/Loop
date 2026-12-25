@@ -132,8 +132,9 @@ fn permitted(path: &str, body: &str, grant: &Consent) -> bool {
     let Ok(receipt) = serde_json::from_str::<Value>(body) else {
         return false;
     };
-    if receipt["status"] == "usage" {
+    if matches!(receipt["status"].as_str(), Some("usage" | "effect")) {
         if grant.mode == "receive"
+            || (receipt["status"] == "effect" && grant.mode != "samples")
             || !receipt["sinceMs"]
                 .as_i64()
                 .is_some_and(|ms| ms >= grant.since_ms)
@@ -143,7 +144,7 @@ fn permitted(path: &str, body: &str, grant: &Consent) -> bool {
     } else if !matches!(
         receipt["status"].as_str(),
         Some("installed" | "reverted" | "rejected")
-    ) || receipt.get("counters").is_some()
+    ) || receipt.get("counters").is_some() || receipt.get("effect").is_some()
     {
         return false;
     }
@@ -589,6 +590,12 @@ mod tests {
             r#"{"consent":{"mode":"receive"}}"#,
             &grant
         ));
+        grant.mode = "aggregate".into();
+        let path = "/v1/evolution/bundles/bnd-0123456789abcdef/receipt";
+        let effect = r#"{"status":"effect","sinceMs":2,"effect":{}}"#;
+        assert!(!permitted(path, effect, &grant));
+        grant.mode = "samples".into();
+        assert!(permitted(path, effect, &grant));
         grant.mode = "aggregate".into();
         let mut body = json!({"consent":{"mode":"aggregate","policyVersion":"2026-12-16"},"sampleWindow":{"from":"2026-12-17T00:00:00.000Z"}});
         assert!(permitted("/v1/evolution/ingest", &body.to_string(), &grant));

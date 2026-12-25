@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { KnowledgeStore } from "../knowledge/store.ts";
 import { TrajectoryWriter } from "../trajectory/writer.ts";
-import { canonicalJson, newInstallation } from "./cloud-contract.ts";
+import { appHashOf, canonicalJson, newInstallation } from "./cloud-contract.ts";
+import { readInstallation } from "./cloud-request.ts";
 import { syncIdleFeedback, type CloudTransport, type IdleSyncConfig } from "./idle-sync.ts";
 
 const now = Date.parse("2026-12-17T12:00:00.000Z");
@@ -80,6 +81,56 @@ function setup(t: TestContext) {
   };
   return { dir, run, bundle, release };
 }
+test("灰度分组必须经签发方确认且匹配应用与安装，汇总档不发送环境对照数据", async (t) => {
+  const { dir, release, bundle } = setup(t);
+  const app = "com.xingin.xhs";
+  writeFileSync(join(dir, "scope.json"), JSON.stringify({ app }));
+  const installationId = readInstallation(join(dir, "cloud/identity.json")).anonymousId;
+  const body = {
+    appHash: appHashOf(app),
+    bundleId: bundle.bundleId,
+    revision: 1,
+    arm: "control",
+    keyId: "release",
+    installationId,
+    expires: now + 86400000,
+    profiles: [{ version: "9.49.0", language: "zh", layout: "portrait" }],
+  };
+  const signed = (patch: object) => {
+    const value = { ...body, ...patch };
+    return {
+      ...value,
+      signature: sign(null, Buffer.from(canonicalJson(value)), release.privateKey).toString("base64"),
+    };
+  };
+  const grants = [
+    signed({ appHash: appHashOf("other.app") }),
+    signed({ installationId: "wrong" }),
+    { ...signed({}), revision: 2 },
+  ];
+  for (const [i, opportunity] of grants.entries()) {
+    const result = await syncIdleFeedback(
+      dir,
+      "0.2.39",
+      { ...cfg, mode: "samples", sinceMs: cfg.sinceMs + i },
+      async () => ({ bundles: [], opportunity }),
+      now,
+    );
+    assert.deepEqual(result.warnings, ["pull"]);
+  }
+  const result = await syncIdleFeedback(
+    dir,
+    "0.2.39",
+    cfg,
+    async (req) => {
+      assert.ok(!req.body);
+      return { bundles: [], opportunity: signed({}) };
+    },
+    now,
+  );
+  assert.deepEqual(result.warnings, []);
+});
+
 test("已被清退的旧回执不会阻止同次同步接收新包", async t => {
   const { dir, bundle, release } = setup(t);
   const config = { ...cfg, mode: "receive" as const };

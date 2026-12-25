@@ -7,11 +7,66 @@ import type { TrajectoryReporter, TelemetryPackage } from "../feedback/telemetry
 import { KnowledgeStore } from "../knowledge/store.ts";
 import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
 import { TrajectoryWriter } from "../trajectory/writer.ts";
-import { runEvolutionCycle } from "./cycle.ts";
+import { effectsFor, runEvolutionCycle } from "./cycle.ts";
+import { summarizeRun } from "./telemetry.ts";
 import { ProposalQueue } from "./proposals.ts";
 
 const NOW = Date.parse("2026-12-17T02:00:00.000Z");
 const APP = "com.xingin.xhs";
+
+test("搜索对照含未命中、接管、中止与环境故障，排除旧授权、错误布局、影子和复验", () => {
+  const profile = { version: "9.49.0", language: "zh", layout: "portrait" };
+  const offer = {
+    installationId: "test",
+    appHash: "app-test",
+    bundleId: "bnd-0000000000000000",
+    arm: "update" as const,
+    revision: 4,
+    expires: NOW + 1000,
+    profiles: [profile],
+  };
+  function row(runId: string) {
+    const events = [
+      {
+        type: "RunStarted",
+        ts: new Date(runId === "old" ? NOW - 5000 : NOW).toISOString(),
+        payload: {
+          trigger: runId === "trial" ? "revalidation" : "user",
+          origin: runId === "shadow" ? "shadow" : "chat",
+          target_app: APP,
+          task_text: "搜索「测试」",
+          app_environment: { version: profile.version, locale: "zh-CN" },
+        },
+      },
+      {
+        type: "ObservationTaken",
+        payload: { package: APP, features: { layout: runId === "wrong" ? "landscape" : "portrait" } },
+      },
+      ...(runId === "human" ? [{ type: "TakeoverStarted", payload: { by: "user" } }] : []),
+      {
+        type: "RunFinished",
+        ts: new Date(NOW + 200).toISOString(),
+        payload: {
+          verification: runId === "miss" ? "passed" : "failed",
+          outcome: runId === "miss" ? "success" : runId === "aborted" ? "aborted" : "fail",
+          steps: 1,
+          cost: 0,
+          prelim_failure_tag: runId === "env" ? "environment" : null,
+        },
+      },
+    ] as AnyTrajectoryEvent[];
+    return { events, summary: summarizeRun({ runId, events })! };
+  }
+  const effects = effectsFor(
+    ["miss", "miss", "env", "aborted", "human", "wrong", "old", "trial", "shadow"].map(row),
+    APP,
+    offer,
+    NOW,
+  );
+  assert.equal(effects.length, 1);
+  const [r] = effects;
+  assert.deepEqual([r!.eligible, r!.hit, r!.verified, r!.human, r!.aborted, r!.environment], [4, 0, 1, 1, 1, 1]);
+});
 
 function writeRun(root: string, runId: string, outcome: "success" | "fail", tag: string | null): void {
   const writer = new TrajectoryWriter({ root, now: () => NOW, fsync: false });

@@ -1,7 +1,8 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { authorizedTelemetry, bundleUsage } from "../evolution/cycle.ts";
+import { authorizedRuns, authorizedTelemetry, bundleUsage, effectsFor } from "../evolution/cycle.ts";
+import { effectKey, validEffect, validOpportunity, type SignedOpportunity } from "./effect.ts";
 import { KnowledgeStore } from "../knowledge/store.ts";
 import { installBuiltinBundle, type BuiltinBundle } from "./builtin-bundle.ts";
 import { appHashOf, buildCloudPackageFromTelemetry, canonicalJson, CONSENT_POLICY_VERSION, ed25519Signer, type CloudIngestResponse } from "./cloud-contract.ts";
@@ -28,6 +29,7 @@ interface SyncState {
   acknowledged?: string;
   usageHash?: Record<string, string>;
   outstandingWithdrawals?: string[];
+  windows?: Array<{ offer: SignedOpportunity; since: number; until?: number }>;
 }
 const POLL = 15 * 60_000;
 const RETRY = 5 * 60_000;
@@ -79,6 +81,17 @@ export async function syncIdleFeedback(
     if (!result?.ok) throw new Error("未能登记匿名安装身份");
   }
   const warnings: string[] = [];
+  function validOffer(offer: SignedOpportunity) {
+    if (
+      typeof app !== "string" ||
+      offer.installationId !== identity.anonymousId ||
+      !validOpportunity(offer, appHashOf(app))
+    )
+      return false;
+    const { signature, ...body } = offer;
+    const key = publicKeys[body.keyId];
+    return !!key && verify(null, Buffer.from(canonicalJson(body)), key, Buffer.from(signature, "base64"));
+  }
   if (cfg.mode !== "receive" && now >= state.nextReport) {
     try {
       const telemetry = authorizedTelemetry(join(dataDir, "trajectory"), cfg.sinceMs, now, cfg.mode === "samples");
@@ -139,8 +152,9 @@ export async function syncIdleFeedback(
     }
     const query = new URLSearchParams({ installationId: identity.anonymousId, clientVersion, engineMajor: clientVersion.split(".")[0]! });
     if (app) query.set("appHash", appHashOf(app));
-    const { bundles, withdrawals } = (await http(`/v1/evolution/bundles?${query}`)) as {
+    const { bundles, withdrawals, opportunity } = (await http(`/v1/evolution/bundles?${query}`)) as {
       bundles: BuiltinBundle[];
+      opportunity?: SignedOpportunity;
       withdrawals?: { kind: string; keyId: string; ids: string[]; signature: string };
     };
     if (!Array.isArray(bundles) || bundles.length > 1) throw new Error("下发格式错误");
@@ -169,6 +183,22 @@ export async function syncIdleFeedback(
         await acknowledge(state.pendingReceipt);
       }
       if (bundles[0] && body.ids.includes(bundles[0].bundleId)) throw new Error("下发包已撤回");
+    }
+    if (cfg.mode === "samples" && app) {
+      const windows = (state.windows ??= []);
+      const prior = windows.at(-1);
+      if (
+        opportunity &&
+        (!validOffer(opportunity) ||
+          opportunity.expires <= now ||
+          (opportunity.arm === "update") !== (bundles[0]?.bundleId === opportunity.bundleId))
+      )
+        throw Error("灰度分组无效");
+      if (prior?.offer.signature !== opportunity?.signature || (opportunity && prior?.until)) {
+        if (prior && !prior.until) prior.until = now;
+        if (opportunity) windows.push({ offer: opportunity, since: now });
+        save();
+      }
     }
     const bundle = bundles[0];
     if (bundle && !state.pendingReceipt && bundle.bundleId !== state.acknowledged) {
@@ -199,7 +229,9 @@ export async function syncIdleFeedback(
   if (cfg.mode !== "receive") {
     try {
       const hashes = state.usageHash ??= {};
-      const rows = bundleUsage(join(dataDir, "trajectory"), cfg.sinceMs, now);
+      const root = join(dataDir,"trajectory");
+      const runs = authorizedRuns(root,cfg.sinceMs,now);
+      const rows = bundleUsage(root, cfg.sinceMs, now, runs);
       let sent = 0;
       for (const [id, counters] of [...rows].sort((a,b) => b[1].incident - a[1].incident)) {
         const hash = createHash("sha256").update(canonicalJson(counters)).digest("hex");
@@ -211,6 +243,39 @@ export async function syncIdleFeedback(
         hashes[id] = hash;
         save();
         if (++sent >= 3) break;
+      }
+      if (cfg.mode === "samples" && app && state.windows) {
+        let effectsSent = 0;
+        for (const window of [...state.windows]) {
+          const { offer, since, until } = window;
+          if (since < cfg.sinceMs || !validOffer(offer)) throw Error("无效的效果窗口");
+          const throughMs = Math.min(now, until ?? now, offer.expires);
+          const effects = effectsFor(runs, app, { ...offer, expires: throughMs }, since);
+          let complete = true;
+          for (const effect of effects) {
+            if (!validEffect(effect)) throw Error("效果统计无效");
+            const key = offer.bundleId + "/" + effectKey(effect);
+            const hash = createHash("sha256").update(canonicalJson(effect)).digest("hex");
+            if (hashes[key] === hash) continue;
+            if (effectsSent >= 3) {
+              complete = false;
+              break;
+            }
+            const result = (await http("/v1/evolution/bundles/" + offer.bundleId + "/receipt", {
+              installationId: identity.anonymousId,
+              status: "effect",
+              effect,
+              sinceMs: since,
+              throughMs,
+            })) as { ok: boolean; error?: string };
+            if (!result.ok && !["erased", "not_in_cohort", "unknown_bundle"].includes(result.error ?? ""))
+              throw Error("效果回执失败");
+            hashes[key] = hash;
+            effectsSent++;
+            save();
+          }
+          if (complete && (until || now >= offer.expires)) state.windows = state.windows.filter((w) => w !== window);
+        }
       }
     } catch { warnings.push("usage"); }
   }

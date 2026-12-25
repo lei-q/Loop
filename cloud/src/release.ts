@@ -1,6 +1,7 @@
 import { shortHash, type BuiltinBundle } from "./protocol.ts";
 import type { CloudStore } from "./store.ts";
 import type { AggregateResult } from "./aggregate.ts";
+import { type Effect, effectKey } from "../../engine/src/feedback/effect.ts";
 import { compare, validateEvaluation, type Evaluation } from "./evaluation.ts";
 
 export type Role = "viewer" | "reviewer" | "publisher";
@@ -30,6 +31,7 @@ export interface ReleaseAction {
 }
 export interface RolloutPolicy {
   internal: string[];
+  internalControl?: string[];
   minInstalls: number;
   observationMs: number;
   minSuccessRate: number;
@@ -52,9 +54,46 @@ export function inCohort(release: Release, installation: string, policy: Rollout
   return policy.internal.includes(installation) || parseInt(shortHash(release.bundleId + ":" + installation, 8), 16) % 100 < release.percent;
 }
 
+export function releaseEffects(store: CloudStore, bundleId: string) {
+  const records = store.receipts().filter((r) => r.bundleId === bundleId && r.effect && r.arm);
+  const groups = new Map<string, Effect & { arm: string; installs: number }>();
+  for (const record of records) {
+    const e = record.effect!;
+    const key = effectKey(e) + "/" + record.arm;
+    const totals = groups.get(key);
+    if (!totals) {
+      groups.set(key, { ...e, arm: record.arm!, installs: 1 });
+      continue;
+    }
+    totals.installs++;
+    for (const field of [
+      "eligible",
+      "hit",
+      "independent",
+      "verified",
+      "fallback",
+      "human",
+      "aborted",
+      "environment",
+      "decisions",
+      "reviews",
+      "screenshots",
+      "steps",
+      "tokens",
+      "costMicros",
+      "priced",
+      "durationMs",
+    ] as const)
+      totals[field] += e[field];
+  }
+  return [...groups.values()].sort(
+    (a, b) => b.revision - a.revision || effectKey(a).localeCompare(effectKey(b)) || a.arm.localeCompare(b.arm),
+  );
+}
+
 export function releaseMetrics(store: CloudStore, release: Release, since = "") {
   const receipts = store.receipts().filter(r => r.bundleId === release.bundleId && r.at >= since);
-  const count = (event: string) => new Set(receipts.filter(r => r.status === event).map(r => r.installationId)).size;
+  const count = (...events: string[]) => new Set(receipts.filter(r => events.includes(r.status)).map(r => r.installationId)).size;
   const observed = receipts.flatMap(r => {
     if (r.status !== "usage" || !r.counters) return [];
     const previous = since && (!release.baselineSince || release.baselineSince[r.installationId] === r.sinceMs)
@@ -69,7 +108,8 @@ export function releaseMetrics(store: CloudStore, release: Release, since = "") 
   const sum = (key: keyof typeof observed[number]) => observed.reduce((total, r) => total + r[key], 0);
   const runs = sum("success") + sum("failed") + sum("fallback");
   return {
-    downloaded: count("downloaded"), installed: count("installed"), rejected: count("rejected"), verified: sum("verified"),
+    available: count("available"),
+    downloaded: count("installed", "rejected"), installed: count("installed"), rejected: count("rejected"), verified: sum("verified"),
     used: observed.length, success: sum("success"), fallback: sum("fallback"), failed: sum("failed"),
     reverted: count("reverted"), incident: sum("incident"), runs, priced: sum("priced"),
     averageCostMicros: sum("priced") ? sum("costMicros") / sum("priced") : null,

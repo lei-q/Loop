@@ -58,13 +58,19 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   const recipient = newInstallation();
   const clientKeys = generateKeyPairSync("ed25519");
   const clientId = "inst-" + recipient.anonymousId.slice(5);
+  const control = newInstallation();
+  const controlKeys = generateKeyPairSync("ed25519");
+  const controlId = "inst-" + control.anonymousId.slice(5);
+  let clock = 0;
   const service = new EvolutionCloudService({
-    rollout: { internal: [recipient.anonymousId] },
+    now: () => Math.max(clock, Date.now()),
+    rollout: { internal: [recipient.anonymousId], internalControl: [control.anonymousId] },
     dataDir: join(root, "cloud"), bundleKeyId: "release",
     bundlePrivateKeyPem: release.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-    clientInstallations: { ...Object.fromEntries(installations.map(i => [i.name, i.anonymousId])), [clientId]: recipient.anonymousId },
+    clientInstallations: { ...Object.fromEntries(installations.map(i => [i.name, i.anonymousId])), [clientId]: recipient.anonymousId, [controlId]: control.anonymousId },
     clientPublicKeys: { ...Object.fromEntries(installations.map(i => [i.name, i.keys.publicKey.export({ type: "spki", format: "pem" }).toString()])),
-      [clientId]: clientKeys.publicKey.export({ type: "spki", format: "pem" }).toString() },
+      [clientId]: clientKeys.publicKey.export({ type: "spki", format: "pem" }).toString(),
+      [controlId]: controlKeys.publicKey.export({type:"spki",format:"pem"}).toString() },
   });
   t.after(() => service.close());
   let phone: SearchPhone;
@@ -227,6 +233,9 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   assert.equal(service.manage(approve, reviewer).status, 409);
   assert.equal(service.manage({ bundleId, revision: 3, action: "publish" }, publisher).status, 200);
   assert.equal(service.pullBundles({ ...query, installationId: installations[0]!.anonymousId }).bundles.length, 0);
+  const offer = service.pullBundles({ ...query, appHash: appHashOf(app) });
+  assert.equal(offer.opportunity?.arm, "update");
+  assert.equal(service.overview(reviewer).releases[0]!.metrics.downloaded, 0, "请求后中断不计下载");
   const dir = join(root, "c");
   mkdirSync(join(dir, "cloud"), { recursive: true });
   writeFileSync(join(dir, "cloud/keys.json"), JSON.stringify(publicKeys));
@@ -243,6 +252,7 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   const now = Date.now();
   const installed = await sync(now);
   assert.ok(installed.ran && installed.installed === 1, JSON.stringify(installed));
+  assert.equal(service.overview(reviewer).releases[0]!.metrics.downloaded, 1);
   assert.equal(store().graph(app), undefined);
   assert.deepEqual(store().allPlaybooks(), []);
   const c = await run("c", "cold", "书桌", true);
@@ -265,6 +275,79 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   await run("c", "next", "台灯", true);
   assert.equal(authorizedTelemetry(join(dir, "trajectory"), 1, Date.now(), true)?.cases.length, 0);
   await run("c", "changed", "书桌", false, { ...env, version: "10.0.0" });
+  const controlDir = join(root, "d");
+  mkdirSync(join(controlDir, "cloud"), { recursive: true });
+  writeFileSync(join(controlDir, "scope.json"), JSON.stringify({ app }));
+  writeFileSync(join(controlDir, "cloud/keys.json"), JSON.stringify(publicKeys));
+  writeFileSync(
+    join(controlDir, "cloud/identity.json"),
+    JSON.stringify({
+      ...control,
+      keyId: controlId,
+      privateKeyPem: controlKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    }),
+  );
+  const sinceMs = Date.now();
+  const groupSync = async (path: string, installationId: string, at: number) => {
+    clock = at;
+    const result = await syncIdleFeedback(
+      path,
+      version,
+      { mode: "samples", sinceMs, port: 18787 },
+      async (req) => {
+        if (req.path.endsWith("/receipt")) {
+          assert.doesNotMatch(req.body, /地图|书桌|台灯|com.xingin|fixture/);
+          return service.receipt(bundleId, JSON.parse(req.body));
+        }
+        if (req.path.endsWith("/ingest")) return { status: "accepted", feedbackId: "fb-0000000000000000" };
+        const group = service.pullBundles({ ...query, installationId, appHash: appHashOf(app) });
+        assert.equal(group.opportunity?.arm, path === dir ? "update" : "control");
+        if (path === controlDir) assert.deepEqual(group.bundles, []);
+        return { ...group, withdrawals: service.withdrawals() };
+      },
+      at,
+    );
+    assert.deepEqual(result.warnings, []);
+  };
+  await groupSync(dir, recipient.anonymousId, sinceMs);
+  await groupSync(controlDir, control.anonymousId, sinceMs);
+  await run("c", "effect-update", "地图", true);
+  await run("d", "effect-control", "地图");
+  await run("d", "other-version", "书桌", false, { ...env, version: "10.0.0" });
+  await groupSync(dir, recipient.anonymousId, sinceMs + 16 * 60000);
+  await groupSync(controlDir, control.anonymousId, sinceMs + 16 * 60000);
+  const effects = service.overview(reviewer).releases[0]!.effects;
+  assert.deepEqual(
+    effects.map((e) => [e.arm, e.version, e.layout, e.eligible, e.hit, e.independent, e.verified, e.decisions]),
+    [
+      ["control", env.version, "portrait", 1, 0, 0, 1, 4],
+      ["update", env.version, "portrait", 1, 1, 1, 1, 3],
+    ],
+  );
+  const { arm: _arm, installs: _installs, ...controlEffect } = effects[0]!;
+  const reportControl = (patch: object) =>
+    service.receipt(bundleId, {
+      status: "effect",
+      installationId: control.anonymousId,
+      sinceMs,
+      throughMs: clock + 1,
+      effect: { ...controlEffect, ...patch },
+    });
+  for (const patch of [
+    { hit: 1 },
+    { eligible: 0 },
+    { version: "10.0.0" },
+    { revision: 42 },
+    { taskText: "private" },
+    { human: 3 },
+    { layout: "landscape" },
+  ]) {
+    assert.equal(reportControl(patch).ok, false);
+  }
+  assert.ok(reportControl({}).ok);
+  assert.deepEqual(service.overview(reviewer).releases[0]!.effects, effects);
+  assert.equal(service.overview(reviewer).releases[0]!.metrics.available, 2);
+  assert.equal(service.overview(reviewer).releases[0]!.metrics.downloaded, 1);
   assert.equal(service.manage({ bundleId, revision: 4, action: "expand" }, publisher).status, 409);
   store().suspendBuiltin(bundleId);
   assert.equal(store().isSuspended(bundleId), true);

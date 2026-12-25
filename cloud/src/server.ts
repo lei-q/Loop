@@ -141,8 +141,8 @@ export function createCloudServer(config: CloudServiceConfig) {
           !/^\d+$/.test(major)
         )
           return send(res, 400, { error: "bad_query" });
-        const { bundles } = service.pullBundles({ installationId: id, clientVersion, engineMajor: Number(major), ...(appHash ? { appHash } : {}) });
-        return send(res, 200, { bundles: bundles.slice(0, 1), withdrawals: service.withdrawals() });
+        const { bundles, opportunity } = service.pullBundles({ installationId: id, clientVersion, engineMajor: Number(major), ...(appHash ? { appHash } : {}) });
+        return send(res, 200, { bundles: bundles.slice(0, 1), opportunity, withdrawals: service.withdrawals() });
       }
       if (receipt) {
         const parsed = JSON.parse(body);
