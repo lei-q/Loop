@@ -5,14 +5,14 @@ import {platformName} from "../ui/Platform";
 
 type Detection={status:string;identity?:string;displayName?:string};
 type Props={
-  ctx:Ctx; site:Site; binding?:Binding; enabled:boolean; initial?:string;
+  ctx:Ctx; profile:number;onSaved:()=>void; site:Site; binding?:Binding; enabled:boolean; initial?:string;
   run:(fn:()=>Promise<string|void>)=>void;
 };
 
-export function LoginPanel({ctx,site,binding,initial,enabled,run}:Props){
+export function LoginPanel({ctx,site,binding,initial,enabled,run,profile,onSaved}:Props){
   const platform=site.id;
   const name=platformName(platform);
-  const accounts=(ctx.today?.accounts??[]).filter(a=>a.platform===platform);
+  const accounts=(ctx.today?.accounts??[]).filter(a=>a.platform===platform&&!ctx.browser.data?.bindings.some(b=>b.accountId===a.id));
   const [picked,pick]=useState(initial??"");
   const [alias,setAlias]=useState({identity:"",value:""});
   const [round,retry]=useState(0);
@@ -37,7 +37,7 @@ export function LoginPanel({ctx,site,binding,initial,enabled,run}:Props){
       window.clearTimeout(timer);
       reading=true;
       try{
-        const v=await browser<Detection>({op:"watch",platform});
+        const v=await browser<Detection>({op:"watch",platform,profile});
         if(!live)return;
         setResult(v);
         if(v.status==="online"||v.status==="closed"||v.status==="network")return;
@@ -49,7 +49,7 @@ export function LoginPanel({ctx,site,binding,initial,enabled,run}:Props){
     void poll();
     window.addEventListener("focus",poll);
     return ()=>{live=false;window.clearTimeout(timer);window.removeEventListener("focus",poll)};
-  },[platform,enabled,round]);
+  },[platform,profile,enabled,round]);
 
   const hints:Record<string,string>={
     closed:"打开专用浏览器后，LOOP 会自动识别已登录的账号。",
@@ -71,8 +71,9 @@ export function LoginPanel({ctx,site,binding,initial,enabled,run}:Props){
   const save=()=>run(async()=>{
     if(!identity||!eligible)return;
     try{
-      if(picked)await browser({op:"bind",platform,account:picked,identity});
-      else await browser({op:"add",platform,handle,identity});
+      if(picked)await browser({op:"bind",platform,profile,account:picked,identity});
+      else await browser({op:"add",platform,profile,handle,identity});
+      onSaved();
       return name+" · "+(account?.handle??handle)+(picked?" 已关联":" 已添加");
     }catch(e){refresh();throw e}
   });
@@ -91,7 +92,7 @@ export function LoginPanel({ctx,site,binding,initial,enabled,run}:Props){
       <p>{identity?binding?"已与保存的身份核对。":picked?"请核对网页身份与所选手机账号一致，再确认关联。":"确认添加后，账号会出现在「账号」和「浏览器」中。":help}</p>
     </div>
     <div className="web-actions">
-      {!identity&&<button className="btn pri" disabled={!enabled||result.status==="loading"} onClick={()=>run(async()=>{await browser({op:"open",platform});refresh()})}>
+      {!identity&&<button className="btn pri" disabled={!enabled||result.status==="loading"} onClick={()=>run(async()=>{await browser({op:"open",platform,profile});refresh()})}>
         {result.status==="closed"?"打开"+name+"登录":"切回"+name+"官网"}
       </button>}
       <button className="btn" disabled={!enabled} onClick={refresh}>重新识别账号</button>

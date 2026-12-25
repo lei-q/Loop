@@ -1,9 +1,9 @@
 import { Compatibility } from "../ui/Compatibility";
 import platforms from "../platforms.json";
-import { Avatar, AppIcon } from "../ui/Platform";
+import { platformName, AppIcon } from "../ui/Platform";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { AccountView, DeviceInfo, hhmm, loop, PhoneApp, PhoneView, RunView, skillTitle, STATUS } from "../api";
+import { AccountView, DeviceInfo, hhmm, loop, PhoneApp, PhoneView, RunView, skillTitle, type Assigned } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
@@ -16,7 +16,8 @@ import { RemoveSheet, Rename } from "../ui/Manage";
 import { Diagnose } from "../ui/Diagnose";
 import { fsize } from "../ui/Files";
 import { Sheet } from "../ui/Sheet";
-import { AssignedPanel } from "../ui/Assigned";
+import { select } from "./chatStore";
+import { when, workStatus } from "../operations";
 
 const START_H = 6, END_H = 24, SPAN_H = END_H - START_H;
 const H = 3_600_000;
@@ -67,7 +68,7 @@ export function Phones({ ctx, id, tab: want, tick, visible, connection,accountId
   const sel = id;
   const setSel = (id: string) => ctx.go({page:"phones",id,tab:want});
   const day0 = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }, [tick]);
-  useEffect(() => { loop.phoneRuns(null, day0).then(setRuns).catch(() => {}); }, [tick]);
+  useEffect(() => { if(tab!=="sched")return;let live=true;loop.phoneRuns(null, day0).then(v=>{if(live)setRuns(v)}).catch(() => {if(live)setRuns([])}); return ()=>{live=false}; }, [tick,tab,day0]);
 
   const cur = ctx.phones.find((p) => p.id === sel) ? sel : ctx.phones[0]?.id;
   const cn = ctx.phones.filter((p) => p.region === "cn").length;
@@ -82,7 +83,7 @@ export function Phones({ ctx, id, tab: want, tick, visible, connection,accountId
       </div>
       {tab === "sched"
         ? <Schedule ctx={ctx} runs={runs} day0={day0} cur={cur} setSel={setSel} />
-        : <Devices key={cur} accountId={accountId} ctx={ctx} sel={cur} setSel={setSel} visible={visible} initial={want} />}
+        : <Devices key={cur} tick={tick} connection={connection(cur??"")} accountId={accountId} ctx={ctx} sel={cur} setSel={setSel} visible={visible} initial={want} />}
     </div>
   );
 }
@@ -102,8 +103,8 @@ function Schedule({ ctx, runs, day0, cur, setSel }: { ctx: Ctx; runs: RunView[];
     <div className="phsched">
       <div className="sk1">
         <div className="sm"><b>{avg}%</b><span>平均使用率</span></div>
-        <div className="sm"><b>{fmtH(Math.max(0, avail - work))}</b><span>今天还空着</span></div>
-        <div className="sm"><b>{idlest?.p.name ?? "—"}</b><span>最空 · 还能再放 1–2 个号</span></div>
+        <div className="sm"><b>{fmtH(Math.max(0, avail - work))}</b><span>今日未使用时长</span></div>
+        <div className="sm"><b>{idlest?.p.name ?? "—"}</b><span>今日使用率最低</span></div>
         <span className="sp" />
         <div className="tll2">
           <span><i style={{ background: "var(--blue)" }} />发布</span>
@@ -170,14 +171,14 @@ function Schedule({ ctx, runs, day0, cur, setSel }: { ctx: Ctx; runs: RunView[];
   );
 }
 
-type DevTab = "acct" | "tasks" | "apps" | "env" | "set" | "diag";
+type DevTab = "overview" | "apps" | "env" | "set" | "diag";
 
-function Devices({ctx,sel,setSel,visible,initial,accountId}: {ctx:Ctx;accountId?:string;sel?:string;setSel:(id:string)=>void;visible:string[];initial?:string}) {
+function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {tick:number;connection:string;ctx:Ctx;accountId?:string;sel?:string;setSel:(id:string)=>void;visible:string[];initial?:string}) {
   const p = ctx.phones.find((v) => v.id === sel);
   const i = ctx.phones.findIndex((v) => v.id === sel);
   const owner=p&&ctx.remoteControl[p.id];
   const taken = p ? ctx.taken.includes(p.id)&&!owner : false;
-  const tab: DevTab = initial==="tasks" || initial==="apps" || initial==="env" || initial==="set" || initial==="diag" ? initial : "acct";
+  const tab: DevTab = initial==="apps" || initial==="env" || initial==="set" || initial==="diag" ? initial : "overview";
   const setTab = (next:DevTab) => ctx.go({page:"phones",id:sel,tab:next,accountId});
   const accts = ctx.today?.accounts ?? [];
   const [info, setInfo] = useState<DeviceInfo | null>(null);
@@ -199,7 +200,8 @@ function Devices({ctx,sel,setSel,visible,initial,accountId}: {ctx:Ctx;accountId?
   };
   useEffect(() => { setInfo(null); loadInfo(); }, [p?.id]);
   const groups = (["cn", "gl"] as const).map((r) => [r, ctx.phones.filter((v) => v.region === r && visible.includes(v.id))] as const).filter(([, xs]) => xs.length);
-  const status = !p ? "" : owner ? "接管端 · "+owner+"，当前仅查看" : p.waitingBack ? "手机断了 · 在等它回来" : teaching ? "示范中 · Loop 在看着学" : p.needsYou ? "需要你处理" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.next ? `待命 · 接下来：${p.next}` : "待命";
+  const offline=!!p?.waitingBack || (!p?.cloud && ["离线","未授权"].includes(connection));
+  const status = !p ? "" : offline ? connection : owner ? "接管端 · "+owner+"，当前仅查看" : teaching ? "示范中 · Loop 在看着学" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.needsYou ? "需要你处理" : p.next ? `待命 · 接下来：${p.next}` : "待命";
   return (
     <div className="pv">
       <div className="pv-list">
@@ -240,7 +242,7 @@ function Devices({ctx,sel,setSel,visible,initial,accountId}: {ctx:Ctx;accountId?
             <div className="pc-ctl">
               {teaching ? <div className="teach-on"><span className="rec" />示范中 · 在画面上做一遍，右边的面板记着每一步</div> : (
                 <div className="row2" style={{ gap: 8 }}>
-                  <button disabled={!!owner} className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>
+                  <button disabled={!!owner || (offline && !taken)} className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>
                     {taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}
                   </button>
                   {!p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成流程" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
@@ -257,6 +259,7 @@ function Devices({ctx,sel,setSel,visible,initial,accountId}: {ctx:Ctx;accountId?
                 <h2>{p.name}{info?.marketName || p.model ? <span className="dim"> · {info?.marketName || p.model}</span> : null}</h2>
                 <div className="m"><span className={`rg ${p.region}`}>{RG(p.region)}</span>{info ? ` Android ${info.android}` : ""} · <span className="mono">{p.serial}</span></div>
               </div>
+              <button className="plain" onClick={()=>ctx.go({page:"acct",phoneId:p.id,focus:"device-accounts"})}>{accts.filter(a=>a.phoneId===p.id).length} 个账号 ›</button>
               {p.cloud && (
                 <div className="row2">
                   <button className="btn sm" disabled title="云手机平台暂未开放这个接口">更换 IP</button>
@@ -265,17 +268,17 @@ function Devices({ctx,sel,setSel,visible,initial,accountId}: {ctx:Ctx;accountId?
               )}
             </div>
             <div className="tabs" style={{ margin: "0 0 14px" }}>
-              {([["acct", "身份归属"], ["tasks", "工作记录"], ["apps", "App 与版本"], ["env", "网络与环境"], ["set", "设置"], ["diag", "连接排查"]] as [DevTab, string][]).map(([k, l]) => (
+              {([["overview", "运行概况"], ["apps", "应用管理"], ["env", "网络与环境"], ["set", "设备设置"]] as [DevTab, string][]).map(([k, l]) => (
                 <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>
               ))}
             </div>
             <div className="pd2-b">
-              {tab === "acct" && <AcctTab pick={accountId} ctx={ctx} p={p} accts={accts.filter((a) => a.phoneId === p.id)} />}
-              {tab === "tasks" && <AssignedPanel ctx={ctx} phoneId={p.id} />}
+              {tab === "overview" && <DeviceOverview key={p.id} ctx={ctx} p={p} tick={tick} pick={accountId} info={info}
+                offline={offline} status={status} connection={connection} setTab={setTab} />}
               {tab === "apps" && <AppsTab key={p.id} ctx={ctx} p={p} info={info} err={infoErr} reload={loadInfo} />}
               {tab === "env" && <EnvTab ctx={ctx} p={p} info={info} err={infoErr} reload={loadInfo} />}
-              {tab === "set" && <SetTab ctx={ctx} p={p} />}
-              {tab === "diag" && <Diagnose serial={p.serial} brand={info?.brand} />}
+              {tab === "set" && <><SetTab ctx={ctx} p={p} /><button className="btn sm" onClick={()=>setTab("diag")}>连接排查</button></>}
+              {tab === "diag" && <><button className="plain" onClick={()=>setTab("overview")}>‹ 返回运行概况</button><Diagnose serial={p.serial} brand={info?.brand} /></>}
             </div>
           </div>
           {reboot && (
@@ -297,27 +300,79 @@ function Devices({ctx,sel,setSel,visible,initial,accountId}: {ctx:Ctx;accountId?
   );
 }
 
-function AcctTab({ ctx, p, accts, pick }: { pick?:string; ctx: Ctx; p: PhoneView; accts: AccountView[] }) {
-  const setPick = (accountId:string) => ctx.go({page:"phones",id:p.id,tab:"acct",accountId});
-  const cur = pick ? accts.find(a => a.id === pick) : accts[0];
-  return (
-    <div className="phone-identity-tab">
-      {pick && !cur && <p role="alert">原账号已不在这部手机上，请重新选择。</p>}
-      <div className="lockn">当前页面只管理“谁在这部手机上工作”。人设和账号的详细目标、授权、内容与记忆，进入“账号”页查看。</div>
-      <div className="phone-accounts-head"><div><h3>绑定账号</h3><p>确认平台身份是否在正确的手机上</p></div><button className="btn sm" onClick={() => ctx.addAccount(p.id)}><Icon name="plus" size={14}/> 添加账号</button></div>
-      <div className="idcs">
-        {[...new Set(accts.map(a => a.platform))].map(id => <div key={id}>
-              <button className="plain" style={{ marginBottom: 6 }} onClick={() => ctx.go({ page: "apps", id, phoneId: p.id })}><AppIcon id={id} /> 查看这个 App</button>
-          {accts.filter(a => a.platform === id).map(a => <div key={a.id} className={`idc ${a.id === cur?.id ? "on" : ""}`} onClick={() => setPick(a.id)}>
-            <Avatar a={a} size={40}/><div style={{ minWidth: 0, flex: 1 }}><div className="t1">{a.handle}</div><div className="t2">{a.personaName} · {a.platform.toUpperCase()} · {a.statusNote || STATUS[a.status] || a.status}</div></div>
-            <button className="btn sm gh" onClick={e => { e.stopPropagation(); ctx.go({ page: "acct", id: a.id }); }}>打开账号</button>
-          </div>)}
-        </div>)}
-        {!accts.length && <div className="empty-state">这部手机还没有绑定账号</div>}
-      </div>
-      {cur && <div className="pnl phone-identity-next"><h4>{cur.handle}</h4><p>在账号详情里管理人设、记忆和目标。</p><div className="row2"><button className="btn sm pri" onClick={() => ctx.go({ page: "acct", id: cur.id })}>打开账号详情</button><button className="btn sm" onClick={() => ctx.go({ page: "space", id: "ops", tab: "accounts" })}>查看账号策略</button></div></div>}
+function DeviceOverview({ctx,p,tick,pick,info,offline,status,connection,setTab}:{
+  ctx:Ctx; p:PhoneView; tick:number; pick?:string; info:DeviceInfo|null; offline:boolean;
+  status:string; connection:string; setTab:(tab:DevTab)=>void;
+}) {
+  const [work,setWork]=useState<Assigned>();
+  const [error,fail]=useState(false);
+  useEffect(()=>{
+    let live=true;
+    loop.assigned(null,p.id).then(v=>{if(live){setWork(v);fail(false)}}).catch(()=>{if(live){fail(true);setWork(undefined)}});
+    return ()=>{live=false};
+  },[p.id,tick]);
+  const accounts=ctx.today?.accounts.filter(a=>a.phoneId===p.id)??[];
+  const source=accounts.find(a=>a.id===pick);
+  const account=(a:AccountView)=> <button className="plain" onClick={()=>ctx.go({page:"acct",id:a.id,tab:"jobs"})}>{platformName(a.platform)} · {a.handle} ›</button>;
+  const needs=ctx.today?.asks.filter(a=>a.phoneId===p.id || (!a.phoneId && accounts.some(x=>x.id===a.accountId)))??[];
+  const drafts=ctx.today?.drafts.filter(d=>d.phoneId===p.id || (!d.phoneId && accounts.some(x=>x.id===d.accountId)))??[];
+  const runs=work?.upcoming??[];
+  const now=Date.now();
+  const oneOffs=work?.oneOffs?.filter(t=>["asking","need_you","running","paused"].includes(t.status))??[];
+  const taken=ctx.taken.includes(p.id)||!!ctx.remoteControl[p.id];
+  const affected=runs.filter(r=>!r.held && !r.blocked && (!r.plannedAt||r.plannedAt<=now||r.status==="running")).length+
+    oneOffs.filter(t=>t.status==="running").length;
+  const label=(r:Assigned["upcoming"][number])=>{
+    if(r.held||r.blocked||r.status==="waiting")return workStatus(r);
+    if(r.status!=="running" && r.plannedAt && r.plannedAt>now)return when(r.plannedAt)+" 计划";
+    if(offline)return "等待连接";
+    if(taken)return "等待交还";
+    if(r.status==="running")return r.startedAt?"已用 "+Math.max(1,Math.ceil((now-r.startedAt)/60000))+" 分钟":"执行中";
+    if (r.status==="queued" && (runs.some(x=>x.status==="running") || oneOffs.some(t=>t.status==="running"))) return "手机占用中";
+    return r.status==="queued"&&r.plannedAt && r.plannedAt<now-60000?"比计划晚 "+Math.floor((now-r.plannedAt)/60000)+" 分钟":workStatus(r);
+  };
+  const live=runs.filter(r=>r.status==="running"||r.status==="waiting");
+  const upcoming=runs.filter(r=>r.status!=="running"&&r.status!=="waiting");
+  const row=(r:Assigned["upcoming"][number])=>{
+    const a=accounts.find(x=>x.id===r.accountId);
+    return <div className="device-run" key={r.id}>
+      <div><button className="plain" onClick={()=>ctx.trace(r.id)}>{skillTitle(r.skillId)} ›</button>
+        <small>{a?account(a):r.handle}</small></div>
+      <span>{label(r)}</span>
+    </div>;
+  };
+  const scheduled=ctx.scheduled.filter(s=>!s.browser&&!s.error&&accounts.some(a=>a.id===s.accountId)).sort((a,b)=>a.plannedAt-b.plannedAt);
+  const queue = [
+    ...upcoming.map(r=>({at:r.plannedAt??0,node:row(r)})),
+    ...scheduled.map(s=>({at:s.plannedAt,node:<div key={s.id} className="device-run"><div>{s.title}<small>{account(accounts.find(a=>a.id===s.accountId)!)}</small></div><span>{when(s.plannedAt)} 发布</span></div>}))
+  ].sort((a,b)=>a.at-b.at).map(x=>x.node);
+  return <section className="device-overview">
+    <div className="device-current">
+      <b>{offline?connection:taken?status:live.length||oneOffs.length?"当前工作":status}</b>
+      {work && (offline||taken) && <span>{affected?affected+" 项执行中或已到时间的工作可能受影响":"暂无需要占用手机的工作"}</span>}
+      {offline && <button className="btn sm" onClick={()=>setTab("diag")}>排查连接</button>}
+      {live.map(row)}
+      {p.waitingBack && <small>已断连 {Math.max(1,Math.floor((now-p.waitingBack.since)/1000))} 秒 · 最长等待 {p.waitingBack.limitSec} 秒</small>}
+      {p.needsYou>0 && <button className="plain" onClick={()=>ctx.go({page:"today",focus:"todo-"+(needs[0]?.accountId??drafts[0]?.accountId??"other")})}>
+        {needs[0]?.title || (drafts.length ? drafts.length+" 份草稿待确认" : "查看待办")} · 去处理 ›
+      </button>}
+      {oneOffs.map(t=><div key={t.id} className="device-run">
+        <button className="plain" onClick={()=>{select(t.threadId);ctx.openChat()}}>{t.title} ›</button>
+        <span>{t.question||workStatus({skillId:"",status:t.status})}</span></div>)}
+      {!offline&&!taken&&affected>0&&<small>接管会暂停 Loop 在这部手机上的操作</small>}
     </div>
-  );
+    {source? <div className="device-source">来自 {account(source)}</div> : pick && ctx.today && <span role="alert">原账号已不在这部手机上，请核对设备。</span>}
+    {accounts.filter(a=>a.status==="bad"||a.status==="paused").map(a=><div className="device-run" key={a.id}>{account(a)}<span>{a.statusNote||"账号需检查"}</span></div>)}
+    <div><div className="device-run"><b>排队与排期</b><button className="plain" onClick={()=>ctx.go({page:"phones",id:p.id,tab:"sched"})}>查看日程 ›</button></div>
+      {error?<button className="plain" onClick={ctx.refresh}>队列读取失败，重试</button>:!work?<small>正在读取队列…</small>:
+      !upcoming.length&&!scheduled.length?<small>暂无排队或排期的工作</small>:queue}
+    </div>
+    <div className="device-meta">
+      <button className="plain" onClick={()=>setTab("env")}>{!offline&&info?[info.network==="wifi"?"Wi-Fi":info.network==="cellular"?"移动网络":info.network,info.battery!=null?"电量 "+info.battery+"%":"",info.storageFree!=null?"剩余 "+fsize(info.storageFree):""].filter(Boolean).join(" · ")||"网络与环境":"网络与环境"} ›</button>
+      <span>当地 {p.quietFrom}–{p.quietTo} 休息</span>
+    </div>
+    {!offline && !p.cloud && connection==="连接待核实" && <button className="plain" onClick={()=>setTab("diag")}>排查连接</button>}
+  </section>;
 }
 
 function InfoState({ err, reload }: { err: string | null; reload: () => void }) {

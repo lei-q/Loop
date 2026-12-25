@@ -275,7 +275,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
   };
   const QR = !data?.accounts.length ? ["帮我找三个选题","一起写一篇帖子"] : works.length ? ["对比两个角度", "还缺什么素材？", "定稿前检查"] : sel === TODAY
     ? ["今天各个号怎么样？", "哪条笔记表现最好？", "帮我每 2 小时回一次评论"]
-    : ["进度怎么样？", "接下来做什么？", "调整日常托管"];
+    : ["进度怎么样？", "接下来做什么？", "调整运营方案"];
 
   return (
     <div className={"cv topic-space "+(sidebar?"files-on":"files-off")}>
@@ -407,8 +407,8 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
         </div>
         {guided?<div className="qr"><button onClick={()=>select("")}>退出引导，另开话题</button></div>:<>
         {receipt?.key===draftId && <div className="rt-receipt">
-          <span title={receipt.text}>{receipt.ids.length?"已更新 "+receipt.ids.length+" 个账号的日常托管":"已保存接入默认方案"} · {receipt.text}</span>
-          <button className="btn sm" onClick={()=>ctx.go({page:"space",id:"ops",tab:"automation"})}>查看托管</button>
+          <span title={receipt.text}>{receipt.ids.length?"已更新 "+receipt.ids.length+" 个账号的运营方案":"已保存接入默认方案"} · {receipt.text}</span>
+          <button className="btn sm" onClick={()=>ctx.go(receipt.ids.length===1?{page:"acct",id:receipt.ids[0],tab:"jobs"}:{page:"space",id:"ops",tab:"automation"})}>查看方案</button>
           <button className="btn sm gh" onClick={()=>recordRoutine(undefined)}>收起</button>
         </div>}
         {assistance.map(task => <PhoneHelp key={task.id} task={task} ctx={ctx}/>)}

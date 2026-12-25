@@ -47,7 +47,8 @@ function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["br
     return () => { current = false; };
   }, [tick]);
   const live = allLive.filter(l => accounts.some(a => a.id === l.accountId));
-  const browser = [...accounts, ...extra].filter(a => a.browser?.samples.length);
+  const browser = [...accounts, ...extra].filter(a=>a.browser)
+    .sort((a,b)=>(b.browser?.samples[0]?.at??0)-(a.browser?.samples[0]?.at??0));
   const parent = t === "content" ? "accounts" : t === "accounts" || t === "plan" ? t : "overview";
   return (
     <div className="space-layout ops-space ops-redesign">
@@ -55,7 +56,7 @@ function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["br
         <div className="space-heading"><h1>{name}</h1></div>
         <button className="btn pri" onClick={() => ctx.tasks.create(undefined, "pub")}><Icon name="upload" size={17}/> 发布内容</button>
         <nav className="space-nav ops-nav" aria-label="运营空间导航">
-          {[["overview", "总览"], ["accounts", "全部账号 · 横向对比"], ["plan", "运营计划"]].map(([key, label]) => (
+          {[["overview", "总览"], ["accounts", "全部账号 · 横向对比"], ["plan", "运营日历"]].map(([key, label]) => (
             <button key={key} aria-current={parent === key ? "page" : undefined} onClick={() => nav(key)}>{label}</button>
           ))}
         </nav>
@@ -66,16 +67,10 @@ function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["br
           {t === "monitor" && <h2>数据监测</h2>}
           {t === "attention" && <h2>互动动态</h2>}
         </div>}
-        {t === "overview" && <>
-          <Dashboard ctx={ctx} skills={skills} live={live} tick={tick} onOpen={nav}/>
-          {!!browser.length && <details className="ops-more">
-            <summary>浏览器补充数据 · {browser.length} 个账号</summary>
-            {browser.map(a => a.browser?.samples.map((sample, i) => <div key={a.id + i}>
-              <b>{a.platformName} · {a.handle} · {sample.scope}</b> <small>{sample.automatic ? "自动采集" : "手动核对"} · {dateTimeLabel(sample.at)}</small>
-              <div>{Object.entries(sample.metrics).map(([key,v]) => key + " " + v).join("　")}</div>
-            </div>))}
-          </details>}
-        </>}
+        {(t==="overview"||t==="accounts"||t==="monitor")&&browser.length>0&&
+          <BrowserOverview accounts={browser} open={ctx.navigation.account}/>}
+        {t==="overview"&&(accounts.length>0||!browser.length)&&
+          <Dashboard ctx={ctx} skills={skills} live={live} tick={tick} onOpen={nav}/>}
         {t === "monitor" && <Monitoring ctx={ctx} accounts={accounts} skills={skills} />}
         {parent === "accounts" && <Comparison ctx={ctx} tick={tick} extra={extra} content={t === "content"} nav={nav}/>}
         {t === "plan" && <Calendar ctx={ctx} accounts={accounts} tick={tick} />}
@@ -84,6 +79,26 @@ function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["br
       </main>
     </div>
   );
+}
+
+function BrowserOverview({accounts,open}:{accounts:AccountView[];open:(id:string)=>void}) {
+  const [all,setAll]=useState(false);
+  return <section className="ops-web" aria-label="浏览器采集">
+    <header><h3>浏览器采集 · {accounts.length} 个账号</h3><small>独立展示，不计入手机合计</small>
+      {accounts.length>3&&<button className="ops-link" onClick={()=>setAll(!all)}>{all?"收起":"查看全部"}</button>}
+    </header>
+    <div>{(all?accounts:accounts.slice(0,3)).map(a=>{
+      const web=a.browser!;
+      const sample=web.samples[0];
+      return <button key={web.id} onClick={()=>open(a.id)} title={"查看 "+a.handle+" 的账号详情和历史记录"}>
+        <strong>{a.platformIcon&&<img src={a.platformIcon} width={20} height={20} alt=""/>}{a.platformName} · {a.handle}</strong>
+        <small>{web.standalone?"仅浏览器":"已关联手机"} · {web.identity}</small>
+        {sample?<><div>{Object.entries(sample.metrics).map(([k,v])=><span key={k}>{k} <b>{v}</b></span>)}</div>
+          <small>{sample.scope} · {sample.automatic?"自动采集":"手动核对"} {dateTimeLabel(sample.at)}</small></>
+          :<div>暂无浏览器数据，前往账号详情采集 ↗</div>}
+      </button>;
+    })}</div>
+  </section>;
 }
 
 function Identity({ a }: { a: AccountView }) {
@@ -175,7 +190,7 @@ function Dashboard({ ctx, skills, live, tick, onOpen }: {
             <circle cx="12" cy="12" r="10" stroke="var(--line)"/>
             <circle cx="12" cy="12" r="10" pathLength="100" transform="rotate(-90 12 12)" stroke={ok/runs < .8 ? "var(--amber)" : "var(--mint)"} strokeDasharray={100*ok/runs+" 100"}/>
           </svg> : <Icon name="clock" size={19}/>}
-          <span><span>日常托管</span><small title={ok + " / " + runs + " 次成功"}>{runs ? "30 天成功率 " + Math.round(100*ok/runs) + "%" : "近 30 天未运行"}</small></span><Icon name="arrowRight"/>
+          <span><span>运营方案</span><small title={ok + " / " + runs + " 次成功"}>{runs ? "30 天成功率 " + Math.round(100*ok/runs) + "%" : "近 30 天未运行"}</small></span><Icon name="arrowRight"/>
         </button>
       </div>
     </aside>

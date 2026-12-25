@@ -45,6 +45,8 @@ pub struct Row {
     platform: String,
     handle: String,
     topic: String,
+    #[serde(default)]
+    goal: String,
     status: String,
     jobs: Vec<Job>,
     review: Option<Review>,
@@ -89,9 +91,9 @@ fn supported(platform: &str, skill: &str) -> bool {
 
 fn row(c: &Connection, id: &str) -> Result<Row> {
     let mut r = c.query_row(
-        "SELECT a.phone_id,a.platform,a.handle,coalesce(a.topic,''),a.status FROM account a JOIN phone p ON p.id=a.phone_id
+        "SELECT a.phone_id,a.platform,a.handle,coalesce(a.topic,''),a.status,coalesce(a.goal,'') FROM account a JOIN phone p ON p.id=a.phone_id
         WHERE a.id=?1 AND a.removed_at IS NULL AND p.removed_at IS NULL", [id], |a| Ok(Row {
-            id: id.into(), phone:a.get(0)?, platform:a.get(1)?, handle:a.get(2)?, topic:a.get(3)?, status:a.get(4)?,
+            id: id.into(), phone:a.get(0)?, platform:a.get(1)?, handle:a.get(2)?, topic:a.get(3)?, status:a.get(4)?, goal:a.get(5)?,
             jobs:vec![], review:None, hold:Hold::default(),
         })).optional()?.context("账号或手机已移除")?;
     let mut q = c.prepare_cached("SELECT id,skill_id,schedule,enabled,trust,params FROM job WHERE account_id=?1 ORDER BY skill_id,id")?;
@@ -406,6 +408,17 @@ mod tests {
     fn change(r: Row, edits: Value) -> Change {
         serde_json::from_value(json!({"before":r,"edits":edits,"mode":"edit"})).unwrap()
     }
+    #[test]
+    fn changing_the_goal_invalidates_a_prepared_plan() -> Result<()> {
+        let s = Store::memory()?;
+        let id = s.add_phone_account("P1", "cn", "厨房")?;
+        let draft = change(before(&s,&id), json!([{"skill":"review","schedule":"168","enabled":true}]));
+        s.conn().execute("UPDATE account SET goal='新的目标' WHERE id=?1",[&id])?;
+        assert!(apply(&s, &dir(), true, vec![draft]).is_err());
+        assert!(before(&s, &id).review.is_none());
+        Ok(())
+    }
+
     #[test]
     fn batch_and_review_are_atomic_and_guarded() -> Result<()> {
         let s = Store::memory()?;

@@ -5,7 +5,6 @@ import { workStatus } from "../operations";
 import { Sheet } from "./Sheet";
 import { Icon } from "./icons";
 import { Dropdown } from "./Dropdown";
-import { AccountLink } from "./AccountLink";
 import type { AccountView } from "../api";
 import { RoutineCard } from "../routines/Panel";
 import { desktop, GoalPlan } from "./CycleCard";
@@ -66,7 +65,7 @@ export function ScheduleSheet({ job, onSave, onClose }: { job: JobTask; onSave: 
   const [n, setN] = useState(ev?.[1] ?? "2");
   const [unit, setUnit] = useState<"m" | "h">((ev?.[2] as "m" | "h") ?? "h");
   const [times, setTimes] = useState(cur.startsWith("at ") ? cur.slice(3).replace(/ jitter .*/, "").split(",").map((x) => x.trim()).join("、") : "09:00、20:00");
-  const [jit, setJit] = useState(jit0 || "10");
+  const [jit, setJit] = useState(jit0 ? String(Number(jit0)*(cur.endsWith("h")?60:1)) : "0");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const build = () => {
@@ -162,7 +161,7 @@ function MySkills({ ctx, skills, given, accountId, phoneId, onChange }: { ctx: C
             </div>
             <div className="jb-a">
               <button className="btn sm" disabled={!where} onClick={() => (k.params.length ? setRunning(k) : start(k, {}).catch((e) => ctx.toast(String(e), true)))}>{where ? "现在跑一次" : "先选一部手机"}</button>
-              {accountId && !given.includes(k.id) && <button className="btn sm gh" onClick={async () => { try { await loop.assign(accountId, k.id, "manual", null, {}, false); ctx.toast(`已添加「${k.title}」，可在「日常托管」设置时间`); onChange(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>交给这个号定时做</button>}
+              {accountId && !given.includes(k.id) && <button className="btn sm gh" onClick={async () => { try { await loop.assign(accountId, k.id, "manual", null, {}, false); ctx.toast(`已添加「${k.title}」，可在「运营」中设置时间`); onChange(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>交给这个号定时做</button>}
               <button className="btn sm gh danger" onClick={() => setDeleting(k)}>删除</button>
             </div>
           </div>
@@ -192,42 +191,30 @@ function MySkills({ ctx, skills, given, accountId, phoneId, onChange }: { ctx: C
  * given (节奏, 暂停 / 恢复, 现在跑一次, 交给它到什么程度, 删除). Accounts Loop paused after
  * repeated failures can be resumed here.
  */
-export function AssignedPanel({ ctx, account, phoneId, tick }: { ctx: Ctx; account?: AccountView; phoneId?: string; tick?: number }) {
-  const accountId = account?.id;
+export function AssignedPanel({ ctx, account, tick, runs=[] }: { runs?:import("../api").RunView[]; ctx: Ctx; account: AccountView; tick?: number }) {
+  const accountId = account.id;
+  const [panel,show]=useState<"history"|"plan"|"skills">();
+  const [instance,choose]=useState<string>();
   const [a, setA] = useState<Assigned | null>(null);
   const [skills, setSkills] = useState<SkillCard[]>([]);
   const [editing, setEditing] = useState<JobTask | null>(null);
+  const [trustId, setTrustId] = useState<string>();
   const [rulesJob, setRulesJob] = useState<JobTask | null>(null);
   const [deleting, setDeleting] = useState<JobTask | null>(null);
   const [planSkill, setPlanSkill] = useState("");
-  const [planAcct, setPlanAcct] = useState(accountId ?? "");
-  const [accts, setAccts] = useState<{ id: string; handle: string }[]>([]);
-  const load = () => loop.assigned(accountId ?? null, phoneId ?? null).then(setA).catch((e) => ctx.toast(String(e), true));
-  useEffect(() => { load(); }, [accountId, phoneId, tick]);
+  const load = () => loop.assigned(accountId,null).then(setA).catch((e) => ctx.toast(String(e), true));
+  useEffect(() => { load(); }, [accountId, tick]);
   const reloadSkills = () => loop.skills("").then((s) => { setSkills(s); setPlanSkill((p) => (s.some((x) => x.id === p) ? p : s.find((x) => !/publish/.test(x.id))?.id || "")); }).catch(() => {});
   useEffect(() => { reloadSkills(); }, [tick]);
-  useEffect(() => {
-    if (accountId) { setPlanAcct(accountId); return; }
-    loop.accounts().then((l) => { const mine = l.filter((x) => x.phoneId === phoneId); setAccts(mine); setPlanAcct((p) => p || mine[0]?.id || ""); }).catch(() => {});
-  }, [accountId, phoneId]);
   const act = async (f: () => Promise<unknown>, ok: string) => {
     try { await f(); ctx.toast(ok); load(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); }
   };
   if (!a) return <div className="dim" style={{ padding: 8 }}>…</div>;
-  const scopeShowsWho = !accountId;
-  const runRow = (r: RunTask) => {
-    const when = r.status === "running" ? `${r.startedAt ? hhmm(r.startedAt) : ""} 开始` : r.plannedAt ? day(r.plannedAt) : "";
-    const st = workStatus({...r,blocked:null});
-    return (
-      <div key={r.id} className={`tk ${r.status} ${r.held ? "held" : ""} ${r.blocked ? "blk" : ""}`}>
-        <span className="tk-t mono">{when}</span>
-        <div className="tk-m">
-          <div><b>{skillTitle(r.skillId)}</b>{scopeShowsWho && r.handle ? <span className="dim"> · <AccountLink ctx={ctx} id={r.accountId} label={r.handle}/></span> : null}{r.manual && <span className="tag" style={{ marginLeft: 6 }}>手动</span>}{!r.jobId && !r.manual && <span className="tag" style={{ marginLeft: 6 }}>排了一次</span>}</div>
-          {r.blocked && <div className="tk-why">{r.blocked}</div>}
-        </div>
-        <span className={`st ${r.status === "running" ? "ok" : r.held || r.blocked ? "need" : "new"}`}>{st}</span>
+  const current=a.upcoming.find(r=>r.id===instance);
+  const history=runs.filter(r=>r.endedAt).sort((a,b)=>b.endedAt!-a.endedAt!);
+  const runActions = (r: RunTask) => (
         <div className="tk-a">
-          {r.status === "running" && <button className="btn sm gh" onClick={() => ctx.trace(r.id)}>看每一步</button>}
+          {r.status === "running" && <button className="btn sm gh" onClick={() => {choose(undefined);ctx.trace(r.id)}}>看每一步</button>}
           {(r.status === "queued" || r.status === "yielded") && (
             <>
               {r.held
@@ -238,84 +225,86 @@ export function AssignedPanel({ ctx, account, phoneId, tick }: { ctx: Ctx; accou
           )}
           {r.status !== "running" && <button className="btn sm gh danger" onClick={() => act(() => loop.cancelRun(r.id), "已取消")}>取消</button>}
         </div>
-      </div>
     );
-  };
-  const jobRow = (j: JobTask, managed = false) => {
-    const trustLabel = (t:string)=>j.skillId==="xhs.reply_comments" && t==="auto" ? "仅匹配时自动发" : TRUST[t];
+  const trustJob=a.jobs.find(j=>j.id===trustId);
+  const trustLabel=(j:JobTask,t:string)=>j.skillId==="xhs.reply_comments" && t==="auto" ? "仅匹配时自动发" : TRUST[t];
+  const jobRow = (j:JobTask,managed=false,workload?:React.ReactNode) => {
     const rate = j.runs30d ? Math.round((j.ok30d / j.runs30d) * 100) : null;
-    return (
-      <div key={j.id} className={`jb ${j.enabled ? "" : "off"}`}>
-        <div className="jb-h">
-          {!managed && <>
-            <b>{skillTitle(j.skillId)}</b>{scopeShowsWho && <span className="dim"> · <AccountLink ctx={ctx} id={j.accountId} label={j.handle}/></span>}
-            <button className="jb-s" title="改节奏" onClick={() => setEditing(j)}>{schedText(j.schedule)} <Icon name="edit" size={13}/></button>
-            {!j.enabled && <span className="st need">已暂停</span>}
-            <span style={{ flex: 1 }} />
-          </>}
-          <span className="dim" style={{ fontSize: 11.5 }}>30 天 {j.runs30d} 次{rate != null ? ` · 成功 ${rate}%` : ""}{j.enabled && j.schedule !== "manual" && j.nextAt ? ` · 下次 ${day(j.nextAt)}` : ""}</span>
-        </div>
-        <div className="jb-a">
-          {managed && <button className="btn sm" onClick={() => setEditing(j)}>调整时间</button>}
-          <button className="btn sm" onClick={() => act(() => loop.runJob(j.id), `${skillTitle(j.skillId)} 已排队`)}>现在跑一次</button>
-          {j.enabled
-            ? <button className="btn sm gh" onClick={() => act(() => loop.setJobEnabled(j.id, false), "已暂停这件日常 · 排着的也一起撤了")}>暂停此项</button>
-            : <button className="btn sm gh" onClick={() => act(() => loop.setJobEnabled(j.id, true), "已恢复")}>恢复此项</button>}
-          <button className="btn sm gh danger" onClick={() => setDeleting(j)}>删除</button>
-          {j.skillId==="xhs.reply_comments" && <button className="btn sm" onClick={()=>setRulesJob(j)}>自动回复规则 · {j.replyRules?.length ?? 0}</button>}
-          {trustable(j.skillId) && (
-            <div className="ladder sm">
-              {(["confirm", "sample", "auto"] as const).map((t) => (
-                <button key={t} className={j.trust === t ? `on ${t}` : ""} onClick={() => act(() => loop.setTrust(j.id, t), `已改成「${trustLabel(t)}」`)}>{trustLabel(t)}</button>
-              ))}
-            </div>
-          )}
-        </div>
+    return <div className="jb plan-links" key={j.id}>
+      {!managed && <b>{skillTitle(j.skillId)}{!j.enabled && " · 已暂停"}</b>}
+      <small>近 30 天运行 {j.runs30d} 次{rate!=null?" · 成功 "+rate+"%":""}{j.enabled && j.schedule!=="manual" && j.nextAt?" · 下次 "+day(j.nextAt):""}</small>
+      <button className="plan-link" onClick={()=>setEditing(j)}><span>调整时间</span><small>{schedText(j.schedule)}</small><Icon name="arrowRight" size={14}/></button>
+      {workload}
+      {trustable(j.skillId) && <button className="plan-link" onClick={()=>setTrustId(j.id)}><span>授权方式</span><small>{trustLabel(j,j.trust)}</small><Icon name="arrowRight" size={14}/></button>}
+      {j.skillId==="xhs.reply_comments" && <button className="plan-link" onClick={()=>setRulesJob(j)}><span>自动回复规则</span><small>{j.replyRules?.length??0} 条</small><Icon name="arrowRight" size={14}/></button>}
+      <div className="rt-line job-controls">
+        <button className="btn sm gh danger" onClick={()=>setDeleting(j)}>删除</button>
+        <span className="sp"/>
+        <button className="btn sm" onClick={()=>act(()=>loop.setJobEnabled(j.id,!j.enabled),j.enabled?"已暂停这件日常，排着的也一起撤了":"已恢复")}>{j.enabled?"暂停此项":"恢复此项"}</button>
+        <button className="btn sm" onClick={()=>act(()=>loop.runJob(j.id),skillTitle(j.skillId)+" 已排队")}>现在跑一次</button>
       </div>
-    );
+    </div>;
   };
   const plannable = skills.filter((s) => !/publish/.test(s.id));
   const taskList = <div className="asg-s">
-    <div className="asg-h"><b>日常托管</b><span style={{ flex: 1 }} /><button className="btn sm gh" onClick={() => ctx.openChat({key:"work:"+(accountId||phoneId),accountId,title:"安排工作",evidence:account?.handle ?? ctx.phones.find(x=>x.id===phoneId)?.name ?? ""})}>讨论工作安排</button></div>
+    <div className="asg-h"><b>已安排的工作</b></div>
     {a.jobs.map(j => jobRow(j))}
-    {a.jobs.length === 0 && <div className="dim asg-e">还没有交代日常</div>}
-    {account && <GoalPlan account={account} board={ctx.today?.cycle} actions={desktop(ctx)}/>}
+    {!a.jobs.length && <div className="dim asg-e">暂时没有定期工作</div>}
+    <GoalPlan account={account} board={ctx.today?.cycle} actions={desktop(ctx)}/>
   </div>;
+  const close=()=>show(undefined);
   return (
     <div className="asg">
-      {rulesJob && <ReplyRulesEditor ctx={ctx} job={rulesJob} onClose={()=>setRulesJob(null)} onSaved={()=>{load();ctx.refresh()}}/>}
-      {!accountId && a.paused.map((p) => (
-        <div key={p.id} className="asg-paused">
-          <span><Icon name="clock" size={16}/></span>
-          <div style={{ flex: 1 }}><b><AccountLink ctx={ctx} id={p.id} label={p.handle}/> 已暂停</b><div className="dim">{p.note || "连续失败，Loop 暂停了这个号"} · 它的事都在等着，不会自动做</div></div>
-          <button className="btn sm pri" onClick={() => act(() => loop.resumeAccount(p.id), `${p.handle} 已恢复 · 排着的事会接着做`)}>恢复这个号</button>
-        </div>
-      ))}
-
-      {account && (ctx.installed.includes("ops")
+      {ctx.installed.includes("ops")
         ? <RoutineCard ctx={ctx} account={account} tasks={a.jobs} renderJob={jobRow} fallback={taskList}/>
-        : taskList)}
-
-      <div className="asg-s">
-        <div className="asg-h"><b>接下来要做的</b><span className="dim">{a.upcoming.length ? `${a.upcoming.length} 件` : ""}</span></div>
-        {a.upcoming.map(runRow)}
-        {a.upcoming.length === 0 && <div className="dim asg-e">现在没有排着的事</div>}
-        <div className="asg-plan">
-          <span className="dim">排一次</span>
-          {!accountId && (
-            <Dropdown size="sm" value={planAcct} onChange={setPlanAcct} placeholder="哪个号" items={accts.map((x) => ({ value: x.id, label: x.handle }))} />
-          )}
-          <Dropdown size="sm" value={planSkill} onChange={setPlanSkill} placeholder="做什么" items={plannable.map((s) => ({ value: s.id, label: s.title }))} />
-          <WhenPicker label="什么时候" now onPick={(t) => planAcct && planSkill
-            ? act(() => loop.planRun(planAcct, planSkill, t), t <= Date.now() + 60000 ? `${skillTitle(planSkill)} 马上开始` : `已排在 ${day(t)}`)
-            : ctx.toast(planAcct ? "先选一件事" : "这部手机上还没有账号", true)} />
+        : taskList}
+      <section className="card op-block rt rt-next">
+        <div className="rt-line">
+          <b className="rt-heading">接下来的工作</b><span className="sp"/>
+          <button className="btn sm" onClick={()=>show("plan")}>临时安排</button>
         </div>
-      </div>
-
-      <MySkills ctx={ctx} skills={skills} given={a.jobs.map((j) => j.skillId)} accountId={accountId} phoneId={phoneId} onChange={() => { load(); reloadSkills(); }} />
-
-      {!account && taskList}
-
+        {!a.upcoming.length && <small>暂无排队中的工作</small>}
+        <div className="plan-list">
+          {a.upcoming.map(r=><button className="plan-grid" key={r.id} onClick={()=>choose(r.id)}>
+            <span>{skillTitle(r.skillId)}</span>
+            <span>{r.status==="running" && r.startedAt?day(r.startedAt)+" 开始":r.plannedAt?day(r.plannedAt):"时间待定"}</span>
+            <span>{r.manual?"手动执行":r.jobId?"定期安排":"临时安排"}</span>
+            <span>{workStatus({...r,blocked:null})}</span><Icon name="arrowRight" size={14}/>
+          </button>)}
+        </div>
+        <div className="plan-links">
+          {!!history.length && <button className="plan-link" onClick={()=>show("history")}>最近执行记录<small>{history.length} 条</small><Icon name="arrowRight" size={14}/></button>}
+          {skills.some(k=>k.id.startsWith("mine.")) && <button className="plan-link" onClick={()=>show("skills")}>我存的流程<small/><Icon name="arrowRight" size={14}/></button>}
+        </div>
+      </section>
+      {current && <Sheet title={skillTitle(current.skillId)} icon="◷" sub={account.handle+" · "+workStatus(current)} width={500} onClose={()=>choose(undefined)}>
+        {runActions(current)}
+      </Sheet>}
+      {panel==="plan" && <Sheet icon="◷" title="临时安排" sub={account.handle+" · 只执行一次"} width={550} onClose={close}>
+        <div className="asg-plan">
+          <Dropdown size="sm" value={planSkill} onChange={setPlanSkill} placeholder="做什么" items={plannable.map((s) => ({ value: s.id, label: s.title }))} />
+          <WhenPicker label="什么时候" now onPick={(t) => {
+            if(!planSkill)return ctx.toast("先选一件事",true);
+            void act(async()=>{await loop.planRun(accountId,planSkill,t);close()},t<=Date.now()+60000?skillTitle(planSkill)+" 马上开始":"已排在 "+day(t))
+          }}/>
+        </div>
+      </Sheet>}
+      {panel==="history" && <Sheet icon="◷" title="最近执行记录" sub={account.handle} width={640} onClose={close}>
+        <div className="plan-links">{history.map(r=><button className="plan-link" key={r.id} onClick={()=>{close();ctx.trace(r.id)}}>
+          <span>{skillTitle(r.skillId)}</span><small>{day(r.endedAt!)} · {workStatus(r)}</small><Icon name="arrowRight" size={14}/>
+        </button>)}</div>
+      </Sheet>}
+      {panel==="skills" && <Sheet icon="◷" title="我存的流程" sub={account.handle} width={680} onClose={close}>
+        <MySkills ctx={ctx} skills={skills} given={a.jobs.map(j=>j.skillId)} accountId={accountId} phoneId={account.phoneId} onChange={()=>{load();reloadSkills()}}/>
+      </Sheet>}
+      {trustJob && <Sheet icon="◷" title="授权方式" sub={skillTitle(trustJob.skillId)+" · "+account.handle} width={440} onClose={()=>setTrustId(undefined)}>
+        <div className="plan-links">{["confirm","sample","auto"].map(t=>
+          <button key={t} className="plan-link" aria-pressed={t===trustJob.trust}
+            onClick={()=>act(async()=>{await loop.setTrust(trustJob.id,t);setTrustId(undefined)},"已改成「"+trustLabel(trustJob,t)+"」")}>
+            <span>{trustLabel(trustJob,t)}</span><small>{t===trustJob.trust?"当前方式":""}</small>
+          </button>)}</div>
+      </Sheet>}
+      {rulesJob && <ReplyRulesEditor ctx={ctx} job={rulesJob} onClose={()=>setRulesJob(null)} onSaved={()=>{load();ctx.refresh()}}/>}
       {editing && <ScheduleSheet job={editing} onClose={() => setEditing(null)} onSave={async (s) => { await loop.setJobSchedule(editing.id, s); ctx.toast(`节奏改成「${schedText(s)}」`); load(); ctx.refresh(); }} />}
       {deleting && (
         <Sheet icon="⊖" title={`删除「${skillTitle(deleting.skillId)}」这件日常？`} sub={deleting.handle} width={460} onClose={() => setDeleting(null)}
@@ -357,7 +346,7 @@ export function ReplyRulesEditor({ctx,job,onClose,onSaved,seed}:{
     foot={<><button className="btn" onClick={onClose}>取消</button>
       <button className="btn pri" disabled={busy} onClick={save}>保存规则</button></>}>
     <div className="reply-rules">
-      <p>{job.trust==="confirm"?"当前每条先给你看。要启用自动发送，请在账号「执行 → 回评论」选择「仅匹配时自动发」。":job.trust==="sample"?"匹配后抽查 20%，其余自动发送。":"匹配后按固定原文自动发送。"} 未匹配、涉及风险或缺少笔记信息的评论交给你判断。保存规则不会发送当前草稿。</p>
+      <p>{job.trust==="confirm"?"当前每条先给你看。要启用自动发送，请在账号「运营 → 评论处理」选择「仅匹配时自动发」。":job.trust==="sample"?"匹配后抽查 20%，其余自动发送。":"匹配后按固定原文自动发送。"} 未匹配、涉及风险或缺少笔记信息的评论交给你判断。保存规则不会发送当前草稿。</p>
       {rows.map((r,i)=><fieldset key={i} disabled={busy}>
         <legend>问答 {i+1}</legend>
         <label>完整问法<textarea autoFocus={!!seed && i===rows.length-1} rows={3} value={r.questions.join("\n")}

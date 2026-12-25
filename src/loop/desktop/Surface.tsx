@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { LogicalPosition, LogicalSize } from "@tauri-apps/api/dpi";
 import {
   availableMonitors,
   cursorPosition,
@@ -13,6 +14,7 @@ import { edges, type Bounds, type Edge } from "../ui/pipGeometry";
 import {
   canFold,
   hoverDelay,
+  inPoints,
   keyOf,
   leaveDelay,
   movePanel,
@@ -20,6 +22,7 @@ import {
   reserveTab,
   resize,
   restore,
+  restorePhoneSize,
   screenFor,
   tabBounds,
   titles,
@@ -31,9 +34,21 @@ import {
 import { resetEvent, surfaceFailed, surfacePainted } from "./bridge";
 import "./surface.css";
 
+const mac = isTauri() && /Mac/.test(navigator.platform);
+const interactive = "button,input,textarea,select,a,.dd,[data-nodrag],[role=button]:not([data-grip])";
+
+function pointer(e: PointerEvent, useScreen: boolean): Point {
+  if (useScreen) return { x: e.screenX, y: e.screenY };
+  // Some WebKit hosts zero both screen coordinates. Use the moving window
+  // origin plus the local pointer, keeping the same basis until release.
+  if (mac) return { x: window.screenX + e.clientX, y: window.screenY + e.clientY };
+  return { x: e.clientX, y: e.clientY };
+}
+
 function area(m: Monitor): Area {
   const { position, size } = m.workArea;
-  return { name: m.name, scale: m.scaleFactor, x: position.x, y: position.y, width: size.width, height: size.height };
+  const a = { name: m.name, scale: m.scaleFactor, x: position.x, y: position.y, width: size.width, height: size.height };
+  return mac ? inPoints(a) : a;
 }
 const native = () => (isTauri() ? getCurrentWindow() : null);
 async function screens() {
@@ -80,9 +95,11 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
     id: number;
     start: Layout;
     point: Point;
+    useScreen: boolean;
     edge?: Edge;
     fromTab: boolean;
     moved: boolean;
+    ending: boolean;
     origin: Point;
     areas: Promise<Area[]>;
     serial: number;
@@ -114,16 +131,26 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
       if (win) {
         const prev = applied.current;
         const changes = [];
-        if (!prev || prev.width !== bounds.width || prev.height !== bounds.height)
-          changes.push(win.setSize(new PhysicalSize(bounds.width, bounds.height)));
-        if (!prev || prev.x !== bounds.x || prev.y !== bounds.y)
-          changes.push(win.setPosition(new PhysicalPosition(bounds.x, bounds.y)));
+        const sized = !prev || prev.width !== bounds.width || prev.height !== bounds.height;
+        if (sized) {
+          const Size = mac ? LogicalSize : PhysicalSize;
+          changes.push(win.setSize(new Size(bounds.width, bounds.height)));
+        }
+        if (!prev || prev.x !== bounds.x || prev.y !== bounds.y || (mac && sized)) {
+          const Position = mac ? LogicalPosition : PhysicalPosition;
+          changes.push(win.setPosition(new Position(bounds.x, bounds.y)));
+        }
         if (prev === null || l.pinned !== appliedPin.current) {
           changes.push(win.setAlwaysOnTop(l.pinned));
           appliedPin.current = l.pinned;
         }
-        applied.current = bounds;
-        await Promise.all(changes);
+        try {
+          applied.current = bounds;
+          await Promise.all(changes);
+        } catch (err) {
+          applied.current = null;
+          throw err;
+        }
       }
       if (active.current && stamp === sequence.current) {
         setLayout(l);
@@ -210,40 +237,51 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
     if (!busy && !folded && layout?.side && !document.querySelector('[data-panel="' + panel + '"]:hover')) schedule();
   }, [busy, folded, layout?.side, reveal]);
 
-  const begin = (e: PointerEvent) => {
+  const begin = (e: PointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    if (!layout || e.button !== 0 || !e.isPrimary || gesture.current) return;
+    if (!layout || e.button !== 0 || !e.isPrimary) return;
+    // A native WebKit drag may swallow pointerup. A new primary press always
+    // starts a fresh gesture, even if the preceding one lost its release.
+    if (gesture.current && !gesture.current.ending) {
+      gesture.current = null;
+      setDragging(false);
+    }
     suppressClick.current = false;
-    const edge = target.closest<HTMLElement>("[data-resize]")?.dataset.resize as Edge | undefined;
-    if (
-      !edge &&
-      !folded &&
-      (!target.closest("[data-grip]") || target.closest("button,input,textarea,select,a,.dd,[data-nodrag]"))
-    )
-      return;
+    const grip = folded ? e.currentTarget : target.closest<HTMLElement>("[data-grip],[data-resize]");
+    if (!grip || (!folded && target.closest(interactive))) return;
+    const edge = grip.dataset.resize as Edge | undefined;
+    if (mac) e.preventDefault();
     cancel();
-    const point = { x: e.clientX, y: e.clientY };
+    // WebKit screen coordinates move with the pointer even when the whole
+    // webview moves underneath it. Tao's cursor_position uses the PRIMARY
+    // monitor's pixel scale, which need not match the window's display.
+    const useScreen = mac && (e.screenX !== 0 || e.screenY !== 0);
+    const point = pointer(e, useScreen);
     const bounds = folded ? tabBounds(layout) : layout;
+    const scale = mac ? 1 : devicePixelRatio;
     const origin = native()
-      ? { x: bounds.x + point.x * devicePixelRatio, y: bounds.y + point.y * devicePixelRatio }
+      ? { x: bounds.x + e.clientX * scale, y: bounds.y + e.clientY * scale }
       : point;
     gesture.current = {
       id: e.pointerId,
       start: layout,
       edge,
       point,
+      useScreen,
       fromTab: folded,
       moved: false,
+      ending: false,
       origin,
       areas: screens().then((x) => x.areas),
       serial: 0,
     };
-    (folded ? e.currentTarget : target).setPointerCapture(e.pointerId);
+    grip.setPointerCapture(e.pointerId);
   };
   const move = (e: PointerEvent, done: boolean) => {
     const g = gesture.current;
-    if (!g || e.pointerId !== g.id) return;
-    const point = { x: e.clientX, y: e.clientY };
+    if (!g || e.pointerId !== g.id || g.ending) return;
+    g.ending = done;
+    const point = pointer(e, g.useScreen);
     if (!g.moved && Math.hypot(point.x - g.point.x, point.y - g.point.y) < 4) {
       if (done) {
         gesture.current = null;
@@ -257,7 +295,10 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
     const step = ++g.serial;
     const update = async () => {
       const origin = g.origin;
-      const [cursor, areas] = await Promise.all([native() ? cursorPosition() : point, g.areas]);
+      const position = mac
+        ? { x: origin.x + point.x - g.point.x, y: origin.y + point.y - g.point.y }
+        : native() ? cursorPosition() : point;
+      const [cursor, areas] = await Promise.all([position, g.areas]);
       if (!active.current || gesture.current !== g || g.serial !== step) return;
       const start = g.start;
       const grab = g.fromTab
@@ -308,8 +349,18 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
       )}
       style={native() ? undefined : { left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }}
       onPointerDownCapture={begin}
+      onDragStartCapture={(e) => {
+        if (gesture.current) e.preventDefault();
+      }}
       onPointerMove={(e) => move(e, false)}
       onPointerUp={(e) => move(e, true)}
+      onLostPointerCapture={(e) => {
+        const g = gesture.current;
+        if (!g || g.id !== e.pointerId || g.ending) return;
+        gesture.current = null;
+        setDragging(false);
+        suppressClick.current = false;
+      }}
       onPointerCancel={() => {
         gesture.current = null;
         setDragging(false);
@@ -320,6 +371,11 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
           e.stopPropagation();
           e.preventDefault();
         }
+      }}
+      onDoubleClick={(e) => {
+        const target = e.target as HTMLElement;
+        if (panel !== "phone" || folded || !target.closest(".hd") || target.closest(interactive)) return;
+        change(restorePhoneSize(layout));
       }}
       onPointerEnter={() => {
         cancel();

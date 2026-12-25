@@ -25,7 +25,7 @@ export function PipFrame({
 }) {
   const body = (controls?: SurfaceControls) => (
     <div className={`pip ${mode}`} data-file-target={phoneId}>
-      <div className="hd" data-grip="" title={controls ? "拖到屏幕边缘自动隐藏 · 拖动边框等比缩放" : undefined}>
+      <div className="hd" data-grip="" title={controls ? "拖到屏幕边缘自动隐藏 · 拖动边框等比缩放 · 双击恢复默认大小" : undefined}>
         {header}
         {controls && (
           <button

@@ -1193,7 +1193,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_routines: () => ({
     rows:accounts.map(a=>{
       const p=board.plans.find(p=>p.accountId===a.id);
-      return {id:a.id,phone:a.phoneId,platform:a.platform,handle:a.handle,topic:a.topic??"",status:a.status,
+      return {id:a.id,phone:a.phoneId,platform:a.platform,handle:a.handle,topic:a.topic??"",goal:("goal" in a ? a.goal : "")??"",status:a.status,
         jobs:mockJobs.filter(j=>j.accountId===a.id && /^(xhs\.(warmup|reply_comments|read_stats|morning_check)|sma\.xhs|\w+\.profile_sync)/.test(j.skillId))
           .map(j=>({id:j.id,skill:j.skillId,schedule:j.schedule,enabled:j.enabled,trust:j.trust,params:j.params??{}})),
         review:p?{enabled:p.enabled,revision:p.revision,hours:p.hours,collect:p.collect,reason:p.reason,sunday:p.hours===168}:null,
@@ -1207,7 +1207,7 @@ const handlers: Record<string, (a: any) => any> = {
         if(e.skill==="review"){
           const prev=board.plans.find(p=>p.accountId===before.id);
           const revision=(prev?.revision??0)+1;
-          const plan={...prev,accountId:before.id,enabled:e.enabled,hours:+e.schedule,revision,collect:prev?.collect??false,goal:prev?.goal??"",focus:prev?.focus??"engagement",nextAt:Date.now()+(+e.schedule)*H,reason:e.enabled?"":"日常托管暂停"};
+          const plan={...prev,accountId:before.id,enabled:e.enabled,hours:+e.schedule,revision,collect:prev?.collect??false,goal:prev?.goal??before.goal??"",focus:prev?.focus??"engagement",nextAt:Date.now()+(+e.schedule)*H,reason:e.enabled?"":"日常托管暂停"};
           board.plans=[...board.plans.filter(p=>p.accountId!==before.id),plan as Board["plans"][number]];
           hold.review=mode==="pause"?revision:null;
           continue;

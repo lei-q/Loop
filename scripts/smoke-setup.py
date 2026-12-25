@@ -290,7 +290,7 @@ def run(browser, url):
             nav.locator("summary").click()
             nav.get_by_text("自定义模型", exact=True).click()
             fits(", .set-main")
-            click("空闲学习")
+            click("空闲检查手机流程")
             fits(", .set-main")
         fits()
     assert not errors, errors

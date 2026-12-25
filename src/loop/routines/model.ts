@@ -23,6 +23,7 @@ export type Row = {
   handle: string;
   platform: string;
   topic: string;
+  goal?: string;
   status: string;
   jobs: Job[];
   review: {
@@ -45,6 +46,9 @@ export type Edit = Rule & { skill: string; enabled: boolean };
 export type Change = { before: Row; edits: Edit[]; mode: Mode; until?: number };
 export type Draft = {
   ids: string[];
+  recommendation?: boolean;
+  workloadOnly?: boolean;
+  sevenDays?: boolean;
   mode?: Mode;
   patch?: Patch;
   perRow?: Record<string, Patch>;

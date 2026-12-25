@@ -17,6 +17,7 @@
 
 use crate::adb;
 use anyhow::{Context, Result, anyhow, bail};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::HashMap;
 use std::future::Future;
 use std::process::Stdio;
@@ -84,7 +85,10 @@ pub async fn restore_after_interrupt(
     lease: &tokio::sync::OwnedRwLockWriteGuard<()>,
 ) -> Result<()> {
     let lock = tokio::sync::OwnedRwLockWriteGuard::rwlock(lease);
-    anyhow::ensure!(Arc::ptr_eq(lock, &slot(serial).access), "读屏锁与设备不匹配");
+    anyhow::ensure!(
+        Arc::ptr_eq(lock, &slot(serial).access),
+        "读屏锁与设备不匹配"
+    );
     for _ in 0..4 {
         match dump_with_permit(serial, DumpMode::Compressed).await {
             Ok(_) => return Ok(()),
@@ -94,7 +98,9 @@ pub async fn restore_after_interrupt(
             Err(e) => return Err(e),
         }
     }
-    dump_with_permit(serial, DumpMode::Compressed).await.map(|_| ())
+    dump_with_permit(serial, DumpMode::Compressed)
+        .await
+        .map(|_| ())
 }
 
 /// The screen of `serial` as uiautomator XML. `Err`: the reader could not give it, and it is **not running any
@@ -112,6 +118,57 @@ pub(crate) enum DumpMode {
 
 pub(crate) async fn dump_with_permit(serial: &str, mode: DumpMode) -> Result<String> {
     slot(serial).dump(mode, || start(serial)).await
+}
+
+/// Only use the connection that just read the inbox. A stale row is safe to
+/// locate again. A lost acknowledgement is not safe to retry.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecentOpen {
+    Opened,
+    Stale,
+    Ambiguous,
+    Unavailable,
+}
+
+pub async fn open_qq_recent(
+    serial: &str,
+    package: &str,
+    title: &str,
+    check: impl Fn() -> std::result::Result<(), String>,
+) -> Result<RecentOpen> {
+    anyhow::ensure!(matches!(
+        package,
+        "com.tencent.mobileqq" | "com.tencent.tim"
+    ));
+    let _permit = read_permit(serial)?;
+    let slot = slot(serial);
+    let mut state = slot.state.lock().await;
+    let Some(live) = state.live.as_mut().filter(|_| enabled()) else {
+        return Ok(RecentOpen::Unavailable);
+    };
+    check().map_err(anyhow::Error::msg)?;
+    let command = format!("open-qq-recent {package} {}\n", STANDARD.encode(title));
+    let client = &mut live.client;
+    let result = tokio::time::timeout(Duration::from_secs(3), async {
+        client.stdin.write_all(command.as_bytes()).await?;
+        client.stdin.flush().await?;
+        match client.line().await?.as_str() {
+            "OPENED" => Ok(RecentOpen::Opened),
+            "STALE" => Ok(RecentOpen::Stale),
+            "AMBIGUOUS" => Ok(RecentOpen::Ambiguous),
+            _ => bail!("QQ 未确认打开会话，已停止操作。"),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err(anyhow!("等待 QQ 打开会话超时，已停止操作。")));
+    if result.is_err() {
+        if let Some(live) = state.live.take() {
+            live.client.stop().await;
+        }
+    } else {
+        live.last_used = Instant::now();
+    }
+    result
 }
 
 /// Stop the reader of this phone (before something else needs the accessibility connection).

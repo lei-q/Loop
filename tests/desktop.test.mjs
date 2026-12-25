@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import {
   canFold,
   hoverDelay,
+  inPoints,
   leaveDelay,
   movePanel,
   readLayout,
   reserveTab,
   resize,
   restore,
+  restorePhoneSize,
   screenFor,
   tabBounds,
 } from "../src/loop/desktop/layout.ts";
@@ -19,6 +21,42 @@ const left = { name: "left", x: -2560, y: -60, width: 2560, height: 1400, scale:
 const areas = [main, left];
 const start = restore("phone", null, areas, main);
 const grab = { x: 80, y: 30 };
+
+test("Mac window points survive switching scales and reopening an old Retina layout", () => {
+  const retina = { name: "Mac", x: 0, y: 48, width: 2880, height: 1752, scale: 2 };
+  const external = { name: "HD", x: 1440, y: 24, width: 1920, height: 1056, scale: 1 };
+  const mac = inPoints(retina);
+  const displays = [mac, inPoints(external)];
+  const saved = restore("phone", null, [retina], retina);
+  const old = restore("phone", saved, displays, external);
+  assert.equal(old.width, 332);
+  assert.equal(old.height, 830);
+  assert.equal(old.y, saved.y / 2);
+  const point = { x: 1730, y: 130 };
+  const moved = movePanel("phone", old, grab, point, screenFor(point, displays, mac), true);
+  assert.equal(moved.area.name, "HD");
+  assert.equal(moved.width, old.width);
+  assert.equal(moved.x, 1650);
+  assert.equal(moved.y, 100);
+});
+
+test("a minimum-size phone can slide out of the bottom right and grow inward", () => {
+  const corner = { ...start, side: "right", pinned: false, x: 1664, y: 400, width: 256, height: 640 };
+  const moved = movePanel("phone", corner, grab, { x: 1480, y: 430 }, main, true);
+  assert.equal(moved.side, null);
+  assert.equal(moved.x, 1400);
+  const larger = resize("phone", corner, "nw", -40, -100);
+  assert.equal(larger.width, 296);
+  assert.equal(larger.height, 740);
+  assert.equal(larger.x + larger.width, 1920);
+  assert.equal(larger.y + larger.height, 1040);
+  const normal = restorePhoneSize(corner);
+  assert.equal(normal.height, 830);
+  assert.equal(normal.side, null);
+  assert.equal(normal.pinned, false);
+  assert.equal(normal.x + normal.width, 1920);
+  assert.equal(normal.y + normal.height, 1040);
+});
 
 test("four magnetic edges, a real tab within the monitor, and no collapse while busy", () => {
   const positions = [

@@ -57,36 +57,6 @@
 .loop .rt input[type="search"] {
   width: 150px;
 }
-.loop .rt-options {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 8px;
-}
-.loop .rt-options button {
-  display: grid;
-  gap: 4px;
-  text-align: left;
-  padding: 12px;
-  color: var(--fg);
-  background: var(--panel);
-  border: 1px solid var(--line2);
-  border-radius: 12px;
-  cursor: pointer;
-}
-.loop .rt-options button[aria-pressed="true"],
-.loop .rt-options button:hover {
-  border-color: var(--orange);
-  background: color-mix(in srgb, var(--orange) 6%, var(--panel));
-}
-.loop .rt-rule {
-  display: grid;
-  gap: 8px;
-  padding: 10px 0;
-  border-top: 1px solid var(--line);
-}
-.loop .rt-rule b {
-  min-width: 68px;
-}
 .loop .rt .plain {
   color: var(--fg2);
   font-size: 13px;
@@ -95,20 +65,6 @@
 }
 .loop .rt .plain:hover {
   color: var(--orange);
-}
-.loop .rt summary {
-  cursor: pointer;
-  font-weight: 550;
-  margin-bottom: 6px;
-  overflow-wrap: anywhere;
-}
-.loop .rt-targets {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 10px;
-  max-height: 175px;
-  overflow: auto;
-  padding: 10px 0;
 }
 .loop .rt .rt-alert,
 .loop .rt-alert {
@@ -124,14 +80,16 @@
   overflow-wrap: anywhere;
 }
 .loop .rt-diff > div {
-  display: grid;
-  grid-template-columns: 80px 1fr;
-  color: var(--fg2);
+  display:grid;
+  grid-template-columns:70px minmax(0,1fr) minmax(0,1.35fr);
+  gap:10px;
+  padding-block:6px;
+  border-bottom:1px solid var(--line);
 }
-.loop .rt-diff s {
-  color: var(--fg3);
-  margin-right: 6px;
-}
+.loop .rt-diff > div:last-of-type {border-bottom:0}
+.loop .rt-diff-head,.loop .rt-diff > div > span:nth-child(2) {color:var(--fg2)}
+.loop .rt-diff-head {font-size:12px}
+.loop .rt-diff .rt-topic {display:block}
 .loop .rt-state {
   display: inline-flex;
   align-items: center;
@@ -153,63 +111,8 @@
 .loop .rt-state.warn {
   color: var(--amber);
 }
-.loop .rt-card {
+.loop .rt-card,.loop .rt-next {
   gap: 8px;
-}
-.loop .rt-task {
-  border-bottom: 1px solid var(--line);
-  min-width: 0;
-}
-.loop .rt-task[open] {
-  padding-bottom: 10px;
-}
-.loop .rt-task > .cycle.cy-plan {
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-.loop .rt-task > .jb {
-  padding: 0 0 4px;
-}
-.loop .rt-task > .jb + .jb {
-  padding-top: 8px;
-}
-.loop .rt-task[open] > summary svg {
-  transform: rotate(180deg);
-}
-.loop .rt-card .rt-item {
-  display: grid;
-  grid-template-columns: 80px minmax(0, 1fr) auto;
-  overflow-wrap: anywhere;
-  background: none;
-  align-items: center;
-  text-align: left;
-  color: var(--fg2);
-  padding: 8px 0;
-  gap: 8px;
-  font: inherit;
-  border: none;
-  cursor: pointer;
-}
-.loop .rt-card .rt-item:hover {
-  color: var(--orange);
-}
-.loop .rt-item small {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-.loop .rt-card .jb-h {
-  flex-wrap: wrap;
-}
-.loop .rt-card .jb-h > .dim {
-  white-space: normal;
-  flex-shrink: 1;
-}
-.loop .rt-independent {
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
 }
 .loop .rt-table {
   padding: 18px 0;
@@ -260,12 +163,6 @@
   margin-top: 14px;
   gap: 8px;
 }
-.loop .rt-onboard .rt-options {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.loop .rt-onboard .rt-options button {
-  padding: 8px 10px;
-}
 .loop .rt-tip {
   gap: var(--space-2);
   overflow-wrap: anywhere;
@@ -303,12 +200,6 @@
   padding: 8px 0;
   border-block: 1px solid var(--line);
 }
-.loop .rt-settings .rt-rule {
-  padding: 7px 0;
-}
-.loop .rt-editor .rt-settings summary {
-  margin: 4px 0;
-}
 .loop .rt-table .rt-scroll table tr:last-child td {
   border-bottom: 0;
 }
@@ -332,3 +223,79 @@
   overflow: hidden;
   font-size: 12px;
 }
+
+.loop .rt-heading { font-size:16px }
+.loop .rt-purpose {display:grid;gap:8px;padding:12px 14px;background:var(--panel2);border-radius:10px;line-height:1.65}
+.loop .rt-purpose > div {display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px;align-items:baseline;overflow-wrap:anywhere}
+.loop .rt-purpose .plain {overflow-wrap:anywhere}
+.loop .rt-table .rt-overview {display:grid;grid-template-columns:minmax(96px,1fr) minmax(120px,2fr) 76px 14px;gap:16px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.loop .rt-overview small {display:block;margin-top:3px}
+.loop .asg details>summary {cursor:pointer}
+
+.loop .rt-card .rt-line {row-gap:8px}
+@media(max-width:1050px){
+.loop .rt-table .rt-overview {grid-template-columns:1fr 76px 14px;gap:6px}
+.loop .rt-overview>span:nth-child(2){grid-column:1/-1;grid-row:2}
+}
+
+.loop .rt-purpose button.plain {justify-self:start;text-align:left;white-space:normal;display:inline;overflow-wrap:anywhere}
+.loop .rt-line.rt-quote {display:flex;justify-content:space-between}
+
+.loop .plan-list,.loop .plan-links {display:grid; min-width:0; grid-template-columns:minmax(0,1fr)}
+.loop .plan-links:empty {display:none}
+.loop .plan-grid,.loop .plan-link {
+  display:grid;grid-template-columns:minmax(90px,1fr) minmax(100px,2fr) minmax(86px,1fr) 66px 16px;
+  align-items:center;gap:12px;text-align:left;width:100%;min-width:0;padding:11px 0;
+  background:transparent;color:var(--fg);font:inherit;line-height:1.55;
+  border:0;border-bottom:1px solid var(--line);white-space:normal;overflow-wrap:anywhere
+}
+.loop .plan-link {grid-template-columns:minmax(90px,1fr) minmax(0,3fr) 16px;font-size:13px}
+.loop .plan-grid span:nth-child(4),.loop .plan-link small {text-align:right}
+.loop .plan-grid span:not(:first-child),.loop .plan-link small {color:var(--fg2);font-size:13px}
+.loop .plan-grid.plan-labels span,.loop .plan-grid svg,.loop .plan-link svg {color:var(--fg3);font-size:12px}
+.loop button:is(.plan-grid,.plan-link) {cursor:pointer}
+.loop button:is(.plan-grid,.plan-link):hover {background:var(--panel2);color:var(--orange)}
+.loop .plan-links .plan-link:last-child {border-bottom:0}
+.loop .rt-detail .jb-a {display:flex;flex-wrap:wrap;gap:10px}
+.loop .rt-detail .jb-h {display:flex;align-items:center;gap:10px}
+.loop .rt-detail .jb {display:grid;gap:12px}
+.loop .rt-card,.loop .rt-next,.loop .asg-s {container-type:inline-size}
+@container (max-width:500px) {
+ .loop .plan-grid {grid-template-columns:minmax(72px,1fr) minmax(84px,1.5fr) 56px 14px;gap:6px}
+ .loop .plan-grid>span:nth-child(3){grid-column:2;grid-row:2;color:var(--fg3);font-size:12px}
+ .loop .plan-grid>span:nth-child(4){grid-column:3;grid-row:1}
+ .loop .plan-grid svg{grid-column:4;grid-row:1}
+ .loop .plan-grid.plan-labels>span:nth-child(3){display:none}
+}
+
+.loop .rt-selection label {display:grid;grid-template-columns:20px 2fr 1fr 1fr;gap:10px;padding:11px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.loop .rt .rt-config {display:grid;grid-template-columns:76px 106px minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.loop .rt-config:last-child {border:0}
+.loop .rt-editor .plan-link {padding:9px 0}
+.loop .rt-preview {line-height:1.7}
+.loop .rt-clock {display:flex;align-items:center;gap:6px}
+.loop .rt-config .rt-fields {display:grid;grid-template-columns:82px 150px minmax(0,1fr);gap:8px}
+.loop .rt-config .rt-fields>:is(button,small) {grid-column:1/-1}
+.loop .rt-config .rt-fields label {grid-column:3;grid-row:1;gap:6px}
+.loop .rt-config>select:last-child {justify-self:start}
+.loop .rt-config .rt-clock select {flex:1}
+@media (max-width:710px) {
+  .loop .rt-config .rt-fields {display:flex;flex-wrap:wrap}
+}
+.loop .rt .rt-config .rt-fields input[type=number] {width:64px}
+.loop .rt .rt-config .rt-fields .rt-times {width:150px}
+.loop .sheet2 .asg-plan,.loop .sheet2 .tk-a {flex-wrap:wrap;justify-content:flex-start;border:0;padding:0;margin:0}
+.loop .sheet2 :is(.asg-plan,.tk-a):has(.whenp-pop){padding-bottom:310px}
+.loop .sheet2 :is(.asg-plan,.tk-a) .whenp-pop {top:100%;bottom:auto;left:auto;right:0}
+@media(max-width:620px){
+.loop .rt .rt-config {grid-template-columns:1fr auto}
+.loop .rt-config>:nth-child(3){grid-column:1/-1}
+}
+
+.loop .plan-links .job-controls {padding-top:14px}
+.loop .rt-line.job-controls .sp {flex:1}
+.loop .plan-links.jb>small {display:block;padding:5px 0;color:var(--fg3)}
+.loop .rt-detail .jb.plan-links {gap:0}
+.loop .rt-detail .jb .plan-link {padding-block:12px}
+.loop .rt-card>.plan-links {gap:0}
+.loop .rt-table>.plan-link {grid-template-columns:minmax(130px,1fr) minmax(0,2fr) 16px}

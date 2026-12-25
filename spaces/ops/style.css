@@ -44,6 +44,18 @@
 
 .ops-space { display:flex; flex-direction:column; height:100%; padding-bottom:var(--page-bottom); text-align:left; font-variant-numeric:tabular-nums; }
 .ops-body { margin:var(--content-gap) var(--space-inset) 0; min-height:0; overflow:auto; }
+.ops-web { margin-bottom:var(--content-gap); font-size:var(--text-sm) }
+.ops-web header,.ops-web strong,.ops-web button>div { display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap }
+.ops-web header {margin-bottom:10px}
+.ops-web header button {margin-left:auto}
+.ops-web>div {display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}
+.ops-web>div button {display:grid;align-content:start;gap:5px;border:none;padding:14px 16px;background:var(--panel2);border-radius:12px;color:inherit;font:inherit;text-align:left;overflow-wrap:anywhere}
+.ops-web>div button:hover {background:var(--panel3)}
+.ops-web strong {font-size:14px;gap:7px}
+.ops-web img {border-radius:5px}
+.ops-web button>div {margin:4px 0;color:var(--fg2)}
+.ops-web button>div b {color:var(--fg);font-size:15px;font-variant-numeric:tabular-nums}
+.ops-web button small {color:var(--fg2);font-size:12px}
 .ops-body :is(summary,button:enabled) { cursor:pointer; }
 .ops-body :is(summary,button):focus-visible { outline:2px solid var(--orange); outline-offset:-2px; }
 .ops-body :is(h2,h3) { margin:0; }

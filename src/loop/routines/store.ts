@@ -93,7 +93,7 @@ export function describe(k: Key, v: Rule) {
 export function rowStatus(r: Row) {
   if (r.status === "bad") return "需检查";
   if (r.status === "paused") return "账号暂停";
-  if (r.hold.until) return "本周精简";
+  if (r.hold.until) return "临时精简";
   if (r.jobs.some((j) => j.enabled && j.schedule !== "manual") || r.review?.enabled) return "运行中";
   return keys.some((k) => jobs(r, k).length) || r.review ? "已暂停" : "未设置";
 }

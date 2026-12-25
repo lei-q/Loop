@@ -15,7 +15,10 @@ def run(page, base):
       window.actions=[];
       let job=null,result=null,minutes=0,alert="";
       window.linked=false;
-      window.weibo=null;
+      window.weibo=null;window.second=null;
+      const samples=["12,561","11,908"].map((fans,i)=>({
+          scope:"账号主页 · 当前累计",at:Date.now()-i*86400000,automatic:true,metrics:{"粉丝":fans,"关注":"53"}
+      }));
       window.reads=0;
       const msg="小红书 · 登录已失效";
       host.invoke=async(cmd,args)=>{
@@ -27,14 +30,17 @@ def run(page, base):
           if(a.op==='list'){
             const data=await old(cmd,args);
             return {...data,installed:true,jobs:job?[job]:[],results:result?[result]:[],
-              bindings:[...(window.linked?data.bindings.map(b=>({...b,...window.separated,intervalMin:minutes,alert,detail:alert||b.detail})):[]),...(window.weibo?[window.weibo]:[])]};
+              bindings:[...(window.linked?data.bindings.map(b=>({...b,...window.separated,intervalMin:minutes,samples,alert,detail:alert||b.detail})):[]),...(window.weibo?[window.weibo]:[]),...(window.second?[window.second]:[])]};
           }
           if(a.op==='watch'){
+            if(a.platform==="xhs" && a.profile===1)return {status:"online",identity:"第二个账号",displayName:"小鹿分店"};
             if(a.platform==="weibo")return {status:"online",identity:"1234567890",displayName:"微博演示作者"};
             if(!window.actions.includes("open"))return {status:"closed"};
             return window.reads++?{status:"online",identity:"演示账号",displayName:"测试小鹿"}:{status:"expired"};
           }
-          if(a.op==="add")window.weibo={...a,id:"new-web",accountId:"new-web",standalone:true,
+          if(a.op==="add" && a.platform==="xhs")window.second={...a,id:"second",accountId:"second",standalone:true,
+            valid:true,health:"expired",intervalMin:0,samples:[{...samples[0],metrics:{"粉丝":"921"}}]};
+          else if(a.op==="add")window.weibo={...a,id:"new-web",accountId:"new-web",standalone:true,
             valid:true,health:"online",intervalMin:0,samples:[]};
           window.actions.push(a.op);
           if(a.op==='probe')return {identity:"演示账号"};
@@ -72,16 +78,21 @@ def run(page, base):
     expect(row.get_by_text("切回小红书官网")).to_have_count(0)
     row.get_by_text("身份一致，关联",exact=True).click()
     expect(row.get_by_text("打开后台",exact=True)).to_be_visible()
-    assert page.evaluate("window.binding")==dict(op="bind",platform="xhs",identity="演示账号",account="a2")
+    assert page.evaluate("window.binding")==dict(op="bind",platform="xhs",profile=0,identity="演示账号",account="a2")
     page.keyboard.press("Escape")
     switch("账号")
     page.locator(".acctlist").get_by_text("@树语",exact=True).click()
-    expect(page.locator(".browser-account")).to_contain_text("此平台已关联 @小鹿的厨房")
+    expect(page.locator(".browser-account")).to_contain_text("当前账号未关联")
+    expect(page.locator(".browser-account .web-metrics")).to_have_count(0)
     page.locator(".acctlist").get_by_text("@小鹿的厨房",exact=True).click()
     expect(page.locator(".browser-account")).to_contain_text("演示账号 · 已核验")
+    expect(page.locator(".browser-account .web-metrics")).to_contain_text("12,561")
+    page.locator(".browser-account .web-metrics summary").click()
+    expect(page.get_by_text("粉丝 11,908",exact=False)).to_be_visible()
     switch("App")
     page.locator('.binding-filters button[title="小红书"]').click()
     expect(page.locator(".browser-account")).to_contain_text("@小鹿的厨房 · 演示账号")
+    expect(page.locator(".browser-account .web-metrics")).to_contain_text("12,561")
     expect(page.locator(".binding-accounts")).to_contain_text("浏览器")
     expect(page.locator('.binding-accounts [data-source="browser"]')).to_contain_text("演示账号")
     expect(page.locator('.binding-accounts [data-source="phone"]')).to_have_count(3)
@@ -93,6 +104,7 @@ def run(page, base):
     expect(page.locator(".binding-accounts")).to_be_visible()
     switch("浏览器")
     expect(env.locator(".web-card")).to_have_count(14)
+    expect(env.locator(".web-card[data-linked=true]")).to_contain_text("12,561")
     env.get_by_text("网络设置 · 海外待配置").click()
     expect(env.get_by_text("国内环境",exact=True)).to_be_visible()
     expect(env.get_by_text("海外环境",exact=True)).to_be_visible()
@@ -102,15 +114,47 @@ def run(page, base):
     env.get_by_text("登录检查和数据采集",exact=False).click()
     env.get_by_label("小红书检查频率").select_option("60")
     env.get_by_role("button",name="立即采集").click()
+    row.get_by_text("返回",exact=True).click()
     env.get_by_role("button",name="立即检查").click()
     page.keyboard.press("Escape")
     page.get_by_role("button",name="浏览器提醒",exact=False).click()
     env.get_by_role("button",name="小红书浏览器").click()
     env.get_by_role("button",name="知道了").click()
     expect(page.get_by_role("button",name="浏览器提醒",exact=False)).to_have_count(0)
+    profiles=row.get_by_label("切换登录账号")
+    profiles.select_option("1")
+    expect(row.locator(".web-readout")).to_contain_text("第二个账号")
+    expect(row.get_by_label("小红书手机账号")).to_have_value("")
+    row.get_by_text("确认添加浏览器账号",exact=True).click()
+    expect(row.get_by_text("小鹿分店",exact=True)).to_be_visible()
+    assert page.evaluate("window.second.profile")==1
+    profiles.select_option("0")
+    expect(row.get_by_text("演示账号",exact=True)).to_be_visible()
+    profiles.select_option("1")
+    expect(row.get_by_text("小鹿分店",exact=True)).to_be_visible()
+    profiles.select_option("0")
     env.get_by_role("button",name="打开后台").click()
     expect(env.get_by_role("button",name="重新识别账号")).to_be_visible()
     page.keyboard.press("Escape")
+    filters=env.get_by_label("平台筛选")
+    filters.get_by_text("已登录",exact=True).click()
+    expect(env.locator(".web-card")).to_have_count(1)
+    expect(env.locator(".web-card")).to_contain_text("演示账号")
+    filters.get_by_text("需处理",exact=True).click()
+    expect(env.locator(".web-card")).to_have_count(1)
+    expect(env.locator(".web-card")).to_contain_text("登录过期")
+    expect(env.locator(".web-card")).to_contain_text("921")
+    env.locator(".web-card").click()
+    expect(profiles).to_have_value("1")
+    expect(row.locator(".web-metrics")).not_to_contain_text("12,561")
+    page.keyboard.press("Escape")
+    page.locator(".rail").get_by_text("运营",exact=True).click()
+    overview=page.locator(".ops-web")
+    expect(overview).to_contain_text("12,561")
+    expect(overview).to_contain_text("921")
+    overview.get_by_text("小红书 · 小鹿分店",exact=True).click()
+    expect(page.locator(".browser-account .web-metrics")).to_contain_text("921")
+    expect(page.locator(".browser-account .web-metrics")).not_to_contain_text("12,561")
     switch("账号")
     page.locator(".manager-head").get_by_text("添加账号").click()
     page.locator(".web-method").get_by_text("浏览器").click()
@@ -141,9 +185,9 @@ def run(page, base):
     route.select_option(label="国内浏览器")
     expect(ui.get_by_label("独立微博发布方式")).to_be_disabled()
     click("检查并发布")
-    expect(ui.locator(".bc-check-row")).to_have_count(4)
+    expect(ui.locator(".bc-check-row")).to_have_count(5)
     posts=page.evaluate("checked")
-    assert {(p["accountIds"][0],p.get("browserBinding")) for p in posts if p.get("browserBinding")}=={("a2","demo-web"),("new-web","new-web")},posts
+    assert {(p["accountIds"][0],p.get("browserBinding")) for p in posts if p.get("browserBinding")}=={("a2","demo-web"),("second","second"),("new-web","new-web")},posts
     click("返回修改")
     page.evaluate("enqueue()")
     page.locator('.rail [data-management]').click()
@@ -161,7 +205,7 @@ def run(page, base):
     expect(ui.get_by_label("作品链接",exact=True)).to_have_value("https://www.xiaohongshu.com/explore/abc")
     click("确认链接")
     expect(ui.get_by_text("已记录作品链接",exact=False)).to_be_visible()
-    assert page.evaluate("actions")==["open","bind","schedule","collect","check","acknowledge","open","add","prepare","fill","resolve","recover","confirmLink"]
+    assert page.evaluate("actions")==["open","bind","schedule","collect","check","acknowledge","add","open","add","prepare","fill","resolve","recover","confirmLink"]
     page.locator('.rail [data-management]').click()
     switch("App")
     page.locator('.binding-accounts [data-source="browser"]').filter(has_text="演示账号").click()
@@ -172,13 +216,15 @@ def run(page, base):
     page.keyboard.press("Escape")
     switch("App")
     page.locator('.binding-filters button[title="小红书"]').click()
-    expect(page.locator(".binding-apps")).to_contain_text("4 个账号 · 4 条绑定")
-    expect(page.locator('.binding-accounts [data-source="browser"]')).to_contain_text("另一位作者")
+    expect(page.locator(".binding-apps")).to_contain_text("5 个账号 · 5 条绑定")
+    expect(page.locator('.binding-accounts [data-source="browser"]')).to_have_count(2)
+    expect(page.locator('.binding-accounts')).to_contain_text("另一位作者")
+    expect(page.locator('.binding-accounts')).to_contain_text("小鹿分店")
     expect(page.locator('.binding-accounts [data-source="phone"]')).to_have_count(3)
     # An installation without any phone can start in the browser and publish there.
     page.evaluate("""() => {
       const host=window.__TAURI_INTERNALS__,old=host.invoke;
-      window.weibo=null;
+      window.weibo=null;window.second=null;
       window.linked=false;
       host.invoke=async(cmd,args)=>{
         if(cmd==="loop_phones")return [];

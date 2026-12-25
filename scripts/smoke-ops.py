@@ -58,10 +58,12 @@ def run(page, url):
     assert not plan["collect"] and plan["hours"] == 168 and plan["focus"] == "saves"
     assert plan["goal"] == "提升粉丝数"
     click("返回总览", ops)
-    click("日常托管", ops)
+    click("运营方案", ops)
     table = ops.locator(".rt-table")
     expect(table.get_by_text("批量调整")).to_have_count(0)
     expect(table.get_by_text("新建模板")).not_to_be_visible()
+    expect(table.locator(".rt-overview").first).to_be_visible()
+    click("批量管理", table)
     before = table.locator("thead th").count()
     click("显示全部流程", table)
     assert table.locator("thead th").count() > before

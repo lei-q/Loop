@@ -110,6 +110,7 @@ export function WindowHost<S, A>(props: Props<S, A>) {
         maximizable: false,
         minimizable: false,
         transparent: !/Mac/.test(navigator.platform),
+        acceptFirstMouse: true,
         shadow: false,
         focus: false,
         alwaysOnTop: true,

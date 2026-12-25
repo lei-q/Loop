@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { asPatch, compile, copy, defaults, newRow, presets, pure, valid } from "../src/loop/routines/model.ts";
-import { intent, isRoutine, endOfWeek, suggest } from "../src/loop/routines/intent.ts";
+import { intent, isRoutine, endOfWeek, suggest, recommend, proposePlan } from "../src/loop/routines/intent.ts";
 
 const row = (id, platform = "xhs") => ({ ...newRow(platform), id, handle: "@" + id, phone: id });
 const job = (skill, params = {}, schedule = "at 09:00") => ({
@@ -116,4 +116,36 @@ test("suggestions require recurring evidence and never turn on paused work", () 
     suggest({ rows: [food], activity: activity.slice(1) }, () => 480, now),
     [],
   );
+});
+
+test("daily proposals respect each account's goal, capabilities and approval settings", () => {
+  const leads = { ...tea, goal: "让更多顾客通过评论咨询" };
+  const manual = { ...leads, jobs: [job("xhs.reply_comments", {}, "manual")] };
+  const stopped = { ...leads, jobs: [{ ...job("xhs.reply_comments"), enabled: false }] };
+  const d = proposePlan([leads, dy], [leads.id, dy.id]);
+  const proposed = compile(leads, d).edits;
+  assert.ok(proposed.some(e => e.skill === "review"));
+  assert.ok(proposed.some(e => e.skill === "xhs.reply_comments" && !("trust" in e)));
+  assert.deepEqual(compile(dy, d).edits.map(e => e.skill), ["douyin.profile_sync"]);
+  assert.equal(recommend(manual).patch.reply, undefined);
+  assert.equal(recommend(stopped).patch.reply, undefined);
+  assert.deepEqual(recommend({ ...leads, status: "bad" }).patch, {});
+  assert.deepEqual(recommend({ ...leads, platform: "unknown" }).patch, {});
+  assert.equal(leads.jobs.length, 0);
+});
+test("chat proposals use a scoped preview and temporary observation preserves unrelated work", () => {
+  const text = "请帮我把这个号运营起来，主要为了引流";
+  assert.ok(isRoutine(text));
+  const d = intent(text, rows, presets, [tea.id]);
+  assert.deepEqual(d.ids, [tea.id]);
+  assert.equal(d.recommendation, true);
+  assert.ok(compile(tea, d).edits.some(e => e.skill === "xhs.reply_comments"));
+  const r = { ...food, jobs: [...food.jobs, job("xhs.read_stats")] };
+  const watch = intent("这个号先观察一周，不要主动互动", [r], presets, [r.id]);
+  assert.equal(watch.sevenDays, true);
+  assert.equal(compile(r, watch, 123).until, 123);
+  assert.deepEqual(compile(r, watch, 123).edits.map(e => e.skill), ["xhs.warmup", "xhs.reply_comments"]);
+  assert.deepEqual(compile(r, intent("保持基础维护", [r], presets, [r.id])).edits.map(e => e.skill),
+    ["xhs.morning_check", "xhs.warmup", "xhs.reply_comments"]);
+  assert.equal(isRoutine("我的运营方案怎么样？"), false);
 });

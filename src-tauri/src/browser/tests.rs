@@ -303,6 +303,7 @@ async fn desktop_browser_workflow() -> Result<()> {
     let call = |action| execute(&state, action, &sites);
     assert!(
         call(Action::Open {
+            profile: 0,
             platform: "youtube".into()
         })
         .await
@@ -310,6 +311,7 @@ async fn desktop_browser_workflow() -> Result<()> {
     );
     assert!(
         call(Action::Open {
+            profile: 0,
             platform: "other".into()
         })
         .await
@@ -328,15 +330,17 @@ async fn desktop_browser_workflow() -> Result<()> {
         ),
     ] {
         let watch = || Action::Watch {
+            profile: 0,
             platform: platform.into(),
         };
         let open = || Action::Open {
+            profile: 0,
             platform: platform.into(),
         };
         assert_eq!(call(watch()).await?["status"], "closed");
         {
             let mut lock = slot(false).lock().await;
-            let b = instance(&state, &owner(&state), false, &mut lock).await?;
+            let b = instance(&state, &owner(&state), false, 0, &mut lock).await?;
             // Keep an authenticated home tab open when the login target changes.
             let home = tauri::Url::parse(url)?.join("/")?;
             let session = loaded(b, platform, home.as_str()).await?;
@@ -359,6 +363,7 @@ async fn desktop_browser_workflow() -> Result<()> {
         assert_eq!(data["displayName"], "测试作者");
         call(open()).await?;
         let add = |value: &str| Action::Add {
+            profile: 0,
             platform: platform.into(),
             identity: value.into(),
             handle: "测试作者".into(),
@@ -411,13 +416,14 @@ async fn desktop_browser_workflow() -> Result<()> {
         .await?;
         let mobile = store.add_platform_account("disconnected", "cn", "手机账号", platform)?;
         let bind = || Action::Bind {
+            profile: 0,
             platform: platform.into(),
             account: mobile.clone(),
             identity: identity.into(),
         };
         {
             let mut lock = slot(false).lock().await;
-            let b = lock.as_mut().unwrap();
+            let b = lock.get_mut(&0).unwrap();
             // The identified home is still open. Another tab now shows a different account.
             let session = loaded(b, platform, url).await?;
             b.eval(
@@ -435,7 +441,7 @@ async fn desktop_browser_workflow() -> Result<()> {
         assert_eq!(call(Action::List).await?["bindings"], json!([]));
         {
             let mut lock = slot(false).lock().await;
-            let b = lock.as_mut().unwrap();
+            let b = lock.get_mut(&0).unwrap();
             let session = b.attach(platform).await?;
             b.eval(&session, "document.body.innerHTML=''").await?;
             b.detach(&session).await;
@@ -452,10 +458,12 @@ async fn desktop_browser_workflow() -> Result<()> {
         .await?;
     }
     let watch = || Action::Watch {
+        profile: 0,
         platform: "douyin".into(),
     };
     assert_eq!(call(watch()).await?["status"], "closed");
     call(Action::Open {
+        profile: 0,
         platform: "douyin".into(),
     })
     .await?;
@@ -463,7 +471,7 @@ async fn desktop_browser_workflow() -> Result<()> {
     assert_eq!(call(watch()).await?["identity"], "demo");
     {
         let mut lock = slot(false).lock().await;
-        let b = lock.as_mut().unwrap();
+        let b = lock.get_mut(&0).unwrap();
         let session = b.attach("douyin").await?;
         b.eval(
             &session,
@@ -473,11 +481,13 @@ async fn desktop_browser_workflow() -> Result<()> {
         b.detach(&session).await;
     }
     call(Action::Open {
+        profile: 0,
         platform: "douyin".into(),
     })
     .await?;
     assert_eq!(call(watch()).await?["identity"], "switched");
     let add = |who: &str| Action::Add {
+        profile: 0,
         platform: "douyin".into(),
         identity: who.into(),
         handle: "浏览器专用".into(),
@@ -492,7 +502,7 @@ async fn desktop_browser_workflow() -> Result<()> {
     .await?;
     {
         let mut lock = slot(false).lock().await;
-        let b = lock.as_mut().unwrap();
+        let b = lock.get_mut(&0).unwrap();
         let session = b.attach("douyin").await?;
         b.eval(
             &session,
@@ -502,6 +512,7 @@ async fn desktop_browser_workflow() -> Result<()> {
         b.detach(&session).await;
     }
     call(Action::Bind {
+        profile: 0,
         platform: "douyin".into(),
         account: account.clone(),
         identity: "demo".into(),
@@ -511,6 +522,46 @@ async fn desktop_browser_workflow() -> Result<()> {
         .as_str()
         .unwrap()
         .to_owned();
+    // Both windows use the local fixture, but their login pages must be independent.
+    call(Action::Open {
+        platform: "douyin".into(),
+        profile: 1,
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    {
+        let mut region = slot(false).lock().await;
+        let other = region.get_mut(&1).unwrap();
+        let session = other.attach("douyin").await?;
+        other
+            .eval(
+                &session,
+                "document.querySelector('header').innerText='抖音号：another'",
+            )
+            .await?;
+        other.detach(&session).await;
+    }
+    call(Action::Add {
+        platform: "douyin".into(),
+        profile: 1,
+        identity: "another".into(),
+        handle: "第二个账号".into(),
+    })
+    .await?;
+    assert_eq!(call(watch()).await?["identity"], "demo");
+    let another = call(Action::Watch {
+        platform: "douyin".into(),
+        profile: 1,
+    })
+    .await?;
+    assert_eq!(another["identity"], "another");
+    let all = db::bindings(&store, &owner(&state))?;
+    assert_eq!(all.len(), 2);
+    let second = all.iter().find(|b| b.profile == 1).unwrap();
+    call(Action::Unbind {
+        id: second.id.clone(),
+    })
+    .await?;
     let expired_url: &'static str = Box::leak(format!("{url}?expired=1").into_boxed_str());
     let expired = [site("douyin", false, expired_url, url, expired_url)];
     call(Action::Analytics { id: id.clone() }).await?;
@@ -564,7 +615,7 @@ async fn desktop_browser_workflow() -> Result<()> {
     tokio::time::sleep(Duration::from_millis(500)).await;
     {
         let mut lock = slot(false).lock().await;
-        let b = lock.as_mut().unwrap();
+        let b = lock.get_mut(&0).unwrap();
         let session = b.attach(&task).await?;
         b.eval(
             &session,
@@ -577,7 +628,7 @@ async fn desktop_browser_workflow() -> Result<()> {
     assert_eq!(call(Action::Alerts).await?.as_array().unwrap().len(), 1);
     {
         let mut lock = slot(false).lock().await;
-        let b = lock.as_mut().unwrap();
+        let b = lock.get_mut(&0).unwrap();
         let session = b.attach(&task).await?;
         b.eval(
             &session,

@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.graphics.Rect;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.util.Base64;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.io.ByteArrayOutputStream;
@@ -30,7 +31,8 @@ import java.nio.charset.StandardCharsets;
  * switch on) and lives exactly as long as its stdin: when the computer closes the pipe, or adb drops, it
  * exits and the accessibility connection is released.
  *
- * Protocol, one request per line on stdin: `dump`, `dump-full`, `ping`, `quit`.
+ * Protocol, one request per line on stdin: `dump`, `dump-full`, `ping`, `quit`,
+ * `open-qq-recent <package> <base64-title>` (reply OPENED, STALE or AMBIGUOUS).
  * Every answer starts a line with `LRD ` (anything else on stdout is noise and is skipped):
  *   `LRD READY 1`          once, when connected
  *   `LRD OK <n>` + "\n" + n bytes (UTF-8) + "\n"
@@ -74,6 +76,13 @@ public final class Reader {
                     break;
                 } else if (cmd.equals("ping")) {
                     reply(out, "LRD OK 0\n");
+                } else if (cmd.startsWith("open-qq-recent ")) {
+                    try {
+                        reply(out, "LRD " + openQqRecent(cmd.split(" ")));
+                    } catch (Throwable t) {
+                        // The click may already have reached the app. Never replay it.
+                        reply(out, "LRD ERR open-qq-recent");
+                    }
                 } else if (cmd.equals("dump") || cmd.equals("dump-full")) {
                     byte[] xml;
                     try {
@@ -145,6 +154,34 @@ public final class Reader {
             info.flags = (info.flags | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS) & ~AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
             ua.setServiceInfo(info);
         }
+    }
+
+    // QQ reorders its recent chats on incoming messages. Click the actual row
+    // after refreshing its identity, never a point from an earlier layout.
+    static String openQqRecent(String[] args) {
+        if (args.length != 3) return "STALE";
+        String pkg = args[1];
+        if (!pkg.equals("com.tencent.mobileqq") && !pkg.equals("com.tencent.tim")) return "STALE";
+        String title = new String(Base64.decode(args[2], Base64.NO_WRAP), StandardCharsets.UTF_8);
+        AccessibilityNodeInfo root = ua.getRootInActiveWindow();
+        if (title.trim().isEmpty() || root == null || !pkg.contentEquals(root.getPackageName())
+                || !root.findAccessibilityNodeInfosByViewId(pkg + ":id/input").isEmpty()) return "STALE";
+        String id = pkg + ":id/aua";
+        AccessibilityNodeInfo match = null;
+        for (AccessibilityNodeInfo row : root.findAccessibilityNodeInfosByViewId(id)) {
+            if (!matchesRecent(row, id, title)) continue;
+            if (match != null) return "AMBIGUOUS";
+            match = row;
+        }
+        if (match == null || !match.refresh() || !matchesRecent(match, id, title)
+                || !match.isEnabled() || !match.isClickable()) return "STALE";
+        return match.performAction(AccessibilityNodeInfo.ACTION_CLICK) ? "OPENED" : "ERR click";
+    }
+
+    static boolean matchesRecent(AccessibilityNodeInfo row, String id, String title) {
+        CharSequence desc = row.getContentDescription();
+        return row.isVisibleToUser() && id.equals(row.getViewIdResourceName()) && desc != null
+                && title.equals(desc.toString().split(",", 2)[0].trim());
     }
 
     /** Some apps mark all message bubbles as unimportant. Set the mode per request

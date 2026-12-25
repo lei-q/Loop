@@ -58,7 +58,7 @@ export function Audience({ accounts, compare }: { accounts: readonly SpaceAccoun
   return <section className="ops-audience">
     <div className="ops-audience-head">
       <div>
-        <span>粉丝总量{measured.length < accounts.length && " · " + measured.length + " 个账号有数据"}</span>
+        <span>手机端粉丝总量{measured.length < accounts.length && " · " + measured.length + " 个账号有数据"}</span>
         <strong>{followers?.toLocaleString() ?? "—"}</strong>
       </div>
       <div>

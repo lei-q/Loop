@@ -1,7 +1,7 @@
 import { useEditBuffer } from "../useEditBuffer";
 import { AccountInbox, CopyDraft, reviews } from "./AccountInbox";
 import { BrowserAccount } from "./BrowserAccount";
-import type { BrowserState } from "../browser";
+import {sampleMetrics,type BrowserState} from "../browser";
 import { PublishZone } from "../ui/PublishZone";
 import { Experiments } from "../ui/Experiments";
 import { Portrait } from "../ui/Portrait";
@@ -19,7 +19,7 @@ import { RemoveSheet, Rename } from "../ui/Manage";
 import { AssignedPanel } from "../ui/Assigned";
 import { Icon } from "../ui/icons";
 
-const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "执行"], ["mem", "人设与记忆"]];
+const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "运营"], ["mem", "人设与记忆"]];
 const KIND: Record<string, string> = { rule: "规矩", audience: "观众", pattern: "规律", lesson: "教训" };
 const SRC: Record<string, string> = { you: "你说", data: "数据", loop: "Loop" };
 
@@ -64,6 +64,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
     finally { setProfileBusy(false); }
   };
   const pending = reviews(ctx,cur).length;
+  const scope = ctx.nav.focus==="device-accounts" ? {phoneId:ctx.nav.phoneId,focus:"device-accounts"} : {};
   return (
     <div className="acctpage">
       <aside className="acctlist">
@@ -71,7 +72,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
           <div key={g}>
             <div className="grp">{xs[0].personaId === "dev" ? "独立人设" : xs[0].personaName || "未命名人设"}</div>
             {xs.map((x) => (
-              <button key={x.id} className={`a ${x.id === cur ? "on" : ""}`} onClick={() => ctx.go({ page: "acct", id: x.id, tab: t })}>
+              <button key={x.id} className={`a ${x.id === cur ? "on" : ""}`} onClick={() => ctx.go({ page: "acct", id: x.id, tab: t,...scope })}>
                 <Avatar a={x}/>
                 <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 13 }}>{x.handle}</div><div className="dim" style={{ fontSize: 11 }}>{[x.followers!=null?fans(x.followers)+" 粉丝":"",web?.bindings.some(b=>b.accountId===x.id&&b.valid)?"浏览器":""].filter(Boolean).join(" · ")}</div></div>
                 {x.needsYou > 0 && <span className="badge">{x.needsYou}</span>}
@@ -80,15 +81,18 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
           </div>
         ))}
         {independent.length>0 && <div className="grp">浏览器账号</div>}
-        {independent.map(b=><button key={b.id} className={"a "+(standalone?.id===b.id?"on":"")} onClick={()=>ctx.go({page:"acct",id:b.id})}>
-          <AppIcon id={b.platform} size={30}/><div><div>{b.handle}</div><small className="dim">{platformName(b.platform)} · 仅浏览器</small></div>
-        </button>)}
+        {independent.map(b=>{
+          const [first]=sampleMetrics(b.samples[0]);
+          return <button key={b.id} className={"a "+(standalone?.id===b.id?"on":"")} onClick={()=>ctx.go({page:"acct",id:b.id})}>
+            <AppIcon id={b.platform} size={30}/><div><div>{b.handle}</div><small className="dim">{platformName(b.platform)} · {first?first.join(" "):"仅浏览器"}</small></div>
+          </button>;
+        })}
 
       </aside>
       <div className="page" data-active-id={cur??standalone?.id}>
         {standalone ? <>
           <div className="row2"><AppIcon id={standalone.platform} size={42}/><div><h2 className="h2">{standalone.handle}</h2><span className="dim">{platformName(standalone.platform)} · 仅浏览器</span></div></div>
-          <BrowserAccount ctx={ctx} web={web} platform={standalone.platform}/>
+          <BrowserAccount ctx={ctx} web={web} platform={standalone.platform} targetId={standalone.id}/>
           <p className="dim">{standalone.valid?"可通过浏览器发帖和读取创作者数据。":"关联已失效，请重新核对浏览器身份。"}手机互动和托管任务未启用。</p>
           <div className="row2">
             {standalone.valid&&<button className="btn" onClick={()=>ctx.go({page:"space",id:"broadcast",sourceAccountId:standalone.id})}>全平台分发</button>}
@@ -99,32 +103,28 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
             <div className="row2">
               <label className="avatar-pick" title="更换本机头像"><Avatar a={a} size={44} showPlatform={false}/><input hidden type="file" accept="image/png,image/webp,image/jpeg" onChange={e=>{const f=e.target.files?.[0];if(f)void changeAvatar(a.id,f).catch(()=>ctx.toast("头像保存失败",true));e.target.value=""}}/></label>
               <div><h2 className="h2" data-active-account={a.id}><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="account-device-meta dim"><button className="plain" onClick={()=>ctx.go({page:"apps",id:a.platform,accountId:a.id})}><AppIcon id={a.platform} size={22}/></button><span aria-hidden="true">/</span><button className="plain" title="查看手机与投屏" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>手机 {phone?.name ?? a.phoneId}</button><span aria-hidden="true">·</span><span>{ctx.taken.includes(a.phoneId) ? "接管中" : connection}</span></div></div>
-              <button className="plain profile-refresh" disabled={profileBusy} title={a.profileStatus === "error" ? (a.profileError || "更新账号资料") : "更新平台头像和简介"} aria-label="更新平台头像和简介" onClick={refreshProfile}><Icon name="refresh" size={16}/></button>
-              <div className="account-tools">
+              {t==="ov" && <button className="plain profile-refresh" disabled={profileBusy} title={a.profileStatus === "error" ? (a.profileError || "更新账号资料") : "更新平台头像和简介"} aria-label="更新平台头像和简介" onClick={refreshProfile}><Icon name="refresh" size={16}/></button>}
+              {t!=="jobs" && <div className="account-tools">
               {a.status !== "ok" && <span className={`st ${a.status}`}>{a.statusNote?.replace("接管中","建议关注评论") || (a.status === "new" && a.platform !== "xhs" ? "已绑定" : STATUS[a.status])}</span>}
               {a.status === "paused" && <button className="btn sm pri" onClick={async () => { try { await loop.resumeAccount(a.id); ctx.toast(`${a.handle} 已恢复 · 排着的事会接着做`); reload(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>恢复这个号</button>}
               <button className="btn sm" onClick={() => ctx.openChat({key:"account:"+a.id,title:a.handle,accountId:a.id,evidence:[platformName(a.platform),a.statusNote, "粉丝 "+fans(a.followers),"目标 "+(goal||"未设置"),...d.runs.slice(-3).map(x=>skillTitle(x.skillId)+" "+workStatus(x))].join(" · ")})}>讨论账号</button>
               <button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除账号</button>
-              </div>
+              </div>}
             </div>
-            <BrowserAccount ctx={ctx} web={web} platform={a.platform} account={a}/>
+            {t==="ov" && <BrowserAccount ctx={ctx} web={web} platform={a.platform} account={a}/>}
             {removing && (
               <RemoveSheet kind="account" id={a.id} name={a.handle} toast={ctx.toast} onClose={() => setRemoving(false)}
                 onDone={() => { loop.accounts().then((l) => { ctx.go({ page: "acct", id: l.find((x) => x.id !== a.id)?.id }); }); ctx.refresh(); }} />
             )}
             {tab&&!TABS.some(([k])=>k===tab)&&<p role="status">原页签不可用，已打开本账号概况。</p>}
             <div className="tabs">
-              {TABS.map(([k, l]) => <button key={k} className={t === k ? "on" : ""} onClick={() => { setT(k); ctx.go({page:"acct",id:a.id,tab:k}) }}>{l}{k === "content" && pending > 0 && <span className="badge">{pending}</span>}</button>)}
+              {TABS.map(([k, l]) => <button key={k} className={t === k ? "on" : ""} onClick={() => { setT(k); ctx.go({page:"acct",id:a.id,tab:k,...scope}) }}>{l}{k === "content" && pending > 0 && <span className="badge">{pending}</span>}</button>)}
             </div>
             {t==="ov" && <Overview detail={d} key={a.id} ctx={ctx} a={a} goal={goal} reload={reload}/>}
             {t==="content" && <AccountInbox ctx={ctx} detail={d} content/>}
             {t==="content" && (a.platform==="xhs" ? <ContentTab key={a.id+(focus??"")} ctx={ctx} d={d} reload={reload} initial={focus?.startsWith("post:")?focus.slice(5):""}/> :
               <><Experiments key={a.id} ctx={ctx} d={d} reload={reload}/><AccountWork ctx={ctx} id={a.id}/><div className="card op-block">按人设管理分发账号和原稿。 <button className="btn sm" onClick={()=>ctx.go({page:"space",id:"broadcast",sourceAccountId:a.id})}>打开分发</button></div></>)}
-            {t==="jobs" && pending>0 && <div className="row2">
-              <span>有 {pending} 份稿件等待审核或授权</span>
-              <button className="plain" onClick={()=>ctx.go({page:"acct",id:a.id,tab:"content"})}>查看待审核稿</button>
-            </div>}
-            {t==="jobs" && <AssignedPanel key={a.id} ctx={ctx} account={a} tick={tick}/>}
+            {t==="jobs" && <AssignedPanel key={a.id} ctx={ctx} account={a} tick={tick} runs={d.runs}/>}
             {t === "mem" && <div key={a.id}>
               <MemoryTab ctx={ctx} d={d} reload={reload}/>
               <details className="account-portrait">
@@ -170,7 +170,7 @@ function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: C
         {a.profileBio && <span>{a.profileBio}</span>}
       </div>}
       <div className="op-stats">
-        <div><small>粉丝</small><strong>{fans(a.followers)}</strong></div>
+        <div><small>手机端粉丝</small><strong>{fans(a.followers)}</strong></div>
         <div><small>较约 24 小时前</small><strong>{signed(a.delta)}</strong></div>
         <div><small>近 7 天净增</small><strong>{signed(week ?? null)}</strong>
           {week != null && prev != null && <small>比上周 {signed(week - prev)}</small>}
@@ -199,6 +199,7 @@ function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: C
       <div className="row2">
         <small>{a.followersAt ? "更新于 " + when(a.followersAt) : "暂无粉丝数据"}</small>
         <span className="sp"/>
+        {ctx.installed.includes("ops") && <button className="plain" onClick={()=>ctx.go({page:"acct",id:a.id,tab:"jobs"})}>查看运营方案</button>}
         <button className="plain" onClick={() => ctx.go({ page: "space", id: "ops", tab: "accounts",sourceAccountId:a.id,focus:"compare-"+a.id })}>横向对比</button>
       </div>
     </section>

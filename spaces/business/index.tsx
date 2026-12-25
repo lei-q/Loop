@@ -162,7 +162,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  const turnSeq=useRef(0);
  const liveRef=useRef<ConversationScreen|null>(null);
  const lastRead=useRef(0);
- const pinned=useRef("");
+ const pinned=useRef<{id:string,reason:"open"|"write"}|null>(null);
  const timer=useRef(0);
  const historyRef=useRef(history);
  const busyRef=useRef(busy);
@@ -305,7 +305,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
    loading(false);reset();select(id);setPanel("chat");type(drafts[id]?.placed??"");
    const screen=book[id]?.screen;
    if(screen){
-     pinned.current=id;curRef.current=id;phone(screen.phoneId);
+     pinned.current={id,reason:"open"};curRef.current=id;phone(screen.phoneId);
      void startOpen(id,screen);
    }
  }
@@ -354,7 +354,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
    });
    if(mapSel===id)setMap("");
    if(curRef.current===id){
-     invalidateModel();reset();pinned.current="";liveRef.current=null;
+     invalidateModel();reset();pinned.current=null;liveRef.current=null;
      curRef.current="";select("");setActive("");setSyncError("");
      if(active===id)ignore(id);
    }
@@ -483,7 +483,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
    }
    setSyncError("");setActive(id);
    if(id!==curRef.current)ask(null);
-   if(choose||pinned.current===id)pinned.current="";
+   if(choose||pinned.current?.id===id)pinned.current=null;
    if(!pinned.current&&curRef.current!==id){
      reset();select(id);curRef.current=id;
    }
@@ -544,8 +544,12 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
      if(hostRef.current&&hostRef.current.id!==conversationId(screen)){
        stop("手机切换了会话，托管已停止。");
      }
-     if(!choose&&pinned.current&&pinned.current!==conversationId(screen)){
-       setActive("");return;
+     if(!choose&&pinned.current&&pinned.current.id!==conversationId(screen)){
+       setActive("");
+       if(pinned.current.reason==="open"&&busyRef.current==="read"){
+         setSyncError("手机仍未进入所选会话。请重试，或在手机上打开该会话，Loop 会自动核对。");
+       }
+       return;
      }
      if(excluded.size){
        const chat=conversationId(screen);
@@ -554,7 +558,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
        if(excluded.has(key)){
          if(resume!==chat){
            if(curRef.current){invalidateModel();reset();curRef.current="";select("")}
-           liveRef.current=null;pinned.current="";setActive("");setSyncError("");ignore(chat);
+           liveRef.current=null;pinned.current=null;setActive("");setSyncError("");ignore(chat);
            return;
          }
          localStorage.setItem(excludedKey,JSON.stringify([...excluded].filter(v=>v!==key)));
@@ -570,11 +574,13 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
    }
  }
  function read(){return syncNow()}
- async function syncNow(resume=""){
+ async function syncNow(resume="",followPhone=false){
    if(!device||frozen)return;
    localStorage.removeItem(pauseKey);pause(false);
    busyRef.current="read";setBusy("read");note("");
-   try{await sync(device.id,true,resume)}finally{busyRef.current=null;setBusy(null)}
+   // Checking a failed switch must not adopt the unrelated chat on the phone.
+   const choose=followPhone||pinned.current?.reason!=="open";
+   try{await sync(device.id,choose,resume)}finally{busyRef.current=null;setBusy(null)}
  }
  useEffect(()=>{
    if(preview||paused||removing||!device?.id||panel!=="chat")return;
@@ -619,7 +625,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
      // A background read must never unlock or replace this draft.
      readSeq.current++;invalidateModel();busyRef.current=place?"place":"write";
      setBusy(busyRef.current);note("");report("");setConflict(null);
-     pinned.current=cur;
+     pinned.current={id:cur,reason:"write"};
      try{
        const sending=!place&&level!==3;
        if(sending)dispatch.current={text:x,before:c.screen};
@@ -797,7 +803,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  <div className="gl">{preview?"按 价值 × 紧急 排序 · ":""}共 {rows.length} 个人在推进</div>
  {!preview&&!!Object.keys(history).length&&<button className="btn gh sm" disabled={frozen} onClick={()=>{
    if(!window.confirm("清除本机保存的商务会话记录、跟进日期、阶段目的、语气设置和草稿，并暂停同步？"))return;
-   stop();invalidateModel();readSeq.current++;pinned.current="";liveRef.current=null;setActive("");setSyncError("");
+   stop();invalidateModel();readSeq.current++;pinned.current=null;liveRef.current=null;setActive("");setSyncError("");
    ignore("");search("");excluded.clear();localStorage.removeItem(excludedKey);
    pause(true);storeHistory({});setPreferences({});localStorage.removeItem(preferenceKey);localStorage.setItem(pauseKey,"1");select("");update({sent:{},drafts:{},extra:{}});reset()
  }}>清除本机记录</button>}
@@ -808,7 +814,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  <div className="ptop source"><span>当前手机</span>
  {devices.length===1?<b>{device.name}</b>:<select aria-label="选择手机" value={device.id} disabled={frozen} onChange={e=>{
    if(!canLeave())return;
-   readSeq.current++;loading(!paused);pinned.current="";liveRef.current=null;ignore("");phone(e.target.value);select("");setActive("");setSyncError("");reset()
+   readSeq.current++;loading(!paused);pinned.current=null;liveRef.current=null;ignore("");phone(e.target.value);select("");setActive("");setSyncError("");reset()
  }}>{devices.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}
  <span className="lbl">{book[active]?.org}</span></div>
  <div className="mirror-content" inert={!!progress}>{bridge.mirror(device.id)}</div>
@@ -819,6 +825,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  <div className="assist" key={cur}>
  {!progress&&syncError&&<div role="status" className="note">{syncError}</div>}
  {!progress&&c?.screen&&active!==cur&&<button className="btn sm" onClick={()=>open(cur)}>重新进入会话</button>}
+ {!progress&&syncError&&pinned.current?.reason==="open"&&<button className="btn gh sm" disabled={frozen} onClick={()=>syncNow("",true)}>改看手机当前会话</button>}
  {ignored?<div className="ignored-chat"><h2>此会话已停止收录</h2><p>Loop 不会保存这段聊天或为它起草。切换到其他会话后照常同步。</p>
    <button className="btn sm" disabled={frozen} onClick={()=>syncNow(ignored)}>重新收录</button></div>
  :!c?<><h2>{paused?"已清除本机记录":"打开要回复的会话"}</h2><div className="play">{paused?"点击「恢复同步」后，Loop 会重新读取当前手机会话。":"请在手机上打开具体的文字聊天，Loop 会自动同步可识别的会话。"}</div><p className="sec">只读取当前屏幕可见的文字。每个会话在本机保留最近 9 个读屏日的记录，可随时清除。</p></>:<>

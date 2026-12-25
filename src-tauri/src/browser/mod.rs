@@ -14,9 +14,11 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::Mutex;
 
-static DOMESTIC: Mutex<Option<Browser>> = Mutex::const_new(None);
-static GLOBAL: Mutex<Option<Browser>> = Mutex::const_new(None);
-fn slot(global: bool) -> &'static Mutex<Option<Browser>> {
+// The region lock also serializes proxy changes and shutdown against every profile.
+type Region = BTreeMap<u32, Browser>;
+static DOMESTIC: Mutex<Region> = Mutex::const_new(BTreeMap::new());
+static GLOBAL: Mutex<Region> = Mutex::const_new(BTreeMap::new());
+fn slot(global: bool) -> &'static Mutex<Region> {
     if global { &GLOBAL } else { &DOMESTIC }
 }
 
@@ -24,15 +26,19 @@ async fn running(user: &str, global: bool) -> bool {
     slot(global)
         .lock()
         .await
-        .as_mut()
-        .is_some_and(|b| b.owner == user && b.alive())
+        .values_mut()
+        .any(|b| b.owner == user && b.alive())
+}
+
+async fn close_region(region: &mut Region) {
+    for (_, browser) in std::mem::take(region) {
+        browser.close().await;
+    }
 }
 
 pub async fn shutdown() {
     for s in [&DOMESTIC, &GLOBAL] {
-        if let Some(browser) = s.lock().await.take() {
-            browser.close().await;
-        }
+        close_region(&mut *s.lock().await).await;
     }
 }
 
@@ -277,20 +283,30 @@ pub enum Action {
         global: bool,
     },
     Open {
+        #[serde(default)]
+        profile: u32,
         platform: String,
     },
     Probe {
+        #[serde(default)]
+        profile: u32,
         platform: String,
     },
     Watch {
+        #[serde(default)]
+        profile: u32,
         platform: String,
     },
     Add {
+        #[serde(default)]
+        profile: u32,
         platform: String,
         identity: String,
         handle: String,
     },
     Bind {
+        #[serde(default)]
+        profile: u32,
         platform: String,
         account: String,
         identity: String,
@@ -362,26 +378,32 @@ async fn instance<'a>(
     state: &AppState,
     user: &str,
     global: bool,
-    slot: &'a mut Option<Browser>,
+    profile: u32,
+    slot: &'a mut Region,
 ) -> Result<&'a mut Browser> {
     let proxy = network(state, user, global)?;
-    if let Some(b) = slot
+    if let Some(b) = slot.get_mut(&profile)
         && (b.owner != user || b.network != proxy || !b.alive())
     {
-        slot.take().unwrap().close().await;
+        slot.remove(&profile).unwrap().close().await;
     }
-    if slot.is_none() {
+    if !slot.contains_key(&profile) {
+        let region = if global { "global" } else { "cn" };
         let dir = state
             .engine
             .paths
             .runs
             .with_file_name("browser-profiles")
             .join(user)
-            .join(if global { "global" } else { "cn" });
-        *slot = Some(Browser::start(&dir, user, &proxy).await?);
+            .join(if profile == 0 {
+                region.to_owned()
+            } else {
+                format!("{region}-{profile}")
+            });
+        slot.insert(profile, Browser::start(&dir, user, &proxy).await?);
     }
     ensure!(owner(state) == user, "当前 LOOP 用户已变更");
-    Ok(slot.as_mut().unwrap())
+    Ok(slot.get_mut(&profile).unwrap())
 }
 fn metrics_url(site: &Site, b: &db::Binding) -> String {
     let uid = b.identity.trim_start_matches('@');
@@ -532,9 +554,7 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                     db::schedule(store, &user, &b.id, 0)?;
                 }
             }
-            if let Some(b) = guard.take() {
-                b.close().await;
-            }
+            close_region(&mut guard).await;
             return Ok(Value::Null);
         }
         SetProxy { value } => {
@@ -544,14 +564,12 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                 runtime::proxy(value)?
             };
             let mut guard = GLOBAL.lock().await;
-            if let Some(b) = guard.take() {
-                b.close().await;
-            }
+            close_region(&mut guard).await;
             db::set_proxy(store, &user, &value)?;
             return Ok(Value::Null);
         }
         TestProxy => {
-            return test_proxy(instance(state, &user, true, &mut *GLOBAL.lock().await).await?)
+            return test_proxy(instance(state, &user, true, 0, &mut *GLOBAL.lock().await).await?)
                 .await;
         }
 
@@ -597,7 +615,7 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                 .find(|s| s.id == row.platform)
                 .ok_or_else(|| anyhow!("平台已变更"))?;
             let mut lock = slot(site.global).lock().await;
-            let b = instance(state, &user, site.global, &mut lock).await?;
+            let b = instance(state, &user, site.global, bound.profile, &mut lock).await?;
             follow::recover(state, &user, b, site, bound, &row).await?;
         }
         return Ok(Value::Null);
@@ -613,10 +631,10 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         None
     };
     let platform = match &action {
-        Open { platform }
-        | Watch { platform }
+        Open { platform, .. }
+        | Watch { platform, .. }
         | Add { platform, .. }
-        | Probe { platform }
+        | Probe { platform, .. }
         | Bind { platform, .. } => platform,
         Analytics { id } | Read { id } | Save { id, .. } => &binding(id)?.platform,
         Prepare { .. } | Fill { .. } | Resolve { .. } => &job.as_ref().unwrap().platform,
@@ -627,12 +645,42 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         .find(|s| s.id == platform)
         .ok_or_else(|| anyhow!("该平台未开放浏览器功能"))?;
     let mut lock = slot(site.global).lock().await;
+    // Only login flows select a profile. All subsequent work uses the pinned binding.
+    let profile = match &action {
+        Open { profile, .. }
+        | Watch { profile, .. }
+        | Probe { profile, .. }
+        | Add { profile, .. }
+        | Bind { profile, .. } => {
+            let next = bindings
+                .iter()
+                .filter(|b| b.platform == site.id)
+                .map(|b| b.profile.saturating_add(1))
+                .max()
+                .unwrap_or(0);
+            ensure!(*profile <= next, "登录环境已变化，请重新选择");
+            *profile
+        }
+        Analytics { id } | Read { id } | Save { id, .. } => binding(id)?.profile,
+        Prepare { .. } | Fill { .. } | Resolve { .. } => {
+            let id = job
+                .as_ref()
+                .and_then(|j| j.post.browser_binding.as_deref())
+                .unwrap_or_default();
+            bindings
+                .iter()
+                .find(|b| b.id == id && b.platform == site.id)
+                .ok_or_else(|| anyhow!("发布账号已变化"))?
+                .profile
+        }
+        _ => unreachable!(),
+    };
     // Resolving a pending upload must work even if the browser or proxy is offline.
     if let Resolve { task, published } = &action {
         ensure!(owner(state) == user, "当前 LOOP 用户已变更");
         db::resolve(store, &user, task, *published)?;
         if *published
-            && let Some(b) = lock.as_mut().filter(|b| b.owner == user)
+            && let Some(b) = lock.get_mut(&profile).filter(|b| b.owner == user)
             && let Some(row) = db::results(store, &user)?
                 .into_iter()
                 .find(|r| r.task == *task)
@@ -645,13 +693,15 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
     }
     if let Watch { .. } = action {
         ensure!(owner(state) == user, "当前 LOOP 用户已变化");
-        let Some(browser) = lock.as_mut().filter(|v| v.owner == user) else {
+        let Some(browser) = lock.get_mut(&profile).filter(|v| v.owner == user) else {
             return Ok(json!({"status":"closed"}));
         };
         if !browser.alive() {
             return Ok(json!({"status":"closed"}));
         }
-        let bound = bindings.iter().find(|x| x.platform == site.id);
+        let bound = bindings
+            .iter()
+            .find(|x| x.platform == site.id && x.profile == profile);
         let data = inspect_login(
             browser,
             site,
@@ -667,11 +717,13 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         }
         return Ok(data);
     }
-    let b = instance(state, &user, site.global, &mut lock).await?;
+    let b = instance(state, &user, site.global, profile, &mut lock).await?;
     match action {
         Open { .. } => b.login(site.id, site.home).await?,
         Probe { .. } => {
-            let bound = bindings.iter().find(|x| x.platform == site.id);
+            let bound = bindings
+                .iter()
+                .find(|x| x.platform == site.id && x.profile == profile);
             let data =
                 inspect_login(b, site, bound.map(|x| x.identity.as_str()).unwrap_or("")).await?;
             if let Some(x) = bound {
@@ -687,11 +739,13 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                     platform,
                     identity,
                     account,
+                    ..
                 } => (platform, identity, Some(account), String::new()),
                 Add {
                     platform,
                     identity,
                     handle,
+                    ..
                 } => (platform, identity, None, handle),
                 _ => unreachable!(),
             };
@@ -706,9 +760,11 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
             );
             ensure!(owner(state) == user, "当前 LOOP 用户已变更");
             let id = if let Some(account) = account {
-                db::bind(store, &user, &platform, &account, detected)?
+                db::bind_in_profile(store, &user, &platform, &account, detected, profile)?
             } else {
-                db::add_browser_account(store, &user, &platform, detected, &handle)?
+                db::add_browser_account_in_profile(
+                    store, &user, &platform, detected, &handle, profile,
+                )?
             };
             if let Some(bound) = db::bindings(store, &user)?.iter().find(|x| x.id == id) {
                 verify(state, &user, bound, &data)?;

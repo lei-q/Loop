@@ -1,4 +1,4 @@
-//! One owned child per network. No connection to an existing browser or arbitrary endpoint.
+//! One owned child per region and login profile. No connection to an existing browser or arbitrary endpoint.
 use anyhow::{Result, anyhow, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};

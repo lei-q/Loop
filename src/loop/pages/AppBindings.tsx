@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { AccountView } from "../api";
-import { bindingStatus, type Binding, type Site } from "../browser";
+import { bindingStatus, sampleMetrics, type Binding, type Site } from "../browser";
 import type { Ctx } from "../LoopApp";
 import { band, layoutBindings } from "../appFlow";
 import { AppIcon, Avatar, platformSrc } from "../ui/Platform";
@@ -40,7 +40,7 @@ export function AppBindings({ctx, browserRows, sites, choices, active, visible, 
   // the account count. Display names can be identical for independent users.
   const rows = [
     ...visible.map(a=>({id:a.id,platform:a.platform,phoneId:a.phoneId,phone:a,browser:undefined})),
-    ...browserRows.map(b=>({id:b.id,platform:b.platform,phoneId:sites.find(s=>s.id===b.platform)?.global?"web:global":"web:cn",phone:undefined,browser:b})),
+    ...browserRows.map(b=>({id:b.id,platform:b.platform,phoneId:(sites.find(s=>s.id===b.platform)?.global?"web:global":"web:cn")+":"+(b.profile??0),phone:undefined,browser:b})),
   ];
   const { apps, phones, lanes, height } = layoutBindings(rows);
   const unique = (members:typeof rows)=>new Set(members.map(a=>a.browser?.accountId??a.id)).size;
@@ -77,11 +77,12 @@ export function AppBindings({ctx, browserRows, sites, choices, active, visible, 
             const b=a.browser;
             const handle=b?(b.standalone?b.handle:b.identity):a.phone.handle;
             const linked=browserRows.find(x=>!x.standalone&&x.accountId===a.id);
-            const detail=b?b.standalone?"独立浏览器 · "+b.identity:"浏览器 · 关联 "+b.handle
+            const [metric]=sampleMetrics(b?.samples[0]);
+            const detail=b?b.standalone?"独立浏览器 · "+(metric?metric.join(" "):b.identity):"浏览器 · 关联 "+b.handle
               :"手机 · "+phoneName(a.phoneId)+(linked?" · 已关联":"");
             return <button key={a.id} {...trace("id",a.id)} data-source={b?"browser":"phone"} style={{top:y,borderRightColor:palette.get(a.platform)}}
               title={[nameOf(a.platform),handle,detail,b&&bindingStatus(b)].filter(Boolean).join(" · ")}
-              onClick={()=>b&&!b.standalone?ctx.go({page:"phones",tab:"browser",focus:b.platform}):ctx.go({page:"acct",id:a.id})}>
+              onClick={()=>b&&!b.standalone?ctx.go({page:"phones",tab:"browser",accountId:b.accountId,focus:b.platform}):ctx.go({page:"acct",id:a.id})}>
               {a.phone?<Avatar a={a.phone} size={30} showPlatform={false}/>:<span className="binding-web"><Icon name="devices" size={18}/></span>}
               <span><strong>{handle}</strong><small>{detail}</small></span>
             </button>;
@@ -101,8 +102,8 @@ export function AppBindings({ctx, browserRows, sites, choices, active, visible, 
           {phones.map(({id, count, y, height:h}) => {
             const web=rows.find(a=>a.phoneId===id)?.browser;
             if(web)return <button key={id} {...trace("phoneId",id)} style={{top:y,height:h}}
-              onClick={()=>ctx.go({page:"phones",tab:"browser",focus:count===1?web.platform:undefined})}>
-              <Icon name="devices" size={20}/><span><strong>{id==="web:global"?"海外":"国内"}浏览器</strong>
+              onClick={()=>ctx.go({page:"phones",tab:"browser",accountId:count===1?web.accountId:undefined,focus:count===1?web.platform:undefined})}>
+              <Icon name="devices" size={20}/><span><strong>{id.startsWith("web:global")?"海外":"国内"}浏览器 {(web.profile??0)+1}</strong>
               <small>{count} 个账号 · {count===1?bindingStatus(web):"管理登录"}</small></span>
             </button>;
             return <button key={id} {...trace("phoneId",id)} style={{top:y, height:h}} title={phoneName(id)}

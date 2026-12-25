@@ -151,7 +151,7 @@ pub(super) async fn check_now(
         );
     }
     let result = async {
-        let browser = instance(state, user, site.global, &mut lock).await?;
+        let browser = instance(state, user, site.global, b.profile, &mut lock).await?;
         let metrics = metrics_url(site, b);
         let (url, op) = if collect {
             (metrics.as_str(), "metrics")
@@ -261,7 +261,7 @@ pub(super) async fn tick(state: &AppState, sites: &[Site], at: i64, global: bool
                 .any(|x| x.id == b.id && x.health == "online" && x.interval_min > 0)
             {
                 let mut lock = slot(global).lock().await;
-                if let Some(browser) = lock.as_mut().filter(|v| v.owner == user) {
+                if let Some(browser) = lock.get_mut(&b.profile).filter(|v| v.owner == user) {
                     if let Some(row) = db::results(store, &user)?
                         .iter()
                         .filter(|r| {

@@ -7,6 +7,7 @@ import { AppIcon, platformName } from "../ui/Platform";
 import { Browsers } from "./Browsers";
 import { useViewState } from "../../../spaces/sdk";
 import { BrowserAccount } from "./BrowserAccount";
+import { isVerified } from "../browser";
 import { AppBindings } from "./AppBindings";
 import { Accounts } from "./Accounts";
 import { Phones } from "./Phones";
@@ -52,12 +53,13 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
     void scan(); void scan();
     return ()=>{active=false};
   }, [view,keys,version]);
-  const accounts = ctx.today?.accounts ?? [];
+  const deviceFilter=view==="acct" && nav.focus==="device-accounts"?nav.phoneId:undefined;
+  const accounts=(ctx.today?.accounts ?? []).filter(a=>!deviceFilter||a.phoneId===deviceFilter);
   const requested=target && view==="acct" ? ctx.identities.find(a=>a.id===target):undefined;
   const missing=!!target && (view==="acct" ? !requested : view==="phones" && !ctx.phones.some(p=>p.id===target));
-  const standalone=web?.bindings.filter(b=>b.standalone)??[];
+  const standalone=deviceFilter?[]:web?.bindings.filter(b=>b.standalone)??[];
   const count=accounts.length+standalone.length;
-  const query=q.trim().toLowerCase();
+  const query=deviceFilter&&!searching?"":q.trim().toLowerCase();
   const matches=(...parts:(string|undefined)[])=>parts.join(" ").toLowerCase().includes(query);
   const results=accounts.filter(a=>matches(a.handle,a.personaName,platformName(a.platform),ctx.phones.find(p=>p.id===a.phoneId)?.name,
     web?.bindings.find(b=>!b.standalone&&b.accountId===a.id)?.identity));
@@ -105,8 +107,8 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
     else open(mode, view==="browser"?ctx.identities.find(x=>x.id===selected.account)?.id:a?.id);
   };
   const addDevice = view==="phones";
-  const scopeHint = view==="acct" ? count+" 个账号" : view==="browser" ? "独立账号与手机关联" :
-    addDevice ? "连接状态和身份归属" : "绑定关系和安装状态";
+  const scopeHint = view==="acct" ? count+" 个账号" : view==="browser" ? web?web.bindings.filter(isVerified).length+" 个已登录 · "+web.bindings.length+" 个已添加":"正在读取账号" :
+    addDevice ? "设备状态与工作队列" : "绑定关系和安装状态";
   return <section className="management">
     <div className="manager-head">
       <div className="manager-context"><b>{views[view]}</b><small>{scopeHint}</small></div>
@@ -115,17 +117,19 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
       <input type="search" placeholder="搜索账号、应用或设备" aria-label="搜索管理对象" value={q} onChange={e=>{setSearching(true);searches[view]=e.target.value;setQ(e.target.value)}}/>
       <span className="sp"/>
       {view==="apps" && <button className="btn sm" onClick={()=>setVersion(n=>n+1)}>刷新安装状态</button>}
-      <button className="btn sm" onClick={()=>addDevice ? ctx.addPhone() : ctx.addAccount(view==="apps" ? selected.phone : undefined,view==="apps" ? app : undefined)}><Icon name="plus" size={14}/> {addDevice ? "添加手机" : "添加账号"}</button>
+      <button className="btn sm" onClick={()=>addDevice ? ctx.addPhone() : ctx.addAccount(view==="apps" ? selected.phone : deviceFilter,view==="apps" ? app : undefined)}><Icon name="plus" size={14}/> {addDevice ? "添加手机" : "添加账号"}</button>
     </div>
     {bypass && <div className="scope-note">已暂时显示指定对象 <button className="plain" onClick={()=>setSearching(true)}>恢复搜索「{q}」</button></div>}
+    {deviceFilter && <div className="scope-note">{ctx.phones.find(p=>p.id===deviceFilter)?.name} · {count} 个账号 <button className="plain" onClick={()=>open("acct")}>查看全部账号</button></div>}
     <div className="manager-body">
     {missing ? <div data-missing-target className="page" role="status">
       {view==="acct" && !web && !webError ? "正在核对账号…" : webError && view==="acct" ? "无法核对浏览器身份，请重试" : "原对象已移除或暂不可用"}
       <button className="btn sm" onClick={ctx.refresh}>重新读取</button>
       <button className="btn sm" onClick={()=>open(view)}>查看全部{views[view]}</button>
     </div>:<>
-    {view==="browser" && <Browsers ctx={ctx} query={query} focus={nav.focus} accountId={nav.accountId} tick={tick}/>}
-    {view==="acct" && !count && <div className="page setup-gate">
+    {view==="browser" && <Browsers ctx={ctx} adding={nav.tab==="add"} query={query} focus={nav.focus} accountId={nav.accountId} tick={tick}/>}
+    {view==="acct" && !count && deviceFilter && <div className="page"><button className="btn" onClick={()=>ctx.addAccount(deviceFilter)}>为这部手机添加账号</button></div>}
+    {view==="acct" && !count && !deviceFilter && <div className="page setup-gate">
       <h1>接入第一个账号</h1>
       <p>可以先查看手机和 App，接入账号后再查看内容和任务。</p>
       <button className="btn pri" onClick={()=>ctx.addAccount()}>添加第一个账号</button>

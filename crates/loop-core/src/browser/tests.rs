@@ -161,11 +161,20 @@ fn result_candidates_are_owner_scoped_and_survive_unbinding() -> Result<()> {
     Ok(())
 }
 #[test]
-fn single_platform_binding_is_scoped_and_generation_pinned() {
+fn platform_profiles_are_isolated_and_generations_pinned() {
     let (s, p) = fixture();
     let other = s.add_phone_account("B", "cn", "@副号").unwrap();
     assert!(bind(&s, "owner", "xhs", &other, "uid456").is_err());
     assert!(bind(&s, "owner", "douyin", &other, "uid456").is_err());
+    let second = bind_in_profile(&s, "owner", "xhs", &other, "uid456", 1).unwrap();
+    let third = add_browser_account_in_profile(&s,"owner","xhs","uid789","同名",2).unwrap();
+    assert!(add_browser_account_in_profile(&s,"owner","xhs","uid789","重名",3).is_err());
+    assert!(bind_in_profile(&s, "owner", "xhs", &other, "uid000", 3).is_err());
+    let all=bindings(&s,"owner").unwrap();
+    assert_eq!(all.len(),3);
+    assert!(all.iter().any(|b| b.id==second && b.account_id==other && b.profile==1));
+    assert!(all.iter().any(|b| b.id==third && b.standalone && b.profile==2));
+    assert!(!matches(&s.conn(),&second,&p.account_ids[0]).unwrap());
     assert!(bindings(&s, "user2").unwrap().is_empty());
     let b = p.browser_binding.as_ref().unwrap();
     let pre = inspect(&s, &p).unwrap();

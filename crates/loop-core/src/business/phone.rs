@@ -2,6 +2,7 @@
 use super::{Conversation, R, inspect_editor, same_recipient, send_button};
 use loop_device::{
     device::{Action, Device},
+    reader::{self, RecentOpen},
     scrcpy::{Session, SessionManager},
     uitree::{Node, UiTree},
 };
@@ -60,6 +61,25 @@ fn target_on_screen(
 ) -> R<Option<(i32, i32)>> {
     let root = tree.root_bounds();
     let mut positions = Vec::new();
+    let cutoff = searching
+        .then(|| {
+            tree.nodes
+                .iter()
+                .filter(|n| {
+                    n.package == expected.package
+                        && !n.bounds.is_empty()
+                        && matches!(
+                            node_label(n),
+                            "搜索综合结果（人/群/频道等更多内容）"
+                                | "更多搜索结果"
+                                | "聊天记录"
+                                | "文件"
+                        )
+                })
+                .map(|n| n.bounds.top)
+                .min()
+        })
+        .flatten();
     for node in &tree.nodes {
         if node.package != expected.package
             || !node.enabled
@@ -68,15 +88,7 @@ fn target_on_screen(
         {
             continue;
         }
-        if searching
-            && matches!(
-                node_label(node),
-                "搜索综合结果（人/群/频道等更多内容）" | "更多搜索结果" | "聊天记录" | "文件"
-            )
-        {
-            break;
-        }
-        if node.class.ends_with("EditText") {
+        if node.class.ends_with("EditText") || cutoff.is_some_and(|y| node.bounds.bottom > y) {
             continue;
         }
         let matches = if is_qq(expected) {
@@ -95,7 +107,9 @@ fn target_on_screen(
             positions.push(node.bounds.center());
         }
     }
-    positions.dedup();
+    if !is_qq(expected) {
+        positions.dedup();
+    }
     match positions.as_slice() {
         [] => Ok(None),
         [pos] => Ok(Some(*pos)),
@@ -136,8 +150,12 @@ pub async fn open_visible_conversation(
     let mut searching = false;
     let mut typed = false;
     let mut selected = false;
+    let mut previous_tap = None;
+    let mut mismatch = false;
+    let mut use_search = false;
     for attempt in 0..16 {
-        if attempt > 0 {
+        let prior = previous_tap.take();
+        if attempt > 0 && prior.is_none() {
             sleep(Duration::from_millis(180)).await;
         }
         check()?;
@@ -166,6 +184,12 @@ pub async fn open_visible_conversation(
         check()?;
         if wrong_chat {
             if selected || searching {
+                // A transition can still expose the prior chat for one frame.
+                // Observe only. Never click or type in the unexpected chat.
+                if qq && !mismatch {
+                    mismatch = true;
+                    continue;
+                }
                 return Err("进入的会话与所选对象不一致，已停止操作。".into());
             }
             act(Action::Back).await?;
@@ -174,6 +198,7 @@ pub async fn open_visible_conversation(
         if selected {
             continue;
         }
+        mismatch = false;
         // Back may only dismiss the keyboard or return to an old results page.
         // Never type unless a newly opened search surface is positively identified.
         let qq_search = qq && activity.ends_with("UniteSearchActivity");
@@ -185,6 +210,16 @@ pub async fn open_visible_conversation(
             continue;
         }
         let root = tree.root_bounds();
+        if qq
+            && tree.nodes.iter().any(|n| {
+                n.password
+                    || n.short_id() == "input"
+                    || n.class.ends_with("EditText")
+                        && n.bounds.center().1 >= root.top + root.height() / 3
+            })
+        {
+            continue;
+        }
         let top_field = tree.nodes.iter().find(|n| {
             n.package == expected.package
                 && n.enabled
@@ -205,6 +240,15 @@ pub async fn open_visible_conversation(
             if qq {
                 if !qq_search || !tree.nodes.iter().any(|n| node_label(n) == "搜索指定内容") {
                     continue;
+                }
+                // QQ can hide the custom field. If exposed, respect its contents and focus.
+                if let Some(field) = top_field {
+                    if !field.focused {
+                        continue;
+                    }
+                    if !matches!(field.text.trim(), "" | "搜索" | "Search") {
+                        return Err("搜索框中已有文字，已停止输入。".into());
+                    }
                 }
             } else {
                 let Some(field) = top_field else { continue };
@@ -233,9 +277,37 @@ pub async fn open_visible_conversation(
             continue;
         }
         if let Some((x, y)) = target_on_screen(&tree, expected, typed)? {
-            act(Action::Tap { x, y }).await?;
-            selected = true;
-            continue;
+            if qq && !typed {
+                if !use_search {
+                    match reader::open_qq_recent(
+                        &dev.serial,
+                        &expected.package,
+                        &expected.title,
+                        &check,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?
+                    {
+                        RecentOpen::Opened => {
+                            selected = true;
+                            continue;
+                        }
+                        RecentOpen::Stale => continue,
+                        RecentOpen::Ambiguous => {
+                            return Err("找到多个同名会话，已停止自动选择。".into());
+                        }
+                        RecentOpen::Unavailable => use_search = true,
+                    }
+                }
+            } else {
+                if qq && prior != Some((true, x, y)) {
+                    previous_tap = Some((true, x, y));
+                    continue;
+                }
+                act(Action::Tap { x, y }).await?;
+                selected = true;
+                continue;
+            }
         }
         if !searching {
             let search = tree
@@ -246,11 +318,16 @@ pub async fn open_visible_conversation(
                         && n.enabled
                         && !n.bounds.is_empty()
                         && n.bounds.center().1 < root.top + root.height() / 3
+                        && (!qq || n.clickable && n.bounds.width() > root.width() / 2)
                         && matches!(node_label(n), "搜索" | "Search")
                 })
-                .or(top_field);
+                .or(if qq { None } else { top_field });
             if let Some(search) = search {
                 let (x, y) = search.bounds.center();
+                if qq && prior != Some((false, x, y)) {
+                    previous_tap = Some((false, x, y));
+                    continue;
+                }
                 act(Action::Tap { x, y }).await?;
                 searching = true;
             }
@@ -622,6 +699,44 @@ mod tests {
         assert!(target_on_screen(&tree, &target, true).is_err());
         tree.nodes[2].desc = "客户经理, 昨天".into();
         assert_eq!(target_on_screen(&tree, &target, false).unwrap(), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "opens one explicitly authorized visible QQ conversation, may mark it read"]
+    async fn phone_open_qq_recent_only() {
+        let serial = std::env::var("LOOP_TEST_SERIAL").unwrap();
+        let expected = Conversation {
+            phone_id: "test".into(),
+            package: "com.tencent.mobileqq".into(),
+            title: std::env::var("LOOP_TEST_TITLE").unwrap(),
+            lines: vec![],
+            focused: false,
+            empty: true,
+        };
+        let dev = Device::new(&serial, SessionManager::new("no-mirror-server".into()));
+        let inbox = snapshot(&dev).await.unwrap();
+        assert!(
+            target_on_screen(&inbox, &expected, false)
+                .unwrap()
+                .is_some()
+        );
+        assert!(!inbox.nodes.iter().any(|n| n.class.ends_with("EditText")));
+        let start = std::time::Instant::now();
+        let result =
+            reader::open_qq_recent(&serial, &expected.package, &expected.title, || Ok(())).await;
+        assert_eq!(result.unwrap(), RecentOpen::Opened);
+        for _ in 0..10 {
+            sleep(Duration::from_millis(180)).await;
+            if let Ok(tree) = snapshot(&dev).await
+                && let Ok((current, _)) = inspect_editor(&tree, &expected.phone_id)
+            {
+                reader::stop(&serial).await;
+                assert!(same_recipient(&current, &expected));
+                eprintln!("QQ target verified after {:?}", start.elapsed());
+                return;
+            }
+        }
+        panic!("No QQ chat to verify");
     }
 
     #[tokio::test]

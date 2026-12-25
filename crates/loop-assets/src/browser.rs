@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
+    pub profile: u32,
     pub standalone: bool,
     pub health: String,
     pub detail: String,
@@ -55,7 +56,7 @@ pub fn bindings(s: &Store, owner: &str) -> Result<Vec<Binding>> {
     let c = s.conn();
     let mut stmt = c.prepare(
         "SELECT b.id,b.platform,coalesce(b.account_id,b.id),b.handle,b.identity,b.checked_at,
- (b.account_id IS NULL OR (a.id IS NOT NULL AND a.removed_at IS NULL AND b.handle=a.handle AND b.platform=a.platform)),b.health,b.detail,b.interval_min,b.next_check,b.alert,b.last_sample,b.sample_note,b.account_id IS NULL
+ (b.account_id IS NULL OR (a.id IS NOT NULL AND a.removed_at IS NULL AND b.handle=a.handle AND b.platform=a.platform)),b.health,b.detail,b.interval_min,b.next_check,b.alert,b.last_sample,b.sample_note,b.account_id IS NULL,b.profile
  FROM browser_binding b LEFT JOIN account a ON a.id=b.account_id WHERE b.owner=?1",
     )?;
     let mut list = stmt
@@ -76,6 +77,7 @@ pub fn bindings(s: &Store, owner: &str) -> Result<Vec<Binding>> {
                 last_sample: r.get(12)?,
                 sample_note: r.get(13)?,
                 standalone: r.get(14)?,
+                profile: r.get(15)?,
                 samples: vec![],
             })
         })?
@@ -104,15 +106,26 @@ pub fn bind(
     account: &str,
     identity: &str,
 ) -> Result<String> {
+    bind_in_profile(s, owner, platform, account, identity, 0)
+}
+
+pub fn bind_in_profile(
+    s: &Store,
+    owner: &str,
+    platform: &str,
+    account: &str,
+    identity: &str,
+    profile: u32,
+) -> Result<String> {
     ensure!(
         !identity.trim().is_empty() && identity.len() <= 180,
         "请核对平台账号标识"
     );
     let id = new_id("web");
-    let n=s.conn().execute("INSERT OR IGNORE INTO browser_binding(id,owner,platform,account_id,handle,identity,checked_at)
- SELECT ?1,?2,platform,id,handle,?5,?6 FROM account WHERE id=?3 AND platform=?4 AND removed_at IS NULL AND status NOT IN ('paused','bad')",
- params![id,owner,account,platform,identity.trim(),now_ms()])?;
-    ensure!(n == 1, "账号不可用或该平台已绑定，请刷新并核对");
+    let n=s.conn().execute("INSERT OR IGNORE INTO browser_binding(id,owner,platform,account_id,handle,identity,checked_at,profile)
+ SELECT ?1,?2,platform,id,handle,?5,?6,?7 FROM account WHERE id=?3 AND platform=?4 AND removed_at IS NULL AND status NOT IN ('paused','bad')",
+ params![id,owner,account,platform,identity.trim(),now_ms(),profile])?;
+    ensure!(n == 1, "该账号不可用、已关联或登录环境已占用，请核对");
     Ok(id)
 }
 
@@ -122,6 +135,17 @@ pub fn add_browser_account(
     platform: &str,
     identity: &str,
     handle: &str,
+) -> Result<String> {
+    add_browser_account_in_profile(s, owner, platform, identity, handle, 0)
+}
+
+pub fn add_browser_account_in_profile(
+    s: &Store,
+    owner: &str,
+    platform: &str,
+    identity: &str,
+    handle: &str,
+    profile: u32,
 ) -> Result<String> {
     let handle = handle.trim();
     ensure!(
@@ -133,9 +157,9 @@ pub fn add_browser_account(
         "请核对账号名称和官网身份"
     );
     let id = new_id("web");
-    let n=s.conn().execute("INSERT OR IGNORE INTO browser_binding(id,owner,platform,handle,identity,checked_at) VALUES (?1,?2,?3,?4,?5,?6)",
-       params![id,owner,platform,handle,identity,now_ms()])?;
-    ensure!(n == 1, "该平台已关联浏览器账号，请先核对原账号");
+    let n=s.conn().execute("INSERT OR IGNORE INTO browser_binding(id,owner,platform,handle,identity,checked_at,profile) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+       params![id,owner,platform,handle,identity.trim(),now_ms(),profile])?;
+    ensure!(n == 1, "该账号已添加或登录环境已占用，请核对");
     Ok(id)
 }
 

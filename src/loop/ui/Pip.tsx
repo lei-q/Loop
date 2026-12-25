@@ -68,7 +68,7 @@ export function PipPanel({ state, act, mode }: {
         <QualityPill ctx={ctx} phone={p} />
         <button type="button" className="ibtn pip-close" title="关闭" onClick={() => act({ type: "close" })}><Ico d={I.close} size={16} /></button>
       </>}>
-      <div className="phone-fit">
+      <div className="phone-fit" data-grip={mode !== "embedded" && !taken && !teaching ? "" : undefined}>
         <div className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}><div className="scr"><Screen onOffline={setOffline} serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
       </div>
       <div className="ft">

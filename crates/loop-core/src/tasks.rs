@@ -260,7 +260,7 @@ pub fn assigned(
                                THEN json_extract(e.question,'$.text') END END
          FROM errand e JOIN thread t ON t.id=e.thread_id LEFT JOIN message m ON m.id=e.message_id
          WHERE (?1 IS NULL OR json_extract(m.refs,'$.publishAccount')=?1)
-           AND (?2 IS NULL OR e.phone_id=?2)
+           AND (?2 IS NULL OR (e.phone_id=?2 AND e.mode!='browser'))
            AND (e.status IN ('running','asking','need_you','paused') OR e.ended_at>=?3)
          ORDER BY e.ended_at IS NOT NULL, e.created_at DESC LIMIT 100",
     )?;

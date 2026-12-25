@@ -1,5 +1,6 @@
 import {
   active,
+  keyOf,
   asPatch,
   capabilities,
   copy,
@@ -66,10 +67,51 @@ function duration(text: string) {
         .join(",")
     );
 }
+// Use the same version of the goal and schedules that will be checked at confirmation.
+export function recommend(r: Row, request = ""): { reason: string; patch: Patch } {
+  const caps = capabilities(r.platform);
+  const goal = r.goal?.trim() ?? "";
+  const intent = request + " " + goal;
+  const watch = /观察|不主动|只监测|仅监测|不要.{0,4}(互动|评论|回复)/.test(intent);
+  if (blocked(r)) return { reason: "账号需要检查，恢复后再安排日常工作。", patch: {} };
+  if (paused(r)) return { reason: "恢复时只会重新开启上次随方案暂停的工作。", patch: {} };
+  if (!caps.length) return { reason: "这个平台暂时没有可用的定期工作。", patch: {} };
+  const patch: Patch = {};
+  function add(k: Key) {
+    if (caps.includes(k) && !current(r,k) && !r.jobs.some(j=>keyOf(j.skill)===k)) patch[k]=defaults[k];
+  }
+  if (caps.includes("profile")) {
+    add("profile");
+    return { reason: "该平台目前支持定时同步头像和简介。", patch };
+  }
+  add("check");
+  add("stats");
+  if (goal && !watch) add("review");
+  const reply = !watch && /引流|获客|评论|咨询|互动|转化|私域/.test(intent);
+  if (reply) add("reply");
+  const fresh = !watch && r.status==="new" && !r.jobs.length && !r.review;
+  if (fresh && !reply) patch.browse=presets[0].rules.browse;
+  const reason = watch ? "先检查账号和作品数据，本次建议不增加互动。" :
+    patch.reply ? "建议定期检查评论，及时发现咨询。新回复先交给你确认。" :
+    fresh ? "新账号还缺少数据，建议先浏览相关内容并记录作品表现。" :
+    patch.review ? "建议每周结合作品数据复盘，检查运营目标的进展。" :
+    patch.stats ? "建议每天记录作品表现，方便对比内容效果。" :
+    patch.check ? "建议每天检查账号状态，及时发现登录问题。" :
+    "当前安排已覆盖建议项目，可以按需调整频率。";
+  return { patch, reason };
+}
+
+export function proposePlan(rows: Row[], ids: string[], text?: string): Draft {
+  return {
+    ids, text, title: "核对运营方案", recommendation: true,
+    perRow: Object.fromEntries(rows.map(r=>[r.id,recommend(r,text).patch])),
+  };
+}
+
 export function isRoutine(text: string) {
   return (
     !/为什么|怎么用|怎么样|怎么做|分析一下|有什么|能不能|[?？]|只做一次|现在就|马上执行/.test(text) &&
-    (/托管|维护方案|基础维护|方式维护|日常自动维护|默认.{0,8}方案|新号培养|常规运营|互动维护|仅做监测|日常维护|日常安排/.test(
+    (/运营起来|运营方案|暂停运营|恢复运营|先观察|只观察|不要主动互动|多关注.{0,4}评论|评论.{0,10}多关注|保持基础维护|托管|维护方案|基础维护|方式维护|日常自动维护|默认.{0,8}方案|新号培养|常规运营|互动维护|仅做监测|日常维护|日常安排/.test(
       text,
     ) ||
       (taskNames.some(([re]) => re.test(text)) &&
@@ -112,7 +154,7 @@ export function intent(
           : r.id === context),
   );
   if (!group && !mentions.length && new Set(byName.map((r) => r.handle)).size !== byName.length) selected = [];
-  const d: Draft = { ids: selected.map((r) => r.id), text, title: "核对托管变更" };
+  const d: Draft = { ids: selected.map((r) => r.id), text, title: "核对运营方案" };
   if (source && byName.filter((r) => r.handle === source.handle).length > 1) {
     return { ...d, ids: [], note: "有多个同名账号，请手动选择来源与目标。" };
   }
@@ -133,8 +175,19 @@ export function intent(
     };
   }
   if (/这周|本周/.test(text) && /基础维护|只做监测|仅做监测/.test(text)) return { ...d, mode: "week" };
-  if (/暂停托管|停止托管|暂停日常/.test(text)) return { ...d, mode: "pause" };
-  if (/恢复托管|继续托管|恢复日常/.test(text)) return { ...d, mode: "resume" };
+  if (/暂停托管|停止托管|暂停日常|暂停运营/.test(text)) return { ...d, mode: "pause" };
+  if (/恢复托管|继续托管|恢复日常|恢复运营/.test(text)) return { ...d, mode: "resume" };
+  if (/先观察|只观察|不要主动互动|基础维护/.test(text)) {
+    if (/一周|7天|七天/.test(text) && selected.some(r=>active(r,"browse") || active(r,"reply"))) {
+      return { ...d, mode:"week", sevenDays:true };
+    }
+    return { ...d, title:"核对观察安排",
+      note:/一周|7天|七天/.test(text)?"目前没有正在执行的浏览和评论安排。新增的监测会持续生效，需手动暂停。":undefined,
+      perRow:Object.fromEntries(rows.map(r=>[r.id,{...recommend(r,"观察").patch, browse:null, reply:null}])) };
+  }
+  if (!template && (/运营起来/.test(text) || (/运营方案/.test(text) && !taskNames.some(([re])=>re.test(text))))) {
+    return proposePlan(rows,d.ids,text);
+  }
   if (template) {
     const patch = asPatch(template);
     if (/不.{0,4}(评论|回评)|关闭评论/.test(text)) patch.reply = null;
@@ -148,7 +201,7 @@ export function intent(
       const v = { ...(current(r, key) ?? defaults[key]) };
       const schedule = duration(text);
       if (schedule) v.schedule = schedule;
-      if (/勤一?点|频繁|减半/.test(text)) {
+      if (/勤一?点|频繁|减半|多关注/.test(text)) {
         if (key === "browse" && /时长|时间/.test(text)) {
           if (jobs(r, key).some((j) => j.params?.follow)) {
             d.note = "此号的关注流程单独控制时长，不能直接减半。";
@@ -170,6 +223,7 @@ export function intent(
     }
     return { ...d, perRow, expand: key };
   }
+  if (/托管|日常维护|日常安排|维护方案/.test(text)) return proposePlan(rows,d.ids,text);
   return d;
 }
 
@@ -191,8 +245,8 @@ export function suggest(board: Board, offset: (phone: string) => number, now = D
       proposals.push({
         id: t.name + ids.join("/"),
         title: ids.length + " 个账号还没有日常安排",
-        body: "建议采用「" + t.name + "」，只启用平台已有的流程。",
-        draft: { ids, template: t, patch: asPatch(t) },
+        body: ids.length===1 ? recommend(unplanned.find(r=>r.id===ids[0])!).reason : "根据各账号的目标和平台能力分别制定安排。",
+        draft: proposePlan(board.rows,ids),
       });
   }
   for (const r of eligible) {
@@ -225,7 +279,7 @@ export function suggest(board: Board, offset: (phone: string) => number, now = D
         hh(start + 2) +
         " 生成了回复草稿。建议" +
         (schedule === "every 1h" ? "改为每小时检查一次。" : "增加 " + hour + " 的检查。"),
-      draft: { ids: [r.id], patch: { reply: { ...rule, schedule } }, expand: "reply" },
+      draft: { ids: [r.id], title: "核对评论检查频率", text: "近 7 天有 " + bins[peak].size + " 天在 " + hh(start) + "–" + hh(start + 2) + " 生成了回复草稿。", patch: { reply: { ...rule, schedule } }, expand: "reply" },
     });
   }
   return proposals;

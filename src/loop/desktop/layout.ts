@@ -18,8 +18,14 @@ export const titles: Record<Panel, string> = {
   todo: "待办",
 };
 
-// Width, height and minimum size, in logical desktop units. Actual positions
-// and sizes stay in physical pixels, including on monitors left of the origin.
+// On macOS AppKit positions windows in global points. Tauri reports each
+// monitor's work area in that monitor's pixels, even for negative origins.
+export function inPoints(a: Area): Area {
+  const s = a.scale;
+  return { name: a.name, scale: 1, x: a.x / s, y: a.y / s, width: a.width / s, height: a.height / s };
+}
+
+// Width, height and minimum size, in logical desktop units.
 const sizes: Record<Panel, [number, number, number, number]> = {
   phone: [332, 830, 256, 640],
   sidebar: [398, 840, 342, 400],
@@ -79,6 +85,12 @@ export function align(l: Layout): Layout {
   return { ...l, x: clamp(x, a.x, right(a) - l.width), y: clamp(y, a.y, bottom(a) - l.height) };
 }
 
+export function restorePhoneSize(l: Layout): Layout {
+  const area = l.area;
+  const normal = restore("phone", null, [area], area);
+  return align({ ...normal, pinned: l.pinned, x: l.x + (l.width - normal.width) / 2, y: l.y });
+}
+
 export function restore(
   panel: Panel,
   saved: Layout | null,
@@ -135,11 +147,16 @@ export function movePanel(panel: Panel, start: Layout, grab: Point, cursor: Poin
   const size = sizeFor(panel, area, start.width * ratio, start.height * ratio);
   const box = { ...size, x: cursor.x - grab.x * ratio, y: cursor.y - grab.y * ratio };
   const distances = [box.x - area.x, right(area) - right(box), box.y - area.y, bottom(area) - bottom(box)];
-  // A full-height sidebar always touches top and bottom. Those edges should
-  // not capture it when the user is simply moving it horizontally.
+  // Sliding away from one edge at a corner must not immediately dock on
+  // the other edge. A full-height panel can only dock horizontally.
   const pointer = [cursor.x - area.x, right(area) - cursor.x, cursor.y - area.y, bottom(area) - cursor.y];
+  const was = [start.x - area.x, right(area) - right(start), start.y - area.y, bottom(area) - bottom(start)];
+  const threshold = 18 * area.scale;
   const candidates = sides.filter(
-    (_, i) => distances[i] <= 18 * area.scale && (i < 2 ? size.width < area.width : size.height < area.height),
+    (_, i) => distances[i] <= threshold &&
+      (area.x !== start.area.x || area.y !== start.area.y || was[i] > threshold ||
+        was[i] - distances[i] >= 4 * area.scale || pointer[i] <= threshold) &&
+      (i < 2 ? size.width < area.width : size.height < area.height),
   );
   // When a tall phone overflows two edges, prefer the one under the grip.
   const nearest = candidates.sort((a, b) => pointer[sides.indexOf(a)] - pointer[sides.indexOf(b)])[0];

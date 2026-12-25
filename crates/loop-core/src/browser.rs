@@ -9,11 +9,15 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub use loop_assets::browser::{Binding, Sample, bind, bindings, matches, matches_account, proxy, sample, set_proxy, unbind};
+pub use loop_assets::browser::{Binding, Sample, bind, bind_in_profile, bindings, matches, matches_account, proxy, sample, set_proxy, unbind};
 
 pub fn add_browser_account(s: &Store, owner: &str, platform: &str, identity: &str, handle: &str) -> Result<String> {
+    add_browser_account_in_profile(s, owner, platform, identity, handle, 0)
+}
+
+pub fn add_browser_account_in_profile(s: &Store, owner: &str, platform: &str, identity: &str, handle: &str, profile: u32) -> Result<String> {
     crate::social::platform(platform)?;
-    loop_assets::browser::add_browser_account(s, owner, platform, identity, handle)
+    loop_assets::browser::add_browser_account_in_profile(s, owner, platform, identity, handle, profile)
 }
 
 /// Keep the browser identity, its samples and completed posts. Never move

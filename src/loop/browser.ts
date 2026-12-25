@@ -4,7 +4,7 @@ import type { BrowserJob, BrowserSample, BrowserResult } from "../../spaces/sdk"
 
 export type Site = { id:string; global:boolean };
 export type Binding = {
-  standalone?:boolean; id:string; accountId:string; handle:string; platform:string; valid:boolean;
+  profile?:number; standalone?:boolean; id:string; accountId:string; handle:string; platform:string; valid:boolean;
   identity:string; checkedAt:number;
   health:string; detail:string; intervalMin:number; nextCheck:number;
   alert:string|null; sampleNote:string; lastSample:number|null; samples:BrowserSample[];
@@ -19,15 +19,23 @@ type Action =
   | {op:"confirmLink";task:string;url:string}
   | {op:"setProxy";value:string}
   | {op:"close";global:boolean}
-  | {op:"open"|"probe"|"watch";platform:string}
-  | {op:"add";platform:string;identity:string;handle:string}
-  | {op:"bind";account:string;platform:string;identity:string}
+  | {op:"open"|"probe"|"watch";profile:number;platform:string}
+  | {op:"add";profile:number;platform:string;identity:string;handle:string}
+  | {op:"bind";profile:number;account:string;platform:string;identity:string}
   | {op:"separate";id:string;handle:string}
   | {op:"unbind"|"analytics"|"read";id:string}
   | {op:"save";id:string;scope:string;metrics:Record<string,string>}
   | {op:"prepare"|"fill"; task:string}
   | {op:"resolve";task:string;published:boolean};
 export const browser = <T=void>(action:Action) => invoke<T>("loop_browser",{action});
+export const isVerified = (b:Binding) => b.valid && b.health==="online";
+export function sampleMetrics(sample?: BrowserSample) {
+  const weight=(key:string)=>/^(粉丝|粉丝数|粉丝总数|总粉丝|Followers|Subscribers)$/i.test(key)?0:key==="关注"?2:1;
+  return Object.entries(sample?.metrics??{}).sort(([a],[b])=>weight(a)-weight(b));
+}
+export function browserTime(at:number) {
+  return at?new Date(at).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}):"";
+}
 export function bindingStatus(b:Binding) {
   if(!b.valid)return "关联失效";
   switch(b.health) {

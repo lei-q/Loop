@@ -314,8 +314,8 @@ export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ct
       <h3>{global?"海外平台":"国内平台"}{global&&!web.proxy?" · 需先配置海外代理":""}</h3>
       <div>{web.sites.filter(s=>s.global===global).map(s=>{
         const b=web.bindings.find(b=>b.platform===s.id);
-        return <button key={s.id} onClick={()=>{onClose();ctx.go({page:"phones",tab:"browser",focus:s.id})}}>
-          <AppIcon id={s.id} size={27}/>{platformName(s.id)}{b&&<small>已添加</small>}
+        return <button key={s.id} onClick={()=>{onClose();ctx.go({page:"browser",tab:"add",focus:s.id})}}>
+          <AppIcon id={s.id} size={27}/>{platformName(s.id)}{b&&<small>可再添加</small>}
         </button>
       })}</div>
     </section>)}

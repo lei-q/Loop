@@ -142,6 +142,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0051_account_research", include_str!("migrations/0051_account_research.sql")),
     ("0052_research_analysis", include_str!("migrations/0052_research_analysis.sql")),
     ("0053_idea_info", include_str!("migrations/0053_idea_info.sql")),
+    ("0054_browser_profiles", include_str!("migrations/0054_browser_profiles.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -455,7 +456,7 @@ mod tests {
         migrate(&mut db)?;
         migrate(&mut db)?;
         assert!(db.query_row("SELECT EXISTS(SELECT 1 FROM browser_binding b JOIN browser_sample s ON b.id=s.binding
-            WHERE b.account_id='a' AND b.interval_min=30 AND s.id='s' AND s.automatic=1)",[],|r|r.get::<_,bool>(0))?);
+            WHERE b.account_id='a' AND b.profile=0 AND b.interval_min=30 AND s.id='s' AND s.automatic=1)",[],|r|r.get::<_,bool>(0))?);
         assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
         Ok(())
     }
