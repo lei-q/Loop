@@ -475,6 +475,7 @@ pub fn run() {
             loop_cmds::loop_routines,
             loop_cmds::loop_apply_routines,
             loop_cmds::loop_add_phone,
+            loop_cmds::loop_pair_wireless,
             loop_cmds::loop_live,
             loop_cmds::loop_posts,
             loop_cmds::loop_calendar,

@@ -1310,6 +1310,10 @@ const handlers: Record<string, (a: any) => any> = {
     return mockDevs;
   },
   loop_usb_to_wifi: async () => { await new Promise((r) => setTimeout(r, 600)); return "192.168.1.23:5555"; },
+  loop_pair_wireless: async ({ code }: { code: string }) => {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    if (code === "000000") throw "配对码已失效，请重新打开配对弹窗";
+  },
   loop_set_cloud_keys: (a: any) => { if (!a.accessKey || !a.secretKey) throw "AK / SK 都要填"; cloudKeys = true; return null; },
   loop_add_phone: async (a: any) => {
     await new Promise((r) => setTimeout(r, 500));

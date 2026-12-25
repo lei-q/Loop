@@ -305,7 +305,12 @@ pub fn parse_devices(output: &str) -> Vec<AdbDevice> {
                     product = Some(v.to_string());
                 }
             }
-            let transport = if serial.contains(':') { "tcp" } else { "usb" }.to_string();
+            let transport = if serial.contains(':') || serial.contains("._adb-tls-connect._tcp") {
+                "tcp"
+            } else {
+                "usb"
+            }
+            .to_string();
             Some(AdbDevice {
                 serial,
                 state,
@@ -319,6 +324,90 @@ pub fn parse_devices(output: &str) -> Vec<AdbDevice> {
 
 pub async fn list_devices() -> Result<Vec<AdbDevice>> {
     Ok(parse_devices(&run(&["devices", "-l"]).await?))
+}
+
+/// Android 11+ prompts for the one-time code on stdin. Neither argv nor errors contain it.
+pub async fn pair(addr: &str, code: &str) -> Result<()> {
+    pair_with(adb_cmd(), addr, code).await
+}
+
+async fn pair_with(mut cmd: Command, addr: &str, code: &str) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let socket: std::net::SocketAddr = addr
+        .trim()
+        .parse()
+        .map_err(|_| anyhow!("请填写配对弹窗中的 IP 地址和端口"))?;
+    anyhow::ensure!(
+        socket.port() != 0 && !socket.ip().is_unspecified(),
+        "配对地址无效"
+    );
+    anyhow::ensure!(
+        code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()),
+        "请填写 6 位数字配对码"
+    );
+    let output = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let mut child = cmd
+            .args(["pair", &socket.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("无法启动 ADB，请检查平台工具")?;
+        let mut stdin = child.stdin.take().context("无法写入配对码")?;
+        stdin.write_all(code.as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        drop(stdin);
+        Ok::<_, anyhow::Error>(child.wait_with_output().await?)
+    })
+    .await
+    .context("配对超时，请确认手机和电脑连接同一 Wi-Fi，重新打开配对弹窗")??;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success()
+        && (stdout.contains("Successfully paired to ")
+            || stderr.contains("Successfully paired to "))
+    {
+        return Ok(());
+    }
+    if stderr.contains("unknown command") || stdout.contains("unknown command") {
+        anyhow::bail!("当前 ADB 不支持无线配对，请更新 Android 平台工具");
+    }
+    if stderr.contains("refused") || stdout.contains("refused") {
+        anyhow::bail!("配对端口已关闭，请重新打开配对弹窗并填写新端口");
+    }
+    anyhow::bail!("配对失败，请核对配对端口和 6 位配对码，过期后重新获取")
+}
+
+/// Two transports may expose the same device. Only keep a local digest of both identifiers.
+pub async fn device_key(serial: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let raw = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        run_serial(
+            serial,
+            &[
+                "shell",
+                "getprop ro.serialno; settings get secure android_id",
+            ],
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let mut lines = raw.lines().map(str::trim);
+    let hardware = lines.next()?;
+    let android = lines.next()?;
+    if hardware.is_empty()
+        || hardware.eq_ignore_ascii_case("unknown")
+        || hardware.len() > 128
+        || android.len() != 16
+        || !android.bytes().all(|b| b.is_ascii_hexdigit())
+        || lines.next().is_some()
+    {
+        return None;
+    }
+    Some(hex::encode(Sha256::digest(format!("{hardware}|{android}"))))
 }
 
 /// `adb connect host:port` reports failures on stdout with exit code 0, so inspect the text.
@@ -417,6 +506,37 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pairing_keeps_code_off_argv_and_out_of_errors() {
+        let stub = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script, "adb"]);
+            cmd
+        };
+        let addr = "192.168.1.10:37002";
+        let ok = stub(
+            r#"read code
+            test "$#" = 2 && test "$1" = pair && test "$2" = 192.168.1.10:37002 && test "$code" = 012345 && echo 'Enter pairing code: Successfully paired to 192.168.1.10:37002'"#,
+        );
+        pair_with(ok, addr, "012345").await.unwrap();
+        for script in [
+            "read code; echo failed $code",
+            "read code; echo refused $code >&2; exit 1",
+        ] {
+            let err = pair_with(stub(script), addr, "012345").await.unwrap_err();
+            assert!(!format!("{err:#}").contains("012345"));
+        }
+        for (host, code) in [
+            ("host", "012345"),
+            ("1.2.3.4:0", "012345"),
+            (addr, "12x456"),
+            (addr, "12345"),
+        ] {
+            assert!(pair_with(stub("exit 0"), host, code).await.is_err());
+        }
+    }
 
     #[test]
     fn parses_device_list() {

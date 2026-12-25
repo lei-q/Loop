@@ -533,6 +533,11 @@ impl Engine {
             "the phone answered nothing"
         );
         let apps = if devinfo::apps_stale(&self.store, phone_id).unwrap_or(true) {
+            if !phone_id.starts_with("vmaos:") {
+                if let Some(key) = loop_device::adb::device_key(serial).await {
+                    loop_core::spaces::remember_device(&self.store, phone_id, serial, &key)?;
+                }
+            }
             match Device::new(serial, self.mirrors.clone()).user_apps().await {
                 Ok(v) => Some(
                     v.into_iter()

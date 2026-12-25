@@ -958,6 +958,11 @@ pub fn assign_impl(
     Ok(job)
 }
 
+#[tauri::command]
+pub async fn loop_pair_wireless(address: String, code: String) -> R<()> {
+    loop_device::adb::pair(&address, &code).await.map_err(e)
+}
+
 /// 添加手机: USB / WiFi phones already seen by adb, or a network / cloud-phone address.
 #[tauri::command]
 pub async fn loop_add_phone(
@@ -985,8 +990,8 @@ pub async fn add_phone_impl(
         if !serial.contains(':') {
             serial = format!("{serial}:5555");
         }
-        loop_device::adb::connect(&serial)
-            .await
+        tokio::time::timeout(std::time::Duration::from_secs(12), loop_device::adb::connect(&serial))
+            .await.map_err(|_| "连接超时，请核对手机无线调试主页的连接端口")?
             .map_err(|x| format!("连不上 {serial}：{x:#}"))?;
     }
     let list = loop_device::adb::list_devices().await.map_err(e)?;
@@ -999,16 +1004,32 @@ pub async fn add_phone_impl(
             "{serial} 不在线：USB 连好并在手机上允许调试，或填写手机的 IP 地址"
         ));
     }
-    loop_core::spaces::add_phone(
-        &state.engine.store,
-        &serial,
-        &region,
-        &name,
-        model.as_deref(),
-    )
-    .map_err(e)?;
+    let engine = &state.engine;
+    let key = loop_device::adb::device_key(&serial).await;
+    let previous = match key.as_deref() {
+        Some(key) => loop_core::spaces::known_phone(&engine.store, key).map_err(e)?,
+        None => None,
+    };
+    if let Some((id, _)) = &previous {
+        if engine.orch.takeover(id).is_held() || !engine.orch.reserve(id) {
+            return Err("手机正在使用，请结束任务或交还控制后重连".into());
+        }
+    }
+    let result = loop_core::spaces::register_phone(
+        &engine.store, &serial, &region, &name, model.as_deref(), key.as_deref(), previous.as_ref(),
+    );
+    if let Some((id, endpoint)) = &previous {
+        if result.is_ok() {
+            if let Some(old) = endpoint.strip_prefix("adb:").filter(|old| *old != serial) {
+                engine.mirrors.stop(old);
+            }
+            engine.orch.notify("phone_connected", id, serial.clone());
+        }
+        engine.orch.unreserve(id);
+    }
+    let id = result.map_err(e)?;
     crate::sma_setup::phones::wake();
-    Ok(serial)
+    Ok(id)
 }
 
 // ---- 空间 · 运营：实时 / 内容表现 / 日历 ----

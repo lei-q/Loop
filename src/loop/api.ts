@@ -447,6 +447,7 @@ export const loop = {
   phonePower: (serial: string, long = false) => invoke("loop_phone_power", { serial, long }),
   openLogs: () => invoke<string>("loop_open_logs"),
   usbToWifi: (serial: string) => invoke<string>("loop_usb_to_wifi", { serial }),
+  pairWireless: (address: string, code: string) => desktopSetting<void>("loop_pair_wireless", { address, code }),
   assigned: (accountId: string | null, phoneId: string | null) => invoke<Assigned>("loop_assigned", { accountId, phoneId }),
   holdRun: (runId: string, held: boolean) => invoke("loop_hold_run", { runId, held }),
   cancelRun: (runId: string) => invoke("loop_cancel_run", { runId }),

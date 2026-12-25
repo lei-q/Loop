@@ -3,7 +3,7 @@ import { useBrowser } from "../browser";
 import { AppIcon,platformName,AccountPlatformPicker } from "./Platform";
 import { LoginPhone, useLoginControl } from "./LoginPhone";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "../transport";
+import { getTransport, listen, tauriTransport } from "../transport";
 import { AdbState, LiveDevice, loop } from "../api";
 import type { Ctx } from "../LoopApp";
 import { AdbInline } from "./Adb";
@@ -41,6 +41,18 @@ function deviceLabel(d: LiveDevice) {
   return d.state === "unauthorized" ? "等待授权" : "已离线";
 }
 
+function connectionError(target: string, paired: string) {
+  if (!target) return "请填写手机地址";
+  if (!paired) return null;
+  const host = paired.slice(0, paired.lastIndexOf(":") + 1);
+  const port = target.slice(host.length);
+  if (!target.startsWith(host) || !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    return "请填写这部手机的连接端口";
+  }
+  if (Number(port) === Number(paired.slice(host.length))) return "请改用无线调试主页的连接端口";
+  return null;
+}
+
 /** The setup wizard owns its tabs and guide. The dock uses the same connection and validation logic. */
 export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: {
   ctx: Ctx; kind?: AddKind; compact?: boolean; onAdded: (id: string) => void;
@@ -52,6 +64,11 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: 
   const auto = kind === "own" || kind === "usb";
   const [serial, setSerial] = useState("");
   const [addr, setAddr] = useState("");
+  const [pairing, setPairing] = useState(false);
+  const [pairAddress, setPairAddress] = useState("");
+  const [pairCode, setPairCode] = useState("");
+  const [paired, setPaired] = useState("");
+  const showPairing = kind === "wifi" && pairing;
   const [region, setRegion] = useState("cn");
   const [name, setName] = useState("");
   const [editing, setEditing] = useState(false);
@@ -78,12 +95,13 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: 
     if (auto && !scanError && !serial && ready.length === 1) setSerial(ready[0].serial);
   }, [auto, scanError, serial, ready.length, ready[0]?.serial]);
   const target = kind === "wifi" ? addr.trim() : kind === "cloud" ? code.trim() : serial;
-  const why = kind === "cloud" ? (!cloudOk ? "请先配置云手机" : !target ? "请填写云机编号" : null)
-    : kind === "wifi" ? (!target ? "请填写手机地址" : null)
+  const why = showPairing ? (!pairAddress.trim() ? "请填写配对地址" : pairCode.length !== 6 ? "请填写 6 位配对码" : null)
+    : kind === "cloud" ? (!cloudOk ? "请先配置云手机" : !target ? "请填写云机编号" : null)
+    : kind === "wifi" ? connectionError(target, paired)
     : scanError ? "暂时无法查找手机"
     : cur?.online ? null : cur ? deviceLabel(cur) : serial ? "所选手机已断开"
     : ready.length > 1 ? "请选择一部手机" : "等待手机连接";
-  const changeMode = (next: AddKind) => { setMode(next); setHelp(false); setError(""); };
+  const changeMode = (next: AddKind) => { setMode(next); setHelp(false); setError(""); setPairCode(""); };
   const perform = async (fn: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -93,9 +111,19 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: 
   };
   const go = () => perform(async () => {
     if (why) return;
+    if (showPairing) {
+      const address = pairAddress.trim();
+      setPairCode("");
+      await loop.pairWireless(address, pairCode);
+      setPaired(address);
+      setPairing(false);
+      setAddr(address.slice(0, address.lastIndexOf(":") + 1));
+      return;
+    }
     const id = kind === "cloud" ? await loop.addCloudPhone(target, region, name.trim())
       : await loop.addPhone(target, region, name.trim());
-    if (!compact) ctx.toast("已添加「" + (name.trim() || (auto && cur?.model) || target) + "」");
+    const existing = ctx.phones.find(p => p.id === id);
+    if (!compact) ctx.toast(existing ? "已重新连接「" + existing.name + "」" : "已添加「" + (name.trim() || (auto && cur?.model) || target) + "」");
     ctx.refresh();
     onAdded(id);
   });
@@ -114,7 +142,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: 
   const single = !compact && auto && cur?.online && devs.length === 1 && !scanError;
   const simple = single && !error;
   useEffect(() => { if (simple) setHelp(false); }, [simple]);
-  const showSettings = auto ? !!cur?.online && !scanError : kind === "wifi" || !!cloudOk;
+  const showSettings = auto ? !!cur?.online && !scanError : !showPairing && (kind === "wifi" || !!cloudOk);
   const guide = help && (!compact && auto && !devs.length && !scanError
     ? <Manual initial="usb" only={["usb","brand"]}/>
     : <Diagnose key={target} serial={target} manual={!compact} />);
@@ -150,10 +178,23 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: 
             : !ready.length && <strong>请重新插拔数据线，或重启无线连接</strong>)}
         </>}
     </div> : kind === "wifi" ? <>
-      <label>手机地址<input className="tin" value={addr} onChange={e => { setAddr(e.target.value); setError(""); }} placeholder="例如 192.168.1.23:5555"/></label>
-      <small>手机和电脑连接同一 Wi-Fi，也可填写云手机的 ADB 地址。</small>
-      {!scanError && ready.filter(d => !wireless(d)).map(d => <button key={d.serial} className="btn"
-        title="开启 5555 端口，手机重启后需重新连接" onClick={() => toWifi(d)}>{d.model || d.serial} · 改用无线并填入地址</button>)}
+      {showPairing ? <>
+        <small>在手机「开发者选项 → 无线调试」中点「使用配对码配对设备」，保持弹窗打开。</small>
+        <label>配对地址<input className="tin" value={pairAddress} onChange={e => { setPairAddress(e.target.value); setError(""); }} placeholder="例如 192.168.1.23:37119"/></label>
+        <label>6 位配对码<input className="tin" type="password" inputMode="numeric" autoComplete="off" maxLength={6}
+          value={pairCode} onChange={e => { setPairCode(e.target.value.replace(/\D/g, "")); setError(""); }}/></label>
+      </> : <>
+        {paired && <strong role="status">配对成功，请填入「无线调试」主页的连接端口</strong>}
+        <label>连接地址<input className="tin" value={addr} onChange={e => { setAddr(e.target.value); setError(""); }} placeholder="例如 192.168.1.23:5555"/></label>
+        {!paired && !compact && <small>手机和电脑连接同一 Wi-Fi，也可填写云手机的 ADB 地址。</small>}
+        {!paired && !scanError && ready.filter(d => !wireless(d)).map(d => <button key={d.serial} className="btn"
+          title="开启 5555 端口，手机重启后需重新连接" onClick={() => toWifi(d)}>{d.model || d.serial} · 改用无线并填入地址</button>)}
+      </>}
+      {getTransport() === tauriTransport && <div className="connect-tools"><button className="plain" onClick={() => {
+        setError(""); setPairCode(""); setHelp(false);
+        if (paired) { setPaired(""); setAddr(""); }
+        else setPairing(!pairing);
+      }}>{showPairing ? "返回连接地址" : paired ? "连接其他手机" : "首次无线连接？使用配对码（Android 11+）"}</button></div>}
     </> : cloudOk === null ? (error ? <button className="btn" onClick={checkCloud}>重试</button> : "正在读取云手机配置…")
     : !cloudOk ? <>
       <strong>连接 vmaos 云手机</strong>
@@ -174,7 +215,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: 
       </div>
     </>}
     {error && <div role="alert">{error}</div>}
-    {kind !== "cloud" && (!simple || help) && <div className="connect-tools">
+    {kind !== "cloud" && !showPairing && (!simple || help) && <div className="connect-tools">
       <button className="plain" aria-expanded={help} onClick={() => setHelp(!help)}>
         {help ? "收起指引" : auto && !devs.length && !scanError ? "如何打开 USB 调试？" : "连接遇到问题？"}</button>
       {auto && <button className="plain" onClick={scan}><Icon name="refresh" size={14}/>重新查找</button>}
@@ -182,7 +223,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: 
     {!compact && guide}
   </fieldset>;
   const button = <button className="btn pri" disabled={!!why || busy} onClick={go}>
-    {busy ? "处理中…" : compact ? "连接手机" : "添加手机"}
+    {busy ? (showPairing ? "配对中…" : "处理中…") : showPairing ? "配对" : compact || (kind === "wifi" && paired) ? "连接手机" : "添加手机"}
   </button>;
   return <>{frame(body, button, why, compact && guide, busy)}</>;
 }

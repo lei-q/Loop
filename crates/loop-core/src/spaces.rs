@@ -476,6 +476,42 @@ pub fn add_phone(
     name: &str,
     model: Option<&str>,
 ) -> Result<()> {
+    register_phone(store, serial, region, name, model, None, None).map(|_| ())
+}
+
+/// Match a known physical phone, including a retained row, across ADB transports.
+pub fn known_phone(store: &Store, key: &str) -> Result<Option<(String, String)>> {
+    let c = store.conn();
+    let mut sql = c.prepare("SELECT id, endpoint FROM phone WHERE provider IS NULL AND json_extract(env, '$.adbDeviceKey')=?1")?;
+    let mut matches = sql.query_map([key], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
+    let first = matches.next().transpose()?;
+    anyhow::ensure!(
+        matches.next().is_none(),
+        "有多部手机使用相同的设备标识，请先核对连接"
+    );
+    Ok(first)
+}
+
+/// Backfill pre-pairing installations while the previously saved endpoint is still online.
+pub fn remember_device(store: &Store, id: &str, serial: &str, key: &str) -> Result<()> {
+    store.conn().execute(
+        "UPDATE phone SET env=json_set(env, '$.adbDeviceKey', ?3)
+         WHERE id=?1 AND endpoint=?2 AND provider IS NULL AND json_extract(env, '$.adbDeviceKey') IS NULL",
+        params![id, format!("adb:{serial}"), key],
+    )?;
+    Ok(())
+}
+
+/// A changed wireless port updates the endpoint while retaining account and history references.
+pub fn register_phone(
+    store: &Store,
+    serial: &str,
+    region: &str,
+    name: &str,
+    model: Option<&str>,
+    key: Option<&str>,
+    previous: Option<&(String, String)>,
+) -> Result<String> {
     anyhow::ensure!(region == "cn" || region == "gl", "区域只能是国内或海外");
     let serial = serial.trim();
     anyhow::ensure!(!serial.is_empty(), "需要选一部手机");
@@ -489,21 +525,78 @@ pub fn add_phone(
     } else {
         "America/Los_Angeles"
     };
-    if crate::manage::revive_phone(store, serial, name, region)? {
-        return Ok(());
-    }
-    let n = store.conn().execute(
-        "INSERT OR IGNORE INTO phone(id, name, region, endpoint, timezone, model) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![serial, name, region, format!("adb:{serial}"), tz, model],
+    let endpoint = format!("adb:{serial}");
+    let mut conn = store.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let id = previous.map_or(serial, |(id, _)| id.as_str());
+    let collision: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM phone WHERE id<>?1 AND
+         (endpoint=?2 OR id=?3 OR json_extract(env,'$.adbDeviceKey')=?4))",
+        params![id, endpoint, serial, key],
+        |row| row.get(0),
     )?;
+    anyhow::ensure!(!collision, "手机地址或设备已登记，请刷新设备列表");
+    let n = if let Some((_, old_endpoint)) = previous {
+        tx.execute(
+            "UPDATE phone SET endpoint=?2, removed_at=NULL, status='online'
+             WHERE id=?1 AND endpoint=?3 AND provider IS NULL AND json_extract(env,'$.adbDeviceKey')=?4
+             AND NOT EXISTS(SELECT 1 FROM run WHERE phone_id=?1 AND status='running')",
+            params![id, endpoint, old_endpoint, key],
+        )?
+    } else {
+        let env = key
+            .map(|k| serde_json::json!({"adbDeviceKey":k}))
+            .unwrap_or_else(|| serde_json::json!({}));
+        tx.execute(
+            "INSERT INTO phone(id, name, region, endpoint, timezone, model, env) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET removed_at=NULL, name=excluded.name, region=excluded.region,
+             timezone=excluded.timezone, endpoint=excluded.endpoint, env=json_patch(phone.env, excluded.env)
+             WHERE phone.removed_at IS NOT NULL AND phone.provider IS NULL
+             AND (json_extract(phone.env,'$.adbDeviceKey') IS NULL OR json_extract(phone.env,'$.adbDeviceKey')=?8)",
+            params![id, name, region, endpoint, tz, model, env.to_string(), key],
+        )?
+    };
     anyhow::ensure!(n == 1, "这部手机已经添加过了");
-    Ok(())
+    tx.commit()?;
+    Ok(id.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn wireless_reconnect_keeps_accounts_and_rejects_stale_or_ambiguous_changes() -> Result<()> {
+        let s = Store::memory()?;
+        add_phone(&s, "usb1", "cn", "主机", None)?;
+        s.add_phone_account("usb1", "cn", "测试")?;
+        remember_device(&s, "usb1", "usb1", "device-one")?;
+        let previous = known_phone(&s, "device-one")?.unwrap();
+        let wifi = "192.168.1.10:33862";
+        let attach = |addr| {
+            register_phone(
+                &s,
+                addr,
+                "gl",
+                "其他名字",
+                None,
+                Some("device-one"),
+                Some(&previous),
+            )
+        };
+        assert_eq!(attach(wifi)?, "usb1");
+        assert!(attach("192.168.1.10:33220").is_err());
+        assert!(register_phone(&s, wifi, "cn", "", None, Some("other"), None).is_err());
+        assert!(register_phone(&s, "usb2", "cn", "", None, Some("device-one"), None).is_err());
+        let phones = crate::view::phones(&s)?;
+        assert_eq!(phones.len(), 1);
+        assert_eq!(phones[0].name, "主机");
+        assert_eq!(phones[0].region, "cn");
+        assert_eq!(phones[0].serial, wifi);
+        assert_eq!(phones[0].accounts, ["测试"]);
+        Ok(())
+    }
 
     fn mem() -> Store {
         let dir = std::env::temp_dir().join(format!(
