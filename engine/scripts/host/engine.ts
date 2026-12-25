@@ -10,6 +10,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { lensEvent, withLens } from "../../../shared/lens.ts";
 import type { Readable, Writable } from "node:stream";
 import type { Observation, Observer, Planner, TaskSpec } from "../../src/execution/loop.ts";
 import { runTask, type LoopDeps } from "../../src/execution/loop.ts";
@@ -127,6 +128,7 @@ export interface HelloConfig {
 
 export interface RunStartRequest {
   runId: string;
+  errandId?: string;
   deviceId: string;
   accountId?: string;
   scope: Scope;
@@ -242,12 +244,12 @@ export class Engine {
       const abort = new AbortController();
       this.active = { runId: req.runId, abort };
       // 先应答再跑：宿主拿到 accepted 之后，事件通过 run.event 流回来
-      void this.run(req, abort.signal, trial)
+      void withLens("engine", { trace: req.runId, task: req.taskText, errand: req.errandId }, () => this.run(req, abort.signal, trial))
         .catch((error: unknown) => {
           this.reportRunCrash(req, error);
         })
         .finally(() => {
-          if (this.active?.runId === req.runId) this.active = null;
+          if (this.active?.abort === abort) this.active = null;
         });
       return { accepted: true, runId: req.runId };
     });
@@ -268,12 +270,12 @@ export class Engine {
       const { runId } = raw as { runId: string };
       const abort = new AbortController();
       this.active = { runId, abort };
-      void this.resume(runId, abort.signal)
+      void withLens("engine", { trace: runId }, () => this.resume(runId, abort.signal))
         .catch((error: unknown) => {
           this.reportRunCrash({ runId }, error);
         })
         .finally(() => {
-          if (this.active?.runId === runId) this.active = null;
+          if (this.active?.abort === abort) this.active = null;
         });
       return { accepted: true, runId };
     });
@@ -575,6 +577,7 @@ export class Engine {
     };
     try {
       assertMessage("run.finished", done);
+      if (this.active?.runId === req.runId) this.active = null;
       this.endpoint.notify("run.finished", done);
     } catch (notifyError) {
       const detail2 = notifyError instanceof Error ? notifyError.stack ?? notifyError.message : String(notifyError);
@@ -863,6 +866,7 @@ export class Engine {
     const root = join(this.hello!.dataDir, "trajectory");
     const found = findRun(root, runId);
     if (!found) {
+      if (this.active?.runId === runId) this.active = null;
       this.endpoint.notify("run.finished", {
         runId,
         outcome: "fail",
@@ -1043,6 +1047,8 @@ export class Engine {
       prelimFailureTag: fin?.prelim_failure_tag ?? null,
     };
     assertMessage("run.finished", done);
+    // The host can resume synchronously on receipt, before promise cleanup runs.
+    if (this.active?.runId === runId) this.active = null;
     this.endpoint.notify("run.finished", done);
     if (this.human === prep.human) this.human = null;
   }
@@ -1054,7 +1060,13 @@ export class Engine {
       get: (target, prop, receiver) => {
         if (prop === "append") {
           return (draft: Parameters<TrajectoryWriter["append"]>[0]) => {
-            const event = target.append(draft);
+            const event = target.append(draft) as AnyTrajectoryEvent;
+            switch (event.type) {
+              case "ActionRequested": lensEvent(event.type, event.payload.primitive); break;
+              case "GuardDecided": lensEvent(event.type, event.payload.verdict); break;
+              case "ActionExecuted": lensEvent(event.type, event.payload.ok ? "成功" : "失败"); break;
+              case "RunFinished": lensEvent(event.type, event.payload.outcome); break;
+            }
             endpoint.notify("run.event", { runId, event });
             return event;
           };

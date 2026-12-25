@@ -145,6 +145,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
       accountId: { type: S(), optional: true },
       scope: { type: SCOPE },
       taskText: { type: S() },
+      errandId: { type: S(), optional: true },
       // 宿主已确定的目标包名（含从前台解析的应用），不能从命中的经验反推。
       targetApp: { type: S(), optional: true },
       brief: { type: ANY, optional: true },

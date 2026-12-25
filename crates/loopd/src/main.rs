@@ -906,6 +906,7 @@ async fn errand_with_engine(
         &events,
         rx,
         None,
+        None,
         Duration::from_secs(15 * 60),
         false,
     )

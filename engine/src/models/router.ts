@@ -59,7 +59,7 @@ export class ModelRouter {
     let retryIndex = 0;
     let truncationRetries = 0;
     for (;;) {
-      const r = await this.attempt(rc, endpoint, client, req, parts, attemptMaxTokens);
+      const r = await this.attempt(rc, endpoint, client, { ...req, role }, parts, attemptMaxTokens);
       totalCost += r.cost;
       totalLatency += r.latencyMs;
       const merged = (x: ModelResponse): ModelResponse => ({

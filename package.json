@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "lens": "bun agent/eval/console/server.ts",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "node scripts/tauri-dev.mjs",

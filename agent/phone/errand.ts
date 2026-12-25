@@ -7,6 +7,7 @@ export { ERRAND_SYSTEM, ERRAND_SYSTEM_PI, ERRAND_VERIFY_SYSTEM, ERRAND_PROGRESS_
  */
 import { Output } from "ai";
 import { streamJson } from "../models/model-stream";
+import { lensResult } from "../../shared/lens";
 import { z } from "zod";
 import { mcpTools, runUnattended, type McpRequest } from "../mcp/tools";
 import { type StepMessage, step } from "../planner/harness";
@@ -394,6 +395,7 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
       ? { text: "没有执行：手机任务里的 shell 不能用 adb 去动手机（那会绕过屏幕上拦发布、关注这类按钮的网关）。手机上的点按、输入走屏幕上的动作。", isError: true }
       : await runUnattended(metas, [...ext.tools, ...local], call.name, call.args, { always: req.mcp?.always ?? [], threadId: req.errandId, tainted: true, declared: loaded.tools.includes(call.name) });
     const m = metas.get(call.name)!;
+    lensResult(call.id, r.text, r.isError);
     const clip = r.text.length > 4000 ? `${r.text.slice(0, 4000)}…（后面的省略了）` : r.text;
     return out(Action.parse({
       kind: "mcp_call", node: null, dir: null, text: `用「${m.server}」的 ${m.tool}`, package: null, options: null, dx: null, dy: null,
@@ -413,6 +415,7 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
     } catch (e) {
       text = `出错：${(e as Error).message}`;
     }
+    lensResult(call.id, text, text.startsWith("出错："));
     return out(Action.parse({
       kind: "mcp_call", node: null, dir: null, text: `读技能「${name}」`, package: null, options: null, dx: null, dy: null,
       tool: "use_skill", args: { id }, result: text, reason: "", observation: "",
@@ -421,6 +424,7 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
   // The web: searched and read here (this process has the network); the text is the step's outcome. The phone is not touched.
   if (call && (call.name === "web_search" || call.name === "fetch_page")) {
     const result = await howtoCall(call.name, call.args, web);
+    lensResult(call.id, result, false);
     return out(Action.parse({
       kind: "mcp_call", node: null, dir: null, text: call.name === "web_search" ? `搜教程「${String(call.args.query ?? "").slice(0, 20)}」` : `读网页 ${hostOf(call.args.url)}`, package: null, options: null, dx: null, dy: null,
       tool: call.name, args: call.args, result, reason: "", observation: "",

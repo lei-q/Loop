@@ -152,3 +152,21 @@ button.qrow b{color:var(--mint)}.qgrid .qtitle{margin-bottom:12px}
 @media(max-width:620px){.brand span{display:none}header select{font-size:12px;padding:6px}.brand svg{width:24px}
 .tiles,.qgrid{gap:9px}.tiles article,.qgrid article{padding:13px}.tiles small{font-size:11px}
 nav{display:flex;height:43px;overflow:auto;flex-wrap:nowrap;justify-content:space-between}.legend{gap:5px}.qtitle{flex-wrap:wrap}.qrow{font-size:13px}}
+
+.lens{--lens0:#78dbb0;--lens1:#809ade;--lens2:#e6ad6d;--lens3:#a58cda;--lens4:#ce8395;--lens5:#61c4da;--lens6:#bcc4a1}
+.lensHead{margin-bottom:16px}.lensHead .link{margin-left:auto}
+.lens button[aria-pressed=true]:not(.item){background:#20372e;color:var(--mint);border-color:#3e6c59}
+.lensStats{display:grid;grid-template-columns:repeat(4,1fr) 1.6fr;border-radius:14px;border:1px solid var(--line);margin-bottom:18px;background:var(--panel)}
+.lensStats div{padding:18px 20px;display:grid;gap:6px}.lensStats div+div{border-left:1px solid var(--line)}
+.lensStats b{font:500 25px/1.2 'IBM Plex Mono',monospace;font-variant-numeric:tabular-nums}
+.lens section>h2{font-size:18px;margin:12px 0;white-space:pre-wrap;max-height:150px;overflow:auto}
+.lens section p{margin:8px 0}.lens .filters{margin:16px 0}.lens pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.65 'IBM Plex Mono',monospace;background:var(--bg);border-radius:8px;padding:12px;max-height:380px;overflow:auto}
+.lensSteps{display:flex;overflow:auto;gap:8px;margin:18px 0 14px;padding-bottom:5px}.lensSteps button{display:grid;text-align:left;justify-content:start;padding:9px 14px}
+.lensBar{display:flex;gap:2px;height:12px;border-radius:5px;overflow:hidden;margin:18px 0 12px}.lensLegend{gap:4px}
+.lensLegend button{background:none;padding:5px;border:1px solid transparent}.lensLegend i{width:8px;height:8px;border-radius:2px}.lensParts{margin:12px 0}
+.lensParts details,.lensTool{padding:10px 0;border-bottom:1px solid var(--line);margin:0}.lensParts summary{margin:0}.lensParts summary span{font-size:14px;color:var(--fg)}.lensParts summary .warn{color:var(--amber)}
+.lensParts summary code,.lensTool small{float:right}.lensNote{background:var(--soft);padding:15px;border-radius:10px;margin:12px 0}.lensNote p{font-size:13px}
+.lens fieldset{margin:0;border:0;padding:0;min-width:0}.lens fieldset summary{font-size:14px}.lensChoices{margin:12px 0;gap:6px}.lensChoices button{white-space:normal;overflow-wrap:anywhere}
+.lens fieldset select{width:auto;max-width:100%;margin:10px 0}.lens input[type=checkbox]{display:inline;width:auto;margin-right:8px}
+@media(max-width:1150px){header{gap:12px}nav{gap:6px;overflow:auto}nav button{padding:6px}}
+@media(max-width:820px){.lensStats{grid-template-columns:repeat(2,1fr)}.lensStats div{padding:12px}.lensStats div:last-child{grid-column:span 2}.lens .layout,.lens .compare{grid-template-columns:1fr}.lens aside{position:static}.lens .scroll{max-height:220px}.lensParts summary code{float:none;margin-left:8px}}

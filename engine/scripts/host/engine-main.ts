@@ -7,5 +7,7 @@
 
 import process from "node:process";
 import { createEngine } from "./engine.ts";
+import { observeEngineTransport } from "../../src/models/pi-client.ts";
 
+observeEngineTransport();
 createEngine(process.stdin, process.stdout);

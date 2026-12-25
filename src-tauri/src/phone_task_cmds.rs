@@ -330,7 +330,7 @@ async fn drive_with_engine(
             biased;
             _ = control => Ok(json!({"outcome":"aborted"})),
             result = loop_core::engine_host::run_phone_task(device, gw.takeover().clone(), &root, &out, routes,
-                &goal, &app, steps, account_scope, &data, &events, rx, start.brief.as_deref(), Duration::from_secs(15 * 60), start.mode == "explore") => result,
+                &goal, &app, steps, account_scope, &data, &events, rx, start.brief.as_deref(), Some(id), Duration::from_secs(15 * 60), start.mode == "explore") => result,
         };
         session.into_inner().unwrap().finish(result)
     }.await;

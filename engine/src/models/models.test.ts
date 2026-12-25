@@ -14,8 +14,9 @@ import type { ClientResult, ModelClient, ModelRequest } from "./client.ts";
 import { ModelConfigError, parseModelsConfig, type ModelsConfig } from "./config.ts";
 import { ModelPlanner, parseDecision, targetFor, toStep, type Decision } from "./planner.ts";
 import { ModelRouter } from "./router.ts";
-import { piClient } from "./pi-client.ts";
+import { observeEngineTransport, piClient } from "./pi-client.ts";
 import { ModelJudge } from "./judge.ts";
+import { configureLens, readLens, withLens } from "../../../shared/lens.ts";
 
 const KEY = "sk-secret-123456";
 
@@ -116,9 +117,26 @@ describe("pi-ai 本地假端点", () => {
         roles: { default: { endpoint: "main", model: "vl", vision: true, price: { input: 1, output: 2 } } },
         consent: { screenshots: c.screenshots, uiTree: false, acknowledgedAt: "2026-12-14" },
       }));
-      const result = await new ModelRouter(cfg, piClient).call("execution_decision", {
-        system: "test", parts: [{ type: "text", text: "hi" }, { type: "image", data: new Uint8Array([1, 2, 3]), mimeType: "image/png" }],
+      const dir = mkdtempSync(join(tmpdir(), "lens-engine-"));
+      const previous = process.env.LOOP_LENS_DIR;
+      process.env.LOOP_LENS_DIR = dir;
+      t.after(() => {
+        if (previous) process.env.LOOP_LENS_DIR = previous;
+        else delete process.env.LOOP_LENS_DIR;
+        rmSync(dir, { recursive: true, force: true });
       });
+      configureLens("deep");
+      const restore = observeEngineTransport();
+      t.after(() => restore?.());
+      const result = await withLens("engine", { task: "hi", errand: "err-123" }, () => new ModelRouter(cfg, piClient).call("execution_decision", {
+        system: "test", parts: [{ type: "text", text: "hi" }, { type: "image", data: new Uint8Array([1, 2, 3]), mimeType: "image/png" }],
+      }));
+      const run = readLens()[0]!;
+      assert.equal(run.calls[0]?.role, "execution_decision");
+      assert.equal(run.calls[0]?.status, 200);
+      assert.equal(run.calls[0]?.text, "ok");
+      assert.equal(run.calls[0]?.parts.some(p => p.kind === "附件"), c.screenshots);
+      assert.doesNotMatch(JSON.stringify(run), /AQID|local-test/);
       assert.equal(requests.length, 1);
       const req = requests[0]!;
       assert.equal(new URL(req.url).pathname, `/proxy${c.path}`);

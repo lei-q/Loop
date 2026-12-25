@@ -1,4 +1,5 @@
 import { businessTranscript } from "../prompts/operations";
+import { withLens } from "../../shared/lens";
 /**
  * loop-agent: JSON-RPC 2.0 over stdio, one JSON object per line.
  * Methods: ping, routes, locate, triage, explore_step, reply, caption, chat. stdout carries protocol only; logs go to stderr.
@@ -140,7 +141,9 @@ export async function handleLine(line: string, h: Record<string, Handler>): Prom
   const fn = h[method];
   if (!fn) return JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: `unknown method ${method}` } });
   try {
-    return JSON.stringify({ jsonrpc: "2.0", id, result: await fn(params ?? {}) });
+    const context = method === "chat" ? params ?? {} : { task: params?.goal, errand: params?.errandId };
+    const result = await withLens(method, context, () => fn(params ?? {}));
+    return JSON.stringify({ jsonrpc: "2.0", id, result });
   } catch (e) {
     let message = e instanceof Error ? e.message : String(e);
     // Loop 官方 (the gateway) refuses when the account's credits are used up.

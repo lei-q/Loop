@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ChatRequest } from "./chat";
 import type { Mode } from "./chat-context";
 import type { assemble } from "../prompts/assemble";
+import { lensActive, lensSections } from "../../shared/lens";
 
 export type Step = {
   kind:"policy"|"selected"|"skill"|"file"|"flow"|"script"|"tool"|"delegate";
@@ -19,6 +20,19 @@ export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof ass
   const steps:Step[]=[];
   let catalogShown = false;
   function include(parts:typeof policy.parts, phase:"initial"|"expanded") {
+    if (lensActive()) {
+      const sections = parts.map(p => ({ ...p, kind: p.selected ? "技能" : phase === "initial" ? "系统" : "补载",
+        source: p.selected ? "aiSkills" : p.source ?? "agent/prompts/assemble.ts",
+        reason: p.selected ? "用户选择" : phase === "expanded" ? "load_capabilities" : p.reason ?? mode + " · " + p.id,
+      }));
+      if (phase === "initial") {
+        const user = req.messages.at(-1)?.text.split(/【关联资料|\n（附件：/)[0];
+        for (const [kind,text] of [["运行背景",req.context],["计划",req.plan],["摘要",req.threadSummary],[req.wake ? "系统通知" : "用户原话",user]]) {
+          if (kind && text?.trim()) sections.push({ kind, id:kind, text:text.trim(), source:"agent/planner/chat.ts", reason:"本轮消息" });
+        }
+      }
+      lensSections(mode, sections, phase === "expanded");
+    }
     for (const p of parts) {
       // Never fingerprint or store the user's dynamic catalog text.
       if (p.id === "catalog" && !p.selected) {

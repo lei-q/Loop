@@ -1017,7 +1017,7 @@ pub enum RunOrigin<'a> {
     /// 影子评测与探索：origin=shadow，数据目录在 output/engine 下。
     Shadow,
     /// 桌面交互任务：origin=chat，数据目录取 Desktop::data_dir。
-    Chat { brief: Option<&'a str> },
+    Chat { brief: Option<&'a str>, errand_id: Option<&'a str> },
     /// 空闲复验：origin=revalidation，数据目录是分区目录，带要复验的 playbookId。
     Revalidation {
         data_dir: &'a Path,
@@ -1043,6 +1043,7 @@ pub async fn run_phone_task<P: Phone>(
     events: &(dyn Fn(&Value) -> Result<()> + Sync),
     control: UnboundedReceiver<String>,
     brief: Option<&str>,
+    errand_id: Option<&str>,
     timeout: Duration,
     read_only: bool,
 ) -> Result<Value> {
@@ -1064,7 +1065,7 @@ pub async fn run_phone_task<P: Phone>(
         if read_only { ShadowPolicy::batch(package) } else { ShadowPolicy::delegated() },
         timeout,
         false,
-        RunOrigin::Chat { brief },
+        RunOrigin::Chat { brief, errand_id },
         Some(desktop),
         read_only,
     )
@@ -1321,8 +1322,13 @@ async fn run_engine<P: Phone>(
     });
     let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"origin":origin_name,"budget":{"maxSteps":max_steps}});
     start["readOnly"] = json!(read_only);
-    if let RunOrigin::Chat { brief: Some(brief) } = origin {
-        start["brief"] = json!(brief);
+    if let RunOrigin::Chat { brief, errand_id } = origin {
+        if let Some(brief) = brief {
+            start["brief"] = json!(brief);
+        }
+        if let Some(id) = errand_id {
+            start["errandId"] = json!(id);
+        }
     }
     if !account.is_empty() {
         start["accountId"] = json!(account);
@@ -2932,6 +2938,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
 read -r start
 case "$start" in *'"origin":"chat"'*'"runId":"'*) ;; *) exit 1;; esac
 case "$start" in *'"targetApp":"com.example"'*) ;; *) exit 2;; esac
+case "$start" in *'"errandId":"err-123"'*) ;; *) exit 3;; esac
 run=${start#*'"runId":"'}
 run=${run%%'"'*}
 printf '{"jsonrpc":"2.0","id":2,"result":{"accepted":true,"runId":"%s"}}\n' "$run"
@@ -2963,6 +2970,7 @@ exec sleep 15
                 &events,
                 control,
                 None,
+                Some("err-123"),
                 Duration::from_secs(5),
                 false,
             );
@@ -3055,6 +3063,7 @@ exec sleep 15
                 },
                 control,
                 None,
+                None,
                 Duration::from_secs(10),
                 read_only,
             )
@@ -3128,6 +3137,7 @@ exec sleep 15
             &data,
             &events,
             control,
+            None,
             None,
             Duration::from_secs(15),
             false,
@@ -3234,6 +3244,7 @@ exec sleep 15
                 &events,
                 control,
                 None,
+                Some(&id),
                 Duration::from_secs(15),
                 false,
             )

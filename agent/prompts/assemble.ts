@@ -15,13 +15,13 @@ export const promptInventory = {
   identity, "decision-making": decisionMaking, access, goalMode, fullAccess, ...modules, ...coordinationRules,
 };
 type Module = keyof typeof modules;
-type Part = { id: string; text: string; selected?: boolean };
+type Part = { id: string; text: string; selected?: boolean; source?: string; reason?: string };
 const base: Part[] = [
-  { id: "identity", text: identity },
-  { id: "decision-making", text: decisionMaking },
-  { id: "access", text: access },
+  { id: "identity", text: identity, source:"agent/prompts/core.ts" },
+  { id: "decision-making", text: decisionMaking, source:"shared/decision-making.ts" },
+  { id: "access", text: access, source:"agent/prompts/core.ts" },
 ];
-const part = (id: Module): Part => ({ id, text: modules[id] });
+const part = (id: Module): Part => ({ id, text: modules[id], source: "agent/prompts/modules.ts" });
 const render = (parts: Part[]) => parts.map(p => p.text).join("\n\n");
 
 export function skillCatalogText(cat: NonNullable<ChatRequest["skillCatalog"]>): string {
@@ -34,7 +34,7 @@ ${cat.map(k => `- ${k.id}「${k.name}」：${k.description || "（没有描述�
 function guidance(req: ChatRequest): Part[] {
   const picked = req.aiSkills ?? [];
   const parts: Part[] = [
-    { id: "social-operations", text: inlineGuidance(req) },
+    { id: "social-operations", text: inlineGuidance(req), source:"agent/operations/social-operations.ts" },
     ...skillCoordination(req),
   ];
   if (picked.length) {
@@ -44,34 +44,41 @@ function guidance(req: ChatRequest): Part[] {
   return parts.filter(p => p.text);
 }
 
-function matching(req: ChatRequest): Set<Capability> {
+function matching(req: ChatRequest, reasons: Map<Capability,string>): Set<Capability> {
   const turns = req.messages.filter(m => m.role === "user" && !m.text.startsWith("（系统通知"))
     .slice(-3).map(m => m.text.split(/【关联资料|\n（附件：/u)[0].trim());
   const latest = turns.at(-1) ?? "";
   const followUp = req.wake || req.plan?.trim() || /^(?:好[的呀]?|行|可以)[。！!]*$|^(?:继续|确认|就按|接着|改成|再来|同意|第二|按上面)/.test(latest);
   const recent = followUp ? turns.join("\n") : latest;
   const ids = new Set<Capability>();
+  function matches(group: Capability, pattern: RegExp) {
+    const hit = recent.match(pattern);
+    if (hit) reasons.set(group, (followUp ? "近期消息" : "当前消息") + "匹配「" + hit[0] + "」");
+    return !!hit;
+  }
   if (Object.keys(req.mcp?.servers ?? {}).length || /安装|插件|扩展|帮我装|MCP/i.test(latest)) ids.add("extensions");
   // A selected skill must always reach the model. The catalog remains discoverable for open-ended work.
   if (req.aiSkills?.length || req.skillCatalog?.length || /技能|流程/.test(recent)) ids.add("skills");
   if (req.latestComputer || req.goalMode || /电脑|本机|视频|成片|文件|脚本|环境/.test(recent)) ids.add("computer");
-  if (req.wake || req.mentions?.some(m => m.kind === "account") || /账号|人设|数据|发布|发了|粉丝|运营|作品|复盘|研究/.test(recent)) ids.add("account");
-  if (req.wake || /记住|记下|记忆|偏好|喜欢|以后|人设|底线|人物背景|忘掉|忘记/.test(recent)) ids.add("memory");
-  if (req.wake || /文案|写|稿|笔记|发帖|发布|文章|文档|标题|选题/.test(recent)) ids.add("writing");
-  if (req.wake?.completed?.length || /研究|同行|对标|竞品|运营|涨粉|获客|增长|策略|规划|经营|目标|复盘/.test(recent)) ids.add("research");
-  const scheduling = /定时|每天|每周|每月|每隔|每.{0,5}(小时|分钟|天|周)|周期|日常|安排|排期|重复|停掉|停用|暂停|恢复|取消|计划|长期|持续|运营/.test(recent);
+  if (req.wake || req.mentions?.some(m => m.kind === "account") || matches("account", /账号|人设|数据|发布|发了|粉丝|运营|作品|复盘|研究/)) ids.add("account");
+  if (req.wake || matches("memory", /记住|记下|记忆|偏好|喜欢|以后|人设|底线|人物背景|忘掉|忘记/)) ids.add("memory");
+  if (req.wake || matches("writing", /文案|写|稿|笔记|发帖|发布|文章|文档|标题|选题/)) ids.add("writing");
+  if (req.wake?.completed?.length || matches("research", /研究|同行|对标|竞品|运营|涨粉|获客|增长|策略|规划|经营|目标|复盘/)) ids.add("research");
+  const scheduling = matches("schedule", /定时|每天|每周|每月|每隔|每.{0,5}(小时|分钟|天|周)|周期|日常|安排|排期|重复|停掉|停用|暂停|恢复|取消|计划|长期|持续|运营/);
   if (scheduling) ids.add("schedule");
-  if (req.plan?.trim() || req.goalMode || req.wake || scheduling || /先.+再|然后|并且|分别|批量|多平台/.test(recent)) ids.add("plan");
-  if (/小红书|养号|运营空间|内容表现|xhs/i.test(recent) || req.sma?.app === xhsApp) ids.add("xhs");
+  if (req.plan?.trim() || req.goalMode || req.wake || scheduling || matches("plan", /先.+再|然后|并且|分别|批量|多平台/)) ids.add("plan");
+  if (matches("xhs", /小红书|养号|运营空间|内容表现|xhs/i) || req.sma?.app === xhsApp) ids.add("xhs");
   const ongoing = req.latestTask && !["done", "failed", "stopped"].includes(req.latestTask.status);
   const resume = followUp && req.messages.slice(-4).some(m => m.calls?.some(c => /^(phone_|run_skill|run_sma)/.test(c.name)));
   const phoneSkill = req.aiSkills?.some(k => isAccountSkill(k.id) || k.id === "phone-execution" || k.id === "execution.phone-operation");
   if (req.wake || ongoing || resume || phoneSkill || req.plan?.trim() || req.sma || req.mentions?.some(m => m.kind === "phone") ||
       phoneTarget(latest, req.phones?.flatMap(p => p.apps ?? [])) !== undefined ||
-      /手机|屏幕|当前页面|app\b|打开|启动|接管|交还|发布|发给|发一|发到|私信|发送|下单|搜索|刷视频|养号|评论|点赞|关注|微信|淘宝|美团|采集|同步|流程|接着做|继续|停下|别发/i.test(recent)) {
+      matches("phone", /手机|屏幕|当前页面|app\b|打开|启动|接管|交还|发布|发给|发一|发到|私信|发送|下单|搜索|刷视频|养号|评论|点赞|关注|微信|淘宝|美团|采集|同步|流程|接着做|继续|停下|别发/i)) {
     ids.add("phone");
+    if (!reasons.has("phone")) reasons.set("phone", req.wake ? "系统唤醒" : ongoing ? "在途任务" : resume ? "继续已有操作" : phoneSkill ? "指定技能" : req.plan?.trim() ? "工作单" : req.sma ? "手机脚本" : "匹配目标设备或应用");
   }
   if (ids.has("phone") || scheduling || ids.has("xhs")) ids.add("flow");
+  if (ids.has("flow")) reasons.set("flow", "来自 " + ["phone", "schedule", "xhs"].filter(k => ids.has(k as Capability)).join(" / "));
   return ids;
 }
 
@@ -80,14 +87,15 @@ function matching(req: ChatRequest): Set<Capability> {
 export function assemble(req: ChatRequest, mode: Mode, pi: boolean, catalog = "", preview = false) {
   const parts = [...base];
   const pending: (Part & { group: Capability })[] = [];
-  const groups = mode === "full" ? matching(req) : new Set<Capability>();
+  const reasons = new Map<Capability,string>();
+  const groups = mode === "full" ? matching(req, reasons) : new Set<Capability>();
   if (mode === "writing") groups.add("skills");
   const phone = groups.has("phone") || mode === "launch";
   function stage(item: Part, group: Capability, initial = groups.has(group)) {
-    if (preview || initial) parts.push(item);
+    if (preview || initial) parts.push({ ...item, reason:reasons.get(group) });
     else pending.push({ ...item, group });
   }
-  if (mode !== "full") parts.push({ id: "mode." + mode, text: focusedSystem(mode) });
+  if (mode !== "full") parts.push({ id: "mode." + mode, text: focusedSystem(mode), source:"agent/prompts/modes.ts" });
   stage(part("account"), "account");
   stage(part("memory"), "memory");
   stage(part("flow"), "flow");
@@ -119,7 +127,7 @@ export function assemble(req: ChatRequest, mode: Mode, pi: boolean, catalog = ""
     if (process.env.LOOP_DEBUG_XHS === "1" && /[\\/]agent[\\/]src[\\/]main\.ts$/.test(Bun.main)) {
       console.error("[xhs-data]", JSON.stringify({mode, route:advice.route, reason:advice.reason, chars:advice.hint.length}));
     }
-    if (advice.hint) parts.push({id:"xhs.data." + advice.route, text:advice.hint});
+    if (advice.hint) parts.push({id:"xhs.data." + advice.route, text:advice.hint, reason:advice.reason, source:"agent/operations/xhs-data.ts"});
   }
   return {
     system: render(parts), parts, pending, groups,

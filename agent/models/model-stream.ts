@@ -1,11 +1,25 @@
 import { streamText, type TextStreamPart, type ToolSet } from "ai";
 import { withRetry } from "./retry";
+import { Attempts, lensActive, lensResult } from "../../shared/lens";
+import { sdkAttempts } from "./lens";
 
 type Options = Parameters<typeof streamText>[0];
 type Part = TextStreamPart<ToolSet>;
 
 /** 每次调用独立消费完整事件流。只保留最后一步正文，用量则涵盖所有工具轮次。 */
 export async function collectStream(options: Options, observe?: (part: Part) => void) {
+  if (!lensActive()) return consume(options, observe);
+  const attempts = new Attempts();
+  return sdkAttempts.run(attempts, async () => {
+    try {
+      return await consume(options, observe, attempts);
+    } finally {
+      if (attempts.current?.call.stop === "pending") attempts.current.finish(options.abortSignal?.aborted ? "aborted" : "error");
+    }
+  });
+}
+
+async function consume(options: Options, observe?: (part: Part) => void, attempts?: Attempts) {
   const result = streamText({
     ...options,
     maxRetries: 0,
@@ -18,6 +32,15 @@ export async function collectStream(options: Options, observe?: (part: Part) => 
     if (part.type === "abort") throw new Error("模型调用已取消");
     if (part.type === "start-step") text = "";
     if (part.type === "text-delta") text += part.text;
+    if (attempts?.current) {
+      if (part.type === "tool-call") attempts.current.decision(part.toolCallId, part.toolName, part.input);
+      if (part.type === "tool-result") lensResult(part.toolCallId, part.output, false);
+      if (part.type === "tool-error" || part.type === "tool-output-denied") lensResult(part.toolCallId, undefined, true);
+      if (part.type === "finish-step") {
+        const u = part.usage;
+        attempts.current.finish(part.finishReason, text, { input: u.inputTokens, output: u.outputTokens, cached: u.inputTokenDetails?.cacheReadTokens });
+      }
+    }
     observe?.(part);
     if (part.type === "finish") {
       const { finishReason, totalUsage: usage } = part;

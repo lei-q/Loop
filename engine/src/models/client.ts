@@ -10,6 +10,7 @@ export type { ModelRole };
 export type Part = { type: "text"; text: string } | { type: "image"; data: Uint8Array; mimeType: string };
 
 export interface ModelRequest {
+  role?: ModelRole;
   system: string;
   parts: Part[];
   maxTokens?: number;

@@ -1,4 +1,6 @@
 import {publicAssets} from "./assets";
+import { lensApi } from "./lens-api";
+import { lensFiles } from "../../../shared/lens";
 import {summary} from "./reports";
 import { Database } from "bun:sqlite";
 import { join,resolve } from "node:path";
@@ -33,7 +35,7 @@ const origin="http://127.0.0.1:"+port;
 const headers={"Cache-Control":"no-store","Content-Security-Policy":"default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
 function reply(body:unknown,status=200){return Response.json(body,{headers,status});}
 Bun.serve({port,hostname:"127.0.0.1",maxRequestBodySize:4*1024*1024,
-  async fetch(req){
+  async fetch(req, server){
     const url=new URL(req.url);
     if(req.headers.get("host")!==url.host || url.origin!==origin || !["same-origin","none",null].includes(req.headers.get("sec-fetch-site")))return reply({},403);
     const path=url.pathname;
@@ -44,8 +46,12 @@ Bun.serve({port,hostname:"127.0.0.1",maxRequestBodySize:4*1024*1024,
     }
     if(path!=="/api" || req.method!=="POST" || req.headers.get("origin")!==origin || req.headers.get("content-type")!=="application/json")return reply({},403);
     try{
-      const {space,revision,action,exportName,poll,inventory:list,report,assets}=await req.json();
+      const {space,revision,action,exportName,poll,inventory:list,report,assets,lens}=await req.json();
       if(space!=="demo" && space!=="local")return reply({},400);
+      if(lens){
+        server.timeout(req,0);
+        return reply(await lensApi(space==="demo",lens));
+      }
       if(assets===true)return reply(publicAssets());
       if(report===true)return space==="local"?reply(await summary()):reply({},400);
       if(list===true)return reply(inventory(space==="local"));
@@ -85,4 +91,7 @@ Bun.serve({port,hostname:"127.0.0.1",maxRequestBodySize:4*1024*1024,
       return reply({state,engine,revision:row.revision+Number(!!action||!!file||changed),file,available:available()});
     }catch(e){return reply({error:e instanceof Error?e.message:"无法完成操作"},400);}
   }});
-console.log("LOOP 调试台  "+origin);
+setInterval(() => {
+  try { lensFiles(); } catch { /* The local diagnostics directory can go offline. */ }
+}, 60_000).unref();
+console.log("LOOP 调试台  "+origin+"  ·  Loop Lens  "+origin+"/#lens");

@@ -7,6 +7,8 @@
  */
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { normalizeContext } from "@earendil-works/pi-ai";
+import { piStream } from "../models/lens";
+import { lensResult } from "../../shared/lens";
 import type { AssistantMessage, ImageContent, Message, TextContent, ToolCall, Usage as PiUsage } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import type { PiRoute } from "../models/pi-models";
@@ -250,8 +252,7 @@ export async function step(o: StepOptions): Promise<StepResult> {
   // Anthropic says "any", OpenAI-style APIs "required" (pi's own type only knows auto / none).
   const toolChoice = o.requireTool ? ((route.model.api === "anthropic-messages" ? "any" : "required") as any) : undefined;
   const send = (temperature: number | undefined) =>
-    route.api
-      .streamSimple(route.model, context, {
+    piStream(route.api, route.model, context, {
         apiKey: route.apiKey,
         headers: route.headers,
         temperature,
@@ -313,7 +314,7 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
       messages: o.history.flatMap((m) => historyMessages(m, route)),
     },
     streamFn: (model, context, options) =>
-      route.api.streamSimple(model, context, {
+      piStream(route.api, model, context, {
         ...options,
         apiKey: route.apiKey,
         headers: route.headers ? { ...options?.headers, ...route.headers } : options?.headers,
@@ -327,6 +328,7 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
     beforeToolCall: o.guard
       ? async ({ toolCall, args }) => {
           const r = await o.guard!.before({ id: toolCall.id, name: toolCall.name, args });
+          if (r) lensResult(toolCall.id, { status:"blocked", reason:r.reason }, true);
           return r ? { block: true, reason: r.reason } : undefined;
         }
       : undefined,
@@ -354,6 +356,7 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
       toolCalls.push({ name: ev.toolName, args: ev.args });
       asked.set(ev.toolCallId, ev.args);
     } else if (ev.type === "tool_execution_end") {
+      lensResult(ev.toolCallId, ev.result?.details ?? ev.result?.content, ev.isError === true);
       o.onToolResult?.(ev.toolName,asked.get(ev.toolCallId),ev.result?.details,ev.isError===true);
       tools.push({ name: ev.toolName, ms: Math.round(ev.durationMs ?? 0), isError: ev.isError === true });
       log.push(toolRecord(ev.toolName, asked.get(ev.toolCallId), ev.result, ev.isError === true));

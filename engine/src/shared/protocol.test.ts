@@ -114,6 +114,8 @@ describe("协议 schema：拒绝不合规的消息", () => {
 
   test("目标包名可省略，提供时必须是字符串", () => {
     const start = VALID["run.start"] as object;
+    assert.deepEqual(validate(message("run.start")!, { ...start, errandId: "err-123" }), { ok: true });
+    assert.ok(failing("run.start", { ...start, errandId: 123 }).some(e => e.startsWith("errandId:")));
     assert.deepEqual(validate(message("run.start")!, { ...start, targetApp: "com.example.diary" }), { ok: true });
     assert.ok(failing("run.start", { ...start, targetApp: 123 }).some(e => e.startsWith("targetApp:")));
   });

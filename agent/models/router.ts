@@ -16,6 +16,7 @@
  * LOOP_PROVIDER_/KEY_/PROTOCOL_/JSON_<NAME>, LOOP_PRICE_<MODEL>, ANTHROPIC_*), converted by fromEnv.
  */
 import { createAnthropic } from "@ai-sdk/anthropic";
+import { sdkAttempts } from "./lens";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
 import { catalogEntry, normalizeModelId } from "./thinking";
@@ -244,11 +245,15 @@ function adaptedFetch(route: { provider: string; model: string }, dropAutoToolCh
     let body = init.body;
     if (dropAutoToolChoice) body = stripAutoToolChoice(body) as BodyInit;
     if (rejectsTemperatureSetting(route)) body = stripTemperature(body) as BodyInit;
-    const res = await fetch(input, { ...init, body });
+    const attempts = sdkAttempts.getStore();
+    const send = (body: BodyInit) => attempts
+      ? attempts.send(dropAutoToolChoice ? "openai-completions" : "anthropic-messages", fetch, input, { ...init, body })
+      : fetch(input, { ...init, body });
+    const res = await send(body);
     if (res.status !== 400 || typeof body !== "string" || !body.includes("temperature")) return res;
     if (!isTemperatureRejection(await res.clone().text().catch(() => ""))) return res;
     learnTemperatureRejected(route);
-    return fetch(input, { ...init, body: stripTemperature(body) as BodyInit });
+    return send(stripTemperature(body) as BodyInit);
   }) as typeof fetch;
 }
 
