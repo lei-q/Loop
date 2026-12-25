@@ -86,6 +86,12 @@ loopd android navigate '{"phoneId":"设备编号","package":"com.xingin.xhs","ke
 loopd android locate '{"phoneId":"设备编号","package":"com.xingin.xhs","selector":{"text":"综合"}}'
 ```
 
+抖音可在关键词搜索时指定顶部分类，支持综合、视频、用户、直播。当前已在相同关键词的搜索结果页时复用该页，已经选中的分类会直接返回。分类文字重复、页面变化或选中状态无法核实时重新观察。
+
+```sh
+loopd android navigate '{"phoneId":"设备编号","package":"com.ss.android.ugc.aweme","keyword":"狗狗","category":"视频"}'
+```
+
 动作审计位于桌面应用数据目录 `runs/android_*/host-audit.jsonl`。中断或回执未知时先核对手机当前状态。提交、登录等需要人处理的操作在桌面完成。
 
 ## 8. 还是不行

@@ -28,7 +28,7 @@ const flag = (name: string): string | null => {
 
 const taskText = flag("--task");
 // 空闲调度不需要指定任务：任务来自引擎给的复验队列
-const offlineProbe = argv.includes("--inventory") || argv.includes("--plan-scroll");
+const offlineProbe = argv.includes("--inventory") || argv.includes("--plan-scroll") || argv.includes("--plan-category");
 if (!taskText && !argv.includes("--idle-revalidate") && !offlineProbe) {
   console.error("用法：node scripts/host/fake-host.ts --task \"要做的事\" [--device fake|adb] [--serial 序列号] [--models path] [--data-dir path] [--steps N] [--trace]");
   console.error("      node scripts/host/fake-host.ts --idle-revalidate [--device adb --serial 序列号] [--limit N] [--stale-days D]");
@@ -221,7 +221,7 @@ const hello = {
   hostVersion: "fake-host/0.1",
   deviceIds: [deviceId],
   primitiveManifest: ["act.tap", "act.swipe", "act.input", "act.clear_input", "act.key", "act.back", "act.home", "act.launch", "act.force_stop", "act.wait",
-    ...(deviceKind === "fake" ? ["device.waitUntil"] : [])],
+    ...(deviceKind === "fake" ? ["device.waitUntil", "device.searchTab"] : [])],
   safetyFloor: { commitWords: ["发送", "发布", "购买", "支付", "关注"], humanOnlyKinds: ["captcha", "payment", "face", "login"], taintedPolicy: true },
   modelRoutes,
   dataDir,
@@ -239,6 +239,17 @@ if (argv.includes("--plan-scroll") && deviceKind === "fake") {
   assertMessage("android.plan.reply", result);
   console.log(JSON.stringify(result));
 }
+if (argv.includes("--plan-category") && deviceKind === "fake") {
+  const params = { app: "com.ss.android.ugc.aweme", activity: ".SearchResultActivity", screen: { width: 720, height: 1280 },
+    operation: "category", category: "视频", keyword: "狗狗",
+    treeXml: '<hierarchy><node package="com.ss.android.ugc.aweme" bounds="[0,0][720,1280]">' +
+      '<node class="android.widget.EditText" text="狗狗" bounds="[96,56][596,128]"/>' +
+      '<node text="综合" selected="true" bounds="[54,158][114,202]"/><node text="视频" bounds="[159,158][219,202]"/></node></hierarchy>' };
+  assertMessage("android.plan", params);
+  const result = await endpoint.request("android.plan", params);
+  assertMessage("android.plan.reply", result);
+  console.log(JSON.stringify(result));
+}
 if (argv.includes("--inventory")) {
   const erase = await endpoint.request("feedback.eraseRequest", { origin: "https://example.invalid", throughMs: Date.now() });
   assertMessage("feedback.eraseRequest.reply", erase);
@@ -247,7 +258,7 @@ if (argv.includes("--inventory")) {
   assertMessage("knowledge.inventory.reply", result);
   console.log(JSON.stringify(result));
 }
-if (argv.includes("--hello-only") || argv.includes("--inventory") || argv.includes("--plan-scroll")) {
+if (argv.includes("--hello-only") || offlineProbe) {
   finished = true;
   endpoint.close();
   child.stdin.end();

@@ -81,12 +81,18 @@ async fn isolated_phones() -> anyhow::Result<(AppState, std::path::PathBuf, usiz
 }
 
 #[tokio::test]
-#[ignore = "requires loopd, a foreground Xiaohongshu fixture and a connected test phone"]
+#[ignore = "requires loopd, a foreground Xiaohongshu or Douyin fixture and a connected test phone"]
 async fn android_stdio_readonly_search() -> anyhow::Result<()> {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (state, home, _) = isolated_phones().await?;
     let phone = std::env::var("LOOP_ANDROID_TEST_PHONE")?;
+    let douyin = std::env::var("LOOP_ANDROID_TEST_APP").as_deref() == Ok("douyin");
+    let (app, keyword, category) = if douyin {
+        ("com.ss.android.ugc.aweme", "狗狗", "视频")
+    } else {
+        ("com.xingin.xhs", "咖啡", "综合")
+    };
     let token = format!("{:032x}", rand::random::<u128>());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let mut proc = tokio::process::Command::new(std::env::var("LOOP_ANDROID_TEST_CLI")?)
@@ -114,15 +120,20 @@ async fn android_stdio_readonly_search() -> anyhow::Result<()> {
     .iter()
     .enumerate()
     {
-        let mut args = json!({"phoneId":phone,"package":"com.xingin.xhs"});
+        let mut args = json!({"phoneId":phone,"package":app});
         match *method {
             "devices" => args = json!({}),
             "wait" => {
                 args["timeoutMs"] = json!(4000);
-                args["condition"] = json!({"kind":"package","value":"com.xingin.xhs"});
+                args["condition"] = json!({"kind":"package","value":app});
             }
-            "navigate" => args["keyword"] = json!("咖啡"),
-            "locate" => args["selector"] = json!({"text":"综合"}),
+            "navigate" => {
+                args["keyword"] = json!(keyword);
+                if douyin {
+                    args["category"] = json!(category);
+                }
+            }
+            "locate" => args["selector"] = json!({"text":category}),
             _ => {}
         }
         let rpc = if i < 2 { *method } else { "tools/call" };
@@ -159,6 +170,13 @@ async fn android_stdio_readonly_search() -> anyhow::Result<()> {
                     .any(|p| p["phoneId"] == phone)
             ),
             "wait" => assert_eq!(value["status"], "matched"),
+            "locate" if douyin => assert!(
+                value["elements"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|n| n["text"] == category && n["selected"] == true)
+            ),
             _ => assert!(
                 value["count"].as_u64().unwrap_or(0) > 0,
                 "missing {method} result"
@@ -170,7 +188,7 @@ async fn android_stdio_readonly_search() -> anyhow::Result<()> {
     assert!(
         crate::android_bridge::call(
             &state,
-            json!({"tool":"observe","phoneId":phone,"package":"com.xingin.xhs"})
+            json!({"tool":"observe","phoneId":phone,"package":app})
         )
         .await
         .is_err()
@@ -178,11 +196,16 @@ async fn android_stdio_readonly_search() -> anyhow::Result<()> {
     let mut actions = 0;
     for entry in std::fs::read_dir(&state.engine.paths.runs)? {
         if let Ok(log) = std::fs::read_to_string(entry?.path().join("host-audit.jsonl")) {
-            assert!(!log.contains("咖啡"));
+            assert!(!log.contains(keyword));
             actions += log.matches("succeeded").count();
         }
     }
-    assert!((1..=3).contains(&actions));
+    if douyin {
+        assert!(actions <= 2);
+    } else {
+        assert!((1..=3).contains(&actions));
+    }
+    eprintln!("{app} selected={category} audited={actions}");
     drop(stdin);
     proc.kill().await.ok();
     drop(state);

@@ -300,6 +300,7 @@ impl<P: Phone> ShadowDevice<P> {
                         let point = tap_target(raw).unwrap_or((-1, -1));
                         match self.gateway.observe(ObserveMode::Both).await {
                             Ok(now) if same_target(before, &now, point.0, point.1)
+                                && raw.get("searchTab").is_none_or(|req| android::category_action(&now, req, raw))
                                 && (raw["kind"] != "longPress" || now.tree.as_ref().and_then(|tree|
                                     crate::selector::node_at(tree, point.0, point.1)).is_some_and(|n| n.long_clickable)) => action,
                             Err(GateError::TakenOver) => {
@@ -1320,6 +1321,9 @@ async fn run_engine<P: Phone>(
         {
             device.search_app = Some(package.to_owned());
             primitives.push("act.deeplink");
+            if package == "com.ss.android.ugc.aweme" {
+                primitives.push("device.searchTab");
+            }
         }
     }
     if reset_app {
@@ -1587,8 +1591,7 @@ async fn ask_engine_once(
                         anyhow::ensure!(supports_inventory(&msg), "请升级手机引擎后查看应用知识");
                     }
                     if method == "android.plan" {
-                        anyhow::ensure!(msg["result"]["schemaVersion"] == 1 && msg["result"]["capabilities"].as_array()
-                            .is_some_and(|caps| caps.iter().any(|cap| cap == method)), "请升级手机引擎后使用外部导航");
+                        anyhow::ensure!(supports_android_plan(&msg, &request["params"]), "请升级手机引擎后使用此导航操作");
                     }
                     send(&mut stdin, request.clone()).await?;
                 }
@@ -1601,6 +1604,13 @@ async fn ask_engine_once(
     .await;
     let _ = child.kill().await;
     result
+}
+
+fn supports_android_plan(hello: &Value, params: &Value) -> bool {
+    hello["result"]["schemaVersion"] == 1 && hello["result"]["capabilities"].as_array().is_some_and(|caps| {
+        caps.iter().any(|cap| cap == "android.plan")
+            && (params["operation"] != "category" || caps.iter().any(|cap| cap == "android.category"))
+    })
 }
 
 fn supports_inventory(hello: &Value) -> bool {

@@ -185,7 +185,8 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     name: "android.plan", direction: "host->engine",
     fields: { app: { type: S() }, activity: { type: S() }, treeXml: { type: S() },
       screen: { type: obj({ width: { type: N }, height: { type: N } }) },
-      operation: { type: S(["scroll", "search", "input", "enter"]) },
+      operation: { type: S(["scroll", "search", "input", "enter", "category"]) },
+      category: { type: S(["综合", "视频", "用户", "直播"]), optional: true },
       bounds: { type: arr(N), optional: true }, direction: { type: S(["left", "right", "up", "down"]), optional: true },
       keyword: { type: S(), optional: true } },
   },
@@ -294,6 +295,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
       action: {
         type: obj({
           kind: { type: S(["tap", "longPress", "swipe", "text", "key", "back", "home", "launch", "stop", "keyboard", "navigate"]) },
+          searchTab: { type: obj({ keyword: { type: S() }, category: { type: S(["综合", "视频", "用户", "直播"]) } }), optional: true },
         }),
       },
     },

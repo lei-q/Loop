@@ -51,8 +51,8 @@ fn tools() -> Vec<Value> {
     );
     add(
         "navigate",
-        "Open Xiaohongshu search or search for a keyword on Xiaohongshu or Douyin",
-        json!({"keyword":text}),
+        "Open Xiaohongshu search, or search Xiaohongshu or Douyin. Optional category on Douyin only.",
+        json!({"keyword":text,"category":{"enum":["综合","视频","用户","直播"]}}),
         vec![],
     );
     add(

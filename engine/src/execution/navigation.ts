@@ -1,6 +1,6 @@
 import type { PrimitiveGateway } from "../governance/gateway.ts";
 import { toGuardDecidedPayload, type GuardContext, type GuardInput } from "../governance/guard.ts";
-import type { Observation, Observer, PlannedAction, Planner, TaskSpec } from "./loop.ts";
+import type { Observation, Observer, PlannedAction, Planner, ScreenElement, TaskSpec } from "./loop.ts";
 import { recordObservation } from "./observation-record.ts";
 import { actionOutcome, type RunRecorder } from "./run.ts";
 import { templateOf } from "../knowledge/playbook.ts";
@@ -22,8 +22,31 @@ export function searchDestination(task: TaskSpec): Record<string, string> | null
   const keyword = match[1]!;
   if (!keyword.trim() || [...keyword].length > 100 || /[\x00-\x1f\x7f]/.test(keyword)) return null;
   // 避免把“搜索猫咪视频”里的视频误作必须选中的分类。
-  const category = /(?:切换到|选择|点击)[「“"]?(综合|视频|直播|用户)/.exec(text)?.[1];
+  const suffix = text.slice((match.index ?? 0) + match[0].length);
+  const category = /^(?:[，,。\s]|再|然后|并)*(?:切换到|选择|点击)(综合|视频|直播|用户)(?:分类|选项卡|页签|栏)?(?:[，,。\s]|$)/.exec(suffix)?.[1];
   return { package: app, destination: "search_results", keyword, ...(category ? { category } : {}) };
+}
+
+const CATEGORIES = new Set(["综合", "视频", "直播", "用户"]);
+
+/** 抖音结果页可能在分类栏下另有同名内容筛选。只认搜索框下方的第一排分类文字。 */
+function searchTabs(o: Observation, keyword: unknown): ScreenElement[] {
+  if (o.package !== DOUYIN || o.inputFocused || o.popup || o.popupDismiss || o.screenOnly || isCaptureScreen(o) ||
+      typeof keyword !== "string" || !keyword.trim()) return [];
+  const elements = o.elements ?? [];
+  const height = o.screen?.height;
+  const fields = elements.filter(e => e.editable && e.enabled !== false && e.text === keyword &&
+    (!height || e.bounds[1] < height / 5));
+  if (fields.length !== 1) return [];
+  const tabs = elements.filter(e => !e.labelFromChildren && !e.editable && e.enabled !== false && !e.checked &&
+    CATEGORIES.has(e.text) && (!e.desc || e.desc === e.text) && e.bounds[1] >= fields[0]!.bounds[3] &&
+    (!height || e.bounds[3] <= height / 4));
+  const top = Math.min(...tabs.map(e => e.bounds[1]));
+  const first = tabs.find(e => e.bounds[1] === top);
+  if (!first) return [];
+  const row = tabs.filter(e => e.bounds[1] < first.bounds[3]);
+  if (row.length < 2 || new Set(row.map(e => e.text)).size !== row.length || row.filter(e => e.selected).length > 1) return [];
+  return row;
 }
 
 export function searchLanding(args: Record<string, unknown>, o: Observation): boolean {
@@ -31,28 +54,48 @@ export function searchLanding(args: Record<string, unknown>, o: Observation): bo
   if (args["destination"] === "search") {
     return o.package === XHS && o.inputFocused && !!o.activity?.endsWith(".GlobalSearchActivity");
   }
-  if (o.package !== DOUYIN || args["destination"] !== "search_results") return false;
-  const keyword = args["keyword"];
-  const elements = o.elements ?? [];
-  const found = elements.some(e => (e.editable || e.bounds[1] < (o.screen?.height ?? 0) * 0.2) && e.text === keyword);
-  const tabs = ["综合", "视频", "直播", "用户"].filter(t => o.texts.includes(t));
-  return found && tabs.length >= 2 && (!args["category"] || elements.some(e => e.selected && e.text === args["category"]));
+  if (args["destination"] !== "search_results") return false;
+  const row = searchTabs(o, args["keyword"]);
+  return !!row.length && (!args["category"] || row.some(e => e.selected && e.text === args["category"]));
 }
 
-/** 每次任务至多试一次。落点由正常观察核对，模型接手时能看到偏离原因。 */
+export function categoryTarget(obs: Observation, keyword: unknown, category: unknown): PlannedAction["target"] {
+  if (!obs.activity?.endsWith(".SearchResultActivity") || !obs.fingerprint || !obs.screen) return null;
+  const row = searchTabs(obs, keyword);
+  const tab = row.find(e => e.text === category);
+  if (!tab || tab.selected || !row.some(e => e.selected) || tab.checked !== undefined || tab.bounds[0] < 0 ||
+      tab.bounds[2] > obs.screen.width) return null;
+  return { text: tab.text, bounds: tab.bounds };
+}
+
+/** 直达和分类选择各至多一次，分别核对落点。已在目标结果页时省去直达。 */
 export function withSearchRoute(inner: Planner, args: Record<string, string>): Planner {
-  let first = true;
+  const { category, ...destination } = args;
+  let phase: "start" | "landing" | "category" | "finished" = "start";
   return {
     async next(view) {
-      if (first) {
-        first = false;
-        const o = view.observation;
-        if (o.package === args["package"] && o.fingerprint && !o.inputFocused && !o.popup && !o.popupDismiss &&
-            !o.screenOnly && !isCaptureScreen(o) && !searchLanding(args, o)) {
-          return { kind: "act", action: { primitive: "act.deeplink", channel: "L0", args, target: null, targetKey: null, inverse: null } };
-        }
+      const o = view.observation;
+      const prior = phase;
+      phase = "finished";
+      if (prior === "finished") return inner.next(view);
+      if (prior === "category") {
+        if (searchLanding(args, o)) return inner.next(view);
+        return inner.next({ ...view, feedback: "未核实顶部分类选中状态，请先核对页面，避免重复点击" });
       }
-      return inner.next(view);
+      if (prior === "landing" && !view.lastExecution?.ok) return inner.next(view);
+      if (!searchLanding(destination, o)) {
+        if (o.package === DOUYIN && o.elements?.some(e => e.editable && e.text === destination.keyword)) return inner.next(view);
+        if (prior === "start" && o.package === args["package"] && o.fingerprint && !o.inputFocused &&
+            !o.popup && !o.popupDismiss && !o.screenOnly && !isCaptureScreen(o)) {
+          phase = "landing";
+          return { kind: "act", action: { primitive: "act.deeplink", channel: "L0", args: destination, target: null, targetKey: null, inverse: null } };
+        }
+        return inner.next(view);
+      }
+      const target = category && categoryTarget(o, args.keyword, category);
+      if (!target) return inner.next(view);
+      phase = "category";
+      return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: { keyword: args.keyword, category }, target, targetKey: null, inverse: null } };
     },
   };
 }

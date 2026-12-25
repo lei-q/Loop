@@ -296,6 +296,15 @@ describe("假宿主 × 引擎：握手与运行", () => {
     assert.equal(await plan({ ...scroll, bounds: [1, 0, 1080, 2400] }), null);
     assert.equal((await plan({ operation: "search" }))?.kind, "navigate");
     assert.equal(await plan({ operation: "search", app: "other.app" }), null);
+    const category = { operation: "category", activity: ".SearchResultActivity", keyword: "狗狗", category: "视频",
+      app: "com.ss.android.ugc.aweme", treeXml: '<hierarchy><node package="com.ss.android.ugc.aweme" bounds="[0,0][1080,2400]">' +
+        '<node class="android.widget.EditText" text="狗狗" bounds="[20,50][800,160]"/>' +
+        '<node text="综合" selected="true" bounds="[40,200][160,260]"/><node text="视频" bounds="[230,200][320,260]"/>' +
+        '<node text="视频" selected="true" bounds="[30,300][130,360]"/></node></hierarchy>' };
+    assert.deepEqual(await plan(category), { kind: "tap", target: { text: "视频", bounds: [230,200,320,260] } });
+    assert.equal(await plan({ ...category, keyword: "猫咪" }), null);
+    assert.equal(await plan({ ...category, category: "综合" }), null);
+    assert.equal(await plan({ ...category, activity: ".Chat" }), null);
     const input = { operation: "input", activity: ".GlobalSearchActivity", keyword: "测试",
       treeXml: '<hierarchy><node package="com.xingin.xhs" class="android.widget.EditText" focused="true" bounds="[0,0][1080,100]"/></hierarchy>' };
     assert.equal((await plan(input))?.kind, "text");
@@ -310,7 +319,7 @@ describe("假宿主 × 引擎：握手与运行", () => {
   test("握手应答符合契约，运行从 RunStarted 走到 RunFinished", async () => {
     const { reply, events, fin } = await runOnce();
     assert.equal(typeof reply["kernelVersion"], "string");
-    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan"]);
+    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category"]);
     assert.equal(events[0]?.type, "RunStarted");
     // ReuseRecorded 是回写结果，不属于运行轨迹；看轨迹最后一条是不是结束
     assert.equal(events.filter((e) => e.type !== "ReuseRecorded").at(-1)?.type, "RunFinished", "最后一条轨迹事件是结束");

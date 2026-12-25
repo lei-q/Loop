@@ -26,16 +26,30 @@ test("直达只使用用户指定的关键词，保留手动输入，错误落�
     assert.equal(searchDestination({ ...task, taskText }), null);
   }
   assert.equal(searchDestination({ ...task, readOnly: true }), null);
-  const observed: Observation = { package: task.targetApp!, activity: ".Search", fingerprint: "f", texts: ["视频", "综合"],
+  const observed: Observation = { package: task.targetApp!, activity: ".SearchResultActivity", fingerprint: "f", texts: ["视频", "综合"],
+    screen: { width: 720, height: 1280 },
     inputFocused: false, composerText: null, pageKind: null, elements: [
       { text: "猫咪", desc: "", bounds: [0, 0, 400, 100], editable: true, focused: false, clickable: true },
       { text: "视频", desc: "", bounds: [0, 100, 240, 180], editable: false, focused: false, clickable: true },
+      { text: "综合", desc: "", bounds: [250, 100, 400, 180], editable: false, focused: false, clickable: true, selected: true },
+      { text: "视频", desc: "", bounds: [80, 210, 200, 270], editable: false, focused: false, clickable: true, selected: true },
     ] };
   assert.equal(searchLanding(destination, observed), false);
   const planner = withSearchRoute({ async next() { return { kind: "give_up", reason: "fallback" }; } }, destination);
   const view = { observation: observed } as PlannerView;
-  assert.equal((await planner.next(view)).kind, "act");
+  const action = await planner.next(view);
+  assert.ok(action.kind === "act" && action.action.primitive === "act.tap");
+  assert.deepEqual(action.action.target?.bounds, [0, 100, 240, 180]);
   assert.equal((await planner.next(view)).kind, "give_up");
+  const duplicate = withSearchRoute({ async next() { return { kind: "give_up", reason: "fallback" }; } }, destination);
+  assert.equal((await duplicate.next({ ...view, observation: { ...observed, elements: [...observed.elements!, observed.elements![1]!] } })).kind, "give_up");
+  assert.equal((await duplicate.next(view)).kind, "give_up");
+  const fresh = withSearchRoute({ async next() { return { kind: "give_up", reason: "fallback" }; } }, destination);
+  const route = await fresh.next({ ...view, observation: { ...observed, elements: [] } });
+  assert.ok(route.kind === "act" && route.action.primitive === "act.deeplink" && !("category" in route.action.args));
+  const select = await fresh.next({ ...view, lastExecution: { primitive: "act.deeplink", ok: true, error: null } });
+  assert.ok(select.kind === "act" && select.action.primitive === "act.tap");
+  observed.elements![2]!.selected = false;
   observed.elements![1]!.selected = true;
   assert.equal(searchLanding(destination, observed), true);
   assert.equal(searchLanding(destination, { ...observed, package: APP }), false);

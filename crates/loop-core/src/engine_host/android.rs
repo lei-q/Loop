@@ -35,6 +35,7 @@ pub enum Operation {
     },
     Navigate {
         keyword: Option<String>,
+        category: Option<String>,
     },
     Diagnose,
     Watch {
@@ -101,12 +102,78 @@ fn describe(
         let b = n.bounds;
         json!({
             "text": clip(&n.text), "desc": clip(&n.desc), "id": clip(&n.id),
-            "enabled": n.enabled, "scrollable": n.scrollable, "bounds": [b.left,b.top,b.right,b.bottom]
+            "enabled": n.enabled, "selected": n.selected, "scrollable": n.scrollable, "bounds": [b.left,b.top,b.right,b.bottom]
         })
     }).collect();
     Ok(
         json!({"app":app,"activity":frame.foreground,"count":visible.len(),"truncated":visible.len()>rows.len(),"elements":rows}),
     )
+}
+
+const DOUYIN: &str = "com.ss.android.ugc.aweme";
+const CATEGORIES: [&str; 4] = ["综合", "视频", "用户", "直播"];
+
+fn category_tab<'a>(frame: &'a Observation, keyword: &str, category: &str) -> Option<&'a Node> {
+    let tree = checked(frame, DOUYIN).ok()?;
+    if !frame
+        .foreground
+        .as_deref()?
+        .ends_with(".SearchResultActivity")
+        || focused_editable(frame).is_some()
+    {
+        return None;
+    }
+    let root = tree.root_bounds();
+    let mut fields = tree.interesting().filter(|n| {
+        n.package == DOUYIN
+            && n.enabled
+            && n.short_class() == "EditText"
+            && n.text == keyword
+            && n.bounds.top < root.height() / 5
+    });
+    let field = fields.next()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    let mut tabs: Vec<_> = tree
+        .interesting()
+        .filter(|n| {
+            n.package == DOUYIN
+                && n.enabled
+                && !n.checked
+                && CATEGORIES.contains(&n.text.as_str())
+                && (n.desc.is_empty() || n.desc == n.text)
+                && n.bounds.top >= field.bounds.bottom
+                && n.bounds.bottom <= root.height() / 4
+        })
+        .collect();
+    let bottom = tabs.iter().min_by_key(|n| n.bounds.top)?.bounds.bottom;
+    tabs.retain(|n| n.bounds.top < bottom);
+    let mut unique = std::collections::HashSet::new();
+    if tabs.len() < 2
+        || tabs.iter().any(|n| !unique.insert(&n.text))
+        || tabs.iter().filter(|n| n.selected).count() != 1
+    {
+        return None;
+    }
+    tabs.into_iter().find(|n| n.text == category)
+}
+
+pub(super) fn category_action(frame: &Observation, request: &Value, action: &Value) -> bool {
+    let (Some(word), Some(category)) = (request["keyword"].as_str(), request["category"].as_str())
+    else {
+        return false;
+    };
+    let Some(tab) = category_tab(frame, word, category) else {
+        return false;
+    };
+    let b = tab.bounds;
+    !tab.selected
+        && action["kind"] == "tap"
+        && action["target"]["text"] == category
+        && action.get("x").is_none()
+        && action.get("y").is_none()
+        && action["target"]["bounds"] == json!([b.left, b.top, b.right, b.bottom])
 }
 
 async fn dispatch<P: Phone>(
@@ -140,7 +207,7 @@ async fn dispatch<P: Phone>(
         request.clone(),
     )
     .await?;
-    let action = &reply["action"];
+    let mut action = reply["action"].clone();
     if request["operation"] == "search" {
         let current = bridge.gateway.observe(ObserveMode::Tree).await?;
         checked(&current, app)?;
@@ -150,6 +217,7 @@ async fn dispatch<P: Phone>(
         );
     }
     let expected = match request["operation"].as_str() {
+        Some("category") => app == DOUYIN && category_action(&frame, &request, &action),
         Some("scroll") => action["kind"] == "swipe" && action["container"] == request["bounds"],
         Some("search") => {
             action["kind"] == "navigate"
@@ -171,6 +239,9 @@ async fn dispatch<P: Phone>(
         _ => false,
     };
     ensure!(expected, "当前页面、搜索框或滚动容器不符合只读操作要求");
+    if request["operation"] == "category" {
+        action["searchTab"] = json!({"keyword":request["keyword"], "category":request["category"]});
+    }
     bridge.last_frame = Some(frame);
     let params = json!({"runId":bridge.run_id,"deviceId":serial,"actionId":request["operation"],"action":action});
     let result = bridge.request("device.act", &params).await?;
@@ -186,6 +257,7 @@ async fn landing<P: Phone>(
     bridge: &ShadowDevice<P>,
     app: &str,
     keyword: Option<&str>,
+    category: Option<&str>,
 ) -> Result<Observation> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     loop {
@@ -193,7 +265,9 @@ async fn landing<P: Phone>(
             .await
             .context("搜索落点核对超时")??;
         let tree = checked(&frame, app)?;
-        let found = if let Some(word) = keyword {
+        let found = if let (Some(word), Some(tab)) = (keyword, category) {
+            category_tab(&frame, word, tab).is_some_and(|n| n.selected)
+        } else if let Some(word) = keyword {
             let labels = |text: &str| {
                 tree.interesting()
                     .any(|n| n.package == app && (n.text == text || n.desc == text))
@@ -330,7 +404,13 @@ async fn run(
             let after = bridge.gateway.observe(ObserveMode::Tree).await?;
             describe(&after, app, None)
         }
-        Operation::Navigate { keyword } => {
+        Operation::Navigate { keyword, category } => {
+            if let Some(tab) = category.as_deref() {
+                ensure!(
+                    app == DOUYIN && keyword.is_some() && CATEGORIES.contains(&tab),
+                    "分类仅适用于抖音关键词搜索"
+                );
+            }
             if let Some(word) = keyword.as_deref() {
                 ensure!(
                     !word.trim().is_empty()
@@ -345,7 +425,7 @@ async fn run(
                         dispatch(&mut bridge, root, out, app, json!({"operation":"search"}))
                             .await?;
                     }
-                    let page = landing(&bridge, app, None).await?;
+                    let page = landing(&bridge, app, None, None).await?;
                     let Some(word) = keyword.as_deref() else {
                         return Ok(json!({"app":app,"destination":"search"}));
                     };
@@ -373,19 +453,48 @@ async fn run(
                     )
                     .await?;
                 }
-                "com.ss.android.ugc.aweme" if keyword.is_some() => {
-                    dispatch(
-                        &mut bridge,
-                        root,
-                        out,
-                        app,
-                        json!({"operation":"search","keyword":keyword}),
-                    )
-                    .await?;
+                DOUYIN if keyword.is_some() => {
+                    let word = keyword.as_deref().unwrap();
+                    let mut page = before;
+                    let ready = page
+                        .foreground
+                        .as_deref()
+                        .is_some_and(|s| s.ends_with(".SearchResultActivity"))
+                        && checked(&page, app)?.interesting().any(|n| {
+                            n.package == app && n.short_class() == "EditText" && n.text == word
+                        });
+                    if !ready {
+                        dispatch(
+                            &mut bridge,
+                            root,
+                            out,
+                            app,
+                            json!({"operation":"search","keyword":word}),
+                        )
+                        .await?;
+                        page = landing(&bridge, app, Some(word), None).await?;
+                    }
+                    if let Some(tab) = category.as_deref() {
+                        let target = category_tab(&page, word, tab)
+                            .context("无法唯一识别搜索分类，请重新观察")?;
+                        if target.selected {
+                            return describe(&page, app, None);
+                        }
+                        dispatch(
+                            &mut bridge,
+                            root,
+                            out,
+                            app,
+                            json!({"operation":"category","keyword":word,"category":tab}),
+                        )
+                        .await?;
+                    } else if !ready {
+                        return describe(&page, app, None);
+                    }
                 }
                 _ => bail!("仅支持小红书搜索入口、小红书和抖音关键词搜索"),
             }
-            let page = landing(&bridge, app, keyword.as_deref()).await?;
+            let page = landing(&bridge, app, keyword.as_deref(), category.as_deref()).await?;
             describe(&page, app, None)
         }
         Operation::Watch { .. } | Operation::Diagnose => unreachable!(),
@@ -395,6 +504,44 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn category_only_accepts_the_current_query_and_top_tab() {
+        let old = json!({"result":{"schemaVersion":1,"capabilities":["android.plan"]}});
+        assert!(super::super::supports_android_plan(
+            &old,
+            &json!({"operation":"search"})
+        ));
+        assert!(!super::super::supports_android_plan(
+            &old,
+            &json!({"operation":"category"})
+        ));
+        let xml = r#"<hierarchy><node package="com.ss.android.ugc.aweme" bounds="[0,0][720,1280]">
+            <node package="com.ss.android.ugc.aweme" class="android.widget.EditText" text="狗狗" bounds="[96,56][596,128]"/>
+            <node package="com.ss.android.ugc.aweme" text="综合" selected="true" bounds="[54,158][114,202]"/>
+            <node package="com.ss.android.ugc.aweme" text="视频" bounds="[159,158][219,202]"/>
+            <node package="com.ss.android.ugc.aweme" text="视频" selected="true" bounds="[100,220][240,260]"/>
+        </node></hierarchy>"#;
+        let mut frame = Observation {
+            foreground: Some(format!("{DOUYIN}/.SearchResultActivity")),
+            tree: Some(UiTree::parse(xml).unwrap()),
+            ..Default::default()
+        };
+        let request = json!({"keyword":"狗狗","category":"视频"});
+        let tap = json!({"kind":"tap","target":{"text":"视频","bounds":[159,158,219,202]}});
+        assert!(category_action(&frame, &request, &tap));
+        assert!(category_tab(&frame, "狗狗", "综合").unwrap().selected);
+        let mut wrong = tap.clone();
+        wrong["target"]["bounds"] = json!([100, 220, 240, 260]);
+        assert!(!category_action(&frame, &request, &wrong));
+        for updated in [
+            xml.replace("狗狗", "书桌"),
+            xml.replace("视频", "发送"),
+            xml.replace("220", "158"),
+        ] {
+            frame.tree = Some(UiTree::parse(&updated).unwrap());
+            assert!(!category_action(&frame, &request, &tap));
+        }
+    }
     #[test]
     fn external_calls_reject_unlisted_operations_and_sensitive_screens() {
         assert!(serde_json::from_value::<Operation>(json!({"tool":"tap","text":"发送"})).is_err());

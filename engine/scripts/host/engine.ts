@@ -18,7 +18,7 @@ import { criteriaFor, launchOnly } from "../../src/execution/completion-criteria
 import { newPendingActionId } from "../../src/execution/ids.ts";
 import { PlaybookPlanner } from "../../src/execution/playbook-planner.ts";
 import { UNKNOWN_OUTCOME } from "../../src/execution/run.ts";
-import { searchDestination, withSearchRoute } from "../../src/execution/navigation.ts";
+import { categoryTarget, searchDestination, withSearchRoute } from "../../src/execution/navigation.ts";
 import { swipePixels } from "../../src/execution/scroll.ts";
 import { SkillPlanner } from "../../src/execution/skill-planner.ts";
 import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
@@ -230,8 +230,8 @@ export class Engine {
       this.rulebook ??= loadRuleBook(join(cfg.dataDir, "trajectory"), { signed: this.hooks.constitution }).rulebook;
       this.models = models;
       this.hello = cfg;
-      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan"];
-      for (const feature of ["device.waitUntil", "act.longPress", "act.deeplink"]) {
+      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category"];
+      for (const feature of ["device.waitUntil", "act.longPress", "act.deeplink", "device.searchTab"]) {
         if (cfg.primitiveManifest.includes(feature)) capabilities.push(feature);
       }
       const reply = { kernelVersion: "0.1.0", capabilities, schemaVersion: 1 };
@@ -872,7 +872,10 @@ export class Engine {
       if (firstUse) return firstUse;
     }
     const route = manifest.includes("act.deeplink") && !custom ? searchDestination(task) : null;
-    if (route && model) return withSearchRoute(model, route);
+    if (route && model) {
+      if (!manifest.includes("device.searchTab")) delete route.category;
+      return withSearchRoute(model, route);
+    }
     return (
       custom ??
       model ?? {
@@ -1396,6 +1399,9 @@ function toHostAction(
       return null;
     }
     case "act.tap":
+      if (args["category"] && args["keyword"]) {
+        return { kind: "tap", target: t, searchTab: { keyword: args["keyword"], category: args["category"] } };
+      }
       return { kind: args["longPress"] === true ? "longPress" : "tap", ...(args["x"] !== undefined ? { x: args["x"], y: args["y"] } : {}), ...(t ? { target: t } : {}) };
     case "act.swipe":
       return { kind: "swipe", x1: args["x1"], y1: args["y1"], x2: args["x2"], y2: args["y2"], durationMs: args["durationMs"] ?? 300,
@@ -1421,7 +1427,8 @@ function toHostAction(
 
 interface AndroidPlan {
   app: string; activity: string; treeXml: string; screen: { width: number; height: number };
-  operation: "scroll" | "search" | "input" | "enter";
+  operation: "scroll" | "search" | "input" | "enter" | "category";
+  category?: string;
   bounds?: number[]; direction?: string; keyword?: string;
 }
 
@@ -1432,6 +1439,7 @@ async function planReadOnly(req: AndroidPlan, rulebook: RuleBook) {
   const xhs = req.app === "com.xingin.xhs";
   const query = req.keyword;
   const validQuery = query && query.trim() && [...query].length <= 100 && !/[\x00-\x1f\x7f]/.test(query);
+  const target = req.operation === "category" ? categoryTarget(obs, query, req.category) : null;
   let primitive: string;
   let args: Record<string, unknown>;
   if (req.operation === "scroll") {
@@ -1442,6 +1450,10 @@ async function planReadOnly(req: AndroidPlan, rulebook: RuleBook) {
     if (!pixels) return null;
     primitive = "act.swipe";
     args = { ...pixels, container: req.bounds };
+  } else if (req.operation === "category") {
+    if (!validQuery || !target) return null;
+    primitive = "act.tap";
+    args = {};
   } else if (req.operation === "search") {
     if (obs.inputFocused || (!xhs && (req.app !== "com.ss.android.ugc.aweme" || !validQuery))) return null;
     primitive = "act.deeplink";
@@ -1460,11 +1472,11 @@ async function planReadOnly(req: AndroidPlan, rulebook: RuleBook) {
     }
   }
   const guard = new GuardService({ rulebook, manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 1000 });
-  const decision = await guard.evaluate({ primitive, channel: "L0", args, target: null, targetKey: null, app: req.app,
+  const decision = await guard.evaluate({ primitive, channel: target ? "L1" : "L0", args, target, targetKey: null, app: req.app,
     pageTexts: obs.texts, activity: req.activity, inputFocused: obs.inputFocused, pageKind: obs.pageKind },
     { mode: "execution", stopAtCommit: true, autonomy: null, hasInverse: false, subgoalRequiresSocial: false, socialQuotaRemaining: 0 });
   if (decision.verdict !== "allow" || decision.riskTier !== "R0" || (decision.uncertain && primitive !== "act.swipe")) return null;
-  return toHostAction(primitive, args, null);
+  return toHostAction(primitive, args, target);
 }
 
 /** 起一个引擎端点：从给定的输入输出走 RPC（生产入口与测试共用）。 */
