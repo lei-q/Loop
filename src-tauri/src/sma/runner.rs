@@ -264,10 +264,17 @@ pub async fn execute_with_agent(
             && current["platform"] == expected.platform,
         "插件授权范围已变化，请重新核对任务"
     );
+    let wait = if crate::sma_setup::phones::preparing(serial) {
+        progress("正在等待手机组件安装和验证");
+        Duration::from_secs(150)
+    } else {
+        Duration::from_secs(30)
+    };
     let lease = tokio::select! {
         _=cancel.cancelled()=>return Err(Cancelled.into()),
-        guard=timeout(Duration::from_secs(30),loop_device::reader::exclusive(serial))=>guard.context("等待手机释放读屏连接超时")?,
+        guard=timeout(wait,loop_device::reader::exclusive(serial))=>guard.context("等待手机释放读屏连接超时")?,
     };
+    crate::sma_setup::phones::check_install(serial)?;
     let gateway = match agent {
         Some(agent) => Some(ModelGateway::start(agent, job, &cancel).await?),
         None => None,

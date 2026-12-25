@@ -16,19 +16,13 @@ import type { Ctx } from "../LoopApp";
 import type { Item } from "./model";
 
 type Job = ComputerTask | PhoneTask;
-const liveJob = (job: Job) => ["running", "queued", "waiting", "asking", "need_you"].includes(job.status);
+const liveJob = (job: Job) => ["running", "queued", "waiting", "asking", "need_you", "paused"].includes(job.status);
+const currentPhone = (job: { status: string }) => ["running", "asking", "need_you", "paused"].includes(job.status);
 function jobItem(job: Job): Item {
   const phone = "phoneId" in job;
-  const status =
-    job.status === "running"
-      ? "active"
-      : job.status === "queued"
-        ? "queued"
-        : job.status === "done"
-          ? "done"
-          : job.status === "failed"
-            ? "failed"
-            : "waiting";
+  const status = job.status === "running" ? "active"
+    : job.status === "asking" && phone && job.mode === "sma" && !job.question ? "queued"
+    : job.status === "asking" || job.status === "need_you" ? "waiting" : job.status;
   return {
     key: (phone ? "phone:" : "computer:") + job.id,
     title: job.goal,
@@ -74,7 +68,7 @@ export function useActivity(ctx: Ctx, active: boolean, approval?: Approval) {
   }, [today, active]);
   const ids = [
     ...new Set(
-      assigned?.oneOffs?.filter((t) => ["running", "asking", "need_you"].includes(t.status)).map((t) => t.threadId),
+      assigned?.oneOffs?.filter(currentPhone).map((t) => t.threadId),
     ),
   ];
   const key = JSON.stringify(ids);
@@ -141,7 +135,7 @@ export function useActivity(ctx: Ctx, active: boolean, approval?: Approval) {
         detail: "等待手机重新连接",
       });
   for (const item of assigned?.oneOffs ?? []) {
-    if (!["running", "asking", "need_you"].includes(item.status)) continue;
+    if (!currentPhone(item)) continue;
     const job = jobs.find((j) => j.id === item.id);
     if (job && !liveJob(job)) continue;
     tasks.push(
@@ -153,7 +147,7 @@ export function useActivity(ctx: Ctx, active: boolean, approval?: Approval) {
             thread: item.threadId,
             title: item.title,
             detail: item.question ?? undefined,
-            status: item.status === "running" ? "active" : "waiting",
+            status: item.status === "running" ? "active" : item.status === "paused" ? "paused" : "waiting",
           },
     );
   }
@@ -177,25 +171,40 @@ export function useActivity(ctx: Ctx, active: boolean, approval?: Approval) {
     });
   }
   for (const p of ctx.phones)
-    if (p.running && !tasks.some((t) => t.phone === p.id && t.status === "active")) {
+    if (p.running && !tasks.some((t) => t.phone === p.id && (t.status === "active" || t.title === p.running))) {
       tasks.push({ key: "live:" + p.id, title: p.running, detail: p.name, phone: p.id, status: "active" });
     }
   for (const t of tasks)
     if (t.status === "waiting" && !todos.some((i) => i.thread && i.thread === t.thread)) todos.push(t);
-  const priority = { waiting: 0, active: 1, queued: 2, done: 3, failed: 4 };
+  const priority = { waiting: 0, active: 1, paused: 2, queued: 3, done: 4, failed: 5, stopped: 6 };
   tasks.sort((a, b) => priority[a.status] - priority[b.status]);
-  for (const run of runs.filter((r) => r.endedAt).slice(0, 6)) {
-    if (tasks.some((t) => t.run === run.id)) continue;
-    tasks.push({
-      key: "run:" + run.id,
-      run: run.id,
-      phone: run.phoneId,
-      thread: run.originThread ?? undefined,
-      title: [run.handle, skillTitle(run.skillId)].filter(Boolean).join(" · "),
-      steps: run.steps,
-      status: run.status === "failed" ? "failed" : "done",
-      detail: run.error || ago(run.endedAt!),
+  // A finished one-off may have no run record. Keep its checkmark in the same list.
+  const seen = new Set(tasks.map(t => t.run));
+  const recent: { item: Item; at: number }[] = [];
+  for (const job of jobs) {
+    if (!["done", "failed", "stopped"].includes(job.status)) continue;
+    const item = jobItem(job);
+    if (item.run && seen.has(item.run)) continue;
+    seen.add(item.run);
+    recent.push({ item, at: job.endedAt ?? job.createdAt });
+  }
+  for (const run of runs) {
+    if (!run.endedAt || seen.has(run.id)) continue;
+    seen.add(run.id);
+    recent.push({
+      at: run.endedAt,
+      item: {
+        key: "run:" + run.id,
+        run: run.id,
+        phone: run.phoneId,
+        thread: run.originThread ?? undefined,
+        title: [run.handle, skillTitle(run.skillId)].filter(Boolean).join(" · "),
+        steps: run.steps,
+        status: run.status === "done" ? "done" : run.status === "failed" ? "failed" : "stopped",
+        detail: run.error || ago(run.endedAt),
+      },
     });
   }
+  tasks.push(...recent.sort((a,b) => b.at - a.at).slice(0,6).map(r => r.item));
   return { todos, tasks, stale, loaded: assigned !== undefined };
 }

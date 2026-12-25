@@ -142,19 +142,6 @@
 .insight p {margin:5px 0}
 .insight .plain {font-size:12px;color:var(--fg2)}
 
-.morning>small,.loop .pinned-day svg {color:var(--orange)}
-.morning p {color:var(--fg2);line-height:1.65}
-.loop .pinned-day {text-align:left;border:0;width:100%;background:transparent;color:var(--fg);padding:12px;display:flex;align-items:center;gap:10px;font-size:13px}
-.loop .pinned-day .ts {display:block; margin-top:3px}
-.morning {max-width:760px;margin:20px auto;padding:4px 12px;line-height:1.65}
-.morning h2 {font-weight:520; font-size:20px;line-height:1.7;margin:12px 0}
-.morning>.op-actions {margin:16px 0;gap:10px}
-.morning .inbox-item {display:flex;flex-wrap:wrap;gap:14px}
-.morning .inbox-item>div:first-of-type {flex:1;min-width:160px}
-.morning .shot-thumb img {max-width:65px}
-.morning .inbox-item .op-actions {max-width:none}
-
-.loop .topic-space .morning h2 {white-space:normal;overflow:visible}
 
 .returns {margin-top:18px}
 .returns summary {cursor:pointer}

@@ -43,7 +43,7 @@ import { Icon, type IconName } from "./ui/icons";
 
 import {browser,useBrowser} from "./browser";
 export type TaskTarget = {kind:"run"|"job"|"schedule"|"work"|"content"; id:string; item?:import("./api").CalItem};
-export type Nav = { task?:TaskTarget; workId?:string; draftId?:string; sourceAccountId?:string; sourceRevision?:number; chatDraft?: NonNullable<import("../../spaces/sdk").SpaceProps["adapt"]>["chatDraft"]; page: "today" | "browser" | "apps" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string; phoneId?: string; accountId?: string; focus?: string };
+export type Nav = { reviewResult?: "done" | "failed"; task?:TaskTarget; workId?:string; draftId?:string; sourceAccountId?:string; sourceRevision?:number; chatDraft?: NonNullable<import("../../spaces/sdk").SpaceProps["adapt"]>["chatDraft"]; page: "today" | "browser" | "apps" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string; phoneId?: string; accountId?: string; focus?: string };
 
 export interface FilesOptions {
   mode?: "recent"|"inbox"|"album"|"history"|"qr"|"send"|"favorites";
@@ -488,7 +488,7 @@ export default function LoopApp() {
           {loadError && <div role="alert" className="load-warning">{today ? "Loop 暂时没有刷新成功，先显示上次结果。" : "Loop 暂时还没拿到今天的结果。"} <button className="btn sm" onClick={refresh}>重试</button><details><summary>查看原因</summary><code>{loadError}</code></details></div>}
           {nav.page === "today" && <Today ctx={ctx} data={today} tick={tick} records={nav.focus === "progress"} />}
           {nav.page === view && <Management key={view} view={view} selected={selection} nav={nav} ctx={ctx} tick={tick}/>}
-          {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} review={review} />}
+          {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} review={review} awaitingApproval={!!inThread} />}
           {nav.page === "settings" && <Settings ctx={ctx} nav={nav} />}
           {nav.page === "space" && curSpace && <SpaceHost key={curSpace.id+(nav.tab?.startsWith("seed:")?nav.tab:nav.chatDraft?.id??"")} id={curSpace.id} chatDraft={nav.chatDraft} ctx={ctx} accounts={today?.accounts ?? []} tab={nav.tab} tick={tick} />}
         </main>
@@ -500,7 +500,7 @@ export default function LoopApp() {
             <div className="chat-veil" onClick={closeChat} />
             <aside className="chat-drawer">
               <div className="chat-drawer-head"><b>和 Loop 讨论</b><button className="btn sm gh" onClick={()=>navigate({page:"chat"})}>展开对话</button><button className="ibtn" onClick={closeChat} aria-label="关闭对话"><Icon name="close" size={17} /></button></div>
-              <div className="chat-drawer-chat"><Chat ctx={ctx} data={today} tick={tick} review={review} /></div>
+              <div className="chat-drawer-chat"><Chat drawer ctx={ctx} data={today} tick={tick} review={review} awaitingApproval={!!inThread} /></div>
             </aside>
           </>
         )}

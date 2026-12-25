@@ -69,12 +69,36 @@
 .desk-compose-row .desk-tool:last-child:hover:not(:disabled) { background:var(--mint); color:var(--bg); }
 .desk-item { margin-bottom:8px; padding:12px 14px; border:1px solid var(--line); border-radius:15px; background:var(--panel2); overflow-wrap:anywhere; }
 .desk-item b { display:block; font-weight:550; user-select:text; }
+.desk-recent { padding:10px 6px 4px; color:var(--fg2); font-size:12px; }
+.desk-panel .desk-jump { display:flex; align-items:center; gap:4px; font-size:12px; color:var(--fg2); }
+.desk-item.desk-task { padding:0; margin:0; background:none; border:0; border-radius:9px; }
+.desk-task summary { display:grid; grid-template-columns:16px minmax(0,1fr) 16px; align-items:center; gap:10px; padding:9px 6px; cursor:pointer; border-radius:9px; }
+.desk-task summary:hover,.desk-task[open] { background:var(--panel2); }
+.desk-task summary > svg { color:var(--fg3); }
+.desk-task[open] summary > svg { transform:rotate(180deg); }
+.desk-task:not([open]) b { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.desk-task .desk-check { border:1px solid var(--fg4); border-radius:5px; display:grid; place-items:center; height:16px; align-self:start; margin-top:2px; line-height:1; }
+.desk-task.done .desk-check { background:var(--mint); color:var(--bg); border-color:transparent; }
+.desk-task.done b,.desk-task.stopped b { color:var(--fg2); }
+.desk-task.active .desk-check { border:0; }
+.desk-task [data-motion=quiet] .desk-check { color:var(--amber); }
+.desk-task [data-motion=quiet] small { color:var(--fg); }
+.desk-task [data-motion=running] .desk-check::after {
+  content:""; width:12px; height:12px; border:2px solid var(--line2); border-top-color:var(--blue);
+  border-right-color:var(--blue); border-radius:50%; animation:desk-running 1.3s linear infinite;
+}
+@keyframes desk-running { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { .desk-task [data-motion=running] .desk-check::after { animation:none; } }
+.desk-task.waiting .desk-check { color:var(--orange); border-color:currentColor; }
+.desk-task.failed .desk-check { color:var(--red); border-color:currentColor; }
+.desk-task .desk-actions { margin:0; padding:0 8px 10px 32px; }
 .desk-upper { display:flex; align-items:center; color:var(--fg3); gap:3px; font-size:11px; margin-bottom:6px; }
 .desk-upper span:last-child:not(:first-child) { margin-left:auto; }
 .desk-item.active .desk-upper { color:var(--mint); }
 .desk-item.waiting .desk-upper { color:var(--orange); }
 .desk-item.failed .desk-upper { color:var(--red); }
 .desk-item p { margin:5px 0 0; color:var(--fg2); font-size:12px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; user-select:text; }
+.desk-item.desk-task p { display:block; margin:0 10px 10px 32px; white-space:pre-wrap; }
 .desk-actions { display:flex; gap:5px; flex-wrap:wrap; margin-top:10px; }
 .desk-actions button { display:flex; align-items:center; gap:5px; padding:4px 9px; font-size:11.5px; color:var(--fg2); background:var(--panel); border-radius:8px; border:1px solid var(--line); }
 .desk-actions button:hover { color:var(--fg); border-color:var(--fg4); }

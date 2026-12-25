@@ -137,13 +137,14 @@ async function cover(file: File) {
   return data.length <= 300000 ? data : canvas.toDataURL("image/jpeg", 0.5);
 }
 
-export default function Creative({ creative: api, revision, toast }: SpaceProps) {
+export default function Creative({ creative: api, revision, toast, tab }: SpaceProps) {
   if (!api) throw Error("当前宿主不支持创意收录");
   const [items, setItems] = useState<Idea[]>([]);
   const [ready, setReady] = useState(false);
   const [query, setQuery] = useViewState("query", "");
   const [sourceFilter, setSource] = useViewState("platform", "");
-  const [favorite, setFavorite] = useViewState("favorite", false);
+  const [favorite, setFavorite] = useViewState("favorite", tab === "favorites");
+  const [startNew, setStartNew] = useViewState("startNew", tab === "new");
   const [selected, setSelected] = useViewState<number[]>("picked", []);
   const [edit, setEdit] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
@@ -205,6 +206,12 @@ export default function Creative({ creative: api, revision, toast }: SpaceProps)
     dialog.current?.showModal();
     if (dialog.current) dialog.current.scrollTop = 0;
   };
+  useEffect(() => {
+    if (startNew && !api.readerId) {
+      setStartNew(false);
+      void open();
+    }
+  }, [startNew]);
   async function act(
     action: Parameters<NonNullable<SpaceProps["creative"]>["items"]>[0],
     id?: number,

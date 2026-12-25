@@ -29,6 +29,10 @@ def run(page, url):
     expect(ops.locator(".ops-nav button")).to_have_count(3)
     expect(ops.locator(".ops-graph button")).to_have_count(7)
     expect(ops.locator(".ops-roster .ops-spark")).to_have_count(4)
+    expect(ops.locator(".ops-side .ops-web")).to_be_visible()
+    expect(ops.locator(".ops-roster .ops-spark").last).to_be_in_viewport()
+    assert abs(ops.locator(".ops-performance").bounding_box()["y"]
+               - ops.locator(".ops-side").bounding_box()["y"]) <= 1
     ops.locator(".ops-graph button").last.focus()
     expect(ops.locator(".ops-graph button b")).to_have_text("96,541")
     for width in [1440, 1024, 820, 640]:

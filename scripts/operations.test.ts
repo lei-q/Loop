@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { originAt, goalProgress, normalizeToday, packageOf, participation, related, report, workStatus } from "../src/loop/operations";
+import { originAt, followerProgress, goalProgress, normalizeToday, packageOf, participation, related, report, workStatus } from "../src/loop/operations";
 import type { AccountView, PhoneView, TodayView } from "../src/loop/api";
 
 const accounts = [
@@ -50,6 +50,19 @@ test("goal progress requires a concrete follower target and a measured value",()
   expect(goalProgress("粉丝达到10万",86400)).toContain("86.4%");
   expect(goalProgress("每月涨粉1万",5000)).toBe("");
   expect(goalProgress("半年做到 1 万粉",null)).toBe("");
+});
+test("follower goals distinguish zero, remaining, achieved and exceeded totals",()=>{
+  expect(followerProgress("本季度粉丝达到 10 万",86400)).toEqual({followers:86400,target:100000,remaining:13600,percent:"86.4%"});
+  expect(followerProgress("粉丝达到 10,000，优先教程",0)?.percent).toBe("0.0%");
+  expect(followerProgress("做到 １.２ 万粉丝",12000)?.remaining).toBe(0);
+  expect(followerProgress("粉丝达到 1 千",1200)).toEqual({followers:1200,target:1000,remaining:-200,percent:"120.0%"});
+  expect(followerProgress("粉丝达到10万",99999)?.percent).toBe("<100%");
+});
+test("ambiguous or incomplete goals never produce a progress bar",()=>{
+  for (const goal of ["粉丝达到10亿","粉丝达到10,00","粉丝达到10%","新增粉丝达到2万","粉丝达到1万至2万",
+    "粉丝达到1万，粉丝达到2万","粉丝达到0","达到10万播放","每天做到1千粉","目前不到1万粉"]) {
+    expect(followerProgress(goal,15000)).toBeNull();
+  }
 });
 test("execution status never implies a verified public post",()=>{
   expect(workStatus({skillId:"xhs.publish",status:"queued"})).toBe("待发布");

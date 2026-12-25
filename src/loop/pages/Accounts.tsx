@@ -13,8 +13,8 @@ import { AccountDetail, AccountView, ago, fans, loop, signed, skillTitle, STATUS
 import type { Ctx } from "../LoopApp";
 import { Dropdown } from "../ui/Dropdown";
 import { Sheet } from "../ui/Sheet";
-import { goalProgress, postDiscussion, when, workStatus } from "../operations";
-import { Spark } from "./Today";
+import { postDiscussion, when, workStatus } from "../operations";
+import { FollowerGoal, FollowerTrend } from "../ui/FollowerMetrics";
 import { RemoveSheet, Rename } from "../ui/Manage";
 import { AssignedPanel } from "../ui/Assigned";
 import { Icon } from "../ui/icons";
@@ -145,7 +145,6 @@ function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: C
   const draft=editing?edit.value:null;
   const setDraft=(v:string|null)=>{setEditing(v!==null);if(v===null)edit.discard();else edit.change(v)};
   const [busy, setBusy] = useState(false);
-  const progress = goalProgress(goal, a.followers);
   const week = a.weekDelta, prev = a.previousWeekDelta;
   const saveGoal = async () => {
     if (draft === null || busy || edit.conflict) return;
@@ -175,14 +174,14 @@ function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: C
         <div><small>近 7 天净增</small><strong>{signed(week ?? null)}</strong>
           {week != null && prev != null && <small>比上周 {signed(week - prev)}</small>}
         </div>
-        <div><small>近 7 天趋势</small>{a.trend.filter(n => n != null).length > 1 ? <Spark data={a.trend}/> : <strong>—</strong>}</div>
+        <div><small>近 7 天趋势</small><FollowerTrend data={a.trend}/></div>
       </div>
       <PublishZone a={a} ctx={ctx} key={a.id}/>
       <div className="account-goal" id="account-goal">
         <small>运营目标</small>
         {draft === null ? <>
           <span className="account-goal-text">{goal || "尚未设置"}</span>
-          {progress && <b>{progress}</b>}
+          <FollowerGoal goal={goal} followers={a.followers}/>
           <button className="plain" onClick={() => setDraft(goal)}>{goal ? "修改目标" : "设置目标"}</button>
         </> : <div className="form account-goal-form">
           <textarea autoFocus aria-label="运营目标" rows={2} maxLength={500} disabled={busy} value={draft}

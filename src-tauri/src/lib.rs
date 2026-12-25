@@ -130,6 +130,7 @@ pub fn run() {
             let engine = tauri::async_runtime::block_on(engine::Engine::start(
                 store.clone(), mgr.clone(), paths, db.clone(),
             ))?;
+            tauri::async_runtime::spawn(sma_setup::phones::watch(app.handle().clone(), engine.clone()));
             exchange::init(db.with_added_extension("exchange"))?;
             app.manage(creative::Inboxes::start(
                 db.with_added_extension("feishu.json"),
@@ -453,6 +454,8 @@ pub fn run() {
             cycle_cmds::loop_cycle_act,
             cycle_cmds::loop_cycle_preview,
             cycle_cmds::loop_local_media_preview,
+            cycle_cmds::loop_workspace_media,
+            cycle_cmds::loop_output_text,
             cycle_cmds::loop_cycle_upload,
             cycle_cmds::loop_cycle_history,
             cycle_cmds::loop_cycle_signal,

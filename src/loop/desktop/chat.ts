@@ -126,14 +126,6 @@ export function useDeskChat(ctx: Ctx, active: boolean, notify: (s: string) => vo
             ]
           : undefined,
         thinking: thinking.on ? thinking.level : null,
-        discussion:
-          sel === TODAY && ctx.today
-            ? {
-                key: "daily:" + new Date(ctx.today.updatedAt).toDateString(),
-                title: "今日简报",
-                evidence: ctx.today.sentence,
-              }
-            : undefined,
       });
       if (!id) changeDraft(draftId, (prev) => [...new Set([...prev, ...files])].slice(0, 10));
       ctx.refresh();
@@ -165,7 +157,7 @@ export function useDeskChat(ctx: Ctx, active: boolean, notify: (s: string) => vo
       notify(String(e));
     }
   };
-  const topic = context?.title ?? (sel === TODAY ? "今日简报" : threads.find((t) => t.id === sel)?.title || "新话题");
+  const topic = context?.title ?? (threads.find((t) => t.id === sel)?.title || "新话题");
   const topics = threads.map(({ id, title }) => ({ id, title }));
   return {
     view: {

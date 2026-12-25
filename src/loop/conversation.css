@@ -96,3 +96,31 @@
 }
 .comp .bt .chat-stop { margin-left:auto; border-radius:var(--radius-pill); gap:4px; }
 @media (prefers-reduced-motion:reduce) { .chat-position .typing i { animation:none; } }
+
+.apv.computer-approval {
+  z-index:200; animation:none; width:min(490px,calc(100vw - 36px)); max-height:calc(100vh - 116px); overflow:auto;
+  padding:20px; gap:12px; color:var(--reply-text); background:var(--reply-card);
+  border-color:var(--reply-line); line-height:1.65; overflow-wrap:anywhere;
+}
+.computer-approval h3 { margin:0; font-size:18px; font-weight:600; }
+.computer-approval p,.computer-result p { margin:0; font-size:14px; }
+.computer-approval .approval-scope { font-size:13px; padding:10px 12px; border-radius:10px; background:var(--reply-inset); user-select:text; }
+.approval-scope .apv-b,.computer-approval pre { margin-top:8px; }
+.computer-approval summary,.computer-result summary { cursor:pointer; font-size:13px; color:var(--reply-muted); }
+.computer-approval input { padding:8px; color:var(--reply-text); background:var(--reply-field); border:1px solid var(--reply-control-line); }
+.computer-approval .apv-b:last-child { padding-top:12px; border-top:1px solid var(--reply-line); }
+.computer-result {
+  width:100%; max-width:750px; padding:14px 18px; border:1px solid var(--reply-line);
+  border-radius:14px; display:grid; grid-template-columns:minmax(0,1fr); gap:8px;
+  background:var(--reply-card); color:var(--reply-text); overflow-wrap:anywhere; line-height:1.7;
+}
+.computer-result header { display:flex; align-items:center; justify-content:space-between; font-size:13px; color:var(--reply-muted); }
+.computer-result.failed header { color:var(--reply-danger); }
+.computer-result.waiting header { color:var(--reply-warning); }
+.computer-result .result-more { color:var(--reply-link); justify-self:start; font-size:13px; }
+.computer-result details { color:var(--reply-muted); }
+.computer-result details p { margin:8px 0; white-space:pre-wrap; }
+.computer-result .output-links { margin:0; }
+.reply-prose { font-size:15px; line-height:1.8; overflow-wrap:anywhere; min-width:0; }
+.reply-prose .md-table { display:block; overflow:auto; }
+.reply-prose .md-code { max-width:100%; overflow:auto; }

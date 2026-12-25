@@ -66,7 +66,9 @@ function matching(req: ChatRequest, reasons: Map<Capability,string>): Set<Capabi
   if (req.wake?.completed?.length || matches("research", /研究|同行|对标|竞品|运营|涨粉|获客|增长|策略|规划|经营|目标|复盘/)) ids.add("research");
   const scheduling = matches("schedule", /定时|每天|每周|每月|每隔|每.{0,5}(小时|分钟|天|周)|周期|日常|安排|排期|重复|停掉|停用|暂停|恢复|取消|计划|长期|持续|运营/);
   if (scheduling) ids.add("schedule");
-  if (req.plan?.trim() || req.goalMode || req.wake || scheduling || matches("plan", /先.+再|然后|并且|分别|批量|多平台/)) ids.add("plan");
+  if (req.plan?.trim() || req.goalMode || req.wake || scheduling ||
+      matches("plan", /先.+再|然后|并且|分别|批量|多平台|任务清单|待办清单|分步|逐项|\bto[ -]?do\b/im) ||
+      matches("plan", /(?:^|\n)\s*1[.、）)]\s*\S[\s\S]*\n\s*2[.、）)]\s*\S/)) ids.add("plan");
   if (matches("xhs", /小红书|养号|运营空间|内容表现|xhs/i) || req.sma?.app === xhsApp) ids.add("xhs");
   const ongoing = req.latestTask && !["done", "failed", "stopped"].includes(req.latestTask.status);
   const resume = followUp && req.messages.slice(-4).some(m => m.calls?.some(c => /^(phone_|run_skill|run_sma)/.test(c.name)));

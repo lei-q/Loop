@@ -28,7 +28,7 @@ export interface Item {
   key: string;
   title: string;
   detail?: string;
-  status: "active" | "waiting" | "queued" | "done" | "failed";
+  status: "active" | "waiting" | "paused" | "queued" | "done" | "failed" | "stopped";
   phone?: string;
   thread?: string;
   run?: string;
@@ -45,6 +45,7 @@ export type DesktopState = {
   status: string;
   reveal?: number;
   stale: boolean;
+  loadingTasks: boolean;
   sleeping: boolean;
   tasks: Item[];
   todos: Item[];

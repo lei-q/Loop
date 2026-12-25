@@ -385,13 +385,21 @@ pub fn record_engine_run(
 fn save(store: &Store, e: &PhoneTask) -> Result<()> {
     let mut conn = store.conn();
     let tx = conn.transaction()?;
+    let steps = serde_json::to_string(&e.steps)?;
+    // Keep progress accurate even when the topic was closed during a phone task.
+    tx.execute(
+        "UPDATE plan_step SET updated_at=?1
+         WHERE thread_id=?2 AND errand_id=?3 AND status='doing'
+         AND EXISTS (SELECT 1 FROM errand WHERE id=?3 AND (status<>?4 OR steps<>?5))",
+        params![now_ms(), e.thread_id, e.id, e.status, steps],
+    )?;
     let updated = tx.execute(
         "UPDATE errand SET status=?2, history=?3, steps=?4, question=?5, answer=?6, result=?7, error=?8, run_id=?9, cost_cny=?10, skill_id=?11, skill_title=?12, ended_at=?13 WHERE id=?1",
         params![
             e.id,
             e.status,
             serde_json::to_string(&e.history)?,
-            serde_json::to_string(&e.steps)?,
+            steps,
             e.question.as_ref().map(|q| q.to_string()),
             e.answer,
             e.result,

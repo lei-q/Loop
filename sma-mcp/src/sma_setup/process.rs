@@ -97,6 +97,9 @@ pub(crate) async fn terminate(child: &mut tokio::process::Child) {
         let _ = Command::new("taskkill.exe")
             .creation_flags(0x0800_0000)
             .args(["/PID", &pid.to_string(), "/T", "/F"])
+            // stdout belongs exclusively to the MCP JSON-RPC stream.
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status()
             .await;
     }

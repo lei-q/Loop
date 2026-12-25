@@ -616,6 +616,7 @@ const handlers: Record<string, (a: any) => any> = {
     const w=findWork(p.id,p.revision);const name=token+"-"+p.name;
     mockPhotos[name]="data:image/jpeg;base64,"+mockPhotos[token];w.files.push(name);return {work:mockSave(w,"waiting")};
   },
+  loop_workspace_media:({path})=>mockPhotos[path]||"",
   loop_local_media_preview:({path})=>mockPhotos[path]||'',
   loop_cycle_preview:({id,index})=>mockPhotos[board.work.find(w=>w.id===id)!.files[index]]||"-",
   loop_cycle_generate:({id,revision})=>{const w=findWork(id,revision);w.title=w.topic;w.body=w.brief||"用同一份酱汁搭配三种早餐，试试不同口感。";w.tags="#早餐";w.contentId="post-"+id;w.draftId="draft-"+id;w.suggestedAt=Date.now()+H;return mockSave(w,"review")},

@@ -78,6 +78,7 @@
 .ops-body :is(.ops-event,button.ops-line,.ops-tools button):hover { background:var(--panel2); }
 .ops-dashboard { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(355px,1fr); align-items:start; gap:var(--column-gap); }
 .ops-side,.ops-strategies { display:grid; gap:var(--content-gap); min-width:0; }
+.ops-side .ops-web { grid-column:1/-1; min-width:0; margin-bottom:0; }
 .ops-performance { padding:0; overflow:hidden; }
 .ops-audience { padding:var(--space-5) var(--space-6); }
 .ops-audience-head { display:flex; align-items:flex-end; gap:clamp(20px,4cqw,64px); }

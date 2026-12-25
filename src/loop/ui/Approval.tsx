@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Approval, ApprovalAnswer, loop, onApproval, RISK, schedText, skillTitle, TRUST } from "../api";
+import { computerAction, isComputerApproval } from "../computerApproval";
 import { Icon } from "./icons";
 
 /**
@@ -24,8 +25,10 @@ export function useApproval(toast:(t:string,bad?:boolean)=>void) {
 
   const answerQuestion = async (text: string) => {
     setBusy(true);
-    try { await loop.computerQuestionAnswer(cur.id, text); } catch (e) { toast(String(e), true); }
-    setQueue((q) => q.filter((x) => x.id !== cur.id));
+    try {
+      await loop.computerQuestionAnswer(cur.id, text);
+      setQueue(q=>q.filter(x=>x.id!==cur.id));
+    } catch (e) { toast(String(e), true); }
     setBusy(false);
   };
   return {cur, answer, answerQuestion, busy, remaining:queue.length-1};
@@ -78,10 +81,47 @@ export function PlanReview({request,inline=false}:{request:Request;inline?:boole
   );
 }
 
+function ComputerApproval({ request }: { request: Request }) {
+  const {cur, busy, answer, remaining} = request;
+  const [more, setMore] = useState(false);
+  const {title, scope, reason, notice} = computerAction(cur);
+  return <section className="apv computer-approval" role="alertdialog" aria-label={title}>
+    <div className="plan-kicker"><Icon name="shield" size={16}/>需要你确认{remaining > 0 && ` · 还有 ${remaining} 项`}</div>
+    <h3>{title}</h3>
+    {reason && <p>{reason}</p>}
+    {scope.length > 0 && <div className="approval-scope">{scope.map(line => <div key={line}>{line}</div>)}</div>}
+    <p className="dim">{notice}</p>
+    <details><summary>查看操作详情</summary><pre className="apv-args">{cur.args || "未提供操作详情"}</pre></details>
+    {more && !cur.tainted && <div className="approval-scope">
+      <p>扩大授权后，Loop 后续的电脑操作可以自动执行。始终允许会应用到所有话题，可在设置中撤回。</p>
+      <div className="apv-b">
+        <button className="btn sm" disabled={busy} onClick={()=>answer("thread")}>本话题都允许</button>
+        <button className="btn sm" disabled={busy} onClick={()=>answer("always")}>始终允许</button>
+      </div>
+    </div>}
+    <div className="apv-b">
+      {!cur.tainted && <button className="btn gh sm" disabled={busy} aria-expanded={more} onClick={()=>setMore(!more)}>更多授权选项</button>}
+      <span className="sp"/>
+      <button className="btn" disabled={busy} onClick={()=>answer("deny")}>不允许</button>
+      <button className="btn pri" disabled={busy} onClick={()=>answer("once")}>{busy?"提交中…":"允许这一次"}</button>
+    </div>
+  </section>;
+}
+
 export function ApprovalDock({request}:{request:Request}) {
   const {cur,answer,answerQuestion,busy,remaining}=request;
   if (cur.kind==="plan") return <PlanReview key={cur.id} request={request}/>;
+  if (isComputerApproval(cur))
+    return <ComputerApproval key={cur.id} request={request}/>;
   const question = cur.kind === "computer-question" && cur.questions?.[0];
+  if (question) return <section className="apv computer-approval" role="dialog" aria-label="需要你补充">
+    <h3>{question.header || "需要你补充"}</h3><p>{question.question}</p>
+    <div className="apv-b">{question.options?.map(o => <button className="btn" disabled={busy} key={o.label}
+      title={o.description} onClick={()=>answerQuestion(o.label)}>{o.label}</button>)}</div>
+    {question.isOther !== false && <input type={question.isSecret?"password":"text"} disabled={busy} placeholder="输入你的回答，回车提交"
+      onKeyDown={e=>{if(e.key==="Enter" && !e.nativeEvent.isComposing && e.currentTarget.value.trim()) answerQuestion(e.currentTarget.value.trim())}}/>}
+    <button className="btn gh sm" disabled={busy} onClick={()=>answerQuestion("")}>跳过</button>
+  </section>;
   const install = cur.kind === "install";
   const what = cur.level === "exec" ? "执行" : "写入";
   const once = install || cur.tainted === true; // only this one time: nothing is remembered for the topic or for good
@@ -96,7 +136,6 @@ export function ApprovalDock({request}:{request:Request}) {
       </div>
       {cur.tainted && <div className="dim" role="note">这次调用的参数可能来自刚读到的屏幕、网页或外部工具的内容（别人写的文字）：看清楚再允许。这类调用每次都要问你。</div>}
       <pre className="apv-args" title={install ? "要安装的内容" : "这次调用带的参数"}>{cur.args || "（没有参数）"}</pre>
-      {question && <div className="apv-question"><b>{question.header || "Codex 想问你"}</b><p>{question.question}</p>{question.options?.map((o) => <button className="btn" disabled={busy} key={o.label} onClick={() => answerQuestion(o.label)}>{o.label}</button>)}{question.isOther !== false && <input disabled={busy} placeholder="输入你的回答，回车提交" onKeyDown={(e) => { if (e.key === "Enter" && e.currentTarget.value.trim()) answerQuestion(e.currentTarget.value.trim()); }} />}</div>}
       <div className="apv-b">
         <button className="btn pri" disabled={busy} onClick={() => answer("once")}>{install ? "允许安装" : "允许这一次"}</button>
         {!once && <button className="btn" disabled={busy} onClick={() => answer("thread")} title="这个话题里，这个操作不再问">这个话题都允许</button>}

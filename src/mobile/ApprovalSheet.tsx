@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { type Approval, loop, onApproval, RISK } from "../loop/api";
+import { computerAction, isComputerApproval } from "../loop/computerApproval";
 import { words } from "./Toast";
 
 /**
@@ -21,14 +22,19 @@ export function ApprovalSheet({ toast, offline }: { toast: (m: string, err?: boo
     try { await loop.extApprove(cur.id, d); setQueue(q=>q.filter(x=>x.id!==cur.id)); } catch (e) { toast(words(e), true); }
     setBusy(false);
   };
+  const computer = isComputerApproval(cur) ? computerAction(cur) : null;
   const plan = cur.kind === "plan";
   const install = cur.kind === "install";
   const what = cur.level === "exec" ? "执行" : "写入";
   return (
-    <div className="m-sheet" role="alertdialog" aria-label="需要你允许">
-      <div className="m-title">{plan ? "执行计划" : install ? "Loop 想帮你安装下面这些" : `Loop 想${what}：${cur.server} · ${cur.tool}`}</div>
-      <div className="m-note dim">{plan ? "核对目标和操作范围，取消后可在原对话调整要求" : install ? "装之前先给你看里面有什么" : `${RISK[cur.level]}类操作，你允许了才会做`}{queue.length > 1 ? ` · 还有 ${queue.length - 1} 个在等` : ""}</div>
-      <pre className="m-args">{cur.args || "（没有参数）"}</pre>
+    <div key={cur.id} className="m-sheet" role="alertdialog" aria-label="需要你允许">
+      <div className="m-title">{computer ? computer.title : plan ? "执行计划" : install ? "Loop 想帮你安装下面这些" : `Loop 想${what}：${cur.server} · ${cur.tool}`}</div>
+      <div className="m-note dim">{computer ? computer.reason : plan ? "核对目标和操作范围，取消后可在原对话调整要求" : install ? "装之前先给你看里面有什么" : `${RISK[cur.level]}类操作，你允许了才会做`}{queue.length > 1 ? ` · 还有 ${queue.length - 1} 个在等` : ""}</div>
+      {computer ? <>
+        {computer.scope.map(line=><div className="m-note" key={line}>{line}</div>)}
+        <div className="m-note dim">{computer.notice}</div>
+        <details><summary>查看操作详情</summary><pre className="m-args">{cur.args}</pre></details>
+      </> : <pre className="m-args">{cur.args || "（没有参数）"}</pre>}
       <div className="m-acts">
         <button className="m-btn pri" disabled={busy || offline} onClick={() => answer("once")}>{plan ? "确认执行" : install ? "允许安装" : "允许这一次"}</button>
         <button className="m-btn" disabled={busy} onClick={() => answer("deny")}>{plan ? "取消计划" : install ? "不装" : "不允许"}</button>

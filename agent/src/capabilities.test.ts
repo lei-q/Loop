@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { inventory, mediaTools, videoRequest } from "../computer/capabilities";
 import { checkExport, exportStamp, parseBoard, renderMotion, sceneSource } from "../computer/codex/motion";
-import { codexThreadStartParams } from "../computer/codex/task";
+import { codexThreadStartParams, deliveredFiles } from "../computer/codex/task";
 import { codexProviderConfig } from "../computer/codex/app-server";
 import { loopTools } from "../skills/loop-tools";
 import { chatPi, contextLines, type ChatRequest } from "../planner/chat";
@@ -19,7 +19,28 @@ const req = (...lines: string[]): ChatRequest => ({
   skillCatalog:[video, improve],
 });
 const names = (r: ChatRequest) => skillCoordination(r).map(s => s.id);
+
+test("任务清单和编号委托加载进度工具，单个问题不主动拆解", () => {
+  for (const pi of [true, false]) {
+    for (const text of ["整理待办清单", "列一个 to do", "1. 收集素材\n2. 整理选题\n3. 写初稿"]) {
+      const policy = assemble(req(text), "full", pi);
+      expect(policy.groups.has("plan")).toBe(true);
+      expect(policy.system).toContain("有结果才标 done");
+    }
+    expect(assemble(req("这篇标题怎么样"), "full", pi).groups.has("plan")).toBe(false);
+  }
+});
 const board = {format:"square", accent:"#00ccee", scenes:[{title:"LOOP", detail:"试验", style:"orbit", seconds:2}]};
+
+test("电脑任务只收集交付目录中的普通文件",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"loop-delivery-"));
+  try {
+    await writeFile(join(dir,"报告.md"),"正文");
+    await writeFile(join(dir,".cache"),"进度");
+    expect(await deliveredFiles(dir)).toEqual([join(dir,"报告.md")]);
+    expect(await deliveredFiles(join(dir,"missing"))).toEqual([]);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
 
 test("视频制作仅在需要成片时提示，手选、补充要求和禁用状态互不污染", () => {
   for (const text of ["制作视频", "做一条抖音视频\n要竖屏","把它做成动画","导出成片","剪个短片"]) {
@@ -31,6 +52,8 @@ test("视频制作仅在需要成片时提示，手选、补充要求和禁用�
   expect(names(req("做个视频","按这个继续"))).toContain("video-production");
   expect(names({...req("制作视频"),skillCatalog:[]})).not.toContain("video-production");
   expect(names({...req("继续"),aiSkills:[{...video,instructions:"制作步骤",tools:[]}]})).toContain("video-production");
+  expect(videoRequest("先做素材摸底，不产出成片，生成带时间戳的转写稿")).toBe(false);
+  expect(videoRequest("只做只读调研和新建文字稿，不导出成片")).toBe(false);
   expect(videoRequest("制作视频脚本")).toBe(false);
 });
 

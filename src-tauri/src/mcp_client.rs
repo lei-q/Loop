@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::Mutex,
     time::timeout,
@@ -21,7 +21,7 @@ impl std::error::Error for TransportLost {}
 struct Connection {
     child: Child,
     input: ChildStdin,
-    output: Lines<BufReader<ChildStdout>>,
+    output: BufReader<ChildStdout>,
     next: u64,
 }
 impl Connection {
@@ -33,7 +33,7 @@ impl Connection {
             .spawn()?;
         let mut conn = Self {
             input: child.stdin.take().unwrap(),
-            output: BufReader::new(child.stdout.take().unwrap()).lines(),
+            output: BufReader::new(child.stdout.take().unwrap()),
             child,
             next: 0,
         };
@@ -53,8 +53,7 @@ impl Connection {
         self.send(json!({"jsonrpc":"2.0","id":self.next,"method":method,"params":params}))
             .await?;
         loop {
-            let line = self.output.next_line().await?.context("MCP 服务已退出")?;
-            let msg: Value = serde_json::from_str(&line)?;
+            let msg = read_response(&mut self.output).await?;
             if msg["id"] != self.next {
                 continue;
             }
@@ -64,6 +63,39 @@ impl Connection {
             return msg.get("result").cloned().context("缺少 MCP 返回值");
         }
     }
+}
+
+async fn read_response(output: &mut (impl AsyncBufReadExt + Unpin)) -> Result<Value> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        ensure!(
+            output.read_until(b'\n', &mut line).await? > 0,
+            "MCP 服务已退出"
+        );
+        // Previously installed Windows plugins inherit stdout in taskkill.exe.
+        // Its localized PID messages may not even be UTF-8. Never retry a call.
+        let bytes = line.trim_ascii();
+        if cfg!(windows)
+            && !bytes.starts_with(b"{")
+            && bytes
+                .windows(5)
+                .any(|w| &w[..4] == b"PID " && w[4].is_ascii_digit())
+        {
+            continue;
+        }
+        return Ok(serde_json::from_slice(bytes)?);
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn legacy_taskkill_output_does_not_lose_the_next_receipt() {
+    let mut input = &b"\xb3\xc9\xb9\xa6: PID 1234\r\nSUCCESS: Terminated PID 42\r\n{\"id\":3,\"result\":\"PID 45\"}\n"[..];
+    let msg = read_response(&mut input).await.unwrap();
+    assert_eq!(msg, json!({"id":3,"result":"PID 45"}));
+    assert!(read_response(&mut input).await.is_err());
+    assert!(read_response(&mut &b"{broken PID 12\n"[..]).await.is_err());
 }
 pub struct Client(Mutex<Option<Connection>>);
 impl Client {

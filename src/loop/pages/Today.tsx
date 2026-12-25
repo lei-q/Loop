@@ -3,6 +3,7 @@ import { dailyBrief, attentionRank } from "../brief";
 import { ReplyRulesEditor } from "../ui/Assigned";
 import { TRUST, type JobTask } from "../api";
 import { useEffect, useState } from "react";
+import { useViewState } from "../../../spaces/sdk";
 import { dateLabel, skillTitle, type AccountDetail, type AccountView, type AskView, type DraftView, type TodayView, ago, fans, signed, STATUS, loop } from "../api";
 import { featured, goalProgress, postDiscussion, when, workStatus } from "../operations";
 import type { Ctx } from "../LoopApp";
@@ -14,6 +15,7 @@ import { useSessionDraft } from "../useSessionDraft";
 import { decide } from "./chatStore";
 import { phoneDecision } from "../phoneDecision";
 import { Progress } from "./Progress";
+import { FollowerGoal, FollowerTrend } from "../ui/FollowerMetrics";
 
 function AskShot({ ask }: { ask: AskView }) {
   const path: string | undefined = ask.payload?.shot;
@@ -29,8 +31,6 @@ function AskShot({ ask }: { ask: AskView }) {
   return <><button className="shot-thumb" onClick={() => setBig(true)} title="放大当时的画面"><img src={src} alt="当时的画面"/></button>{big && <Sheet icon="▯" title="当时手机上的画面" sub={`${ago(ask.payload.shotAt ?? ask.createdAt)} · ${ask.title}`} width={420} onClose={() => setBig(false)}><img className="ask-shot" src={src} alt="当时手机上的画面" /></Sheet>}</>;
 }
 
-
-export function Spark({ data }: { data: (number | null)[] }) { const v = data.filter((x): x is number => x != null); if (v.length < 2) return <svg width="64" height="22" />; const min = Math.min(...v), max = Math.max(...v), span = max - min || 1; const pts = data.map((x, i) => (x == null ? null : `${(i / (data.length - 1)) * 62 + 1},${21 - ((x - min) / span) * 20}`)).filter(Boolean).join(" "); return <svg width="64" height="22"><polyline points={pts} fill="none" stroke={v[v.length - 1] >= v[0] ? "var(--orange)" : "var(--red)"} strokeWidth="1.4" /></svg>; }
 
 type TodayMood = "anxious" | "listening" | "joyful" | "pleased" | "bright";
 
@@ -68,20 +68,47 @@ function OperationsReview({ ctx, data, records, brief, mode, setMode }: {
   mode: ReviewMode; setMode: (mode: ReviewMode) => void;
 }) {
   const {headline,issues,count}=brief;
-  const failed=data.failed24h;
+  const {done24h: done, failed24h: failed} = data;
+  const total = done != null && failed != null ? done + failed : 0;
   const review=headline+" "+data.sentence;
   const alert = !!failed || issues.length > 0;
+  const metric = (kind:"done"|"failed"|"pending", label:string, value:number|undefined) => {
+    const pending = kind === "pending";
+    const content = <><small>{label}{!!value && <Icon name="arrowRight" size={14}/>}</small>
+      <b className={kind === "failed" && value ? "down" : undefined}>{value?.toLocaleString() ?? "—"}</b></>;
+    if (!value) return <span className="review-metric">{content}</span>;
+    const open = () => {
+      if (!pending) {
+        ctx.go({page:"today", focus:"progress", reviewResult:kind});
+      } else if (records) {
+        ctx.go({page:"today", focus:"participate"});
+      } else {
+        const first = document.querySelector<HTMLElement>("#participate [data-row]");
+        first?.scrollIntoView({block:"nearest"});
+        first?.focus({preventScroll:true});
+      }
+    };
+    return <button className="review-metric" onClick={open}
+      aria-label={pending ? `查看当前待确认的 ${value} 项` : `查看过去 24 小时${label}的 ${value} 项`}>
+      {content}
+    </button>;
+  };
   return <section className={`ops-review report-card ${alert ? "has-alert" : ""}`} id="review" aria-labelledby="review-title">
     <div className="review-heading">
       <Icon name={alert ? "warning" : "clock"} size={17}/>
       <h2 id="review-title">运营回顾</h2>
       <small>过去 24 小时</small>
-      {!records && <button className="plain" onClick={() => ctx.go({page:"today",focus:"progress"})}>{alert ? "查看异常与执行记录" : "查看完整记录"}</button>}
     </div>
     <div className="review-breakdown">
-      <span><small>完成</small><b>{data.done24h ?? "—"}</b></span>
-      <span><small>失败</small><b className={failed ? "down" : undefined}>{failed ?? "—"}</b></span>
-      <span><small>待确认</small><b>{count}</b></span>
+      <div className="review-results">
+        {metric("done", "完成", done)}
+        {metric("failed", "失败", failed)}
+        {total > 0 && <div className="review-split" role="img" aria-label={`过去 24 小时完成 ${done} 项，失败 ${failed} 项`}>
+          {!!done && <i style={{flexGrow:done}}/>}
+          {!!failed && <i className="failed" style={{flexGrow:failed}}/>}
+        </div>}
+      </div>
+      {metric("pending", "当前待确认", count)}
     </div>
     <details open={mode === "daily"}>
       <summary>回顾详情<Icon name="chevronDown" size={14}/></summary>
@@ -284,8 +311,10 @@ function SingleSummary({ctx,a}:{ctx:Ctx;a:AccountView}) {
   const best=featured(detail), goal=a.goal;
   const latest=[...detail.runs].reverse().find(x=>x.endedAt);
   return <div className="op-block card">
-    <div className="op-line"><b>运营目标</b> {goal || "尚未设置"} <small>{goalProgress(goal,a.followers)}</small></div>
-    <div className="op-line"><b>近 7 天粉丝</b> {a.trend.map(x=>x?.toLocaleString() ?? "—").join(" · ")}</div>
+    <div className="op-line"><b>运营目标</b> {goal || "尚未设置"} <FollowerGoal goal={goal} followers={a.followers}/></div>
+    {a.trend.some(n=>n!=null) && <details><summary>近 7 天粉丝明细</summary>
+      <div className="op-line">{a.trend.map(n=>n?.toLocaleString() ?? "缺测").join(" · ")}</div>
+    </details>}
     {best && detail.snapshot?.posts[best.index] && <button className="plain op-line" onClick={()=>ctx.openChat(postDiscussion(detail,best.index))}>
       「{best.title}」赞评藏为其余内容中位数的 {best.ratio} 倍 · 讨论</button>}
     {latest && <button className="plain op-line" onClick={()=>ctx.trace(latest.id)}>{when(latest.endedAt)} {skillTitle(latest.skillId)} · {ctx.today?.cycle?.work.some(w=>w.runId===latest.id&&w.verification)?"已核实公开":workStatus(latest)}</button>}
@@ -293,7 +322,7 @@ function SingleSummary({ctx,a}:{ctx:Ctx;a:AccountView}) {
 }
 
 function Roster({ctx,accounts}:{ctx:Ctx;accounts:AccountView[]}) {
-  const [filter,set]=useState("");
+  const [filter,set]=useViewState("today-roster","");
   const sorted=[...accounts].sort((a,b)=>attentionRank(a)-attentionRank(b) || Math.abs(b.delta??0)-Math.abs(a.delta??0));
   const visible=sorted.filter(a=>[a.handle,platformName(a.platform),a.personaName,a.statusNote].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
   const hasTrend = accounts.some(a => a.trend.filter(v => v != null).length > 1);
@@ -303,7 +332,7 @@ function Roster({ctx,accounts}:{ctx:Ctx;accounts:AccountView[]}) {
       {ctx.installed.includes("ops") && <button className="plain" onClick={()=>ctx.go({page:"space",id:"ops",tab:"accounts"})}>横向对比</button>}
       <button className="plain" onClick={()=>ctx.go({page:"acct"})}>管理</button>
     </div>
-    {accounts.length>6 && <input type="search" aria-label="筛选账号" value={filter} placeholder="按账号、平台或状态筛选" onChange={e=>set(e.target.value)}/>}
+    {(accounts.length>6 || filter) && <input type="search" aria-label="筛选账号" value={filter} placeholder="按账号、平台或状态筛选" onChange={e=>set(e.target.value)}/>}
     {!!visible.length && <div className="roster-labels">
       <span>名称</span><span className="roster-device">手机与动态</span>
       <span className="roster-value">{hasDelta ? "粉丝 / 约 24h" : "粉丝"}</span>
@@ -318,11 +347,11 @@ function Roster({ctx,accounts}:{ctx:Ctx;accounts:AccountView[]}) {
         <Avatar a={a} size={28}/>
         <span className="roster-who"><b>{a.handle}</b><small>{meta}</small></span>
         <strong className="roster-value">{fans(a.followers)}{a.delta != null && <small className={a.delta<0?"down":"up"}>{signed(a.delta)}</small>}</strong>
-        {hasTrend && <Spark data={a.trend}/>}<em>{status||"观察中"}</em>
+        {hasTrend && <FollowerTrend data={a.trend}/>}<em>{status||"观察中"}</em>
       </button>;
     })}
     {!visible.length && <p className="dim">没有匹配的账号</p>}
-    {accounts.length===1 && <SingleSummary ctx={ctx} a={accounts[0]}/>}
+    {accounts.length===1 && visible.length===1 && <SingleSummary ctx={ctx} a={accounts[0]}/>}
   </aside>;
 }
 
@@ -341,6 +370,7 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
   const clear = !records && !count && hasAccounts;
   const alert = !!data.failed24h || issues.length > 0;
   const showReview = hasAccounts && mode !== "silent" && (mode !== "issues" || alert);
+  const highlightFailures = !count && !issues.length && !missed && showReview && !!data.failed24h;
   const review = showReview && <OperationsReview ctx={ctx} data={data} records={records} brief={brief} mode={mode} setMode={setMode}/>;
   const mood=moodForToday(data,count,issues,missed);
   const day=Math.floor(new Date(data.updatedAt).setHours(0,0,0,0)/86400000);
@@ -365,7 +395,9 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
         <TodayMoodFace mood={mood} day={day}/>
         <div className="today-brief">
           <h1 className="lead" aria-live="polite">{count ? <><span>{count} 件事</span>需要你决定</>
-            : issues.length ? "先检查异常账号" : missed ? "有排期未执行" : !ctx.identities.length ? "欢迎使用 Loop" : "待办已清空"}</h1>
+            : issues.length ? "先检查异常账号" : missed ? "有排期未执行" : !ctx.identities.length ? "欢迎使用 Loop"
+            : highlightFailures ? `过去 24 小时有 ${data.failed24h} 项执行失败` : "待办已清空"}</h1>
+          {highlightFailures && <span>待办已清空</span>}
           {hasAccounts && <span>{summary}</span>}
           {lead && <button className="plain" onClick={()=>ctx.go({page:"acct",id:lead.id})}>{lead.handle} {news}</button>}
           {hasAccounts && !showReview && result && <span>过去 24 小时{result}</span>}

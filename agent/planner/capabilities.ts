@@ -22,7 +22,7 @@ const names = Object.keys(groups) as Capability[];
 export const loadSchema = z.strictObject({
   groups: z.array(z.enum(names)).min(1).optional(),
 });
-export const LOAD_HELP = "按需指定 groups 补载工具和说明，可多次调用。phone 手机操作，flow 流程脚本，schedule 定时，research 运营研究，xhs 小红书规则，skills 技能，extensions 扩展。仅需全部时省略。加载不执行操作，不扩大授权。";
+export const LOAD_HELP = "按需指定 groups 补载工具和说明，可多次调用。plan 多步骤任务清单，phone 手机操作，flow 流程脚本，schedule 定时，research 运营研究，xhs 小红书规则，skills 技能，extensions 扩展。仅需全部时省略。加载不执行操作，不扩大授权。";
 
 const groupedTools = new Set<string>(Object.values(groups).flat());
 const focused: Record<Exclude<Mode, "full">, string[]> = {

@@ -469,7 +469,6 @@ impl Engine {
                 } else {
                     backoff = 5;
                 }
-                e.reconnect_phones().await;
                 e.ensure_cloud_phones().await;
             }
         });
@@ -641,8 +640,8 @@ impl Engine {
         }
     }
 
-    /// `adb connect` every network phone that is not online (WiFi / cloud phones drop).
-    pub async fn reconnect_phones(&self) {
+    /// Check connected phones and reconnect remembered WiFi phones that dropped.
+    pub async fn reconnect_phones(self: &Arc<Self>, app: &tauri::AppHandle) {
         let online: Vec<String> = match loop_device::adb::list_devices().await {
             Ok(d) => d
                 .into_iter()
@@ -651,17 +650,15 @@ impl Engine {
                 .collect(),
             Err(_) => return,
         };
+        let Ok(phones) = loop_core::view::phones(&self.store) else {
+            return;
+        };
+        crate::sma_setup::phones::observe(app, self, &phones, &online);
         // Cloud phones are left to ensure_cloud_phones: their port belongs to a tunnel.
-        let want: Vec<String> = loop_core::view::phones(&self.store)
-            .map(|ps| {
-                ps.into_iter()
-                    .filter(|p| p.cloud.is_none())
-                    .map(|p| p.serial)
-                    .collect()
-            })
-            .unwrap_or_default();
-        for serial in want
+        for serial in phones
             .into_iter()
+            .filter(|p| p.cloud.is_none())
+            .map(|p| p.serial)
             .filter(|s| s.contains(':') && !online.contains(s))
         {
             match loop_device::adb::connect(&serial).await {
@@ -787,6 +784,7 @@ impl Engine {
                         let mut card = params;
                         let raw = card["params"].clone();
                         let tainted = card["tainted"].as_bool().unwrap_or(false);
+                        card["operation"] = card["kind"].clone();
                         card["kind"] = serde_json::json!("computer");
                         card["server"] = serde_json::json!("Codex");
                         card["tool"] = serde_json::json!("computer");

@@ -28,6 +28,8 @@ pub struct Step {
     pub status: String,
     pub note: String,
     pub errand_id: Option<String>,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -46,7 +48,7 @@ pub fn get(store: &Store, thread_id: &str) -> Result<Vec<Step>> {
 
 fn get_conn(c: &rusqlite::Connection, thread_id: &str) -> Result<Vec<Step>> {
     let mut st = c.prepare(
-        "SELECT seq, text, status, note, errand_id FROM plan_step WHERE thread_id=?1 ORDER BY seq",
+        "SELECT seq, text, status, note, errand_id, updated_at FROM plan_step WHERE thread_id=?1 ORDER BY seq",
     )?;
     let rows = st.query_map(params![thread_id], |r| {
         Ok(Step {
@@ -55,6 +57,7 @@ fn get_conn(c: &rusqlite::Connection, thread_id: &str) -> Result<Vec<Step>> {
             status: r.get(2)?,
             note: r.get(3)?,
             errand_id: r.get(4)?,
+            updated_at: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -87,7 +90,7 @@ pub fn set(store: &Store, thread_id: &str, steps: &[String]) -> Result<Vec<Step>
         let kept = old.iter().find(|o| o.seq == seq && &o.text == text);
         c.execute(
             "INSERT INTO plan_step(thread_id, seq, text, status, note, errand_id, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![thread_id, seq, text, kept.map(|k| k.status.as_str()).unwrap_or("todo"), kept.map(|k| k.note.as_str()).unwrap_or(""), kept.and_then(|k| k.errand_id.as_deref()), now],
+            params![thread_id, seq, text, kept.map(|k| k.status.as_str()).unwrap_or("todo"), kept.map(|k| k.note.as_str()).unwrap_or(""), kept.and_then(|k| k.errand_id.as_deref()), kept.map_or(now, |k| k.updated_at)],
         )?;
     }
     let result = get_conn(&c, thread_id)?;
@@ -110,7 +113,9 @@ pub fn update(
     let mut db = store.conn();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let changed = tx.execute(
-        "UPDATE plan_step SET status=?3, note=coalesce(?4,note), updated_at=?5 WHERE thread_id=?1 AND seq=?2",
+        "UPDATE plan_step SET status=?3, note=coalesce(?4,note),
+         updated_at=CASE WHEN status<>?3 OR note<>coalesce(?4,note) THEN ?5 ELSE updated_at END
+         WHERE thread_id=?1 AND seq=?2",
         params![thread_id,seq,status,note.map(|n|clip(n,NOTE_MAX)),now_ms()],
     )?;
     let steps = get_conn(&tx, thread_id)?;
@@ -268,6 +273,20 @@ mod tests {
     }
 
     #[test]
+    fn only_real_progress_advances_the_timestamp() {
+        let (s, t) = store();
+        let items = steps(&["整理文案", "发布"]);
+        set(&s, &t, &items).unwrap();
+        update(&s, &t, 1, "doing", Some("已选题")).unwrap();
+        s.conn().execute("UPDATE plan_step SET updated_at=123", []).unwrap();
+        assert_eq!(set(&s, &t, &items).unwrap()[0].updated_at, 123);
+        let same = update(&s, &t, 1, "doing", None).unwrap();
+        assert_eq!(json!(same)["updatedAt"], 123);
+        assert!(update(&s, &t, 1, "doing", Some("已写好初稿")).unwrap().updated_at > 123);
+        assert!(update(&s, &t, 2, "doing", None).unwrap().updated_at > 123);
+    }
+
+    #[test]
     fn a_plan_is_numbered_from_one_and_limits_are_checked() {
         let (s, t) = store();
         let got = set(&s, &t, &steps(&["写三篇文案", "  ", "选一条发布"])).unwrap();
@@ -345,6 +364,16 @@ mod tests {
         // Still running: nothing moves.
         sync_errand(&s, &id).unwrap();
         assert_eq!(get(&s, &t).unwrap()[0].status, "doing");
+        let save_steps = || {
+            crate::phone_task::record_engine_run(
+                &s, &id, &steps(&["读取第一条"]), "running", None, None, 0.0,
+            ).unwrap();
+            get(&s, &t).unwrap()[0].updated_at
+        };
+        s.conn().execute("UPDATE plan_step SET updated_at=123", []).unwrap();
+        assert!(save_steps() > 123);
+        s.conn().execute("UPDATE plan_step SET updated_at=123", []).unwrap();
+        assert_eq!(save_steps(), 123);
         for (end, want, note) in [
             ("failed", "failed", "没找到"),
             ("stopped", "todo", "用户停掉了"),

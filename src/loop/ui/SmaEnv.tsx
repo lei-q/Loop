@@ -56,6 +56,10 @@ export function useSmaEnv(adbPhase?: string) {
   return { state, error, desktop, specs, refresh };
 }
 
+const phoneStatus = { checking: "正在检查", installing: "正在安装，请留意手机上的确认提示", ready: "已就绪", error: "需要处理" };
+function preparing(s?: SmaEnvState) {
+  return Object.values(s?.phoneSetup ?? {}).some(p => p.status === "checking" || p.status === "installing");
+}
 function summary(s?: SmaEnvState) {
   if (s && !s.phase) return "尚未启用 SMA 插件";
   if (!s || s.phase === "checking") return "正在检查本机环境…";
@@ -63,6 +67,11 @@ function summary(s?: SmaEnvState) {
   if (s.phase === "error") return "需要处理";
   if (s.phase === "cancelled") return "已取消安装";
   if (s.ready && !s.scripts.length) return "脚本校验未通过";
+  const phones = Object.values(s.phoneSetup ?? {});
+  const errors = phones.filter(p => p.status === "error").length;
+  if (errors) return `${errors} 台手机需要处理`;
+  if (preparing(s)) return "正在准备手机组件…";
+  if (phones.length) return `${phones.length} 台手机组件已就绪${s.doctor === false ? "，电脑驱动诊断未通过" : ""}`;
   if (s.ready) return s.doctor === false ? "组件已安装，驱动诊断未通过" : "运行环境已就绪";
   return "运行环境尚未就绪";
 }
@@ -71,11 +80,12 @@ export function SmaEnvCard({ ctx }: { ctx: Ctx }) {
   const { desktop, state: s, error } = ctx.sma;
   if (!desktop) return null;
   const action = <button className="btn sm" onClick={ctx.openSma}>{s?.phase === "installing" ? "查看进度" : "查看环境"}</button>;
-  const status = <span className={s?.ready && s.doctor !== false && s.phase === "done" ? "up" : "dim"}>{error || summary(s)}</span>;
+  const healthy = s?.ready && s.doctor !== false && s.phase === "done" && Object.values(s.phoneSetup ?? {}).every(p => p.status === "ready");
+  const status = <span className={healthy ? "up" : "dim"}>{error || summary(s)}</span>;
   return <div className="card set-card">
     <h4 className="h4">环境检查 · SMA 流程</h4>
     <div className="sma-inline" role="status">{status}{action}</div>
-    <div className="src">安装插件后由 SMA 管理 Python、Node.js、Java 和 Appium。可在插件设置中停用或卸载。</div>
+    <div className="src">启用 SMA 后，启动 LOOP 或连接已添加的手机时会自动检查并补齐手机组件。</div>
   </div>;
 }
 
@@ -85,7 +95,7 @@ export function SmaEnvSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void })
   const [cancelling, setCancelling] = useState(false);
   const installing = s?.phase === "installing";
   useEffect(() => { if (!installing) setCancelling(false); }, [installing]);
-  const busy = waiting || installing || s?.phase === "checking";
+  const busy = waiting || installing || s?.phase === "checking" || preparing(s);
   const tools = s?.tools ?? {};
   const run = async (action: () => Promise<void>) => {
     setWaiting(true);
@@ -114,7 +124,13 @@ export function SmaEnvSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void })
       <div className="sma-summary" role="status">{error || summary(s)}</div>
       {installing && <div className="upd-prog"><div className="bar"><div className="ind" /></div></div>}
       {s?.error && <div className="adb-err" role="alert">{steps[s.stage]}：{s.error}。请检查网络、版本和目录权限后重试。</div>}
-      {s?.doctor === false && !busy && <div className="adb-err">Appium Doctor 未通过。请检查 JDK、Android SDK 和命令行工具（如 apkanalyzer）。这不一定影响读屏，尚未测试手机连接。</div>}
+      {Object.entries(s?.phoneSetup ?? {}).map(([serial, phone]) => <div className="sma-row" key={serial}>
+        <span className={phone.status === "ready" ? "up" : "dim"} aria-hidden>{phone.status === "ready" ? "✓" : phone.status === "error" ? "!" : "…"}</span>
+        <div><b>{phone.name || serial}</b> · {phoneStatus[phone.status]}
+          {phone.error && <div className="adb-err" role="alert">{phone.error}。处理后点「重新检查」。</div>}
+        </div>
+      </div>)}
+      {s?.doctor === false && !busy && <div className="adb-err">Appium Doctor 未通过。请检查电脑上的 JDK、Android SDK 和命令行工具（如 apkanalyzer）。这不一定影响读屏。</div>}
       {!!s?.phase && (s.phase !== "checking" || Object.keys(tools).length > 0) && <>
         {(["python", "node", "npm", "java", "adb"] as const).map(row)}
         <div className="sma-group">自动化组件</div>

@@ -215,8 +215,12 @@ fn read_messages(
                 Value::Null,
             )
         } else {
-            let meta = if desktop && refs["deviceObservation"].is_string() && refs["reportFile"].is_string() {
-                json!({"localFiles":[refs["reportFile"]]})
+            let meta = if desktop {
+                let mut files = refs["outputFiles"].as_array().cloned().unwrap_or_default();
+                if refs["deviceObservation"].is_string() && refs["reportFile"].is_string() {
+                    files.push(refs["reportFile"].clone());
+                }
+                if files.is_empty() { Value::Null } else { json!({"localFiles":files}) }
             } else { Value::Null };
             let (a, c, st, th) = split_loop_refs(refs);
             (a, meta, c, st, th)
@@ -1481,6 +1485,18 @@ pub fn context(store: &Store) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_paths_only_reach_desktop_messages() -> Result<()> {
+        let store = Store::memory()?;
+        let thread = new_thread(&store, "交付", &[])?;
+        let refs = json!({"action":null,"outputFiles":["/workspace/report.md"]});
+        add_message(&store, &thread, "loop", "报告", &refs)?;
+        assert_eq!(desktop_messages(&store, &thread)?[0].meta["localFiles"], refs["outputFiles"]);
+        assert!(messages(&store, &thread)?[0].meta.is_null());
+        assert!(model_messages(&store, &thread)?[0].meta.is_null());
+        Ok(())
+    }
 
     #[test]
     fn prompt_excludes_ui_blobs_and_pages_runs_without_losing_totals() -> Result<()> {

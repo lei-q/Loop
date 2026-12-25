@@ -104,6 +104,74 @@ pub async fn loop_local_media_preview(path: std::path::PathBuf) -> R<String> {
         .await
         .map_err(|e| e.to_string())?
 }
+// Only a recorded desktop output may be read. Message text, imports and
+// browser-side bookmarks do not give the preview permission to read a path.
+#[tauri::command]
+pub async fn loop_output_text(
+    state: State<'_, AppState>,
+    thread_id: String,
+    path: String,
+    task_id: Option<String>,
+) -> R<String> {
+    use std::io::Read;
+    let store = state.engine.store.clone();
+    tokio::task::spawn_blocking(move || {
+        let recorded = if let Some(id) = task_id {
+            let task = loop_core::computer_task::get(&store, &id).map_err(e)?;
+            task.thread_id == thread_id && task.output_files.contains(&path)
+        } else {
+            loop_core::chat::desktop_messages(&store, &thread_id).map_err(e)?
+                .iter().any(|m| m.role == "loop" && m.meta["localFiles"].as_array()
+                    .is_some_and(|files| files.iter().any(|p| p == &path)))
+        };
+        let file = std::path::Path::new(&path);
+        let ext = file.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if !recorded || !matches!(ext.as_str(), "md" | "txt") || !file.is_absolute()
+            || file.is_symlink() || !file.is_file()
+        {
+            return Err("找不到可预览的文档".to_owned());
+        }
+        let mut text = String::new();
+        let limit = 2 * 1024 * 1024;
+        std::fs::File::open(file).map_err(|_| "无法打开文档")?
+            .take(limit + 1).read_to_string(&mut text).map_err(|_| "无法读取正文")?;
+        if text.len() as u64 > limit {
+            return Err("文件过大，请在电脑上查看".to_owned());
+        }
+        Ok(text)
+    }).await.map_err(|err| err.to_string())?
+}
+
+// Desktop only. Let the webview request video ranges instead of copying the
+// entire recording through IPC. Never grant a directory or an arbitrary file.
+#[tauri::command]
+pub fn loop_workspace_media(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: Option<std::path::PathBuf>,
+    work: Option<(String, usize)>,
+) -> R<std::path::PathBuf> {
+    use tauri::Manager;
+    let file = match (path, work) {
+        (Some(path), None) if path.is_absolute() => path,
+        (None, Some((id, index))) => {
+            let w = cycle::get(&state.engine.store, &id).map_err(e)?;
+            w.material(index).map_err(e)?.into()
+        }
+        _ => return Err("请重新选择素材".into()),
+    };
+    let source = file.canonicalize().map_err(|_| "找不到原文件")?;
+    let ext = source.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if !source.is_file() || !matches!(ext.as_str(),
+        "mp4" | "mov" | "webm" | "m4v" | "mkv" | "3gp" |
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif" | "heic" | "heif"
+    ) {
+        return Err("无法预览这种素材".into());
+    }
+    app.asset_protocol_scope().allow_file(&source).map_err(|e| e.to_string())?;
+    Ok(source)
+}
+
 pub async fn preview(h: &AppState, id: String, index: usize) -> R<String> {
     let host = h.engine.clone();
     tokio::task::spawn_blocking(move || cycle::media::preview(&host.store, &id, index).map_err(e))

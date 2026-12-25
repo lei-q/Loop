@@ -118,7 +118,8 @@ export function useNavigation() {
       history.current=[];
       recent.current.clear();
     }else if(prev.nav.page!=="first" && (section(prev.nav)!==section(target) ||
-      (saved.nav.id!==target.id && prev.nav.page==="acct" && !!target.id) || target.task || target.focus==="account-goal")){
+      (saved.nav.id!==target.id && prev.nav.page==="acct" && !!target.id) ||
+      (target.reviewResult && !prev.nav.reviewResult) || target.task || target.focus==="account-goal")){
       history.current=[...history.current.slice(-14),saved];
     }
     returning.current=!!next;

@@ -403,7 +403,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       description:
         "给这个话题写（或重写）工作单：把一件要好几步才能办完的事拆成按顺序的几步，一步一句话（最多 12 步）。工作单会记在这个话题里，之后每一轮你都能看到做到哪了，不用靠翻聊天记录。" +
         "步骤没变的会保留它的进度，所以中途改写不会忘了已经办完的。一件一两步就能办完的事不用写。",
-      inputSchema: z.object({ steps: z.array(z.string()).describe("按顺序的步骤，每步一句话，写清做什么、用什么（例如「用相册里最新的 3 张图写 3 篇文案」「发布第 2 篇」）") }),
+      inputSchema: z.object({ steps: z.array(z.string()).describe("只列关键成果，通常 3–5 项，每项一句短标题（例如「写 3 篇配图文案」「发布第 2 篇」）。合并同一成果的操作细节，保留独立确认和执行的步骤。") }),
       execute: (args) => run("plan_set", { ...args, _thread: ctx.threadId ?? null }, `列工作单（${args.steps.length} 步）`),
     }),
     plan_update: tool({

@@ -7,6 +7,7 @@ use std::{path::PathBuf, sync::LazyLock, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tokio::process::Command;
+pub(crate) mod phones;
 #[cfg(test)]
 mod tests;
 
@@ -30,7 +31,7 @@ static VIEW: LazyLock<std::sync::Mutex<Value>> = LazyLock::new(|| {
         json!({"revision":0,"phase":"","stage":"check","scripts":[],"tools":{},"ready":false}),
     )
 });
-static MONITOR: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static MONITOR: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 fn binary() -> &'static str {
     if cfg!(windows) {
         "sma-mcp.exe"
@@ -153,16 +154,17 @@ fn start(app: AppHandle, args: Value) -> Result<(), String> {
     }
     let lifetime = LIFETIME.try_read().map_err(|_| "插件正在更新".to_owned())?;
     let guard = MONITOR
-        .try_lock()
-        .map_err(|_| "正在检查插件环境".to_owned())?;
+        .try_write()
+        .map_err(|_| "正在检查插件或手机环境".to_owned())?;
     tauri::async_runtime::spawn(async move {
-        let _guard = (guard, lifetime);
         if let Err(e) = monitor(&app, args).await {
             publish(
                 &app,
                 json!({"phase":"error","error":e.to_string(),"stage":"check","scripts":[],"tools":{},"ready":false}),
             );
         }
+        drop((guard, lifetime));
+        phones::wake();
     });
     Ok(())
 }

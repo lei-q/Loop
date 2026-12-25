@@ -215,7 +215,7 @@ pub fn loop_adb_install(app: AppHandle, state: State<'_, AppState>) -> R<()> {
                 check(&s.adb.path, false).await;
                 log::info!("adb installed at {}", adb.display());
                 // Phones that were waiting for adb.
-                engine.reconnect_phones().await;
+                crate::sma_setup::phones::wake();
             }
             Err((step, msg)) => {
                 log::warn!("adb install ({step}): {msg}");
@@ -273,7 +273,7 @@ pub async fn loop_adb_use(app: AppHandle, state: State<'_, AppState>, path: Stri
     loop_core::settings::save(&settings_path, &s).map_err(|e| e.to_string())?;
     loop_device::adb::set_adb_path(Some(p.clone()));
     let st = check(&s.adb.path, false).await;
-    state.engine.reconnect_phones().await;
+    crate::sma_setup::phones::wake();
     Ok(st)
 }
 

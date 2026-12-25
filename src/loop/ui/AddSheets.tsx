@@ -6,285 +6,196 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "../transport";
 import { AdbState, LiveDevice, loop } from "../api";
 import type { Ctx } from "../LoopApp";
-import { Logo } from "./Logo";
+import { AdbInline } from "./Adb";
 import { Sheet } from "./Sheet";
-import { Diagnose } from "./Diagnose";
+import { Diagnose, Manual } from "./Diagnose";
 import { Icon } from "./icons";
+import "./phone-setup.css";
 
-/**
- * What adb sees, kept fresh: every `ms` while shown, and right away once adb is installed
- * (on a fresh computer the first look fails because adb is still downloading).
- */
-export function useLiveDevices(ms = 3000): { devs: LiveDevice[] | null; err: string | null; scan: () => void } {
-  const [devs, setDevs] = useState<LiveDevice[] | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const scan = useCallback(() => {
-    loop.listDevices().then((d) => { setDevs(d); setErr(null); }).catch((e) => setErr(String(e)));
+function useLiveDevices() {
+  const [devices, setDevices] = useState<LiveDevice[] | null>(null);
+  const [error, setError] = useState(false);
+  const scanning = useRef(false);
+  const scan = useCallback(async () => {
+    if (scanning.current) return;
+    scanning.current = true;
+    try { setDevices(await loop.listDevices()); setError(false); }
+    catch { setError(true); }
+    finally { scanning.current = false; }
   }, []);
   useEffect(() => {
     scan();
-    const t = setInterval(scan, ms);
+    const t = setInterval(scan, 3000);
     const un = listen<AdbState>("loop://adb", (e) => { if (e.payload.phase === "found") scan(); });
     return () => { clearInterval(t); un.then((u) => u()).catch(() => {}); };
-  }, [scan, ms]);
-  return { devs, err, scan };
+  }, [scan]);
+  return { devices, error, scan };
 }
 
-/** Why a phone adb sees can't be added yet (null: it can). */
-export function stateHint(d: LiveDevice): string | null {
-  if (d.online) return null;
-  if (d.state === "unauthorized") return "还没允许这台电脑调试：手机弹出「允许 USB 调试吗？」时勾选「一律允许」再点「允许」；没弹窗就拔掉重插，还不行在「开发者选项」里点「撤销 USB 调试授权」再插上";
-  if (d.state === "offline") return "离线：拔掉 USB 线重新插上；还不行，在「开发者选项」里把「USB 调试」关掉再打开";
-  return `状态：${d.state}`;
+const ways = { own: "自动查找", wifi: "无线连接", cloud: "云手机" };
+type AddKind = keyof typeof ways | "usb";
+const wireless = (d: LiveDevice) => d.transport === "tcp" || d.serial.includes(":");
+
+function deviceLabel(d: LiveDevice) {
+  if (d.online) return wireless(d) ? "无线已连接" : "USB 已连接";
+  return d.state === "unauthorized" ? "等待授权" : "已离线";
 }
 
-/** How the phone gets to Loop: `own` = USB list or an address (添加手机 sheet), the rest one each (首次使用). */
-export type AddKind = "own" | "usb" | "wifi" | "cloud";
-
-const REGIONS = [["cn", "国内", "中国大陆生态", [["时区", "Asia/Shanghai"], ["适合", "小红书、微信、淘宝…"]]], ["gl", "海外", "Google 生态", [["时区", "按手机所在地"], ["适合", "TikTok、Instagram…"]]]] as const;
-
-/**
- * 添加一部手机, the form itself: region, where the phone is (USB / address / 云机), its name.
- * `onAdded` gets the new phone's id. `frame` lays out the body and the 添加 button (the sheet puts
- * the button in its footer); by default the button goes under the form with why it's greyed out.
- * `onPick` (首次使用) lists the cloud phones already in Loop to use one of them instead.
- */
-export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, frame }: {
-  ctx: Ctx; kind?: AddKind; compact?: boolean; onAdded: (id: string) => void; onPick?: (phoneId: string) => void;
-  frame?: (body: React.ReactNode, button: React.ReactNode, why: string | null, help: React.ReactNode, busy: boolean) => React.ReactNode;
+/** The setup wizard owns its tabs and guide. The dock uses the same connection and validation logic. */
+export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: {
+  ctx: Ctx; kind?: AddKind; compact?: boolean; onAdded: (id: string) => void;
+  frame: (body: React.ReactNode, button: React.ReactNode, why: string | null, help: React.ReactNode, busy: boolean) => React.ReactNode;
 }) {
-  const { devs: live, err: liveErr, scan } = useLiveDevices();
+  const { devices, error: scanError, scan } = useLiveDevices();
+  const [mode, setMode] = useState<AddKind>("own");
+  const kind = fixedKind ?? mode;
+  const auto = kind === "own" || kind === "usb";
   const [serial, setSerial] = useState("");
   const [addr, setAddr] = useState("");
   const [region, setRegion] = useState("cn");
   const [name, setName] = useState("");
+  const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState<"own" | "cloud">("own");
-  const kind: AddKind = fixedKind ?? mode;
   const [code, setCode] = useState("");
   const [cloudOk, setCloudOk] = useState<boolean | null>(null);
   const [ak, setAk] = useState("");
   const [sk, setSk] = useState("");
   const [help, setHelp] = useState(false);
-  /** Name of the phone just added here (the list is empty again, but not for want of a phone). */
-  const [added, setAdded] = useState<string | null>(null);
-  useEffect(() => { loop.cloudStatus().then((s) => setCloudOk(s.configured)).catch(() => setCloudOk(false)); }, []);
-  const known = ctx.phones.map((p) => p.serial);
-  // Phones adb sees that aren't in Loop yet, not ready ones too (they say what's missing).
-  const devs = (live ?? []).filter((d) => d.state !== "absent" && !known.includes(d.serial));
-  const usbOnline = devs.filter((d) => d.online && !d.serial.includes(":"));
-  const cur = devs.find((d) => d.serial === serial);
+  const [error, setError] = useState("");
+  const checkCloud = useCallback(() => {
+    setError("");
+    setCloudOk(null);
+    loop.cloudStatus().then(s => setCloudOk(s.configured)).catch(() => setError("读取云手机配置失败"));
+  }, []);
+  useEffect(() => { if (kind === "cloud") checkCloud(); }, [kind, checkCloud]);
+
+  const known = ctx.phones.map(p => p.serial);
+  const devs = (devices ?? []).filter(d => d.state !== "absent" && !known.includes(d.serial));
+  const ready = devs.filter(d => d.online);
+  // Never switch to a different phone under a user's pending confirmation.
+  const cur = devs.find(d => d.serial === serial);
   useEffect(() => {
-    // Keep a pick while the phone is there; otherwise take the first ready one.
-    if (cur) return;
-    setSerial((devs.find((d) => d.online) ?? devs[0])?.serial ?? "");
-  }, [live]);
-  // Still nothing after 10 s: open 连接排查 (with no phone it checks adb and what adb sees).
-  const firstEmpty = useRef<number | null>(null);
-  useEffect(() => {
-    if ((kind !== "own" && kind !== "usb") || added) return;
-    if (devs.length > 0) { firstEmpty.current = null; return; }
-    firstEmpty.current ??= Date.now();
-    const t = setTimeout(() => setHelp(true), Math.max(0, 10_000 - (Date.now() - firstEmpty.current)));
-    return () => clearTimeout(t);
-  }, [devs.length, kind, added]);
-  // Only a phone still in the list counts (an added one drops out of it).
-  const picked = cur ? serial : "";
-  const target = kind === "wifi" ? addr.trim() : kind === "usb" ? picked : addr.trim() || picked;
-  const why = busy ? null
-    : kind === "cloud" ? (cloudOk === false ? "先填云机的 AK / SK" : !code.trim() ? "先填云机编号" : null)
-    : kind === "wifi" ? (!addr.trim() ? "先填手机的地址" : null)
-    : !target ? (devs.length ? "先选一部手机" : kind === "usb" ? "先用 USB 线连上一部手机" : "先连上一部手机，或填地址")
-    : (kind === "usb" || !addr.trim()) && cur && !cur.online ? (cur.state === "unauthorized" ? "先在手机上点「允许 USB 调试」" : "这部手机现在连不上")
-    : null;
-  const go = async () => {
+    if (auto && !scanError && !serial && ready.length === 1) setSerial(ready[0].serial);
+  }, [auto, scanError, serial, ready.length, ready[0]?.serial]);
+  const target = kind === "wifi" ? addr.trim() : kind === "cloud" ? code.trim() : serial;
+  const why = kind === "cloud" ? (!cloudOk ? "请先配置云手机" : !target ? "请填写云机编号" : null)
+    : kind === "wifi" ? (!target ? "请填写手机地址" : null)
+    : scanError ? "暂时无法查找手机"
+    : cur?.online ? null : cur ? deviceLabel(cur) : serial ? "所选手机已断开"
+    : ready.length > 1 ? "请选择一部手机" : "等待手机连接";
+  const changeMode = (next: AddKind) => { setMode(next); setHelp(false); setError(""); };
+  const perform = async (fn: () => Promise<void>) => {
+    if (busy) return;
     setBusy(true);
-    try {
-      const id = kind === "cloud" ? await loop.addCloudPhone(code.trim(), region, name) : await loop.addPhone(target, region, name);
-      if (!compact) ctx.toast(`已添加手机 ${name || id} · 接着在它上面登录社媒账号、添加账号`);
-      ctx.refresh();
-      setAdded(name || cur?.model || target || code.trim());
-      setHelp(false);
-      setSerial(""); setAddr(""); setName(""); setCode("");
-      onAdded(id);
-    } catch (e) {
-      ctx.toast(String(e), true);
-      if (kind !== "cloud") setHelp(true); // show the step-by-step guide right there
-    } finally {
-      setBusy(false);
-    }
-  };
-  const saveKeys = async () => {
-    try { await loop.setCloudKeys(ak.trim(), sk.trim()); setAk(""); setSk(""); setCloudOk((await loop.cloudStatus()).configured); ctx.toast("已保存 · 只存在这台电脑上"); }
-    catch (e) { ctx.toast(String(e), true); }
-  };
-  const toWifi = async (s: string) => {
-    setBusy(true);
-    try { const a = await loop.usbToWifi(s); setAddr(a); ctx.toast(`已改用无线：${a} · 可以拔掉 USB 线了，再点「添加」`); }
-    catch (e) { ctx.toast(String(e), true); }
+    setError("");
+    try { await fn(); } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   };
-  const cloudPhones = ctx.phones.filter((p) => p.cloud);
-
-  const regionStep = compact ? (
-    <div className="row2">
-      <span className="dim" style={{ fontSize: "var(--text-sm)" }}>区域</span>
-      <div className="seg">{REGIONS.map(([k, t, s]) => <button key={k} className={region === k ? "on" : ""} title={s} onClick={() => setRegion(k)}>{t}</button>)}</div>
-      <span className="dim" style={{ fontSize: "var(--text-sm)" }}>区域决定时区、作息和可用应用，添加后不能更改</span>
-    </div>
-  ) : (
-    <div className="step">
-      <div className="lab">1 · 这部手机在哪个区域<small>决定了时区、作息和能用的 App</small></div>
-      <div className="rgc">
-        {REGIONS.map(([k, t, s, li]) => (
-          <div key={k} className={`rgo ${region === k ? "on" : ""}`} onClick={() => setRegion(k)}>
-            <div className="t1">{t} <span className={`rg ${k}`}>{s}</span></div>
-            <ul>{li.map(([a, b]) => <li key={a}><span>{a}</span>{b}</li>)}</ul>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-  const n = (i: number) => (compact ? "" : `${i} · `);
-
-  const deviceList = (
-    <div className="pick">
-      {devs.map((d) => {
-        const hint = stateHint(d);
-        const on = serial === d.serial && (kind === "usb" || !addr);
-        return (
-          <button key={d.serial} className={`pk ${on ? "on" : ""} ${hint ? "bad" : ""}`} onClick={() => { setSerial(d.serial); setAddr(""); }}>
-            <span className="ck">{on ? <Icon name="check" size={13}/> : null}</span>{d.model ?? "手机"}<span className="mono dim" style={{ fontSize: "var(--text-xs)" }}>{d.serial}</span>
-            {hint && <span className="pk-hint">{hint}</span>}
-          </button>
-        );
-      })}
-      {devs.length === 0 && (
-        <span className="dim" style={{ fontSize: "var(--text-sm)" }}>
-          {added ? `已添加「${added}」。还有别的手机就再插上，会出现在这里` : live === null && !liveErr ? "正在查找…" : liveErr ? "现在查不了手机（adb 还没就绪），装好后会自动再找" : kind === "usb" ? "还没看到新手机：插上 USB 线，在手机上允许「USB 调试」，这里每 3 秒自动刷新" : "没找到新手机：用 USB 连上并在手机上允许「USB 调试」，或在下面填地址"}
-        </span>
-      )}
-      {!compact && devs.length === 0 && !added && live !== null && !liveErr && (
-        <div className="dirn" style={{ background: "color-mix(in srgb, var(--orange) 10%, var(--panel2))", display: "block", lineHeight: 1.75, width: "100%" }}>
-          <b>手机插上线不会自己提示</b>，要先在手机上打开「USB 调试」：
-          <ol style={{ margin: "4px 0 0", paddingLeft: 18 }}>
-            <li>打开手机设置中的关于手机，连续点 7 次「版本号」（出现「已进入开发者模式」）</li>
-            <li>回到设置，进入「开发者选项」，打开「USB 调试」</li>
-            <li>用能传数据的线连电脑，手机弹出「允许 USB 调试吗？」时勾选「一律允许」，点「允许」</li>
-          </ol>
-          <span className="dim">不同品牌的位置略有不同，点「连不上？一步步排查」看各品牌的说明。</span>
+  const go = () => perform(async () => {
+    if (why) return;
+    const id = kind === "cloud" ? await loop.addCloudPhone(target, region, name.trim())
+      : await loop.addPhone(target, region, name.trim());
+    if (!compact) ctx.toast("已添加「" + (name.trim() || (auto && cur?.model) || target) + "」");
+    ctx.refresh();
+    onAdded(id);
+  });
+  const saveKeys = () => perform(async () => {
+    await loop.setCloudKeys(ak.trim(), sk.trim());
+    setAk(""); setSk("");
+    setCloudOk((await loop.cloudStatus()).configured);
+    ctx.toast("密钥已保存在这台电脑上");
+  });
+  const toWifi = (d: LiveDevice) => perform(async () => {
+    const address = await loop.usbToWifi(d.serial);
+    setAddr(address);
+    ctx.toast("已填入无线地址，可以拔掉数据线了");
+  });
+  const needsApproval = devs.some(d => d.state === "unauthorized");
+  const single = !compact && auto && cur?.online && devs.length === 1 && !scanError;
+  const simple = single && !error;
+  useEffect(() => { if (simple) setHelp(false); }, [simple]);
+  const showSettings = auto ? !!cur?.online && !scanError : kind === "wifi" || !!cloudOk;
+  const guide = help && (!compact && auto && !devs.length && !scanError
+    ? <Manual initial="usb" only={["usb","brand"]}/>
+    : <Diagnose key={target} serial={target} manual={!compact} />);
+  const body = <fieldset className="phone-setup" disabled={busy} aria-busy={busy}>
+    {!fixedKind && <div className="seg connect-ways" role="group" aria-label="连接方式">
+      {Object.entries(ways).map(([id, label]) => <button key={id} aria-pressed={kind === id}
+        className={kind === id ? "on" : ""} onClick={() => changeMode(id as AddKind)}>{label}</button>)}
+    </div>}
+    {!compact && scanError && <AdbInline onOpen={ctx.adb}/>}
+    {auto ? <div className="pick connect-list" aria-live="polite">
+      {scanError ? <strong>暂时无法查找手机，请重新查找</strong>
+        : devices === null ? <strong>正在查找新手机…</strong>
+        : single ? <div className="connect-device" data-ready="">
+          <Icon name="mobile" size={28}/>
+          <span><strong>{name.trim() || cur.model || cur.serial}</strong>
+            <small>{deviceLabel(cur)}{name.trim() && cur.model ? " · " + cur.model : ""}</small></span>
+          <button className="plain" aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? "完成" : "改名"}</button>
         </div>
-      )}
-    </div>
-  );
-
-  const source = kind === "cloud" ? (
-    <div className="step">
-      <div className="lab">{n(2)}云机编号<small>在云机平台「资产 · 云机」里能看到，例如 P10001</small></div>
-      {cloudOk === false && (
-        <div className="keys">
-          <div className="dim" style={{ fontSize: "var(--text-sm)" }}>填写云机平台密钥，密钥只保存在这台电脑上。</div>
-          <div className="keys-row">
-            <input className="tin" value={ak} onChange={(e) => setAk(e.target.value)} placeholder="Access Key（AK）" />
-            <input className="tin" type="password" value={sk} onChange={(e) => setSk(e.target.value)} placeholder="Secret Key（SK）" />
-            <button className="btn pri" disabled={!ak.trim() || !sk.trim()} onClick={saveKeys}>保存</button>
-          </div>
+        : !devs.length ? <div className="connect-empty">
+          <Icon name="devices" size={32}/>
+          <div><strong>{serial ? "所选手机已断开，请重新连接" : "用数据线连接安卓手机和电脑"}</strong>
+            <small>打开 USB 调试，Loop 会自动识别手机</small></div>
         </div>
-      )}
-      {cloudOk && onPick && cloudPhones.length > 0 && (
-        <div className="pick">
-          {cloudPhones.map((p) => (
-            <button key={p.id} className="pk" onClick={() => onPick(p.id)}>
-              <span className="ck" />{p.name}<span className="mono dim" style={{ fontSize: "var(--text-xs)" }}>{p.cloud}</span><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>
-              <span className="dim" style={{ fontSize: "var(--text-xs)" }}>已添加 · 用这部</span>
-            </button>
-          ))}
+        : <>
+          {!cur && <strong>{serial ? "所选手机已断开，请重新连接或选择其他手机" : ready.length > 1 ? "选择要添加的手机" : "已发现新手机"}</strong>}
+          {devs.map(d => <button key={d.serial} className="connect-device" aria-pressed={serial === d.serial}
+            disabled={!d.online || devs.length === 1 && !!cur} onClick={() => { setSerial(d.serial); setError(""); }}>
+            <Icon name="phone" size={26}/>
+            <span><strong>{d.model || "安卓手机"}</strong><small>{deviceLabel(d)} · {d.serial}</small></span>
+            {serial === d.serial && d.online && <Icon name="check" size={19}/>}
+          </button>)}
+          {!cur?.online && (needsApproval ? <strong>解锁手机，在「允许 USB 调试吗？」中点「允许」</strong>
+            : !ready.length && <strong>请重新插拔数据线，或重启无线连接</strong>)}
+        </>}
+    </div> : kind === "wifi" ? <>
+      <label>手机地址<input className="tin" value={addr} onChange={e => { setAddr(e.target.value); setError(""); }} placeholder="例如 192.168.1.23:5555"/></label>
+      <small>手机和电脑连接同一 Wi-Fi，也可填写云手机的 ADB 地址。</small>
+      {!scanError && ready.filter(d => !wireless(d)).map(d => <button key={d.serial} className="btn"
+        title="开启 5555 端口，手机重启后需重新连接" onClick={() => toWifi(d)}>{d.model || d.serial} · 改用无线并填入地址</button>)}
+    </> : cloudOk === null ? (error ? <button className="btn" onClick={checkCloud}>重试</button> : "正在读取云手机配置…")
+    : !cloudOk ? <>
+      <strong>连接 vmaos 云手机</strong>
+      <small>首次连接需要平台密钥，仅保存在这台电脑上。</small>
+      <input className="tin" value={ak} onChange={e => setAk(e.target.value)} placeholder="Access Key（AK）"/>
+      <input className="tin" type="password" value={sk} onChange={e => setSk(e.target.value)} placeholder="Secret Key（SK）"/>
+      <button className="btn pri" disabled={!ak.trim() || !sk.trim()} onClick={saveKeys}>保存密钥</button>
+    </> : <label>vmaos 云机编号<input className="tin" value={code} onChange={e => { setCode(e.target.value); setError(""); }} placeholder="在「资产 · 云机」中查看，例如 P10001"/></label>}
+    {showSettings && <>
+      {(!single || editing) && <label>手机名称<input className="tin" value={name} onChange={e => setName(e.target.value)}
+        placeholder={(auto && cur?.model) || "自动使用设备名称"}/></label>}
+      <div className="connect-region">
+        <div>使用区域<small>影响时区和应用，添加后无法更改</small></div>
+        <div className="seg" role="group" aria-label="使用区域">
+          {["cn","gl"].map(id => <button key={id} aria-pressed={region === id} className={region === id ? "on" : ""}
+            onClick={() => setRegion(id)}>{id === "cn" ? "国内" : "海外"}</button>)}
         </div>
-      )}
-      <input className="tin" value={code} disabled={cloudOk === false} onChange={(e) => setCode(e.target.value)} placeholder={cloudOk === false ? "填好 AK / SK 后再填云机编号" : "云机编号"} />
-      <div className="dim" style={{ fontSize: "var(--text-sm)", lineHeight: 1.5 }}>Loop 会自动续建云手机连接。</div>
-    </div>
-  ) : kind === "wifi" ? (
-    <div className="step">
-      <div className="lab">{n(2)}手机的地址<small>手机和电脑在同一个 Wi‑Fi；云手机平台给的 adb 地址也可以</small></div>
-      <input className="tin" value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="例如 192.168.1.23:5555" />
-      <div className="row2" style={{ flexWrap: "wrap" }}>
-        <span className="dim" style={{ fontSize: "var(--text-sm)" }}>最稳：先用 USB 线连上，再让它改用无线（之后可以拔线）</span>
-        {usbOnline.map((d) => (
-          <button key={d.serial} className="btn sm" disabled={busy} title="让这部手机改用 Wi‑Fi 连接（端口 5555），之后可以拔掉线；手机重启后要再用 USB 连一次" onClick={() => toWifi(d.serial)}>
-            {d.model ?? d.serial} 改用无线
-          </button>
-        ))}
-        {usbOnline.length === 0 && <span className="dim2" style={{ fontSize: "var(--text-sm)" }}>（现在没有 USB 连着的手机）</span>}
-        <span style={{ flex: 1 }} />
-        <button className="btn sm gh" onClick={() => setHelp(!help)}>{help ? "收起排查" : "连不上？一步步排查"}</button>
       </div>
-      {help && !compact && <Diagnose serial={addr.trim()} />}
-    </div>
-  ) : (
-    <div className="step">
-      <div className="lab">{n(2)}选择设备<small>{kind === "usb" ? "已连接到这台电脑" : "连在这台电脑上、还没添加的"}</small><span style={{ flex: 1 }} /><button className="btn sm gh" onClick={scan}>重新查找</button></div>
-      {deviceList}
-      {kind === "own" && <input className="tin" value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="或填 WiFi / 云手机的 adb 地址，例如 192.168.1.23:5555" />}
-      <div className="row2">
-        {kind === "own" && serial && !addr && !serial.includes(":") && cur?.online && (
-          <button className="btn sm" disabled={busy} title="让这部手机改用 Wi‑Fi 连接（端口 5555），之后可以拔掉线；手机重启后要再用 USB 连一次" onClick={() => toWifi(serial)}>改用无线连接</button>
-        )}
-        <button className="btn sm gh" onClick={() => setHelp(!help)}>{help ? "收起排查" : "连不上？一步步排查"}</button>
-      </div>
-      {help && !compact && <Diagnose serial={target} />}
-    </div>
-  );
-
-  const body = (
-    <>
-      {regionStep}
-      {!fixedKind && (
-        <div className="seg" style={{ alignSelf: "flex-start" }}>
-          <button className={mode === "own" ? "on" : ""} onClick={() => setMode("own")}>自有手机</button>
-          <button className={mode === "cloud" ? "on" : ""} onClick={() => setMode("cloud")}>云机（vmaos）</button>
-        </div>
-      )}
-      {source}
-      <div className="step">
-        <div className="lab">{n(3)}手机名称<small>选填，例如「运营机 B」</small></div>
-        <input className="tin" value={name} onChange={(e) => setName(e.target.value)} placeholder="默认使用设备名称" />
-      </div>
-    </>
-  );
-  const button = (
-    <button className="btn pri" disabled={!!why || busy} onClick={go}>{busy ? (kind === "cloud" ? "建立隧道中…" : "连接中…") : compact ? "连接手机" : "添加"}</button>
-  );
-  if (frame) return <>{frame(body, button, why, compact && help && <Diagnose serial={target} manual={false} />, busy)}</>;
-  return (
-    <div className="apf">
-      {body}
-      <div className="row2">{button}{why && <span className="why">{why}</span>}</div>
-    </div>
-  );
+    </>}
+    {error && <div role="alert">{error}</div>}
+    {kind !== "cloud" && (!simple || help) && <div className="connect-tools">
+      <button className="plain" aria-expanded={help} onClick={() => setHelp(!help)}>
+        {help ? "收起指引" : auto && !devs.length && !scanError ? "如何打开 USB 调试？" : "连接遇到问题？"}</button>
+      {auto && <button className="plain" onClick={scan}><Icon name="refresh" size={14}/>重新查找</button>}
+    </div>}
+    {!compact && guide}
+  </fieldset>;
+  const button = <button className="btn pri" disabled={!!why || busy} onClick={go}>
+    {busy ? "处理中…" : compact ? "连接手机" : "添加手机"}
+  </button>;
+  return <>{frame(body, button, why, compact && guide, busy)}</>;
 }
 
-/** 添加手机 (prototype `#addSheet`, for own phones / cloud-phone adb addresses). */
 export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
-  return (
-    <AddPhoneForm
-      ctx={ctx}
-      onAdded={(id) => { onClose(); ctx.go({ page: "phones", id }); }}
-      frame={(body, button, why) => (
-        <Sheet
-          icon="▯" title="添加一部手机" sub={`已有 ${ctx.phones.length} 部 · USB、WiFi 或云手机的 adb 地址都可以`} width={780} onClose={onClose}
-          foot={<>
-            <span className="nt">{why ?? "区域添加后不可更改：它决定了时区、作息和能用的 App"}</span><span className="sp" />
-            <button className="btn gh" onClick={onClose}>取消</button>
-            {button}
-          </>}
-        >
-          {body}
-          <div className="dirn"><span className="ava"><Logo size={14} /></span><span>添加后，在这部手机上登录社媒账号，再到「账号」里把账号放进这部手机。每个账号默认使用独立人设。</span></div>
-        </Sheet>
-      )}
-    />
-  );
+  return <AddPhoneForm ctx={ctx} onAdded={id => { onClose(); ctx.go({ page: "phones", id }); }}
+    frame={(body, button, why, _, busy) => (
+      <Sheet icon={<Icon name="mobile"/>} title="添加一部手机" width={520} onClose={() => { if (!busy) onClose(); }}
+        foot={<>{why && !busy && <span className="nt">{why}</span>}<span className="sp"/>
+          <button className="btn gh" disabled={busy} onClick={onClose}>取消</button>{button}</>}>
+        {body}
+      </Sheet>
+    )}/>;
 }
 
 /** 添加账号: put an account (already logged in on the phone) into a phone, with its persona. */

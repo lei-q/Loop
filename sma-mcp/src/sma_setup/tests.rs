@@ -1,6 +1,18 @@
 use super::*;
 use sma_mcp::catalog::ScriptFile;
 
+#[cfg(windows)]
+#[tokio::test]
+async fn terminate_stops_the_windows_child() {
+    let mut child = process::command(Path::new("ping.exe"), None)
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    process::terminate(&mut child).await;
+    assert!(child.try_wait().unwrap().is_some());
+}
+
 #[test]
 fn versions_are_numeric_and_not_just_executable_names() {
     assert!(!supported("python", "Python 3.9.15"));

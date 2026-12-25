@@ -428,6 +428,7 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
       phase,
       status,
       stale: failed,
+      loadingTasks: !loaded && !failed,
       sleeping: sleep,
       tasks,
       todos,

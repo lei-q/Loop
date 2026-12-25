@@ -67,10 +67,9 @@ function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["br
           {t === "monitor" && <h2>数据监测</h2>}
           {t === "attention" && <h2>互动动态</h2>}
         </div>}
-        {(t==="overview"||t==="accounts"||t==="monitor")&&browser.length>0&&
+        {(t==="accounts"||t==="monitor")&&browser.length>0&&
           <BrowserOverview accounts={browser} open={ctx.navigation.account}/>}
-        {t==="overview"&&(accounts.length>0||!browser.length)&&
-          <Dashboard ctx={ctx} skills={skills} live={live} tick={tick} onOpen={nav}/>}
+        {t==="overview"&&<Dashboard ctx={ctx} skills={skills} live={live} tick={tick} onOpen={nav} browser={browser}/>}
         {t === "monitor" && <Monitoring ctx={ctx} accounts={accounts} skills={skills} />}
         {parent === "accounts" && <Comparison ctx={ctx} tick={tick} extra={extra} content={t === "content"} nav={nav}/>}
         {t === "plan" && <Calendar ctx={ctx} accounts={accounts} tick={tick} />}
@@ -95,7 +94,7 @@ function BrowserOverview({accounts,open}:{accounts:AccountView[];open:(id:string
         <small>{web.standalone?"仅浏览器":"已关联手机"} · {web.identity}</small>
         {sample?<><div>{Object.entries(sample.metrics).map(([k,v])=><span key={k}>{k} <b>{v}</b></span>)}</div>
           <small>{sample.scope} · {sample.automatic?"自动采集":"手动核对"} {dateTimeLabel(sample.at)}</small></>
-          :<div>暂无浏览器数据，前往账号详情采集 ↗</div>}
+          :<div>暂无浏览器数据，前往账号详情采集 <Icon name="arrowRight"/></div>}
       </button>;
     })}</div>
   </section>;
@@ -117,19 +116,22 @@ function Status({ a }: { a: AccountView }) {
     title={a.statusNote}>{STATUS[a.status] ?? "—"}</span>;
 }
 
-function Dashboard({ ctx, skills, live, tick, onOpen }: {
+function Dashboard({ ctx, skills, live, tick, onOpen, browser }: {
+  browser: AccountView[];
   ctx: Ops; skills: SkillCard[]; live: LiveView[]; tick: number; onOpen: (tab: string) => void;
 }) {
   const { accounts } = ctx;
   const [items, setItems] = useState<CalItem[] | null>();
   const from = new Date().setHours(0, 0, 0, 0);
   useEffect(() => {
+    if (!accounts.length) return;
     let current = true;
     ctx.calendar(from).then(rows => { if (current) setItems(rows); })
       .catch(e => { if (current) { setItems(null); ctx.toast(String(e), true); } });
     return () => { current = false; };
-  }, [from, tick]);
-  if (!accounts.length) return <div className="ops-empty">
+  }, [from, tick, accounts.length]);
+  const web = browser.length ? <BrowserOverview accounts={browser} open={ctx.navigation.account}/> : null;
+  if (!accounts.length) return web ?? <div className="ops-empty">
     <Icon name="spark" size={26}/>还没有手机账号
     {ctx.addAccount && <button className="btn sm" onClick={ctx.addAccount}>添加账号</button>}
   </div>;
@@ -193,6 +195,7 @@ function Dashboard({ ctx, skills, live, tick, onOpen }: {
           <span><span>运营方案</span><small title={ok + " / " + runs + " 次成功"}>{runs ? "30 天成功率 " + Math.round(100*ok/runs) + "%" : "近 30 天未运行"}</small></span><Icon name="arrowRight"/>
         </button>
       </div>
+      {web}
     </aside>
   </div>;
 }

@@ -961,6 +961,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const roots = makeRoots();
   for (const k of req.aiSkills ?? []) if (k.path?.endsWith("SKILL.md")) roots.addSkillDir(dirname(k.path));
   const metas = new Map<string, ToolMeta>();
+  const outputFiles = new Set<string>();
   const localAs = (list: LocalTool[]): HarnessTool[] => {
     for (const [n, m] of localMetas(list)) metas.set(n, m);
     return list.map((t) => ({
@@ -971,7 +972,12 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
           turn.steps.push(l);
           thought.step(l);
         }
-        return t.execute(args, signal);
+        const result = await t.execute(args, signal);
+        if ((t.name === "files_write" || t.name === "files_edit") && result && typeof result === "object"
+          && "ok" in result && result.ok === true && "path" in result && typeof result.path === "string") {
+          outputFiles.add(result.path);
+        }
+        return result;
       },
     }));
   };
@@ -1253,6 +1259,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       patches:{...patches,flow:flow.finish(firstTools.map(t => t.name),true),context:{...contextStats(mode,system,prompt,earlier,firstTools),expanded:loader.expanded,...totalUsage}},
     },
     // What the lookups of this turn were asked and answered: kept with the reply and put back in the next turns' history.
+    ...(outputFiles.size ? { outputFiles: [...outputFiles] } : {}),
     toolLog: res.log.filter((c) => !(c.name in BOOKKEEPING_TOOLS)).slice(-6),
   };
 }

@@ -52,8 +52,9 @@
 .workspace-context { border-top:1px solid var(--line); margin-top:auto; }
 .workspace-context summary { padding:12px 0; }
 .ws-context-content { display:grid; gap:18px; }
-.chat-drawer-chat>.cv.topic-space { grid-template-columns:minmax(0,1fr); }
-.chat-drawer-chat .ws-toggle { display:none; }
+.loop .chat-drawer-chat>.cv.topic-space { grid-template-columns:minmax(0,1fr); }
+.chat-drawer-chat .cr.workspace-panel { display:flex; position:absolute; inset:0; z-index:5; width:100%; background:var(--bg); }
+.chat-drawer-chat .workspace-tabs .ws-close { display:grid; }
 @media(min-width:1090px) {
   .workspace-tabs .ws-close { display:none; }
 }
@@ -85,7 +86,24 @@
 .creation-steps .done::after { background:var(--mint) !important; }
 .msg .ws-pin { opacity:.55; }
 .msg .ws-pin:is(:focus,:hover) { opacity:1; }
-.ws-type .ws-thumb { width:34px; height:38px; object-fit:cover; border-radius:6px; }
+.ws-type.ws-media { position:relative; width:62px; height:48px; overflow:hidden; }
+.ws-type .ws-thumb { width:100%; height:100%; object-fit:cover; min-height:0; pointer-events:none; }
+.ws-play { position:absolute; display:grid; place-items:center; inset:auto 3px 3px auto; border-radius:50%; width:20px; height:20px; background:var(--panel); color:var(--fg); }
+.ws-file:focus-visible,.selection-save:focus-visible,.computer-result summary:focus-visible { outline:2px solid var(--reply-focus); }
+.ws-file small { color:var(--fg2); }
+.ws-preview select { margin-bottom:16px; color:var(--fg); background:var(--panel2); border:1px solid var(--line2); padding:6px; border-radius:var(--radius-control-sm); }
+.ws-preview video { width:100%; }
+.sbox:has(.ws-preview) .sft { flex-wrap:wrap; }
+.sbox:has(.ws-preview) .shd>div { min-width:0; }
+.topic-space .selection-save { position:fixed; z-index:190; box-shadow:0 3px 15px color-mix(in srgb,var(--bg) 55%,transparent); }
+.output-links { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:8px; }
+.output-links .btn { min-width:0; max-width:100%; }
+.output-links .btn span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.output-links svg { flex:none; }
+.topic-space .msg.u { max-width:min(560px,100%); }
+.topic-space .cc-h h2 { min-width:80px; }
+.topic-space .cl .th { padding-right:30px; }
+.topic-space .cl .th .ts { color:var(--fg2); }
 
 .loop .tb .dock-trigger { background:var(--panel2); border:1px solid var(--line2); color:var(--fg); }
 .loop .dock-trigger svg { width:16px; height:16px; }

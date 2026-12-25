@@ -1007,6 +1007,7 @@ pub async fn add_phone_impl(
         model.as_deref(),
     )
     .map_err(e)?;
+    crate::sma_setup::phones::wake();
     Ok(serial)
 }
 
@@ -1946,6 +1947,7 @@ pub(crate) async fn run_turn(
     let mut trace: (Value, String, f64) = (Value::Null, String::new(), 0.0);
     // What the lookups of this turn were asked and answered: kept with the reply.
     let mut tool_log = Value::Null;
+    let mut output_files = Value::Null;
     let mut failed = false;
     let route = req["sma"].clone();
     let root = engine.paths.settings.parent().unwrap_or_else(|| std::path::Path::new("."));
@@ -1990,6 +1992,7 @@ pub(crate) async fn run_turn(
     let (reply, mut action, changes, steps, thought, widget) = match chat {
         Ok(r) => {
             tool_log = r["toolLog"].clone();
+            output_files = r["outputFiles"].clone();
             trace = (
                 r["trace"].clone(),
                 r["model"].as_str().unwrap_or("").to_string(),
@@ -2123,6 +2126,12 @@ pub(crate) async fn run_turn(
         });
     }
     let mut refs = loop_core::chat::loop_refs(&action, &changes, &steps, &thought);
+    if output_files.is_array() {
+        if !refs.is_object() || refs.get("kind").is_some() {
+            refs = json!({"action":refs});
+        }
+        refs["outputFiles"] = output_files;
+    }
     if let Some(observation) = observation {
         refs["deviceObservation"] = json!(observation);
     }
@@ -2439,6 +2448,7 @@ pub async fn add_cloud_phone_impl(
     let id = loop_core::spaces::add_cloud_phone(&engine.store, &phone_code, &region, &name)
         .map_err(e)?;
     view::set_phone_serial(&engine.store, &id, &serial).map_err(e)?;
+    crate::sma_setup::phones::wake();
     Ok(id)
 }
 

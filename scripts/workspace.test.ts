@@ -1,6 +1,6 @@
 import { expect,test } from "bun:test";
-import { workspace,workForThread,materialName } from "../src/loop/workspace";
-import type { MessageView } from "../src/loop/api";
+import { workspace,workForThread,materialName,mediaKind } from "../src/loop/workspace";
+import type { ComputerTask, MessageView } from "../src/loop/api";
 import type { Work } from "../src/loop/cycle";
 import platforms from "../src/loop/platforms.json";
 import icons from "../src/loop/appMarks.json";
@@ -50,4 +50,28 @@ test("desktop-generated reports are available after reopening without a local ca
   const files=workspace(messages,[]);
   expect(files.find(item=>item.path)?.name).toBe("手机状态报告.docx");
   expect(files.every(item=>item.message==="receipt")).toBe(true);
+});
+
+test("progress never becomes an output just because it is long or formatted",()=>{
+  const messages=["进度".repeat(200),"## 执行步骤\n处理中","| 操作 | 次数 |\n|---|---|","```json\n{}\n```"]
+    .map((text,i)=>({role:"loop",text,at:i,id:String(i)})) as MessageView[];
+  expect(workspace(messages,[])).toHaveLength(0);
+  expect(workspace(messages,[],{"1":[]})[0].message).toBe("1");
+});
+
+test("one report with historical versions, and only successful file receipts",()=>{
+  const messages=["首版","修订"].map((body,i)=>({role:"loop",text:"# 素材报告\n"+body,id:String(i),at:i+2})) as MessageView[];
+  const tasks=[
+    {id:"a",status:"done",createdAt:1,result:"# 素材报告\n预览"},
+    {id:"b",status:"done",createdAt:4,outputFiles:["D:/a/video.mp4","D:/a/video.mp4"]},
+    {id:"c",status:"failed",createdAt:5,outputFiles:["D:/a/old.mp4"]},
+    {id:"d",status:"done",createdAt:6,result:"已输出 D:/a/猜测.mp4"}
+  ] as ComputerTask[];
+  const files=workspace(messages,[],{},tasks);
+  expect(files.map(i=>i.name)).toEqual(["video.mp4","素材报告.md"]);
+  expect(files[1].message).toBe("1");
+  expect(files[1].earlier?.map(i=>i.message??i.task)).toEqual(["0","a"]);
+  expect(mediaKind("样片.MOV")).toBe("video");
+  expect(mediaKind("封面.JPG")).toBe("image");
+  expect(mediaKind("封面.jpg.txt")).toBeUndefined();
 });

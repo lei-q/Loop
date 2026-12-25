@@ -93,10 +93,10 @@ export interface ChatAction {
   runId?: string;
 }
 /** One step of a topic's 工作单 (what a bigger job was broken into); `status`: todo | doing | done | failed | skipped. */
-export interface PlanStep { seq: number; text: string; status: "todo" | "doing" | "done" | "failed" | "skipped"; note: string; errandId: string | null }
+export interface PlanStep { seq: number; text: string; status: "todo" | "doing" | "done" | "failed" | "skipped"; note: string; errandId: string | null; updatedAt?: number }
 
 /** P1 desktop task executed by local Codex. */
-export interface ComputerTask { id: string; threadId: string; messageId: string; goal: string; workdir: string; status: "queued" | "running" | "waiting" | "done" | "failed" | "stopped"; codexThreadId: string | null; model: string | null; sandbox: string; network: boolean; steps: string[]; result: string | null; error: string | null; costCny: number; createdAt: number; startedAt: number | null; endedAt: number | null }
+export interface ComputerTask { outputFiles?: string[]; id: string; threadId: string; messageId: string; goal: string; workdir: string; status: "queued" | "running" | "waiting" | "done" | "failed" | "stopped"; codexThreadId: string | null; model: string | null; sandbox: string; network: boolean; steps: string[]; result: string | null; error: string | null; costCny: number; createdAt: number; startedAt: number | null; endedAt: number | null }
 
 /** 手机任务 being done on a phone (loop-core phone_task/mod.rs). */
 export interface PhoneTask {
@@ -231,6 +231,7 @@ export interface SmaSpec { id: string; title: string; app: string; platform: str
 export function setSmaSpecs(specs: SmaSpec[]): void { smaSpecTitles.clear(); for (const spec of specs) smaSpecTitles.set(`sma.${spec.id}`, `SMA · ${spec.title}`); }
 const smaSpecTitles = new Map<string, string>();
 export interface SmaEnvState {
+  phoneSetup?: Record<string, { id: string; name: string; status: "checking" | "installing" | "ready" | "error"; error?: string }>;
   revision: number;
   phase: "" | "checking" | "installing" | "done" | "error" | "cancelled";
   stage: string;
@@ -457,6 +458,8 @@ export const loop = {
     invoke<void>("loop_schedule_posts",{copies,origin}),
   cancelScheduledPost: (id:string) => invoke<void>("loop_cancel_scheduled_post",{id}),
   checkPost: (post: Post) => invoke<PostCheck>("loop_check_post", { post }),
+  outputText: (threadId:string,path:string,taskId?:string) => invoke<string>("loop_output_text",{threadId,path,taskId}),
+  workspaceMedia: (path?: string, work?: [string, number]) => invoke<string>("loop_workspace_media", {path, work}),
   localMediaPreview:(path:string)=>invoke<string>("loop_local_media_preview",{path}),
   publishPost: (post: Post, fingerprint: string, origin?:string) => invoke<PostReceipt[]>("loop_publish_post", { post, fingerprint, origin }),
   spaces: () => invoke<{ catalog: SpaceDef[]; installed: string[] }>("loop_spaces"),
@@ -640,6 +643,7 @@ export interface McpTool { name: string; title: string; description: string; lev
 export type McpTest = { ok: true; tools: McpTool[] } | { ok: false; error: string };
 /** A tool wants to write or run something: the user answers (`closed`: the question is over). */
 export interface Approval {
+  operation?: string;
   preview?: { label:string; fields:[string,string,unknown][]; streamKey?:string };
   id: string; kind?: string; server: string; tool: string; level: RiskLevel; args: string; threadId?: string; tainted?: boolean; closed?: boolean; questions?: { id: string; header: string; question: string; isOther?: boolean; isSecret?: boolean; options?: { label: string; description: string }[] | null }[] }
 export type ApprovalAnswer = "once" | "thread" | "always" | "deny";
@@ -708,11 +712,14 @@ export function onComputerTask(fn: (e: ComputerTask) => void): () => void {
   const un = listen<ComputerTask>("loop://computer-task", (ev) => fn(ev.payload));
   return () => { un.then((u) => u()).catch(() => {}); };
 }
+// Keep the detail query on the dashboard's clock even when it is opened later.
+export const recentRunsSince = (snapshot: TodayView | null) => (snapshot?.updatedAt ?? Date.now()) - 86400000;
+const readRuns = snapshotReader((since: number) => loop.phoneRuns(null, since));
 export const snapshots = {
   assigned: snapshotReader(() => loop.assigned(null, null)),
   posts: snapshotReader(loop.posts),
   calendar: snapshotReader(loop.calendar),
-  runs: snapshotReader((full: boolean) => loop.phoneRuns(null, full ? 0 : Date.now() - 86400000)),
+  runs: (snapshot: TodayView | null, full: boolean) => readRuns(snapshot, full ? 0 : recentRunsSince(snapshot)),
 };
 
 /** Re-run `fn` whenever the engine reports a change (and every `ms` as a fallback). */

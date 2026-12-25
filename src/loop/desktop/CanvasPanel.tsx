@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Icon, type IconName } from "../ui/icons";
+import { useQuietMinutes } from "../ui/useQuietMinutes";
 import { bindDrops, type Payload } from "../ui/fileDrag";
 import { dispatch, useSurfaceState } from "./bridge";
 import { Surface, type SurfaceControls } from "./Surface";
@@ -20,7 +21,7 @@ import "./canvas.css";
 
 type Props = { state: DesktopState; act: (a: Request) => void };
 const icons: Record<Widget, IconName> = { chat: "chat", tasks: "clock", todo: "today" };
-const statusLabel = { active: "执行中", waiting: "等你处理", queued: "已排期", done: "已完成", failed: "异常" };
+const statusLabel = { active: "进行中", waiting: "等你处理", paused: "已暂停", queued: "待执行", done: "已完成", failed: "异常", stopped: "已停止" };
 function Tool({
   icon,
   label,
@@ -144,7 +145,6 @@ function ChatBody({ state: s, act }: Props) {
           <option disabled value="">
             {s.topic}
           </option>
-          <option value="__today">今日简报</option>
           {s.topics.map((t) => (
             <option value={t.id} key={t.id}>
               {t.title}
@@ -189,9 +189,26 @@ function ChatBody({ state: s, act }: Props) {
   );
 }
 
+function TaskSummary({ item, phone, stale }: { item: Item; phone?: string; stale: boolean }) {
+  const active = item.status === "active";
+  const quiet = useQuietMinutes(active, JSON.stringify([item.status, item.steps, item.title]));
+  const label = active && stale ? "状态待核实" : quiet ? quiet + " 分钟无更新" : statusLabel[item.status];
+  return <summary data-motion={active && !stale ? quiet ? "quiet" : "running" : "idle"}>
+    <span className="desk-check" aria-hidden>{item.status === "done" ? <Icon name="check" size={13}/>
+      : item.status === "stopped" ? "–" : item.status === "failed" || item.status === "waiting" ? "!"
+      : active && (quiet || stale) ? <Icon name="clock" size={13}/> : null}</span>
+    <span><b>{item.title}</b><small>{phone && phone + " · "}{label}</small></span>
+    <Icon name="chevronDown" size={14}/>
+  </summary>;
+}
+
 function WorkList({ state: s, act, tab }: Props & { tab: "tasks" | "todo" }) {
   const tasks = tab === "tasks";
   const list = tasks ? s.tasks : s.todos;
+  const history = list.findIndex(t => ["done", "failed", "stopped"].includes(t.status));
+  const pending = history < 0 ? list.length : history;
+  const recent = useRef<HTMLDivElement>(null);
+  const done = list.filter(t => t.status === "done").length;
   const inspect = (item: Item, action: "inspect" | "discuss") => act({ type: "item", key: item.key, action });
   return (
     <>
@@ -199,41 +216,58 @@ function WorkList({ state: s, act, tab }: Props & { tab: "tasks" | "todo" }) {
         <span>
           {s.stale
             ? "状态更新失败"
+            : s.loadingTasks ? "正在读取任务…"
             : tasks
-              ? list.filter((t) => t.status === "active").length + " 项执行中"
+              ? pending + " 项待完成"
               : list.length + " 项需要你"}
         </span>
+        {tasks && history >= 0 && !s.loadingTasks && !s.stale && <button className="desk-link desk-jump"
+          onClick={() => recent.current?.scrollIntoView({ block: "start" })}>
+          最近 {list.length - pending} 项 · 已完成 {done}<Icon name="arrowDown" size={13}/>
+        </button>}
         <Tool icon="refresh" label="刷新" action={() => act({ type: "refresh" })} />
       </div>
       <div className="desk-feed">
-        {!list.length && (
+        {!list.length && !s.loadingTasks && (
           <div className="desk-empty">
             <Icon name={tasks ? "clock" : "check"} size={29} />
             <b>{s.stale ? "请刷新重试" : tasks ? "暂无进行中的任务" : "待办已清空"}</b>
             {tasks && <span>任务开始后可以在这里查看进度。</span>}
           </div>
         )}
-        {list.map((t) => (
+        {list.map((t,index) => {
+          const actions = <div className="desk-actions">
+            <button onClick={() => inspect(t, "inspect")}>
+              {t.approval ? "核对授权" : t.row ? "去处理" : t.run ? "执行过程" : t.thread ? "原对话" : "查看手机"}
+            </button>
+            {!t.approval && <button onClick={() => inspect(t, "discuss")}>讨论</button>}
+            {t.phone && (t.row || t.thread || t.run) && (
+              <button onClick={() => act({ type: "phone", id: t.phone! })}>手机</button>
+            )}
+          </div>;
+          const phone = s.phones.find(p => p.id === t.phone)?.name;
+          if (tasks) return <div key={t.key}>
+            {index === history && <div className="desk-recent" ref={recent}>最近结束 · {list.length - pending} 项</div>}
+            <details className={"desk-item desk-task " + t.status} data-material={t.key}>
+              <TaskSummary item={t} phone={phone} stale={s.stale}/>
+              {t.detail && <p>{t.detail}</p>}
+              {actions}
+            </details>
+          </div>;
+          return (
           <article key={t.key} className={"desk-item " + t.status} data-material={t.approval ? undefined : t.key}>
             <div className="desk-upper">
               <i />
               {statusLabel[t.status]}
               {!!t.steps && <span> · 已执行 {t.steps} 步</span>}
-              {t.phone && <span>{s.phones.find((p) => p.id === t.phone)?.name}</span>}
+              {phone && <span>{phone}</span>}
             </div>
             <b>{t.title}</b>
             {t.detail && <p>{t.detail}</p>}
-            <div className="desk-actions">
-              <button onClick={() => inspect(t, "inspect")}>
-                {t.approval ? "核对授权" : t.row ? "去处理" : t.run ? "执行过程" : t.thread ? "原对话" : "查看手机"}
-              </button>
-              {!t.approval && <button onClick={() => inspect(t, "discuss")}>讨论</button>}
-              {t.phone && (t.row || t.thread || t.run) && (
-                <button onClick={() => act({ type: "phone", id: t.phone! })}>手机</button>
-              )}
-            </div>
+            {actions}
           </article>
-        ))}
+          );
+        })}
       </div>
       <div className="desk-list-foot">
         <span>拖入素材可添加到任务对话</span>

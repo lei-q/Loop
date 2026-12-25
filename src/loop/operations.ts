@@ -39,13 +39,27 @@ export function participation(data: Pick<TodayView, "asks" | "drafts">) {
   return { total: items.length, accounts, phones };
 }
 
-// A free-text goal only has a meaningful percentage for an explicit follower target.
+// Only one explicit, absolute follower target is comparable to the current total.
+export function followerProgress(goal:string | undefined, followers:number | null) {
+  if (!goal || followers == null || !Number.isSafeInteger(followers) || followers < 0) return null;
+  const text = goal.normalize("NFKC").replace(/\s+/g, "");
+  if (/新增|净增|涨粉|每月|每周|每天|增长|增量|%|[\d万千粉丝][-~至到]\d/.test(text)) return null;
+  // Match whole values only. An unsupported unit or malformed number must not
+  // turn into a shorter, apparently achieved goal.
+  const targets = /(粉丝数?)?(目标[为是]?|达到|做到|涨到|到|突破)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(万|千)?(个?粉丝?)?(?=$|,(?!\d)|[。;、!)])/g;
+  const matches = [...text.matchAll(targets)].filter(([,prefix,verb,,,suffix]) => prefix || (suffix && verb !== "到"));
+  if (matches.length !== 1) return null;
+  const [,,,amount,scale] = matches[0];
+  const target = Number(amount.replace(/,/g,"")) * (scale==="万" ? 10000 : scale==="千" ? 1000 : 1);
+  if (!Number.isSafeInteger(target) || target <= 0) return null;
+  const rounded = (followers / target * 100).toFixed(1);
+  const percent = rounded==="100.0" && followers!==target ? (followers<target ? "<100%" : ">100%") : rounded+"%";
+  return { followers, target, remaining:target - followers, percent };
+}
+
 export function goalProgress(goal:string | undefined, followers:number | null) {
-  if (!goal || followers == null || /新增|净增|涨粉|每月|每周|每天/.test(goal)) return "";
-  const match = goal.match(/(?:达到|做到|突破|目标(?:为|是)?)\s*([\d.]+)\s*(万|千)?\s*(?:个)?粉(?:丝)?/)
-    ?? goal.match(/粉丝(?:数)?(?:目标(?:为|是)?|达到|到|涨到|突破)\s*([\d.]+)\s*(万|千)?(?![\d.,，]\d)/);
-  const target = match && Number(match[1]) * (match[2]==="万"?10000:match[2]==="千"?1000:1);
-  return target && target>0 ? "粉丝目标进度 " + (followers/target*100).toFixed(1)+"%" : "";
+  const value = followerProgress(goal, followers);
+  return value ? "粉丝目标进度 " + value.percent : "";
 }
 
 export function featured(d: AccountDetail) {

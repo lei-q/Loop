@@ -7,6 +7,10 @@
 
 在桌面端「设置 → 插件」点击「安装 SMA」。已有旧版 bundle 的用户首次启动时迁移，保留原环境目录和已审核排程。停用或卸载后原生手机操作仍可用。通过「环境与云机」检查进度、取消安装和重试。升级时安装新插件目录并重新允许运行。重启 Loop 后载入新增的脚本契约。已有任务要求平台、应用、媒体类型和动作授权兼容。
 
+SMA 已启用并获准运行时，LOOP 启动后先检查本机环境。环境就绪、添加手机或手机重新上线后，桌面端对已添加且 ADB 已授权的空闲手机检查 UiAutomator2 服务包、测试包和服务注册。缺包时仅从当前驱动的 appium-uiautomator2-server 依赖中安装缺项，然后复查。预检不会启动 Appium 会话、切换应用或执行任务。手机可能要求确认安装。
+
+在「设置 → 设备与云机 → 查看环境」查看各手机的状态。同一次连接只自动检查一次。拒绝安装后，处理手机上的安装权限，再点「重新检查」或重连手机。已停用的组件需要在手机上启用。任务执行时仍保留插件的包检查。会话释放失败与缺包分开处理，不能据此重放任务。
+
 运行 sh scripts/build-sma.sh 生成本机开发插件。传入目标三元组构建发行版。可独立分发整个 sma-mcp/plugin 目录，包含原生程序、隐藏清单、Skills、注册表、wheel 和 script。插件版本在 sma-mcp/Cargo.toml 和 .claude-plugin/plugin.json 中维护。修改脚本时更新注册表与 bundle 指纹，重新构建插件。
 
 MCP 采用 stdio。--catalog 只提供 sma_search、sma_describe。桌面通过自己的 MCP 连接转发这两个只读查询，并用 run_sma 登记确认卡。用户确认后 Loop 获取设备独占权，复核绑定、授权和附件。宿主用 sma_status、sma_setup 管理环境，向 sma_run 传 taskId、device、account、script、params、allow。通过 sma_progress、sma_cancel、sma_result 管理进度和回执。进程断开或 outcome_unknown 时先核对实际结果，禁止自动重放。

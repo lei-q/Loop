@@ -20,6 +20,8 @@ pub struct ComputerTask {
     pub network: bool,
     pub steps: Vec<String>,
     pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_files: Vec<String>,
     pub error: Option<String>,
     pub cost_cny: f64,
     pub created_at: i64,
@@ -29,7 +31,18 @@ pub struct ComputerTask {
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ComputerTask> {
     let steps: String = r.get(11)?;
+    let mut output_files = Vec::new();
+    if let Some(receipt) = r.get::<_, Option<String>>(18)? {
+        let payload = serde_json::from_str::<Value>(&receipt).unwrap_or_default();
+        if let Some(path) = payload["video"]["path"].as_str() {
+            output_files.push(path.to_owned());
+        }
+        if let Some(paths) = payload["outputFiles"].as_array() {
+            output_files.extend(paths.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+    }
     Ok(ComputerTask {
+        output_files,
         id: r.get(0)?,
         thread_id: r.get(1)?,
         message_id: r.get(2)?,
@@ -51,7 +64,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ComputerTask> {
     })
 }
 
-const COLS: &str = "id,thread_id,message_id,goal,workdir,intent_id,status,codex_thread_id,model,sandbox,network,steps,result,error,cost_cny,created_at,started_at,ended_at";
+const COLS: &str = "id,thread_id,message_id,goal,workdir,intent_id,status,codex_thread_id,model,sandbox,network,steps,result,error,cost_cny,created_at,started_at,ended_at,
+ CASE WHEN status='done' THEN (SELECT payload FROM computer_task_event e
+ WHERE e.task_id=computer_task.id AND e.kind='finished' ORDER BY e.seq DESC LIMIT 1) END";
 
 pub fn create(
     store: &Store,
@@ -254,6 +269,7 @@ mod tests {
         let receipt = serde_json::json!({"status":"done","video":{"path":"clip/output.mp4","seconds":3}});
         append_event(&s, &id, "finished", &receipt)?;
         assert_eq!(latest_receipt(&s, &t)?.unwrap()["video"]["seconds"], 3);
+        assert_eq!(in_thread(&s, &t)?[0].output_files, ["clip/output.mp4"]);
         assert!(latest_receipt(&s, &other)?.is_none());
         let next = start()?;
         assert_eq!(latest_receipt(&s, &t)?.unwrap()["status"], "queued");
