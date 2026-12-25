@@ -457,9 +457,10 @@ pub fn thread_project(store: &Store, thread_id: &str) -> Result<Option<String>> 
         .query_row(
             "SELECT project_id FROM thread WHERE id=?1",
             params![thread_id],
-            |r| r.get(0),
+            |r| r.get::<_, Option<String>>(0),
         )
-        .optional()?)
+        .optional()?
+        .flatten())
 }
 
 /// A small, bounded project memory block. It is built from project description and
@@ -1592,6 +1593,19 @@ pub fn context(store: &Store) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_project_keeps_threads_and_messages() -> Result<()> {
+        let s = Store::memory()?;
+        let project = create_project(&s, "测试项目", "背景")?;
+        let thread = new_thread_in_project(&s, "话题", &[], Some(&project))?;
+        add_message(&s, &thread, "user", "保留内容", &Value::Null)?;
+        delete_project(&s, &project)?;
+        assert!(projects(&s)?.is_empty());
+        assert_eq!(thread_project(&s, &thread)?, None);
+        assert_eq!(messages(&s, &thread)?[0].text, "保留内容");
+        Ok(())
+    }
 
     #[test]
     fn generated_paths_only_reach_desktop_messages() -> Result<()> {

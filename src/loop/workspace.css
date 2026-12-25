@@ -129,7 +129,13 @@
 .folder-head svg {flex:none}
 .folder-action {display:grid;place-items:center;background:transparent;color:var(--fg2);border:0;border-radius:var(--radius-control-sm);width:26px;height:28px;cursor:pointer}
 .folder-action:hover {background:var(--panel2)}
+.folder-action.project-delete:is(:hover,:focus-visible) {color:var(--red)}
 .folder-action:disabled {opacity:.35}
+@media (max-width:1250px) {
+  .folder-head {gap:0}
+  .folder-head .project-row {gap:4px;padding-inline:2px}
+}
+.memory-secondary .nx {grid-template-columns:max-content minmax(0,1fr);align-items:center}
 .topic-folder .empty-folder {margin:6px 0 6px 22px;font-size:var(--text-sm);color:var(--fg3)}
 .topic-space .cl .topic-folder .th {padding:0 0 0 12px}
 .topic-folder .bx {text-align:left;background:transparent;border:0;color:inherit;padding:8px 30px 8px 12px;cursor:pointer}

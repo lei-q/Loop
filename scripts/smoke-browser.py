@@ -33,6 +33,7 @@ def run(page, base):
               bindings:[...(window.linked?data.bindings.map(b=>({...b,...window.separated,intervalMin:minutes,samples,alert,detail:alert||b.detail})):[]),...(window.weibo?[window.weibo]:[]),...(window.second?[window.second]:[])]};
           }
           if(a.op==='watch'){
+            if(["bilibili","channels"].includes(a.platform))return window.creatorProbe;
             if(a.platform==="xhs" && a.profile===1)return {status:"online",identity:"第二个账号",displayName:"小鹿分店"};
             if(a.platform==="weibo")return {status:"online",identity:"1234567890",displayName:"微博演示作者"};
             if(!window.actions.includes("open"))return {status:"closed"};
@@ -104,9 +105,28 @@ def run(page, base):
     expect(page.locator(".binding-accounts")).to_be_visible()
     switch("浏览器")
     expect(env.locator(".web-card")).to_have_count(14)
+    for name, label, status, hint in [("B站","B站 UID","needsSpace","右上角头像"),
+                                      ("微信视频号","视频号 ID","unknown","视频号助手")]:
+        page.evaluate("status=>window.creatorProbe={status}",status)
+        env.get_by_role("button",name=name+"浏览器",exact=True).click()
+        expect(row.locator(".web-readout")).to_contain_text(hint)
+        save=row.get_by_text("确认添加浏览器账号",exact=True)
+        expect(save).to_be_disabled()
+        page.evaluate("window.creatorProbe={status:'challenge'}")
+        row.get_by_role("button",name="重新识别账号").click()
+        expect(row.locator(".web-readout")).to_contain_text("完成验证")
+        expect(save).to_be_disabled()
+        page.evaluate("window.creatorProbe={status:'online',identity:'123456',displayName:'测试作者'}")
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(row.locator(".web-readout")).to_contain_text(label+" 123456")
+        expect(row.get_by_placeholder("测试作者")).to_be_visible()
+        expect(save).to_be_enabled()
+        page.keyboard.press("Escape")
+        expect(row).to_have_count(0)
     expect(env.locator(".web-card[data-linked=true]")).to_contain_text("12,561")
     env.get_by_text("网络设置 · 海外待配置").click()
     expect(env.get_by_text("国内环境",exact=True)).to_be_visible()
+    expect(env).to_contain_text("系统 VPN")
     expect(env.get_by_text("海外环境",exact=True)).to_be_visible()
     expect(env.get_by_role("button",name="测试连接")).to_be_disabled()
     page.keyboard.press("Escape")
@@ -148,6 +168,14 @@ def run(page, base):
     expect(profiles).to_have_value("1")
     expect(row.locator(".web-metrics")).not_to_contain_text("12,561")
     page.keyboard.press("Escape")
+    page.evaluate("""() => {window.second.health="mismatch";window.__mockEmit("loop://changed",null)}""")
+    expect(env.locator(".web-card")).to_contain_text("网页待核对")
+    env.locator(".web-card").click()
+    expect(row).to_contain_text("独立账号无需与手机一致")
+    expect(row).to_contain_text("此环境保存的「第二个账号」")
+    page.keyboard.press("Escape")
+    page.evaluate("""() => {window.second.health="expired";window.__mockEmit("loop://changed",null)}""")
+    expect(env.locator(".web-card")).to_contain_text("登录过期")
     page.locator(".rail").get_by_text("运营",exact=True).click()
     overview=page.locator(".ops-web")
     expect(overview).to_contain_text("12,561")

@@ -146,6 +146,7 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
     try {await fn(); ctx.refresh()} catch(e){ctx.toast(String(e),true)} finally {setBusy(false)}
   };
   const decision=phoneDecision(a);
+  const failurePause=a.kind==="decide" && payload.failurePause===true;
   const talk=(prompt?:string)=>ctx.openChat(decision ?? {
     key:"ask:"+a.id+(prompt || ""), accountId:a.accountId ?? undefined,
     title:[a.handle,a.title].filter(Boolean).join(" · "), prompt,
@@ -171,7 +172,7 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
     {payload.shot && <AskShot ask={a}/>}
     <div><small>{!account && (a.accountId ? <AccountLink ctx={ctx} id={a.accountId} label={a.handle ?? "账号"}/> : (a.handle ?? p?.name ?? "Loop"))}{!account && " · "}{needsDevice?"等待人工处理":a.kind==="suggest"?"建议":"等待确认"} · {ago(a.createdAt)}</small>
       <h3>{account && a.kind==="login" && a.title.startsWith(platformName(account.platform)) ? a.title.slice(platformName(account.platform).length).trim()||a.title : a.title}</h3>{!later && <div className="copy">{a.body}</div>}
-
+      {!later && failurePause && account?.status==="paused" && <small>跳过只关闭提醒，账号仍会暂停。</small>}
     </div>
     <div className="op-actions">
       {later ? <button className="btn sm" onClick={()=>setLater(false)}>继续处理</button> : <>
@@ -179,6 +180,18 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
         {takeover}
         {payload.options.map((label:string)=><button key={label} className="btn sm" disabled={busy}
           onClick={()=>act(async()=>{const r=await decide(a.id,decision.threadId!,label);ctx.toast(r.text)})}>{label}</button>)}
+      </> : failurePause ? <>
+        {p && <button className="btn sm" onClick={()=>ctx.pip(p.id)}>查看手机</button>}
+        {account?.status==="paused" && <button className="btn sm" disabled={busy} onClick={()=>{
+          if(confirm("确认恢复「"+account.handle+"」？排队中的任务会继续执行，本次失败不会重试。"))void act(async()=>{
+            await loop.resumeAccount(account.id);
+            ctx.toast(account.handle+" 已恢复，排队中的任务将继续执行");
+          });
+        }}>恢复账号</button>}
+        <button className="btn sm" disabled={busy} onClick={()=>act(async()=>{
+          await loop.closeAsk(a.id,false);
+          ctx.toast(account?.status==="paused"?"已跳过提醒，账号仍暂停，可在账号页恢复":"已跳过提醒");
+        })}>跳过</button>
       </> : payload.content_id && payload.plannedAt && a.accountId ? <>
         <button className="btn sm" onClick={()=>ctx.go({page:"today",focus:"progress",task:{kind:"content",id:payload.content_id,item:{at:payload.plannedAt,accountId:a.accountId!,phoneId:a.phoneId??"",kind:"publish",title:a.title,status:"scheduled"}}})}>查看排期</button>
         <button className="btn sm" disabled={busy} onClick={()=>act(()=>loop.closeAsk(a.id,false))}>已读</button>

@@ -419,19 +419,26 @@ pub fn delete_job(store: &Store, job_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Resume an account the orchestrator paused after repeated failures. Its「这个号连续失败」
-/// ask is closed; its waiting runs start again.
+pub(crate) const FAILURE_PAUSE: &str = "这个号连续失败，已暂停";
+
+/// Resuming also resets the failure streak when the reminder was skipped earlier.
 pub fn resume_account(store: &Store, account_id: &str) -> Result<()> {
-    let c = store.conn();
-    let n = c.execute(
+    let mut c = store.conn();
+    let tx = c.transaction()?;
+    let n = tx.execute(
         "UPDATE account SET status='ok', status_note='' WHERE id=?1 AND status='paused'",
         params![account_id],
     )?;
     ensure!(n == 1, "这个账号没有暂停");
-    c.execute(
-        "UPDATE ask SET status='done', resolved_at=?2 WHERE account_id=?1 AND status='open' AND kind='decide' AND title LIKE '%连续失败%'",
-        params![account_id, now_ms()],
+    tx.execute(
+        "UPDATE ask SET status='done', resolved_at=?2
+         WHERE account_id=?1 AND kind='decide' AND title=?3 AND
+           (status='open' OR (status='dismissed' AND id=(
+              SELECT id FROM ask WHERE account_id=?1 AND kind='decide' AND title=?3
+              ORDER BY created_at DESC, rowid DESC LIMIT 1)))",
+        params![account_id, now_ms(), FAILURE_PAUSE],
     )?;
+    tx.commit()?;
     Ok(())
 }
 

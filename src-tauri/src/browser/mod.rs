@@ -311,7 +311,10 @@ pub enum Action {
         account: String,
         identity: String,
     },
-    Associate { id: String, account: String },
+    Associate {
+        id: String,
+        account: String,
+    },
     Separate {
         id: String,
         handle: String,
@@ -504,9 +507,13 @@ async fn test_proxy(b: &mut Browser) -> Result<Value> {
 }
 
 async fn inspect_login(browser: &mut Browser, site: &Site, expected: &str) -> Result<Value> {
-    if matches!(site.id, "weibo" | "xhs") {
+    if matches!(site.id, "weibo" | "xhs" | "bilibili" | "channels") {
         let probe = script(site, site.home, "probe", expected, Value::Null)?;
-        return browser.probe_login(site.id, site.home, &probe).await;
+        let data = browser.probe_login(site.id, site.home, &probe).await?;
+        if site.id == "bilibili" && data["status"] == "needsSpace" {
+            return check::bili_space(browser, site, expected).await;
+        }
+        return Ok(data);
     }
     inspect_tab(
         browser,
@@ -637,7 +644,9 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         | Add { platform, .. }
         | Probe { platform, .. }
         | Bind { platform, .. } => platform,
-        Associate { id, .. } | Analytics { id } | Read { id } | Save { id, .. } => &binding(id)?.platform,
+        Associate { id, .. } | Analytics { id } | Read { id } | Save { id, .. } => {
+            &binding(id)?.platform
+        }
         Prepare { .. } | Fill { .. } | Resolve { .. } => &job.as_ref().unwrap().platform,
         _ => unreachable!(),
     };
@@ -662,7 +671,9 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
             ensure!(*profile <= next, "登录环境已变化，请重新选择");
             *profile
         }
-        Associate { id, .. } | Analytics { id } | Read { id } | Save { id, .. } => binding(id)?.profile,
+        Associate { id, .. } | Analytics { id } | Read { id } | Save { id, .. } => {
+            binding(id)?.profile
+        }
         Prepare { .. } | Fill { .. } | Resolve { .. } => {
             let id = job
                 .as_ref()

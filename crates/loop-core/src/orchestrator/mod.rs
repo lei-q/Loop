@@ -946,9 +946,9 @@ impl<A: Agent + 'static> Orchestrator<A> {
             let mut stmt = c.prepare("SELECT status,coalesce(error,'') FROM run
                 WHERE account_id=?1 AND status IN ('done','failed')
                 AND coalesce(ended_at,0) > coalesce((SELECT max(resolved_at) FROM ask
-                  WHERE account_id=?1 AND title='这个号连续失败，已暂停' AND status='done'),0)
+                  WHERE account_id=?1 AND title=?3 AND status='done'),0)
                 ORDER BY ended_at DESC,rowid DESC LIMIT ?2")?;
-            let recent = stmt.query_map(params![acc, FAILS_TO_PAUSE], |r|
+            let recent = stmt.query_map(params![acc, FAILS_TO_PAUSE, crate::tasks::FAILURE_PAUSE], |r|
                 Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             recent.iter().take_while(|(s,e)| s == "failed" && account_failure(e)).count() as i64
@@ -962,7 +962,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             )? == 0 { return Ok(()); }
             tx.execute(
                 "INSERT INTO ask(id, kind, account_id, phone_id, run_id, title, body) VALUES (?1, 'decide', ?2, ?3, ?4, ?5, ?6)",
-                params![new_id("ask"), acc, run.phone_id, run.id, "这个号连续失败，已暂停", reason],
+                params![new_id("ask"), acc, run.phone_id, run.id, crate::tasks::FAILURE_PAUSE, reason],
             )?;
             tx.commit()?;
             drop(conn);

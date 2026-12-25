@@ -91,7 +91,7 @@ export function Browsers({ctx,focus,accountId,query="",onDismiss,adding}:{adding
       </div>
     </section>)}
     </>}
-    {panel?<Sheet icon="⚙" title="浏览器环境" width={620} sub="国内直连，海外仅使用独立代理。" onClose={close}>
+    {panel?<Sheet icon="⚙" title="浏览器环境" width={620} sub="国内环境不使用浏览器代理，海外环境使用独立代理。系统 VPN 仍可能改变实际出口地区。" onClose={close}>
       <fieldset className="web-settings" disabled={busy}>
         {notice&&<p role="status">{notice}</p>}
         {[false,true].map(global=>{
@@ -191,7 +191,9 @@ function SiteDetail({site,ctx,binding:b,enabled,run,initial,profile,onSaved}:{pr
     {b && <div className="web-monitor">
       <BrowserMetrics binding={b}/>
       <div className="web-actions">
-        <span role={b.alert?"alert":undefined}>{b.detail||"尚未核验"}{b.checkedAt?" · "+new Date(b.checkedAt).toLocaleString():""}</span>
+        <span role={b.alert?"alert":undefined}>{b.health==="mismatch"
+          ? "当前网页登录与此环境保存的「"+b.identity+"」不同，网页操作已暂停。"+(b.standalone?"独立账号无需与手机一致。":"")+"请切回原账号后点「立即检查」，或选择「添加其他账号」。"
+          : b.detail||"尚未核验"}{b.checkedAt?" · "+new Date(b.checkedAt).toLocaleString():""}</span>
         {b.alert && <button className="btn sm" onClick={()=>run(()=>browser({op:"acknowledge",id:b.id,alert:b.alert!}))}>知道了</button>}
         {b.valid && <button className="btn sm" disabled={!enabled} onClick={()=>run(()=>browser({op:"check",id:b.id}))}>立即检查</button>}
       </div>

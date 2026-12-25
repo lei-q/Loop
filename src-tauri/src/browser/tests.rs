@@ -297,6 +297,8 @@ async fn desktop_browser_workflow() -> Result<()> {
     let sites = [
         site("douyin", false, url, url, url),
         site("weibo", false, url, url, url),
+        site("bilibili", false, url, url, url),
+        site("channels", false, url, url, url),
         site("xhs", false, url, url, url),
         site("youtube", true, url, url, url),
     ];
@@ -318,6 +320,16 @@ async fn desktop_browser_workflow() -> Result<()> {
         .is_err()
     );
     for (platform, markup, identity) in [
+        (
+            "bilibili",
+            r#"<div class="cc-header-v2__user"><a class="cc-header-v2__avatar" href="https://space.bilibili.com/345678">头像</a><span class="user-name">测试作者</span></div>"#,
+            "345678",
+        ),
+        (
+            "channels",
+            r#"<div class="finder-card finder-info"><div class="finder-info-container"><h2 class="finder-nickname">测试作者</h2><div class="finder-uniq-id-wrap">视频号ID:<div><span class="finder-uniq-id">sph_Test</span></div></div></div></div>"#,
+            "sph_Test",
+        ),
         (
             "weibo",
             r#"<a title="测试作者" href="/u/123456"><div class="woo-tab-item-main"><img width="24" height="24" class="_avatar_demo_50"></div></a>"#,

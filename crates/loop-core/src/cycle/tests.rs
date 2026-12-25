@@ -864,6 +864,31 @@ fn operating_context_is_scoped_and_a_pause_removes_the_next_review() -> Result<(
 }
 
 #[test]
+fn skipped_failure_pause_does_not_reopen_or_resume() -> Result<()> {
+    let s = setup();
+    s.conn().execute_batch("
+        UPDATE account SET status='paused',status_note='连续 3 次失败：缺少 topics' WHERE id='a';
+        INSERT INTO ask(id,kind,account_id,phone_id,title,body)
+        VALUES ('pause','decide','a','ph','这个号连续失败，已暂停','缺少 topics');")?;
+    let ask = crate::view::asks(&s)?.into_iter().find(|a| a.id == "pause").unwrap();
+    assert_eq!(ask.payload["failurePause"], true);
+    crate::view::close_ask(&s, "pause", false)?;
+    tick(&s, now_ms())?;
+    assert!(!crate::view::asks(&s)?.iter().any(|a| a.account_id.as_deref() == Some("a")));
+    assert_eq!(s.conn().query_row("SELECT status FROM account WHERE id='a'", [], |r| r.get::<_,String>(0))?, "paused");
+    crate::tasks::resume_account(&s, "a")?;
+    assert_eq!(s.conn().query_row("SELECT status FROM ask WHERE id='pause'", [], |r| r.get::<_,String>(0))?, "done");
+    // A new incident is independent, even with identical evidence.
+    s.conn().execute_batch("
+        UPDATE account SET status='paused',status_note='连续 3 次失败：缺少 topics' WHERE id='a';
+        INSERT INTO ask(id,kind,account_id,phone_id,title,body)
+        VALUES ('later','decide','a','ph','这个号连续失败，已暂停','缺少 topics');")?;
+    tick(&s, now_ms())?;
+    assert!(crate::view::asks(&s)?.iter().any(|a| a.id == "later"));
+    Ok(())
+}
+
+#[test]
 fn paused_account_has_one_actionable_alert_even_after_upgrade() -> Result<()> {
     let s = setup();
     s.conn().execute("UPDATE account SET status='paused',status_note='旧记录' WHERE id='a'",[])?;

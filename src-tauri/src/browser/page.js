@@ -9,7 +9,10 @@ async (catalog, {platform, op, origin, path, expected, title, body, video, count
   if (!a || !document.body || document.readyState === "loading") return state("loading");
   if (document.documentURI.startsWith("chrome-error:")) return state("network");
   const weibo=platform==="weibo" && origin==="https://weibo.com" && location.origin==="https://www.weibo.com";
-  if (location.origin !== origin && !weibo) {
+  // A Bilibili space is an identity source only, never a creator action target.
+  const space=platform==="bilibili" && location.origin==="https://space.bilibili.com";
+  if (space && (op!=="probe" || origin!=="https://member.bilibili.com")) return state("unknown");
+  if (location.origin !== origin && !weibo && !space) {
     if(platform==="weibo"&&location.origin==="https://passport.weibo.com")return state("expired");
     if(platform==="youtube" && location.origin==="https://accounts.google.com" && /signin|ServiceLogin/i.test(location.pathname))return state("expired");
     return state("unknown");
@@ -20,11 +23,16 @@ async (catalog, {platform, op, origin, path, expected, title, body, video, count
       !el.closest("article,[role=feed],[role=comment]") &&
       /^(扫码登录|验证码登录|立即登录|请先登录|登录|重新登录|Log in|Sign in|Log in to continue)$/i.test(text(el)) &&
       !(platform==="xhs" && el.matches("a") && !el.closest('[role=dialog]') && all(document,a.accountCard).length))) return state("expired");
-  if (all(document,'[class*="captcha"],iframe[src*="captcha"],[data-testid="challenge"]').length) return state("unknown");
+  // Bilibili applies risk-captcha-adapt to the entire creator shell even when
+  // no challenge is shown. Keep blocking actual widgets and challenge frames.
+  if (all(document,'[class*="captcha"],iframe[src*="captcha"],[data-testid="challenge"]').some(el=>
+    !(platform==="bilibili" && el===document.body && el.classList.contains("risk-captcha-adapt")
+      && !el.matches('[data-testid="challenge"]') && [...el.classList].every(c=>!c.includes("captcha")||/^risk-captcha-adapt(-pc)?$/.test(c)))
+  )) return state(op==="probe" && (platform==="bilibili" || platform==="channels") ? "challenge" : "unknown");
   const ids = new Set();
   function add(s) {
     const id=clean(s||"");
-    if(platform==="weibo"&&!/^\d+$/.test(id))return;
+    if((platform==="weibo" || platform==="bilibili")&&!/^\d+$/.test(id))return;
     if (/^[\p{L}\p{N}_.-]{1,60}$/u.test(id) && !/^(login|accounts|settings|profile\.php|home|me|studio|explore)$/i.test(id)) ids.add(id);
   }
   // A visitor can open anybody's /u/ page. Require the owner's edit control.
@@ -33,21 +41,34 @@ async (catalog, {platform, op, origin, path, expected, title, body, video, count
     add(location.pathname.match(a.profile)?.[1]);
   }
   if (a.channelPath && all(document,"ytcp-navigation-drawer,ytcp-account-button").length) add(location.pathname.match(a.profile)?.[1]);
-  const selfSelector=a.avatarLink ? a.self+","+a.avatarLink : a.self;
-  const outsideAccount="article,[role=feed],[role=search],[class*=Feed_body],[role=comment]";
+  const selfSelector=space ? a.spaceSelf : a.avatarLink ? a.self+","+a.avatarLink : a.self;
+  const outsideAccount="article,[role=feed],[role=search],[class*=Feed_body],[role=comment]"+
+    (platform==="channels" ? ",[role=dialog],.changeAccount-dialog" : "");
   for (const el of all(document,selfSelector)) {
     if(el.closest(outsideAccount))continue;
     if (el.matches('a[href]')) {
       const u = new URL(el.href, location.href);
+      if(platform==="bilibili" && u.origin!=="https://space.bilibili.com")continue;
       if(u.origin!==origin && !(u.protocol==="https:" && !u.port && a.profileHosts?.includes(u.hostname)))continue;
       add(platform==="facebook" && u.pathname==="/profile.php" ? u.searchParams.get("id") : u.pathname.match(a.profile)?.[1]);
     } else {
       add(text(el).replace(/^(小红书号|抖音号|快手号|视频号|UID|ID)(?:\s*[:：]\s*|\s+)/i,""));
     }
   }
+  // The Channels home card splits the label and the ID across two lines.
+  // Never use nicknames or other entries from the switch-account dialog.
+  const finderCards=a.finderCard ? all(document,a.finderCard)
+    .filter(el=>!el.closest(outsideAccount)) : [];
+  for(const card of finderCards){
+    for(const wrap of all(card,".finder-uniq-id-wrap")){
+      if(/^视频号\s*ID\s*[:：]/i.test(text(wrap))){
+        for(const id of all(wrap,".finder-uniq-id"))add(text(id));
+      }
+    }
+  }
   // Some creator centres show the ID only in a signed-in header, next to the avatar.
   const headers='header,.account-info,.creator-info,.user-info,[data-testid="account-menu"]';
-  for (const el of all(document,a.accountCard ? headers+","+a.accountCard : headers)) {
+  for (const el of space ? [] : all(document,a.accountCard ? headers+","+a.accountCard : headers)) {
     if (el.closest(outsideAccount)) continue;
     for (const line of text(el).split("\n")) {
       const m=line.trim().match(/^(小红书账号|小红书号|抖音号|快手号|视频号|UID|Account ID|Channel ID)\s*[:：]\s*@?([\p{L}\p{N}_.-]{1,60})$/iu);
@@ -55,15 +76,18 @@ async (catalog, {platform, op, origin, path, expected, title, body, video, count
     }
   }
   if (ids.size>1) return state("ambiguous");
+  if (!ids.size && !space && a.creatorAvatar && op==="probe" && all(document,a.creatorAvatar)
+      .some(el=>!el.closest(outsideAccount) && new URL(el.href).origin==="https://space.bilibili.com"))return state("needsSpace");
   if (!ids.size) return state("unknown");
   const identity=[...ids][0];
   if (expected && clean(expected)!==identity) return state("mismatch");
   const ok={status:"online",identity};
   if (op==="probe") {
     // A display name is a suggestion for the local label, never proof of identity.
-    const nameSelector=a.avatarLink || a.displayName;
+    const nameSelector=space && location.pathname.match(a.profile)?.[1]===identity ? a.spaceName :
+      finderCards.length===1 ? ".finder-nickname" : a.avatarLink || a.displayName;
     if (nameSelector) {
-      const names=new Set(all(document,nameSelector).filter(el=>!el.closest(outsideAccount))
+      const names=new Set(all(finderCards[0]||document,nameSelector).filter(el=>!el.closest(outsideAccount))
         .filter(el=>!a.avatarLink || new URL(el.href).pathname.match(a.profile)?.[1]===identity)
         .map(el=>a.avatarLink ? el.title.trim() : text(el))
         .filter(s=>s && s.length<=60 && !/[\p{Cc}\p{Cf}]/u.test(s) && !/^(我的主页|个人主页|我的微博|我|个人中心)$/.test(s)));

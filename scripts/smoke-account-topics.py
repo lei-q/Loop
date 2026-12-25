@@ -102,6 +102,41 @@ def run(p, base):
     loc(".project-inline").select_option(label="第二个项目")
     expect(loc(".topic-folder").filter(has_text="第二个项目")).to_contain_text("回评论节奏")
     expect(loc(".th")).to_have_count(3)
+    delete = p.get_by_title("删除项目「第二个项目」")
+    p.set_viewport_size(dict(width=940,height=860))
+    loc(".theme-trigger").click()
+    assert loc(".folder-head").evaluate_all("xs=>xs.every(x=>x.scrollWidth<=x.clientWidth+1)")
+    delete.click()
+    expect(loc(".sheet2")).to_contain_text("所有话题和消息都会保留")
+    p.keyboard.press("Escape")
+    expect(delete).to_be_visible()
+    p.evaluate("""() => {
+      const h=window.__TAURI_INTERNALS__, old=h.invoke;
+      h.invoke=async(cmd,args)=>{
+        if(cmd==="loop_project_delete"){ h.invoke=old; throw Error("删除失败，请重试"); }
+        return old(cmd,args);
+      };
+    }""")
+    delete.click()
+    hit("确认删除项目")
+    expect(loc(".sheet2 [role=alert]")).to_contain_text("删除失败")
+    hit("确认删除项目")
+    expect(delete).to_have_count(0)
+    expect(loc(".project-inline")).to_have_value("")
+    expect(loc(".topic-folder").filter(has_text="未归入项目")).to_contain_text("回评论节奏")
+    expect(loc(".cc-h h2")).to_have_text("回评论节奏")
+    expect(loc(".th")).to_have_count(3)
+    p.set_viewport_size(dict(width=1440,height=860))
+    loc(".theme-trigger").click()
+    p.get_by_label("打开话题工作区").click()
+    hit("记忆与账号动态")
+    loc(".memory-secondary summary").click()
+    assert loc(".memory-secondary").inner_text().count("Loop 记得你的") == 1
+    hit("查看全部记忆")
+    expect(loc(".sheet2")).to_be_visible()
+    p.keyboard.press("Escape")
+    hit("话题工作区")
+    p.get_by_label("收起话题工作区").click()
     p.get_by_label("搜索话题").fill("下周发布")
     expect(loc(".th")).to_have_count(1)
     p.get_by_label("搜索话题").fill("")

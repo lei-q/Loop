@@ -5,13 +5,18 @@ fn health(data: &Value) -> (&'static str, &'static str) {
     match data["status"].as_str() {
         Some("online") => ("online", "已核对登录身份"),
         Some("expired") => ("expired", "登录已失效，请重新登录"),
-        Some("mismatch") => ("mismatch", "网页登录账号与绑定不一致，已暂停操作"),
+        Some("mismatch") => ("mismatch", "当前网页登录与此浏览器环境保存的账号不同，已暂停网页操作。请切回原账号，或另添加浏览器账号"),
         Some("inconsistent") => (
             "unknown",
             "已打开的首页与后台登录状态不一致，请刷新创作首页后再检查",
         ),
         Some("ambiguous") => ("unknown", "检测到多个账号，请关闭旧标签页后重新识别"),
         Some("tooManyTabs") => ("unknown", "请关闭多余的官网标签页后重新识别"),
+        Some("needsSpace") => (
+            "unknown",
+            "请在 B 站创作中心点击头像打开自己的空间，再重新识别",
+        ),
+        Some("challenge") => ("unknown", "请先完成官网验证，再重新识别"),
         Some("closed") => ("unknown", "登录页已关闭，请重新打开"),
         Some("network") => ("network", "无法连接官网，请检查网络或海外代理"),
         _ => ("unknown", "无法确认网页身份，请检查验证提示或账号标识"),
@@ -98,7 +103,7 @@ pub(super) async fn inspect_tab(
         }
         let terminal = matches!(
             data["status"].as_str(),
-            Some("expired" | "network" | "mismatch")
+            Some("expired" | "network" | "mismatch" | "challenge" | "needsSpace" | "ambiguous")
         ) || data["status"] == "online"
             && match op {
                 "metrics" => data["metrics"].as_object().is_some_and(|m| !m.is_empty()),
@@ -113,6 +118,33 @@ pub(super) async fn inspect_tab(
     browser.detach(&session).await;
     latest.ok_or_else(|| anyhow!("页面无法读取，请检查网络并重新打开"))
 }
+// The creator avatar links to the official space root, which redirects to
+// the signed-in user's space. Use a fixed URL and the same isolated profile.
+// Keep the creator origin in the script so the exception stays probe-only.
+pub(super) async fn bili_space(
+    browser: &mut Browser,
+    site: &Site,
+    expected: &str,
+) -> Result<Value> {
+    let key = browser.background("https://space.bilibili.com/").await?;
+    let result = inspect_tab(
+        browser,
+        site,
+        &key,
+        site.home,
+        "probe",
+        expected,
+        Value::Null,
+        true,
+    )
+    .await;
+    browser.close_background(&key).await;
+    match result {
+        Ok(data) if !matches!(data["status"].as_str(), Some("unknown" | "loading")) => Ok(data),
+        _ => Ok(json!({"status":"needsSpace"})),
+    }
+}
+
 pub(super) async fn background(
     browser: &mut Browser,
     site: &Site,
@@ -159,8 +191,11 @@ pub(super) async fn check_now(
             (site.home, "probe")
         };
         let mut page = background(browser, site, b, url, op, Value::Null).await?;
+        if site.id == "bilibili" && page["status"] == "needsSpace" {
+            page = bili_space(browser, site, &b.identity).await?;
+        }
         if collect
-            && matches!(site.id, "xhs" | "weibo")
+            && matches!(site.id, "xhs" | "weibo" | "bilibili")
             && matches!(
                 page["status"].as_str(),
                 Some("unknown" | "loading" | "expired")
@@ -170,6 +205,9 @@ pub(super) async fn check_now(
             // metrics to an identity seen on another tab.
             let retry = if site.id == "xhs" { "metrics" } else { "probe" };
             let mut home = background(browser, site, b, site.home, retry, Value::Null).await?;
+            if site.id == "bilibili" && home["status"] == "needsSpace" {
+                home = bili_space(browser, site, &b.identity).await?;
+            }
             if home["status"] == "online" && retry == "probe" {
                 home["metrics"] = json!({});
             }

@@ -64,6 +64,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   const [moving,setMoving]=useState(false);
   const [mergeError,setMergeError]=useState("");
   const [projectSheet, setProjectSheet] = useState(false);
+  const [delProject,setDelProject]=useState<{id:string;name:string;error?:string}>();
   const [threadQuery, setThreadQuery] = useState("");
   const st = useChat();
   const sel = st.sel;
@@ -204,18 +205,41 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
     const rank=(id:string)=>order.includes(id)?order.indexOf(id):Number.MAX_SAFE_INTEGER;
     return rank(a.id)-rank(b.id);
   });
+  const saveOrder=(ids:string[])=>{
+    setOrder(ids);
+    try{localStorage.setItem("loop.project.order",JSON.stringify(ids))}catch{ctx.toast("项目排序仅在本次打开时生效",true)}
+  };
   const reorder=(from:number,to:number)=>{
     const ids=folders.map(p=>p.id);
     if(from<0||to<0||to>=ids.length||from===to)return;
     ids.splice(to,0,ids.splice(from,1)[0]);
-    setOrder(ids);
-    localStorage.setItem("loop.project.order",JSON.stringify(ids));
+    saveOrder(ids);
   };
   const reveal=(id:string)=>{
     fold(xs=>xs.filter(x=>x!==id));setThreadQuery("");
   };
   const startTopic=(id="")=>{
     setNewProject(id);reveal(id);select("");input.current?.focus();
+  };
+  const removeProject=async()=>{
+    if(!delProject||moving)return;
+    const {id,name}=delProject;
+    setMoving(true);
+    try{
+      await loop.projectDelete(id);
+    }catch(e){
+      setDelProject({id,name,error:String(e)});
+      return;
+    }finally{setMoving(false)}
+    setDelProject(undefined);
+    setProjects(xs=>xs.filter(p=>p.id!==id));
+    setThreads(xs=>xs.map(t=>t.projectId===id?{...t,projectId:null}:t));
+    if(newProject===id)setNewProject("");
+    fold(xs=>xs.filter(x=>x!==id&&x!==""));
+    if(query&&name.toLowerCase().includes(query))setThreadQuery("");
+    if(order.includes(id))saveOrder(order.filter(x=>x!==id));
+    ctx.toast("已删除「"+name+"」，所有话题已保留");
+    ctx.refresh();
   };
   const moveProject=async(t:ThreadView,id:string)=>{
     if(moving)return;
@@ -393,13 +417,16 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
                 onDragStart={e=>e.dataTransfer.setData("application/x-loop-project",id)}
                 onDragOver={e=>{if(id&&!query)e.preventDefault()}}
                 onDrop={e=>{e.preventDefault();if(id&&!query)reorder(folders.findIndex(x=>x.id===e.dataTransfer.getData("application/x-loop-project")),i)}}>
-                <button className="project-row" aria-expanded={open} title={description||name} disabled={!!query}
+                <button className="project-row" aria-expanded={open} title={[name,description].filter(Boolean).join(" · ")} disabled={!!query}
                   onClick={()=>fold(xs=>open?[...xs,id]:xs.filter(x=>x!==id))}>
                   <Icon name={open?"chevronDown":"arrowRight"} size={13}/>{id&&<Icon name="folder" size={15}/>}
                   <span className="project-name">{name}</span><span className="project-count">{items.length}</span>
                 </button>
                 {sorting&&id&&!query?<>{([-1,1] as const).map(step=><button key={step} className="folder-action" aria-label={(step<0?"上移":"下移")+name} disabled={i+step<0||i+step>=folders.length} onClick={()=>reorder(i,i+step)}><Icon name={step<0?"chevronUp":"chevronDown"} size={16}/></button>)}</>:
-                id&&<button className="folder-action" title={"在「"+name+"」中新建话题"} onClick={()=>startTopic(id)}><Icon name="plus" size={16}/></button>}
+                id&&<>
+                  <button className="folder-action" title={"在「"+name+"」中新建话题"} onClick={()=>startTopic(id)}><Icon name="plus" size={16}/></button>
+                  <button className="folder-action project-delete" title={"删除项目「"+name+"」"} disabled={moving} onClick={()=>setDelProject({id,name})}><Icon name="trash" size={15}/></button>
+                </>}
               </div>
               {open&&items.map(t=><div key={t.id} className={"th "+(sel===t.id?"on":"")}>
                 <button className="bx" title={t.title} onClick={()=>select(t.id)} aria-current={sel===t.id?"true":undefined}>
@@ -557,6 +584,14 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
           </label>
           <p>{target?"消息按时间合并，附件和任务记录一起移入「"+target.title+"」。原话题将移除，合并后无法撤销。":"仅可合并使用相同账号记忆的话题。跨账号整理可使用「所属项目」。"}</p>
           {(mergeError||active||!destinations.length)&&<p role="alert">{mergeError||(active?"当前话题还有任务或回复进行中，请结束后再合并。":"暂时没有可合并的话题。")}</p>}
+        </div>
+      </Sheet>}
+      {delProject && <Sheet icon="⊖" title="删除项目" width={460} onClose={()=>{if(!moving)setDelProject(undefined)}}
+        foot={<><span className="sp"/><button className="btn gh" disabled={moving} onClick={()=>setDelProject(undefined)}>取消</button>
+          <button className="btn rd" disabled={moving} onClick={removeProject}>{moving?"删除中…":"确认删除项目"}</button></>}>
+        <div className="form">
+          <p style={{overflowWrap:"anywhere"}}>将删除「{delProject.name}」及项目说明，无法撤销。所有话题和消息都会保留，移到「未归入项目」。</p>
+          {delProject.error&&<p role="alert">{delProject.error}</p>}
         </div>
       </Sheet>}
       {delThread && (
@@ -1358,12 +1393,12 @@ function Remembers({ ctx, tick }: { ctx: Ctx; tick: unknown }) {
   useEffect(load, [tick]);
   return (
     <div className="sec">
-      <h5>Loop 记得你的<span style={{ cursor: "pointer" }} onClick={() => setOpen("user")}>全部</span></h5>
       {mine.map((m) => (
         <div key={m.id} className="nx" title={m.text}><span className="tag">{MEM_KIND[m.kind] ?? m.kind}</span><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.text}</span></div>
       ))}
       {mine.length === 0 && <div className="dim" style={{ fontSize: 12 }}>还没有。跟它说「记住…」就行</div>}
       {pending > 0 && <div className="nx" style={{ cursor: "pointer" }} onClick={() => setOpen("pending")}><span className="pd or" /><span>{pending} 条等你确认</span></div>}
+      <button className="plain" onClick={() => setOpen("user")}>查看全部记忆</button>
       {open && <MemorySheet asks={ctx.today?.asks} accounts={ctx.today?.accounts??[]} start={open} toast={ctx.toast} onClose={() => { setOpen(null); load(); }} />}
     </div>
   );

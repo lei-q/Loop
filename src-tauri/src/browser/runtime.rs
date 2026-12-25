@@ -63,6 +63,14 @@ pub fn proxy(value: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
+fn login_origin(key: &str, expected: &tauri::Url, current: &tauri::Url) -> bool {
+    current.origin() == expected.origin()
+        || matches!(
+            (key, current.origin().ascii_serialization().as_str()),
+            ("weibo", "https://www.weibo.com") | ("bilibili", "https://space.bilibili.com")
+        )
+}
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub struct Browser {
     child: Child,
@@ -206,7 +214,7 @@ impl Browser {
     /// Other managed targets may contain a draft or an analytics task.
     pub async fn probe_login(&mut self, key: &str, url: &str, script: &str) -> Result<Value> {
         let original = self.tabs.get(key).cloned();
-        let origin = tauri::Url::parse(url)?.origin();
+        let origin = tauri::Url::parse(url)?;
         let targets = self.call(None, "Target.getTargets", json!({})).await?;
         let mut candidates = Vec::new();
         for tab in targets["targetInfos"].as_array().into_iter().flatten() {
@@ -226,13 +234,23 @@ impl Browser {
             let Ok(u) = tauri::Url::parse(tab["url"].as_str().unwrap_or_default()) else {
                 continue;
             };
-            if u.origin() != origin
-                && !(key == "weibo" && u.origin().ascii_serialization() == "https://www.weibo.com")
-            {
+            if !login_origin(key, &origin, &u) {
                 continue;
             }
             let home = match key {
                 "xhs" => matches!(u.path(), "/" | "/new/home" | "/home"),
+                "channels" => matches!(
+                    u.path().trim_end_matches('/'),
+                    "" | "/platform" | "/platform/home"
+                ),
+                "bilibili" => {
+                    let path = u.path().trim_matches('/');
+                    if u.host_str() == Some("space.bilibili.com") {
+                        path.bytes().all(|c| c.is_ascii_digit())
+                    } else {
+                        matches!(path, "" | "platform" | "platform/home")
+                    }
+                }
                 "weibo" => {
                     matches!(u.path(), "/" | "/set/index" | "/mygroups")
                         || u.path().starts_with("/u/")
@@ -262,7 +280,7 @@ impl Browser {
                 return Ok(json!({"status":"loading"}));
             };
             match data["status"].as_str() {
-                Some("mismatch" | "ambiguous") => return Ok(data),
+                Some("mismatch" | "ambiguous" | "challenge") => return Ok(data),
                 Some("online") => {
                     if let Some((_, previous)) = &found {
                         if previous["identity"] != data["identity"] {
@@ -277,7 +295,14 @@ impl Browser {
             }
         }
         if let Some((id, data)) = found {
-            self.tabs.insert(key.into(), id.to_owned());
+            // Keep the creator console as the login target when a separate
+            // space supplies the UID. It is still needed after that tab closes.
+            if !fallback
+                .as_ref()
+                .is_some_and(|v: &Value| v["status"] == "needsSpace")
+            {
+                self.tabs.insert(key.into(), id.to_owned());
+            }
             return Ok(data);
         }
         Ok(fallback.unwrap_or_else(|| json!({"status":"unknown"})))
@@ -293,13 +318,10 @@ impl Browser {
                 let expected = tauri::Url::parse(url)?;
                 if current == "about:blank"
                     || tauri::Url::parse(current).is_ok_and(|u| {
-                        u.origin() == expected.origin()
+                        login_origin(key, &expected, &u)
                             || (key == "weibo"
                                 && u.scheme() == "https"
-                                && matches!(
-                                    u.host_str(),
-                                    Some("www.weibo.com" | "passport.weibo.com")
-                                ))
+                                && matches!(u.host_str(), Some("passport.weibo.com")))
                     })
                 {
                     self.call(None, "Target.activateTarget", json!({"targetId":id}))

@@ -89,6 +89,50 @@ def test(page, site, account, identity, composer, card, result, separate):
     assert run("ready")["status"] == "expired", site
     page.set_content(account + '<div class=captcha>Verify</div>' + composer)
     assert run("fill")["status"] == "unknown", site
+    if site == "bilibili":
+        creator = ('<body class="risk-captcha-adapt-pc risk-captcha-adapt cc-layout-v2">'
+                   '<div class="cc-header-v2__user"><a class="cc-header-v2__avatar" '
+                   'href="https://space.bilibili.com/">我的空间</a></div>')
+        page.set_content(creator)
+        assert run("probe","")["status"]=="needsSpace"
+        page.set_content(creator.replace('com/','com/345') + '<div class=captcha>Verify</div>')
+        assert run("probe","")["status"]=="challenge"
+        page.set_content(creator.replace('com/','com/345'))
+        assert run("probe","")["identity"]=="345"
+        page.set_content(creator.replace('com/','com.example.org/345'))
+        assert run("probe","")["status"]=="unknown"
+        def space(op="probe",expected=""):
+            return page.evaluate(SCRIPT,dict(op=op,platform=site,expected=expected,origin="https://member.bilibili.com"))
+        page.goto("https://space.bilibili.com/345")
+        header = ('<div class="bili-header"><div class="header-avatar-wrap">'
+                  '<a class="header-entry-mini" href="//space.bilibili.com/345">头像</a></div></div>')
+        info = '<div class="header-upinfo"><span class="nickname">测试作者</span></div>'
+        page.set_content(info + '<span>UID: 345</span>')
+        assert space()["status"]=="unknown"
+        page.set_content(header + info)
+        assert space()==dict(status="online",identity="345",displayName="测试作者")
+        assert space(expected="456")["status"]=="mismatch"
+        for op in ["ready","fill","upload","metrics","links"]:
+            assert space(op,"345")["status"]=="unknown"
+        page.evaluate("history.replaceState(null,'','/456')")
+        page.set_content(header+info+'<header>UID: 456</header>')
+        assert space()==dict(status="online",identity="345")
+        page.goto("https://example.test/")
+    if site == "channels":
+        card = ('<div class="finder-card finder-info"><div class="finder-info-container">'
+                '<h2 class="finder-nickname">测试作者</h2><div class="finder-uniq-id-wrap">视频号ID:'
+                '<div><span class="finder-uniq-id">sph_345</span></div></div></div></div>')
+        page.set_content(card + '<div class=changeAccount-dialog>'+card.replace("345","123")+'</div>')
+        assert run("probe","")==dict(status="online",identity="sph_345",displayName="测试作者")
+        assert run("probe","old")["status"]=="mismatch"
+        page.set_content(card.replace("视频号ID:","视频号 ID："))
+        assert run("probe","")["identity"]=="sph_345"
+        page.set_content(card + card.replace("345","456"))
+        assert run("probe","")["status"]=="ambiguous"
+        page.set_content('<article>'+card+'</article><h2 class=finder-nickname>测试作者</h2>')
+        assert run("probe","")["status"]=="unknown"
+        page.set_content(card + '<button>扫码登录</button>')
+        assert run("probe","")["status"]=="expired"
     if site == "weibo":
         nav = ('<a class="_alink_demo_65" href="/u/123" title="测试作者">'
                '<div class="woo-tab-item-main _tab_demo_24"><div class="woo-badge-box">'
@@ -120,6 +164,14 @@ def test(page, site, account, identity, composer, card, result, separate):
         assert run("probe","456")["status"]=="mismatch"
         page.evaluate("history.replaceState(null,'','/')")
     if site == "xhs":
+        internal = ('<div class="user-info"><a href="https://www.xiaohongshu.com/user/profile/abc123">头像</a>'
+                    '<span class="user-id">abc123</span></div>')
+        page.set_content(internal + composer)
+        assert run("probe")["status"] == "unknown"
+        assert run("fill")["status"] == "unknown"
+        page.set_content(internal + account)
+        assert run("probe")["identity"] == identity
+        assert run("probe","abc123")["status"] == "mismatch"
         top = '<div class="d-topbar"><div class="user-info"><span class="name-box">测试小鹿</span></div></div>'
         card = ('<div class="home-card-wrapper"><div class="personal"><div class="base">'
                 '<div class="account-name">测试小鹿</div><div class="others description-text">'

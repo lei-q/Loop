@@ -338,7 +338,16 @@ pub fn tick(s: &Store, now: i64) -> Result<bool> {
         for (id, goal, status, note) in accounts {
             let now_ok = !matches!(status.as_str(), "paused" | "bad");
             if !now_ok {
-                let alert:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM ask WHERE account_id=?1 AND status='open' AND (kind IN ('verify','login','face','pay') OR (kind='decide' AND title='这个号连续失败，已暂停')))",[&id],|r|r.get(0))?;
+                // Skipping a pause reminder must not create a second alert on the next tick.
+                let alert: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM ask WHERE account_id=?1 AND status='open'
+                        AND kind IN ('verify','login','face','pay'))
+                     OR coalesce((SELECT status='open' OR (status='dismissed' AND ?3='paused')
+                        FROM ask WHERE account_id=?1 AND kind='decide' AND title=?2
+                        ORDER BY created_at DESC, rowid DESC LIMIT 1), 0)",
+                    params![id, crate::tasks::FAILURE_PAUSE, status],
+                    |r| r.get(0),
+                )?;
                 if alert {
                     // Retire older duplicate cycle cards without closing the original ask.
                     let duplicates = tx.prepare("SELECT data FROM cycle_work WHERE account_id=?1 AND state='alert' AND source LIKE 'account:%'")?

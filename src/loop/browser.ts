@@ -60,7 +60,7 @@ export function bindingStatus(b:Binding) {
     case "online": return "已核验";
     case "expired": return "登录过期";
     case "network": return "连接失败";
-    case "mismatch": return "账号不符";
+    case "mismatch": return "网页待核对";
     default: return "待核验";
   }
 }

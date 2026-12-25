@@ -367,7 +367,7 @@ pub fn asks(store: &Store) -> Result<Vec<AskView>> {
          ORDER BY CASE k.kind WHEN 'pay' THEN 0 WHEN 'verify' THEN 0 WHEN 'face' THEN 0 WHEN 'login' THEN 1 ELSE 2 END, k.created_at",
     )?;
     let rows = st.query_map([], |r| {
-        Ok(AskView {
+        let mut ask = AskView {
             id: r.get(0)?,
             kind: r.get(1)?,
             account_id: r.get(2)?,
@@ -377,7 +377,12 @@ pub fn asks(store: &Store) -> Result<Vec<AskView>> {
             body: r.get(6)?,
             payload: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or(Value::Null),
             created_at: r.get(8)?,
-        })
+        };
+        // Older pause reminders have an empty payload. Keep the UI independent of the title.
+        if ask.kind == "decide" && ask.title == crate::tasks::FAILURE_PAUSE && ask.payload.is_object() {
+            ask.payload["failurePause"] = Value::Bool(true);
+        }
+        Ok(ask)
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -512,7 +517,7 @@ pub fn close_ask(store: &Store, ask_id: &str, done: bool) -> Result<()> {
         crate::orchestrator::resolve_ask(store, ask_id)
     } else {
         store.conn().execute(
-            "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE id=?1",
+            "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE id=?1 AND status='open'",
             params![ask_id, now_ms()],
         )?;
         Ok(())
