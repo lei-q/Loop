@@ -268,7 +268,28 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   const local = store().graph(app)?.toSnapshot();
   assert.ok(local?.nodes.length);
   assert.equal(service.manage({ bundleId, revision: 4, action: "expand" }, publisher).status, 409);
-  assert.equal(service.manage({ bundleId, revision: 4, action: "withdraw" }, publisher).status, 200);
+  const negative = authorizedTelemetry(join(root, "a", "trajectory"), 1, Date.now(), true)!;
+  const example = negative.cases[0]!;
+  const action = example.events.findIndex(e => e.type === "ActionRequested");
+  const before = example.events.slice(0, action).reverse().find(e => e.type === "ObservationTaken")!;
+  const finished = example.events.find(e => e.type === "RunFinished")!;
+  const receiptEvent = example.events[action + 2]!;
+  assert.equal(receiptEvent.type, "ActionExecuted");
+  receiptEvent.payload.screen_changed = false;
+  finished.payload.outcome = "fail";
+  finished.payload.verification = "failed";
+  negative.cases = [{ ...example, expected: { outcome: "fail" }, events: [...example.events.slice(0, action + 3), before, finished] }];
+  negative.stats.success = 0;
+  negative.stats.failure = 1;
+  negative.stats.successExperiences = [];
+  const counterexample = buildCloudPackageFromTelemetry({ telemetry: negative, installationSecret: recipient.secret,
+    signer: ed25519Signer(clientId, clientKeys.privateKey), installation: { anonymousId: recipient.anonymousId,
+      clientVersion: version, engineVersion: version, platform: "darwin" }, consent: { mode: "samples", policyVersion: "2026-12-16" } });
+  assert.equal(service.ingest({ headers: {}, rawBody: JSON.stringify(counterexample) }).body.status, "accepted");
+  assert.equal(service.overview(reviewer).releases[0]?.stage, "paused");
+  assert.deepEqual(service.pullBundles(query).bundles, []);
+  assert.equal(service.manage({ bundleId, revision: 5, action: "resume" }, publisher).status, 409);
+  assert.equal(service.manage({ bundleId, revision: 5, action: "withdraw" }, publisher).status, 200);
   await sync(now + 16 * 60_000);
   assert.equal(store().listBuiltinCandidates()[0]?.state, "rolled_back");
   assert.equal(store().listBuiltinCandidates()[0]?.navigationGraph, undefined);

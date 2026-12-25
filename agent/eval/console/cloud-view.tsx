@@ -77,6 +77,9 @@ function ReleasePanel({ row, data, loading, submit }: {
         <b>{entry.app} · {entry.steps.map(step => step === "act.back" ? "返回" : step).join(" → ")}</b>
         <p>{entry.samples} 份签名样本 · <code>{id}</code> · 回滚编号 {entry.rollback}</p>
         {skill && <p>当前统计 · {skill.installs} 个独立安装支持 · {skill.success} 次成功 · {skill.failed} 次失败</p>}
+        {skill && Number.isFinite(skill.successRate) && <p>按安装等权计算，入口成功率 {(100 * skill.successRate).toFixed(1)}%
+          {skill.failedInstalls > 0 && " · " + skill.failedInstalls + " 个安装出现反例"}
+          {skill.status === "observing" && " · 支持不足，待补证"}</p>}
         {route && <details><summary>核对页面特征 · {route.version} · {route.from.layout === "portrait" ? "竖屏" : "横屏或方屏"}</summary>
           <p>起点　{route.from.anchors.join("、")}　<code>{route.from.skeleton}</code></p>
           <p>终点　{route.to.anchors.join("、")} · 有输入框　<code>{route.to.skeleton}</code></p>
@@ -148,6 +151,9 @@ export function CloudWorkspace() {
         return;
       }
       setData(state.data);
+      if (filter && !state.data.candidates.some(c => c.id === filter) && !state.data.releases.some(r => r.candidates.includes(filter))) {
+        inspect("");
+      }
       if (action) setNotice(labels[action.action] + "已完成");
     } catch {
       setError("调试台连接失败，请刷新核对");
@@ -184,8 +190,28 @@ export function CloudWorkspace() {
       {data.issues.length > 0 && <section><h2>问题诊断</h2>{data.issues.map(issue => <div className="cloudEntry" key={issue.id}>
         <div className="row"><b>{issue.app} · {failureNames[issue.primary] ?? issue.primary}</b>
           <span>{issue.count} 次 · {issue.installs} 个安装</span></div><p>{issue.suggestion ?? "证据不足，继续观察"}</p>
+        {issue.regression && <details><summary>{issue.regression.level} 研发提案 · 回归条件</summary>
+          <p>客户端 {issue.regression.client} · 引擎 {issue.regression.engine} · 应用版本 {issue.regression.version ?? "未知"}
+            {issue.regression.operation && " · " + issue.regression.operation}</p>
+          <p><code>engine/src/{issue.regression.module}</code> · {issue.regression.expected}</p>
+        </details>}
         {issue.candidates.map(id => <button key={id} aria-pressed={filter === id} onClick={() => inspect(id)}>同应用同版本候选 · {id.slice(-8)}</button>)}
       </div>)}</section>}
+      {!!data.navigationIssues?.length && <section><h2>搜索入口反例</h2>
+        {data.navigationIssues.map(issue => <div className="cloudEntry" key={issue.id}>
+          <div className="row"><b>{issue.app} {issue.version} · {issue.label === "text" ? "文字" : "描述"}定位</b>
+            <span>{issue.count} 次 · {issue.installs} 个安装</span></div>
+          <p>页面结构未变 {issue.reasons.unchanged} 次 · 切页后缺少输入框 {issue.reasons.missing_input} 次</p>
+          <details><summary>查看起点与恢复路径 · {issue.alternatives.length} 条</summary>
+            <p>{issue.language === "zh" ? "中文" : "英文"} · {issue.layout === "portrait" ? "竖屏" : issue.layout === "landscape" ? "横屏" : "方屏"}
+             　{issue.knowledgeVersion ?? "未记录知识版本"} · <code>{issue.from}</code></p>
+            {issue.alternatives.map(route => <p key={route.from + route.to + route.label}>
+              <code>{route.from}</code> → {route.label === "text" ? "文字" : "描述"}定位「搜索」 → <code>{route.to}</code>
+             　{route.runs} 次核验成功 · {route.installs} 个安装</p>)}
+          </details>
+          {issue.affected.map(id => <button key={id} aria-pressed={filter === id} onClick={() => inspect(id)}>受影响候选 · {id.slice(-8)}</button>)}
+        </div>)}
+      </section>}
       <h2>导航候选与版本</h2>
       <div className="filters"><button aria-pressed={!filter} onClick={() => inspect("")}>全部更新</button>
         {data.candidates.map(c => <button key={c.id} aria-pressed={filter === c.id} onClick={() => inspect(c.id)}>

@@ -1,5 +1,6 @@
 import { shortHash, type BuiltinBundle } from "./protocol.ts";
 import type { CloudStore } from "./store.ts";
+import type { AggregateResult } from "./aggregate.ts";
 import { compare, validateEvaluation, type Evaluation } from "./evaluation.ts";
 
 export type Role = "viewer" | "reviewer" | "publisher";
@@ -82,6 +83,12 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
   const next: Release = { ...current, revision: current.revision + 1, at: new Date(now).toISOString() };
   const invalid = { error: "当前阶段无法执行此操作", status: 409 };
   const needsReport = bundle.candidates.some(c => c.navigation);
+  if (needsReport && ["approve", "publish", "expand", "resume"].includes(op.action)) {
+    const latest = store.latestAggregate() as AggregateResult | null;
+    if (bundle.candidates.some(c => c.navigation && !latest?.skills.some(s => s.id === c.id && s.status === "candidate"))) {
+      return { status: 409, error: "最新样本对导航入口的支持不足，请复核反例并补充证据" };
+    }
+  }
   if ((needsReport || current.reportId) && ["approve", "publish", "expand", "resume"].includes(op.action)) {
     const report = current.reportId && store.evaluation(current.reportId);
     if (!report || !validateEvaluation(report, bundle) || !compare(report, bundle).passed) {

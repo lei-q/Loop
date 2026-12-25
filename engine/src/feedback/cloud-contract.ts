@@ -1,5 +1,5 @@
 import { NAV_LABELS, privacyText, validProjection } from "./cloud-profile.ts";
-import { navigationSample, type NavigationSample } from "./navigation-sample.ts";
+import { navigationEvidence, type NavigationFailure, type NavigationSample } from "./navigation-sample.ts";
 import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes, sign, verify, type KeyObject } from "node:crypto";
 import type { FailureCluster } from "../evolution/analyzer.ts";
 import type { EvolutionSnapshot, SuccessExperience } from "../evolution/telemetry.ts";
@@ -43,6 +43,7 @@ export interface CloudConsent {
 
 /** 云端案例：在提案用例的基础上补统一的样本事实；动作参数与对象值已参数化。 */
 export interface CloudCase extends ProposalCase {
+  navigationFailure?: NavigationFailure;
   navigation?: NavigationSample;
   sampleId: string;
   outcome: "success" | "fail";
@@ -144,7 +145,7 @@ const WINDOW_FIELDS = new Set(["from", "to", "runCount"]);
 const APP_FIELDS = new Set(["packageHash", "version"]);
 const INTEGRITY_FIELDS = new Set(["algorithm", "digest", "signature"]);
 const SIGNATURE_FIELDS = new Set(["algorithm", "keyId", "value"]);
-const CASE_FIELDS = new Set(["sampleId", "runId", "events", "expected", "outcome", "failureTag", "rootOperation", "playbookFingerprint", "knowledgeVersion", "navigation"]);
+const CASE_FIELDS = new Set(["sampleId", "runId", "events", "expected", "outcome", "failureTag", "rootOperation", "playbookFingerprint", "knowledgeVersion", "navigation", "navigationFailure"]);
 const SNAPSHOT_FIELDS = new Set([
   "schema",
   "generatedAt",
@@ -394,9 +395,9 @@ export function buildCloudPackage(input: BuildCloudPackageInput): CloudEvolution
     const ordered = [...input.cases].sort((a, b) => (a.outcome === b.outcome ? 0 : a.outcome === "fail" ? -1 : 1));
     cases = ordered.slice(0, MAX_CLOUD_CASES).map((c) => {
       const events = cloudEvents(c.events);
-      const navigation = c.outcome === "success" ? navigationSample(c.events) : undefined;
+      const evidence = navigationEvidence(c.events);
       return {
-        ...(navigation ? { navigation } : {}),
+        ...evidence,
         sampleId: sampleIdFor(input.installationSecret, c.runId, input.scope, events),
         runId: ref(c.runId),
         events,

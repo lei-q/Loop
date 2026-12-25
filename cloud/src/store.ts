@@ -55,6 +55,15 @@ export interface ReceiptRecord {
 export type Usage = Record<"success" | "failed" | "fallback" | "verified" | "incident" | "costMicros" | "priced" | "decisions" | "durationMs", number>;
 
 export interface ResearchItem {
+  regression?: {
+    level: "E3" | "E4";
+    module: string;
+    engine: string;
+    client: string;
+    version: string | null;
+    operation: string | null;
+    expected: string;
+  };
   id: string;
   clusterKey: string;
   primary: string;

@@ -61,6 +61,7 @@ export interface EvolutionSnapshot {
 }
 
 export interface CloudCase {
+  navigationFailure?: import("../../engine/src/feedback/navigation-sample.ts").NavigationFailure;
   navigation?: import("../../engine/src/feedback/navigation-sample.ts").NavigationSample;
   sampleId: string;
   runId: string;

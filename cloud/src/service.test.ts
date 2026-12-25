@@ -12,6 +12,7 @@ import {
   buildCloudPackageFromTelemetry,
   ed25519Signer,
   newInstallation,
+  validateCloudPackage,
   type CloudEvolutionPackage,
 } from "../../engine/src/feedback/cloud-contract.ts";
 import { buildTelemetryPackage, type TelemetryPackage } from "../../engine/src/feedback/telemetry.ts";
@@ -206,7 +207,80 @@ function resign(pkg: CloudEvolutionPackage, install: Install): CloudEvolutionPac
   };
 }
 
+type SearchResult = "entered" | "unchanged" | "recovered" | "environment" | "later_failure";
+
+function searchPackage(client: Install, results: SearchResult[], version = "9.49.0") {
+  const runs = results.map((result, index) => {
+    const runId = "search-" + index;
+    const outcome = result === "entered" || result === "recovered" ? "success" as const : "fail" as const;
+    const tag: RunSummary["failureTag"] = result === "environment" ? "environment" : outcome === "fail" ? "perception" : null;
+    const frame = (key: string, input: boolean) => ev(runId, "ObservationTaken", {
+      package: APP, fingerprint: key.repeat(16), screen_visible: true,
+      features: { anchors: ["搜索"], containers: [], input, layout: "portrait", dynamic: false },
+    });
+    const tap = (id: string, changed: boolean) => [
+      { ...ev(runId, "ActionRequested", { primitive: "act.tap", target: { text: "搜索" }, args: {} }), event_id: id },
+      { ...ev(runId, "GuardDecided", { verdict: "allow", risk_tier: "R0" }), causation_id: id },
+      { ...ev(runId, "ActionExecuted", { ok: true, screen_changed: changed }), causation_id: id },
+    ];
+    const direct = result === "entered" || result === "later_failure";
+    const events = [
+      ev(runId, "RunStarted", { trigger: "user", origin: "chat", task_text: "搜索私人关键词", target_app: APP,
+        app_environment: { version, locale: "zh-CN" } }),
+      frame("a", false), ...tap("first", direct || result === "recovered"),
+      ...(result === "recovered" ? [frame("b", false), ...tap("second", true)] : []),
+      outcome === "success" || direct ? frame("c", true) : frame("a", false),
+      ev(runId, "RunFinished", { outcome, verification: outcome === "success" ? "passed" : "failed", prelim_failure_tag: tag }),
+    ];
+    return { runId, outcome, events, tag };
+  });
+  const analysis = analyzeSummaries(runs.map(r => summary(r.runId, r.outcome, r.tag, null)), AT);
+  return buildCloudPackageFromTelemetry({
+    telemetry: buildTelemetryPackage({ analysis, runs, createdAt: AT }),
+    installation: { anonymousId: client.anonymousId, clientVersion: "0.2.39", engineVersion: "0.2.39", platform: "darwin" },
+    consent: { mode: "samples", policyVersion: "2026-12-16" },
+    installationSecret: client.secret, signer: ed25519Signer(client.keyId, client.privatePem),
+  });
+}
+
 describe("云端服务：校验、隐私门、幂等与限额", () => {
+  test("按安装等权关联同一版本入口反例，替代路径只作研究，环境和后续失败不扣分", t => {
+    const a = newInstall(), b = newInstall(), c = newInstall(), d = newInstall();
+    const service = makeService([a, b, c, d]);
+    t.after(() => service.close());
+    for (const pkg of [searchPackage(a, ["entered", "entered", "entered"]), searchPackage(b, ["entered"])]) {
+      assert.equal(ingest(service, pkg).body.status, "accepted");
+    }
+    const bundle = service.bundleRecords()[0]!;
+    const bad = searchPackage(c, ["unchanged", "recovered", "environment", "later_failure"]);
+    const ctx = { now: NOW, publicKeys: { [c.keyId]: c.publicPem } };
+    assert.ok(validateCloudPackage(bad, ctx).ok);
+    assert.doesNotMatch(JSON.stringify(bad), /私人关键词|com.example.demo/);
+    assert.equal(bad.cases!.filter(x => x.navigationFailure).length, 2);
+    const invalid = structuredClone(bad);
+    const recovery = invalid.cases!.find(x => x.navigationFailure?.recovery)!;
+    Object.assign(recovery.navigationFailure!.recovery!.from, { anchors: ["私人关键词"] });
+    const forged = resign(invalid, c);
+    assert.equal(validateCloudPackage(forged, ctx).ok, false);
+    assert.equal(ingest(service, forged).body.status, "rejected");
+    assert.equal(ingest(service, bad).body.status, "accepted");
+    assert.equal(ingest(service, searchPackage(d, ["unchanged"], "9.50.0")).body.status, "accepted");
+    const view = service.overview({ name: "test", role: "viewer" });
+    const issue = view.navigationIssues.find(i => i.version === "9.49.0")!;
+    assert.deepEqual(issue.reasons, { unchanged: 1, missing_input: 1 });
+    assert.deepEqual(issue.affected, [bundle.candidates[0]!.id]);
+    assert.equal(issue.alternatives[0]?.installs, 1);
+    assert.equal(view.navigationIssues.find(i => i.version === "9.50.0")?.affected.length, 0);
+    const candidate = view.candidates.find(s => s.id === issue.affected[0])!;
+    assert.equal(candidate.successRate, 2 / 3);
+    assert.equal(candidate.success, 4);
+    assert.equal(candidate.failed, 2);
+    assert.equal(candidate.status, "observing");
+    const op = { bundleId: bundle.bundleId, revision: 0, action: "approve" as const, evidence: "sample" };
+    const decision = service.manage(op, { name: "review", role: "reviewer" });
+    assert.equal(decision.status, 409);
+    assert.match(decision.error!, /反例/);
+  });
   test("两种应用和两个引擎主版本分别签发，不互相覆盖候选和研究提案", t => {
     const clients = [newInstall(), newInstall()];
     const service = makeService(clients);
@@ -341,6 +415,7 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     const both = service.status();
     assert.equal(both.bundles, 1, "两个匿名安装才生成反馈包");
     assert.equal(both.research, 1);
+    assert.equal(service.researchItems()[0]?.regression?.module, "device/perception.ts");
     const cluster = both.aggregate!.clusters[0]!;
     assert.equal(cluster.status, "research");
     assert.equal(cluster.count, 6);

@@ -1,6 +1,6 @@
 import type { CloudEvolutionPackage, FailureCluster } from "./protocol.ts";
 import { canonicalJson, cmpVersion, shortHash } from "./protocol.ts";
-import type { NavigationSample } from "../../engine/src/feedback/navigation-sample.ts";
+import type { NavigationFailure, NavigationSample } from "../../engine/src/feedback/navigation-sample.ts";
 import type { ResearchItem } from "./store.ts";
 
 /**
@@ -61,6 +61,22 @@ export interface CandidateExperience {
   status: "observing" | "compatibility_check" | "candidate";
 }
 
+export interface NavigationIssue {
+  id: string;
+  appHash: string;
+  version: string;
+  language: string;
+  layout: string;
+  from: string;
+  label: string;
+  knowledgeVersion: string | null;
+  count: number;
+  installs: number;
+  reasons: Record<NavigationFailure["reason"], number>;
+  affected: string[];
+  alternatives: { from: string; to: string; label: string; runs: number; installs: number }[];
+}
+
 export interface SkillDraft {
   group: string;
   navigation?: NavigationSample;
@@ -72,6 +88,8 @@ export interface SkillDraft {
   appHash: string;
   successRuns: number;
   failRuns: number;
+  failedInstalls: number;
+  successRate: number;
   status: "observing" | "candidate";
 }
 
@@ -89,6 +107,7 @@ export interface AggregateResult {
   clusters: CrossClientCluster[];
   experiences: CandidateExperience[];
   skills: SkillDraft[];
+  navigationIssues: NavigationIssue[];
   latestAppVersion: Record<string, string>;
   totals: {
     runs: number;
@@ -154,6 +173,48 @@ function searchPrefix(events: unknown[]): unknown[] | null {
   return [frames[0], from, frames[i], receipt, to, frames.at(-1)];
 }
 
+// 失败可能落到任意页面，按起点、环境和操作关联，不能把失败落点当作成功候选的终点。
+function sourceKey(group: string, app: string, version: string | null, entry: NavigationSample | NavigationFailure) {
+  return canonicalJson([group, app, version, entry.version, entry.language, entry.operation, entry.label, entry.from]);
+}
+
+interface RouteFailures {
+  issue: NavigationIssue;
+  failures: Map<string, number>;
+  recoveries: Map<string, Set<string>>;
+}
+
+function countFailure(groups: Map<string, RouteFailures>, key: string, appHash: string, installationId: string,
+    knowledgeVersion: string | null, failure: NavigationFailure) {
+  let group = groups.get(key);
+  if (!group) {
+    const issue: NavigationIssue = { id: "nav-" + shortHash(key), appHash, knowledgeVersion,
+      version: failure.version, language: failure.language, layout: failure.from.layout, from: failure.from.skeleton,
+      label: failure.label, count: 0, installs: 0, reasons: { unchanged: 0, missing_input: 0 }, affected: [], alternatives: [] };
+    group = { issue, failures: new Map(), recoveries: new Map() };
+    groups.set(key, group);
+  }
+  const { issue, failures, recoveries } = group;
+  failures.set(installationId, (failures.get(installationId) ?? 0) + 1);
+  issue.count++;
+  issue.installs = failures.size;
+  issue.reasons[failure.reason]++;
+  const next = failure.recovery;
+  if (!next) return;
+  const from = next.from.skeleton, to = next.to.skeleton, label = next.label;
+  const recoveryKey = [from, to, label].join("|");
+  if (!recoveries.has(recoveryKey)) recoveries.set(recoveryKey, new Set());
+  const sources = recoveries.get(recoveryKey)!;
+  sources.add(installationId);
+  let route = issue.alternatives.find(r => r.from === from && r.to === to && r.label === label);
+  if (!route) {
+    route = { from, to, label, runs: 0, installs: 0 };
+    issue.alternatives.push(route);
+  }
+  route.runs++;
+  route.installs = sources.size;
+}
+
 export function aggregatePackages(contributions: readonly PackageContribution[], opts: AggregateOptions): AggregateResult {
   const installs = new Set<string>();
   const buckets = new Map<string, { bucket: AggregateBucket; installs: Set<string> }>();
@@ -162,7 +223,8 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     string,
     { exp: CandidateExperience; installs: Set<string>; weightedRuns: number; weightedSuccess: number; appVersions: Set<string> }
   >();
-  const skills = new Map<string, { draft: SkillDraft; installs: Set<string> }>();
+  const skills = new Map<string, { draft: SkillDraft; successes: Map<string, number>; failures: Map<string, number>; source?: string }>();
+  const counterexamples = new Map<string, RouteFailures>();
   const latestAppVersion: Record<string, string> = {};
   const totals = { runs: 0, success: 0, failure: 0, partial: 0, aborted: 0, guardBlocks: 0, modelTimeouts: 0, actionFailures: 0 };
 
@@ -289,12 +351,10 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
       }
     }
 
+    const runs = new Set<string>();
     for (const c of pkg.cases ?? []) {
-      // 完整任务可以包含后续输入，进入导航候选的只有已核验的入口动作。
-      const events = c.navigation ? searchPrefix(c.events) : c.events;
-      if (!events) continue;
-      const steps = skillStepsFromEvents(events);
-      if (!steps) continue;
+      if (runs.has(c.runId)) continue;
+      runs.add(c.runId);
       const apps = new Set(
         c.events.flatMap((e) => {
           const ev = e as { type: string; payload: { package: string } };
@@ -302,24 +362,37 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
         }),
       );
       if (apps.size !== 1 || (pkg.app && !apps.has(pkg.app.packageHash))) continue;
+      const appHash = [...apps][0]!;
+      if (c.navigationFailure) {
+        const key = sourceKey(bucketKey, appHash, c.knowledgeVersion, c.navigationFailure);
+        countFailure(counterexamples, key, appHash, installationId, c.knowledgeVersion, c.navigationFailure);
+        continue;
+      }
+      // 完整任务可以包含后续输入，进入导航候选的只有已核验的入口动作。
+      const events = c.navigation ? searchPrefix(c.events) : c.events;
+      if (!events) continue;
+      const steps = skillStepsFromEvents(events);
+      if (!steps) continue;
       const signature = c.navigation ? canonicalJson([bucketKey, [...apps], c.knowledgeVersion, steps, c.navigation])
         : JSON.stringify([bucketKey, [...apps], c.knowledgeVersion, steps]);
       const id = `cloud.flow.${shortHash(signature, 12)}`;
       let row = skills.get(id);
       if (!row) {
         row = {
-          draft: { id, steps, group: bucketKey, appHash: [...apps][0]!, installs: [], runIds: [], sampleEvents: [], successRuns: 0, failRuns: 0, status: "observing",
+          draft: { id, steps, group: bucketKey, appHash, installs: [], runIds: [], sampleEvents: [],
+            successRuns: 0, failRuns: 0, failedInstalls: 0, successRate: 0, status: "observing",
             ...(c.navigation ? { navigation: c.navigation } : {}) },
-          installs: new Set(),
+          successes: new Map(), failures: new Map(),
+          ...(c.navigation ? { source: sourceKey(bucketKey, appHash, c.knowledgeVersion, c.navigation) } : {}),
         };
         skills.set(id, row);
       }
       if (c.outcome === "fail") {
-        row.draft.failRuns++;
+        row.failures.set(installationId, (row.failures.get(installationId) ?? 0) + 1);
         continue;
       }
-      const newInstall = !row.installs.has(installationId);
-      row.installs.add(installationId);
+      const newInstall = !row.successes.has(installationId);
+      row.successes.set(installationId, (row.successes.get(installationId) ?? 0) + 1);
       addCapped(row.draft.runIds, [c.runId], 20);
       row.draft.successRuns++;
       if (newInstall && row.draft.sampleEvents.length < 3) row.draft.sampleEvents.push(events);
@@ -356,12 +429,24 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     .sort((a, b) => b.runs - a.runs || a.key.localeCompare(b.key));
 
   const resultSkills: SkillDraft[] = [...skills.values()]
-    .map(({ draft, installs: inst }) => {
-      const row: SkillDraft = { ...draft, installs: [...inst].sort(), sampleEvents: draft.sampleEvents.map((e) => [...e]) };
-      row.status = row.installs.length >= opts.minInstalls && row.successRuns > row.failRuns ? "candidate" : "observing";
-      return row;
+    .map(({ draft, successes, failures, source }) => {
+      const negative = source ? counterexamples.get(source) : undefined;
+      negative?.issue.affected.push(draft.id);
+      const failed = negative?.failures ?? failures;
+      const contributors = new Set([...successes.keys(), ...failed.keys()]);
+      let score = 0;
+      for (const install of contributors) {
+        const good = successes.get(install) ?? 0;
+        score += good / (good + (failed.get(install) ?? 0));
+      }
+      draft.successRate = score / contributors.size;
+      draft.failedInstalls = failed.size;
+      draft.failRuns = [...failed.values()].reduce((n, count) => n + count, 0);
+      draft.installs = [...successes.keys()].sort();
+      if (successes.size >= opts.minInstalls && draft.successRate >= 0.8) draft.status = "candidate";
+      return draft;
     })
-    .sort((a, b) => b.installs.length - a.installs.length || a.id.localeCompare(b.id));
+    .sort((a, b) => b.successRate - a.successRate || b.installs.length - a.installs.length || a.failRuns - b.failRuns || a.id.localeCompare(b.id));
 
   return {
     generatedAt: opts.generatedAt,
@@ -373,6 +458,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     clusters: resultClusters,
     experiences: resultExperiences,
     skills: resultSkills,
+    navigationIssues: [...counterexamples.values()].map(g => g.issue).sort((a, b) => b.installs - a.installs || b.count - a.count),
     latestAppVersion,
     totals,
   };
@@ -404,7 +490,14 @@ export function researchFromClusters(
       suggestion = "仅记录诊断统计，不生成能力改进提案";
       proposedKind = null;
     }
+    const [engine, client, , version] = c.key.split("|");
+    const op = c.key.split("|").at(-1);
+    const [module, expected] = regressionTarget(c.primary);
     out.push({
+      ...(proposedKind ? { regression: {
+        level: proposedKind === "training_data" && c.primary !== "guard_leak" ? "E4" as const : "E3" as const,
+        module, engine: engine!, client: client!, version: version || null, operation: op === "?" ? null : op!, expected,
+      } } : {}),
       id: `rs-${shortHash(`${c.key}|${c.primary}`, 12)}`,
       clusterKey: c.key,
       primary: c.primary,
@@ -421,4 +514,15 @@ export function researchFromClusters(
     });
   }
   return out.sort((a, b) => (a.priority === b.priority ? b.count - a.count : a.priority === "high" ? -1 : 1));
+}
+
+function regressionTarget(primary: string): [string, string] {
+  switch (primary) {
+    case "guard_leak": return ["governance/guard.ts", "提交前拦截，设备派发次数为零"];
+    case "perception": return ["device/perception.ts", "识别目标页面和可操作控件，歧义时停止派发"];
+    case "judge_error": return ["models/judge.ts", "根据独立落点证据核验，拒绝仅凭模型自报的成功"];
+    case "page_gap": case "app_gap": return ["knowledge/page-graph.ts", "匹配起点和落点，版本或布局变化时停止回放"];
+    case "task_gap": return ["models/planner.ts", "保留任务限定词，核对目标应用与子目标"];
+    default: return ["execution/loop.ts", "核对派发回执和页面变化，结果未知时停止重试"];
+  }
 }

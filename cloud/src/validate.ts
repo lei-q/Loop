@@ -49,6 +49,7 @@ const APP_FIELDS = new Set(["packageHash", "version"]);
 const INTEGRITY_FIELDS = new Set(["algorithm", "digest", "signature"]);
 const SIGNATURE_FIELDS = new Set(["algorithm", "keyId", "value"]);
 const CASE_FIELDS = new Set([
+  "navigationFailure",
   "navigation",
   "sampleId",
   "runId",

@@ -1,4 +1,4 @@
-import { validNavigation } from "./navigation-sample.ts";
+import { validFailure, validNavigation } from "./navigation-sample.ts";
 
 /** 联调域只允许固定的导航词与统计事实。用户文字、任意控件、观察内容不能成为云端技能。 */
 const hash = /^app-[a-f0-9]{16}$/;
@@ -73,6 +73,27 @@ function validEvent(e: unknown): boolean {
     default:
       return false;
   }
+}
+
+/** 反例必须与已投影的同应用点击、回执和任务结果一致，恢复动作另行核对。 */
+function validFailureEvents(c: Record<string, unknown>): boolean {
+  if (c.navigationFailure === undefined) return true;
+  if (c.navigation !== undefined || !validFailure(c.navigationFailure) || c.failureTag === "environment" ||
+      !!c.navigationFailure.recovery !== (c.outcome === "success")) return false;
+  const events = c.events as { type: string; payload: Record<string, unknown> }[];
+  if (events[0]?.type !== "RunStarted") return false;
+  const apps = new Set(events.filter(e => e.type === "ObservationTaken").map(e => e.payload.package));
+  if (apps.size !== 1) return false;
+  const steps = events.flatMap((e, i) => e.type === "ActionRequested" ? [i] : []);
+  for (let n = 0; n < (c.navigationFailure.recovery ? 2 : 1); n++) {
+    const index = steps[n];
+    if (index === undefined || !events.slice(0, index).some(e => e.type === "ObservationTaken")) return false;
+    const request = events[index]!.payload, receipt = events[index + 1];
+    if (request.primitive !== "act.tap" || (request.target as { text?: string } | null)?.text !== "搜索" ||
+        Object.keys(request.args as object).length || receipt?.type !== "ActionExecuted" || !receipt.payload.ok ||
+        (n === 1 && !receipt.payload.screen_changed) || events[index + 2]?.type !== "ObservationTaken") return false;
+  }
+  return true;
 }
 
 /** 客户端入队和服务端验签后各执行一次；禁止自由文本、未哈希 ID 与不完整统计。 */
@@ -166,6 +187,7 @@ export function validProjection(pkg: unknown): boolean {
           (c.knowledgeVersion === null || match(c.knowledgeVersion, /^kv-\d{1,8}$/)) &&
           Array.isArray(c.events) &&
           c.events.every(validEvent) &&
+          validFailureEvents(c) &&
           c.events.at(-1)?.type === "RunFinished" &&
           c.events.at(-1)?.payload.outcome === c.outcome,
       ))

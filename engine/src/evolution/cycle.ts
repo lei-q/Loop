@@ -147,7 +147,7 @@ export function authorizedTelemetry(root: string, sinceMs: number, now: number, 
   if (!rows.length) return null;
   const createdAt = new Date(now).toISOString();
   const analysis = analyzeSummaries(rows.map(r=>r.summary),createdAt);
-  const runs = samples ? rows.reverse().flatMap(({summary,events}) => {
+  const runs = samples ? rows.sort((a, b) => b.summary.at.localeCompare(a.summary.at)).flatMap(({summary,events}) => {
     const {outcome,runId} = summary;
     if (events.some(e => e.type === "ActionRequested" && (e.payload.replay || e.payload.via_skill)) ||
         summary.usage?.human || summary.usage?.uncertain || summary.playbookId) return [];

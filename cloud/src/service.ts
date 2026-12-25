@@ -355,6 +355,17 @@ export class EvolutionCloudService {
     const researchMinCount = this.cfg.researchMinCount ?? DEFAULTS.researchMinCount;
     const aggregate = aggregatePackages(contributions, { generatedAt: at, minInstalls, researchMinCount });
     this.store.saveAggregate(aggregate);
+    const weakened = new Set(aggregate.skills.filter(s => s.navigation && s.failedInstalls && s.status === "observing").map(s => s.id));
+    if (weakened.size) {
+      for (const release of this.store.releases()) {
+        if (release.stage !== "live" && release.stage !== "internal") continue;
+        const current = this.store.bundle(release.bundleId);
+        if (current?.bundle.candidates.some(c => weakened.has(c.id)) && Date.parse(current.bundle.expiresAt) > now) {
+          releaseDecision(this.store, { action: "pause", bundleId: release.bundleId, revision: release.revision },
+            { role: "publisher", name: "入口反例触发暂停" }, now, this.policy);
+        }
+      }
+    }
 
     const research = researchFromClusters(aggregate.clusters, { now: at, minInstalls, researchMinCount });
     this.store.saveResearch(research);
@@ -397,7 +408,7 @@ export class EvolutionCloudService {
       ["com.sankuai.meituan", "美团"], ["com.tencent.mm", "微信"]].map(([pkg, name]) => [appHashOf(pkg!), name!]));
     const appName = (hash: string | null) => hash ? names.get(hash) ?? hash : "跨应用";
     const { aggregate, ...counts } = this.status();
-    const research = new Map(this.researchItems().map(item => [item.clusterKey, item.suggestion]));
+    const research = new Map(this.researchItems().map(item => [item.clusterKey, item]));
     return {
       actor, counts, generatedAt: aggregate?.generatedAt ?? null, totals: aggregate?.totals ?? null,
       versions: (aggregate?.buckets ?? []).map(({ key, ...row }) => ({ ...row, group: shortHash(key),
@@ -406,8 +417,10 @@ export class EvolutionCloudService {
         count: c.count, installs: c.installs.length, primary: c.primary, status: c.status,
         candidates: (aggregate?.skills ?? []).filter(s => s.appHash === c.app && c.key.startsWith(s.group + "|"))
           .map(s => s.id),
-        suggestion: research.get(c.key) ?? null })),
+        suggestion: research.get(c.key)?.suggestion ?? null, regression: research.get(c.key)?.regression ?? null })),
+      navigationIssues: (aggregate?.navigationIssues ?? []).map(({ appHash, ...issue }) => ({ ...issue, app: appName(appHash) })),
       candidates: (aggregate?.skills ?? []).map(skill => ({ id: skill.id, app: appName(skill.appHash),
+        successRate: skill.successRate, failedInstalls: skill.failedInstalls,
         installs: skill.installs.length, success: skill.successRuns, failed: skill.failRuns, status: skill.status,
         navigation: skill.navigation, steps: skill.steps.map(s => String(s.target?.text ?? s.primitive)) })),
       releases: this.bundleRecords().reverse().map(bundle => {
