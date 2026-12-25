@@ -1,3 +1,4 @@
+import { crossAppChanges, regressionTarget } from "./regression.ts";
 import type { CloudEvolutionPackage, FailureCluster } from "./protocol.ts";
 import { canonicalJson, cmpVersion, shortHash } from "./protocol.ts";
 import type { NavigationFailure, NavigationSample } from "../../engine/src/feedback/navigation-sample.ts";
@@ -105,6 +106,7 @@ export interface AggregateResult {
   installs: string[];
   buckets: AggregateBucket[];
   clusters: CrossClientCluster[];
+  changes: ReturnType<typeof crossAppChanges>;
   experiences: CandidateExperience[];
   skills: SkillDraft[];
   navigationIssues: NavigationIssue[];
@@ -456,6 +458,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
       .map(({ bucket, installs: inst }) => ({ ...bucket, installs: inst.size }))
       .sort((a, b) => a.key.localeCompare(b.key)),
     clusters: resultClusters,
+    changes: crossAppChanges(contributions, opts),
     experiences: resultExperiences,
     skills: resultSkills,
     navigationIssues: [...counterexamples.values()].map(g => g.issue).sort((a, b) => b.installs - a.installs || b.count - a.count),
@@ -514,15 +517,4 @@ export function researchFromClusters(
     });
   }
   return out.sort((a, b) => (a.priority === b.priority ? b.count - a.count : a.priority === "high" ? -1 : 1));
-}
-
-function regressionTarget(primary: string): [string, string] {
-  switch (primary) {
-    case "guard_leak": return ["governance/guard.ts", "提交前拦截，设备派发次数为零"];
-    case "perception": return ["device/perception.ts", "识别目标页面和可操作控件，歧义时停止派发"];
-    case "judge_error": return ["models/judge.ts", "根据独立落点证据核验，拒绝仅凭模型自报的成功"];
-    case "page_gap": case "app_gap": return ["knowledge/page-graph.ts", "匹配起点和落点，版本或布局变化时停止回放"];
-    case "task_gap": return ["models/planner.ts", "保留任务限定词，核对目标应用与子目标"];
-    default: return ["execution/loop.ts", "核对派发回执和页面变化，结果未知时停止重试"];
-  }
 }

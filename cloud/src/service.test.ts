@@ -643,6 +643,54 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
   });
 });
 
+test("跨应用待审变更限定动作、发行版本、独立来源，按原应用版本复查并随证据撤回", t => {
+  const a = newInstall(), b = newInstall();
+  const service = makeService([a, b], { researchMinCount: 4 });
+  t.after(() => service.close());
+  const changes = () => service.overview({ name: "team", role: "viewer" }).changes;
+  let sequence = 0;
+  function send(source: Install, app: string, engineVersion: string, failures: number, op = "act.tap", version = "2.0.0") {
+    const createdAt = new Date(Date.parse(AT) + ++sequence).toISOString();
+    const pkg = pkgFor(source, "batch-" + sequence, { app, engineVersion, failures, createdAt });
+    pkg.app!.version = version;
+    for (const c of pkg.failureClusters) c.rootOperation = op;
+    const signed = resign(pkg, source);
+    const result = ingest(service, signed);
+    assert.equal(result.body.status, "accepted", JSON.stringify(result.body));
+    assert.equal(ingest(service, signed).body.status, "duplicate");
+  }
+  const other = "com.example.second";
+  send(a, APP, "0.2.9", 8);
+  send(a, other, "0.2.9", 1);
+  assert.deepEqual(changes(), [], "一个安装跨应用刷量");
+  send(b, other, "0.2.9", 2, "act.input");
+  assert.deepEqual(changes(), [], "不同动作");
+  send(b, other, "0.2.9", 1);
+  assert.deepEqual(changes(), [], "每个安装最多贡献两次门槛计数");
+  send(b, other, "0.2.9", 2);
+  const [change] = changes();
+  assert.ok(change);
+  assert.deepEqual([change.level, change.module, change.affected, change.apps, change.failures, change.runs],
+    ["E4", "device/perception.ts", 2, 2, 11, 14]);
+  assert.equal(change.cases.length, 2);
+  assert.deepEqual(change.reviews, []);
+  send(a, APP, "0.2.10", 0);
+  send(b, other, "0.2.10", 0, "act.tap", "2.1.0");
+  assert.equal(changes()[0]?.reviews[0]?.result, "缺少可比任务");
+  send(b, other, "0.2.10", 0);
+  send(b, other, "0.2.11", 1);
+  const [updated] = changes();
+  assert.ok(updated);
+  assert.equal(updated.id, change.id);
+  assert.deepEqual(updated.cases, change.cases);
+  assert.deepEqual(updated.reviews.map(r => [r.engine, r.runs, r.failures, r.result]), [
+    ["0.2.11", 2, 1, "仍有同类失败"], ["0.2.10", 2, 0, "暂未复现"],
+  ]);
+  assert.doesNotMatch(JSON.stringify(updated), /anon-|com\.example|ref-|batch-/);
+  assert.ok(service.eraseFeedback(b.keyId, b.anonymousId, NOW).ok);
+  assert.deepEqual(changes(), []);
+});
+
 test("签名安装身份、嵌套字段与版本隔离", () => {
   const a = newInstall(),
     b = newInstall();

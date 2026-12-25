@@ -434,18 +434,25 @@ export class EvolutionCloudService {
       ["com.sankuai.meituan", "美团"], ["com.tencent.mm", "微信"]].map(([pkg, name]) => [appHashOf(pkg!), name!]));
     const appName = (hash: string | null) => hash ? names.get(hash) ?? hash : "跨应用";
     const { aggregate, ...counts } = this.status();
+    function versions(group: string) {
+      const [engine, client, , version] = group.split("|");
+      return { engine: engine!, client: client!, version: version || null };
+    }
     const research = new Map(this.researchItems().map(item => [item.clusterKey, item]));
     return {
       actor, counts, generatedAt: aggregate?.generatedAt ?? null, totals: aggregate?.totals ?? null,
       versions: (aggregate?.buckets ?? []).map(({ key, ...row }) => ({ ...row, group: shortHash(key),
         app: appName(key.split("|")[2] || null), version: key.split("|")[3] || null })),
-      issues: (aggregate?.clusters ?? []).map(c => ({ id: shortHash(c.key), app: appName(c.app),
+      changes: (aggregate?.changes ?? []).map(change => ({ ...change,
+        cases: change.cases.map(({ appHash, ...row }) => ({ ...row, app: appName(appHash) })),
+      })),
+      issues: (aggregate?.clusters ?? []).map(c => ({ id: shortHash(c.key), app: appName(c.app), ...versions(c.key),
         count: c.count, installs: c.installs.length, primary: c.primary, status: c.status,
         candidates: (aggregate?.skills ?? []).filter(s => s.appHash === c.app && c.key.startsWith(s.group + "|"))
           .map(s => s.id),
         suggestion: research.get(c.key)?.suggestion ?? null, regression: research.get(c.key)?.regression ?? null })),
       navigationIssues: (aggregate?.navigationIssues ?? []).map(({ appHash, ...issue }) => ({ ...issue, app: appName(appHash) })),
-      candidates: (aggregate?.skills ?? []).map(skill => ({ id: skill.id, app: appName(skill.appHash),
+      candidates: (aggregate?.skills ?? []).map(skill => ({ id: skill.id, app: appName(skill.appHash), ...versions(skill.group),
         successRate: skill.successRate, failedInstalls: skill.failedInstalls,
         installs: skill.installs.length, success: skill.successRuns, failed: skill.failRuns, status: skill.status,
         navigation: skill.navigation, steps: skill.steps.map(s => String(s.target?.text ?? s.primitive)) })),

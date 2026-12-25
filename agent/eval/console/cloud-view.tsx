@@ -148,6 +148,48 @@ function ReleasePanel({ row, data, loading, submit }: {
   </section>;
 }
 
+function build(row: { client: string; engine: string }) {
+  if (!row.client || row.client === "0.0.0") return "Loop 版本未知";
+  return row.client === row.engine ? "Loop " + row.client : "客户端 " + row.client + " · 引擎 " + row.engine;
+}
+
+function ChangeReview({ change }: { change: Overview["changes"][number] }) {
+  const saved = "cloud-change/" + change.id;
+  const [open, setOpen] = useState(() => sessionStorage.getItem(saved) === "open");
+  const latest = change.reviews[0];
+  return <article className="cloudEntry">
+    <div className="row">
+      <b>{failureNames[change.primary] ?? change.primary}{change.operation && " · " + change.operation}</b>
+      <span>{latest ? build(latest) + " · " + latest.result : "待后续版本复查"}</span>
+    </div>
+    <p>{build(change)} · {change.apps} 个应用 · {change.affected} 个安装受影响 · 同类失败 {change.failures} / {change.runs} 次任务</p>
+    <details open={open} onToggle={e => {
+      const expanded = e.currentTarget.open;
+      setOpen(expanded);
+      if (expanded) sessionStorage.setItem(saved, "open");
+      else sessionStorage.removeItem(saved);
+    }}>
+      <summary>{change.level} 待审变更与回归用例 · {change.cases.length} 项</summary>
+      <p>{change.change} · <code>engine/src/{change.module}</code></p>
+      <p>预期结果　{change.expected}</p>
+      <div className="table effects"><table>
+        <thead><tr><th>应用与版本</th><th>用例</th><th>基线失败 / 任务</th>
+          {change.reviews.map(r => <th key={build(r)}>{build(r)}<br/>{r.result} · {r.installs} 个安装</th>)}
+        </tr></thead>
+        <tbody>{change.cases.map((scope, i) => <tr key={scope.id}>
+          <td>{scope.app} {scope.version}</td><td><code>{scope.id}</code></td>
+          <td>{scope.failures} / {scope.runs}</td>
+          {change.reviews.map(r => {
+            const sample = r.cases[i];
+            return <td key={build(r)}>{sample?.runs ? sample.failures + " / " + sample.runs : "缺少可比任务"}</td>;
+          })}
+        </tr>)}</tbody>
+      </table></div>
+      <small>提案 {change.id} · 分母为对应应用版本的全部任务</small>
+    </details>
+  </article>;
+}
+
 export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:string}; back:()=>void }) {
   const [data, setData] = useState<Overview>();
   const [error, setError] = useState("");
@@ -204,7 +246,7 @@ export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:st
         <article><span>任务完成率</span><b>{totals.runs ? (100 * totals.success / totals.runs).toFixed(1) + "%" : "—"}</b>
           <small>{totals.success} / {totals.runs} 次{totals.runs < 20 && " · 样本不足"}</small></article>
         <article><span>参与反馈</span><b>{data.counts.installs}</b><small>独立安装</small></article>
-        <article><span>共性问题</span><b>{data.counts.research}</b><small>{totals.failure} 次任务失败</small></article>
+        <article><span>跨应用提案</span><b>{data.changes?.length ?? 0}</b><small>另有 {data.counts.research} 项失败研究</small></article>
         <article><span>待审核更新</span><b>{data.releases.filter(r => r.stage === "pending").length}</b><small>共 {data.releases.length} 个包</small></article>
       </div>
       <details className="cloudVersions"><summary>按版本查看任务表现</summary>
@@ -212,12 +254,14 @@ export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:st
           <tbody>{data.versions.map(r => <tr key={r.group}><td>{r.app} {r.version ?? ""}</td><td>{r.clientVersion}</td><td>{r.engineVersion}</td><td>{r.installs}</td>
             <td>{r.success} / {r.runs}{r.runs < 20 && " · 样本不足"}</td><td>{r.failure}</td><td>{r.aborted}</td></tr>)}</tbody></table></div>
       </details>
+      {!!data.changes?.length && <section><h2>跨应用研发提案</h2>
+        {data.changes.map(change => <ChangeReview key={change.id} change={change}/>)}
+      </section>}
       {data.issues.length > 0 && <section><h2>问题诊断</h2>{data.issues.map(issue => <div className="cloudEntry" key={issue.id}>
-        <div className="row"><b>{issue.app} · {failureNames[issue.primary] ?? issue.primary}</b>
+        <div className="row"><b>{issue.app} {issue.version} · {failureNames[issue.primary] ?? issue.primary} · {build(issue)}</b>
           <span>{issue.count} 次 · {issue.installs} 个安装</span></div><p>{issue.suggestion ?? "证据不足，继续观察"}</p>
         {issue.regression && <details><summary>{issue.regression.level} 研发提案 · 回归条件</summary>
-          <p>客户端 {issue.regression.client} · 引擎 {issue.regression.engine} · 应用版本 {issue.regression.version ?? "未知"}
-            {issue.regression.operation && " · " + issue.regression.operation}</p>
+          {issue.regression.operation && <p>相关操作　{issue.regression.operation}</p>}
           <p><code>engine/src/{issue.regression.module}</code> · {issue.regression.expected}</p>
         </details>}
         {issue.candidates.map(id => <button key={id} aria-pressed={filter === id} onClick={() => inspect(id)}>同应用同版本候选 · {id.slice(-8)}</button>)}
@@ -240,7 +284,7 @@ export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:st
       <h2>导航候选与版本</h2>
       <div className="filters"><button aria-pressed={!filter} onClick={() => inspect("")}>全部更新</button>
         {data.candidates.map(c => <button key={c.id} aria-pressed={filter === c.id} onClick={() => inspect(c.id)}>
-          {c.app} · {c.steps.map(s => s === "act.back" ? "返回" : s).join(" → ")} · {c.installs} 个安装{c.status === "observing" && " · 观察中"}</button>)}</div>
+          {c.app} {c.version} · {build(c)} · {c.steps.map(s => s === "act.back" ? "返回" : s).join(" → ")} · {c.installs} 个安装{c.status === "observing" && " · 观察中"}</button>)}</div>
       {!rows.length ? <section className="empty">{filter ? "当前候选暂无可审核的更新包" : "暂无更新包"}</section> :
         <div className="layout"><aside><div className="sidehead">版本记录 <small>{rows.length} 个包</small></div><div className="scroll">
           {rows.map(row => <button key={row.bundleId} className="item" disabled={loading} aria-pressed={row.bundleId === current?.bundleId}
