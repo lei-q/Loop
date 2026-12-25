@@ -470,7 +470,7 @@ pub async fn execute_with_agent(
         return Err(CleanupFailed.into());
     }
     let summary = outcome?;
-    let snapshot = if job.script == Script::Metrics {
+    let snapshot = if job.script.is_metrics() {
         let data: Value = serde_json::from_slice(&fs::read(work.0.join("result.json"))?)?;
         Some(sma_mcp::business::snapshot(job, &data)?)
     } else {

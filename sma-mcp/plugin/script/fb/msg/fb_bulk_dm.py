@@ -87,7 +87,12 @@ class FacebookBulkDM:
         self.message_list = parse_multiline(self.params.message_list)
         if not self.message_list:
             logger.warning("未提供私信话术列表，使用默认话术", "No message list provided, using default message")
-            self.message_list = ["你好！"]
+            # 仅兜底：默认给几句日常招呼，避免固定「你好！」显得机械；按目标用户语言自行覆盖
+            self.message_list = [
+                "你好，看到你的主页，来打个招呼",
+                "嗨，刚好刷到你，感觉挺有意思",
+                "你好呀，之前看到你的内容，印象挺深",
+            ]
 
         # 结果记录
         self.results = []

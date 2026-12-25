@@ -6,7 +6,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-UPSTREAM = '4c2c1c1df744529afff8ded7ebce075f023fa50e9b904dd1d800a1c281186984'
+UPSTREAM = '087dfb26876f6f36f66616fa61cc4d11397eea91b8a5e33e9fd06d1e94e5320b'
 RECORD = 'sma_autoui-1.5.0.dist-info/RECORD'
 
 

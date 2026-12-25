@@ -16,30 +16,36 @@ from sma_autoui.driver import Driver, Device
 from sma_autoui.common import logger, register_task_name
 from sma_autoui.platform import Platform
 from sma_autoui.ai import KeywordAgent, PersonaAgent
-from sma_autoui.config.script_args import add_dataclass_arguments
+from sma_autoui.config.script_args import BaseScriptArgs, add_dataclass_arguments, build_params
 from sma_autoui.platform.threads import ThreadsLoginChecker
-
-from sma_autoui.base import BaseNurturingParams, NurturingBase
 
 
 @dataclass
-class ThreadsSmartNurturingParams(BaseNurturingParams):
+class ThreadsSmartNurturingParams(BaseScriptArgs):
     """Threads 养号脚本业务参数"""
+    run_seconds: int = field(default=600,
+                             metadata={"help": "运行时长（秒），到点后停止（默认 600）"})
     persona: str = field(default="",
-                         metadata={"help": "人设设定：影响评论的语言风格，如：喜欢摄影和咖啡的自由职业者，语气轻松幽默；为空用内置默认人设"})
+                         metadata={
+                             "help": "人设设定：影响评论的语言风格，如：喜欢摄影和咖啡的自由职业者，语气轻松幽默；为空用内置默认人设"})
     comment_goal: str = field(default="",
-                              metadata={"help": "评论行为目标设定：评论要达成什么目的与方向，为空则仅受人设约束"})
+                              metadata={
+                                  "help": "评论行为目标设定：评论要达成什么目的与方向；为空则不生成评论，本次只浏览互动"})
     browse_goal: str = field(default="",
-                             metadata={"help": "浏览行为目标设定：要与什么样的内容互动，AI 按其生成关键词并判定帖子是否值得评论，为空则随机互动"})
+                             metadata={
+                                 "help": "浏览行为目标设定：要与什么样的内容互动，AI 按其生成关键词并判定帖子是否值得评论，为空则随机互动"})
+    with_screenshot: int = field(default=0, metadata={
+        "help": "可选：1=生成评论与相关性判定时附带帖子截图，图文/封面内容也能被模型参考；需在框架配置里填视觉模型；0=关闭（默认）",
+        "choices": {0: "关闭", 1: "开启"}})
 
 
-class ThreadsSmartNurturing(NurturingBase):
+class ThreadsSmartNurturing:
     """业务类：Threads 养号脚本（文本模型驱动）
 
     核心逻辑：
     1. 滚动信息流 → 读取帖子文本 → 随机点击帖子
     2. 配置 browse_goal 时先按目标关键词判定帖子是否值得互动，不相关跳过
-    3. 文本模型生成评论（同步）
+    3. 文本模型生成评论（同步）；开启 with_screenshot 时帖子画面一并交给模型
     4. 点击输入框 → 输入 → 发送
     5. 返回信息流继续
     """
@@ -52,6 +58,15 @@ class ThreadsSmartNurturing(NurturingBase):
         "一个友善、好奇心强的普通社交媒体用户，喜欢生活分享、影视、旅行与美食话题，"
         "评论语气轻松随意，像真人朋友闲聊，绝不机械或推销"
     )
+
+    def __init__(self, driver, **kwargs):
+        self.params = build_params(self.PARAMS_CLASS, kwargs)
+        self.driver = driver
+        self.job_id = self.params.job_id or ""
+        self.account_id = self.params.account_id or ""
+        self.login_checker = self.LOGIN_CHECKER_CLASS(driver, account_id=self.account_id) \
+            if self.LOGIN_CHECKER_CLASS else None
+        self._init_business()
 
     def _init_business(self):
         """Threads 流程与 xhs/tiktok 差异较大，覆盖默认 init"""
@@ -72,6 +87,19 @@ class ThreadsSmartNurturing(NurturingBase):
             persona=self.persona, comment_goal=self.comment_goal,
         )
 
+        # 评论行为目标为空时不生成评论，只保留浏览与互动
+        self.comment_enabled = bool(str(self.comment_goal or "").strip())
+        if not self.comment_enabled:
+            logger.warning("未配置评论行为目标（comment_goal），本次只浏览不生成评论",
+                           "No comment_goal configured, browsing only without comments")
+
+        # 可选：把帖子画面一起交给模型；未配置视觉模型时自动退回纯文本
+        self.with_screenshot = bool(int(self.params.with_screenshot or 0))
+        if self.with_screenshot and not self._persona_agent.vision_available:
+            logger.warning("未配置视觉模型，已忽略帖子截图，仅按文本判定与生成",
+                           "Vision model not configured, post screenshot ignored")
+            self.with_screenshot = False
+
         # 浏览行为目标：AI 扩展为互动判定关键词；为空则随机点帖评论
         self.browse_keywords = []
         if self.browse_goal:
@@ -86,11 +114,11 @@ class ThreadsSmartNurturing(NurturingBase):
     # ================================================================
     #  人设评论生成（走 PersonaAgent）
     # ================================================================
-    def _generate_comment(self, post_text: str):
+    def _generate_comment(self, post_text: str, screenshot_b64: str = ""):
         """调用 PersonaAgent 生成评论；评论能力不可用时返回 None。"""
         if not self._persona_agent.comment_available:
             return None
-        return self._persona_agent.generate_comment(post_text)
+        return self._persona_agent.generate_comment(post_text, screenshot_b64=screenshot_b64)
 
     # ================================================================
     #  帖子操作
@@ -123,12 +151,8 @@ class ThreadsSmartNurturing(NurturingBase):
             ],
             timeout=5,
             intent=("定位评论输入框", "Find comment input"),
+            critical=True,
         ).element
-        if not edit_text:
-            logger.warning("评论输入框未打开", "Composer not opened")
-            self.driver.press_keycode(AndroidKey.BACK)
-            self.driver.random_wait(1, 2)
-            return False
 
         # 输入并发送
         edit_text.click()
@@ -167,7 +191,7 @@ class ThreadsSmartNurturing(NurturingBase):
     def _browse_and_comment(self):
         """单轮：滚动 → 点帖子读文本 → 文本模型生成评论 → 发评论"""
         # 滚动信息流
-        for _ in range(random.randint(1, 3)):
+        for _ in range(random.randint(1, 5)):
             if self.driver.expired:
                 break
             self.driver.random_wait(5, 10)
@@ -199,22 +223,42 @@ class ThreadsSmartNurturing(NurturingBase):
             ],
             timeout=10,
             intent=("获取帖子", "get post"),
+            critical=True,
         ).element
 
-        post_text = post.find_element(AppiumBy.CLASS_NAME, 'android.widget.TextView').text
+        post_text = (post.find_element(AppiumBy.CLASS_NAME, 'android.widget.TextView').text or "")
 
         self.view_count += 1
 
-        if not post_text or len(post_text.strip()) < 5:
-            logger.warning("帖子文本为空，跳过", "Empty post text, skip")
+        # 未配置评论行为目标：只浏览，不生成评论
+        if not self.comment_enabled:
             self.driver.press_keycode(AndroidKey.BACK)
             self.driver.random_wait(2, 4)
             return
 
+        has_text = bool(post_text and len(post_text.strip()) >= 5)
+        # 正文过短/纯图片：未开启截图时无从判断，直接跳过
+        if not has_text and not self.with_screenshot:
+            logger.warning("帖子文本为空且未开启截图，跳过", "Empty post text without screenshot, skip")
+            self.driver.press_keycode(AndroidKey.BACK)
+            self.driver.random_wait(2, 4)
+            return
+
+        # 可选：截一张帖子画面，和文本一起交给模型；不作为附件上传
+        post_shot = ""
+        if self.with_screenshot:
+            post_shot = self.driver.take_screenshot(
+                purpose=("取帖子画面供模型参考", "capture post for model"))
+        if not has_text:
+            logger.info("帖子正文过短，改为依据图片内容生成评论",
+                        "Post text too short, comment based on the screenshot")
+
         # 浏览行为目标门：仅与符合目标的内容互动（未配置或判定不可用时随机互动）
         if self.browse_keywords and self._persona_agent.judge_available:
+            # 纯图片帖没有正文，用占位文本让判定改看截图
+            judge_text = post_text if has_text else "（纯图片帖子，正文缺失，请依据截图判断内容）"
             decision = self._persona_agent.judge_relevance(
-                post_text, keywords=self.browse_keywords)
+                judge_text, keywords=self.browse_keywords, screenshot_b64=post_shot)
             if decision is not None and not decision.interested:
                 logger.info("帖子与浏览目标无关，跳过互动 | {}",
                             "Post irrelevant to browse goal, skip | {}",
@@ -223,9 +267,9 @@ class ThreadsSmartNurturing(NurturingBase):
                 self.driver.random_wait(2, 4)
                 return
 
-        # 去重：同一帖子本局已评论过则跳过，避免重复回复
+        # 去重：同一帖子本局已评论过则跳过，避免重复回复（无正文的图片帖不参与去重）
         post_key = post_text.strip()
-        if post_key in self.commented_texts:
+        if post_key and post_key in self.commented_texts:
             logger.info("该帖本局已评论过，跳过", "Already commented this post in this run, skip")
             self.driver.press_keycode(AndroidKey.BACK)
             self.driver.random_wait(2, 4)
@@ -233,9 +277,9 @@ class ThreadsSmartNurturing(NurturingBase):
 
         logger.info("帖子内容: {}", "Post: {}", post_text[:80])
 
-        # 文本模型生成评论
-        with self.driver.step("文本模型生成评论", "LLM generating comment"):
-            comment = self._generate_comment(post_text)
+        # 模型生成评论（开启截图时图文一起交给视觉模型）
+        with self.driver.step("AI 生成评论", "AI generating comment"):
+            comment = self._generate_comment(post_text, post_shot)
 
         if not comment or not comment.strip():
             logger.warning("未生成有效评论", "No valid comment generated")
@@ -249,9 +293,10 @@ class ThreadsSmartNurturing(NurturingBase):
         # 发送评论
         if self._post_comment(comment):
             self.comment_count += 1
-            self.commented_texts.add(post_key)
+            if post_key:
+                self.commented_texts.add(post_key)
             b64 = self.driver.take_screenshot()
-            self.driver.record(("提交评论", "submitting comment"), subject=post_key[:40],
+            self.driver.record(("提交评论", "submitting comment"), subject=post_key[:40] or "图片帖",
                                result=("已发送评论", "Comment sent"),
                                evidence=(f"评论_{comment[:15]}", b64))
 
@@ -264,6 +309,7 @@ class ThreadsSmartNurturing(NurturingBase):
     # ================================================================
     def run_flow(self):
         """组合业务流"""
+        self.driver.random_wait(10)
         self.login_checker.ensure_logged_in()
 
         self.driver.record(("开始养号", "starting nurturing"),
@@ -293,10 +339,10 @@ class ThreadsSmartNurturing(NurturingBase):
             raise
 
         self.driver.record(("完成养号", "finishing nurturing"),
-                      result=("浏览 %d 条，评论 %d 条"
-                              % (self.view_count, self.comment_count),
-                              "Viewed %d, commented %d"
-                              % (self.view_count, self.comment_count)))
+                           result=("浏览 %d 条，评论 %d 条"
+                                   % (self.view_count, self.comment_count),
+                                   "Viewed %d, commented %d"
+                                   % (self.view_count, self.comment_count)))
         logger.info("养号完成 | 浏览:{}, 评论:{}",
                     "Done | viewed:{}, commented:{}",
                     self.view_count, self.comment_count)

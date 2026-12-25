@@ -7,6 +7,7 @@ fn valid_link(platform: &str, input: &str) -> bool {
         "xhs" => &["xiaohongshu.com", "xhslink.com"],
         "douyin" => &["douyin.com"],
         "facebook" => &["facebook.com", "fb.watch"],
+        "threads" => &["threads.com", "threads.net"],
         "instagram" => &["instagram.com"],
         "tiktok" => &["tiktok.com"],
         "weibo" => &["weibo.com", "weibo.cn"],
@@ -28,7 +29,7 @@ fn valid_link(platform: &str, input: &str) -> bool {
         && !path.is_empty()
         && path
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._/~%?=".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"-._/~%?=".contains(&b) || (platform == "threads" && b == b'@'))
 }
 
 pub fn validate(job: &Request) -> Result<()> {
@@ -276,18 +277,21 @@ pub fn snapshot(job: &Request, data: &Value) -> Result<loop_core::stats::Snapsho
                 .filter(|n| *n >= 0. && n.fract() == 0. && *n < i64::MAX as f64)
                 .map(|n| n as i64)
         };
+        let source_url = row["source_url"].as_str()
+            .and_then(|s| s.split(['?', '#']).next())
+            .filter(|url| valid_link(job.script.platform(), url));
+        // Facebook returns a permalink and metrics, without a separate title.
+        let title = row["title"].as_str().filter(|s| !s.trim().is_empty())
+            .or(source_url.filter(|_| job.script.platform() == "facebook"));
         let item = PostStat {
-            title: row["title"].as_str().unwrap_or_default().into(),
+            title: title.unwrap_or_default().into(),
             likes: count("like_count"),
             comments: count("comment_count"),
             saves: count("favorite_count"),
             views: count("view_count"),
             exposure: count("exposure"),
             followers_gained: count("followers_gained"),
-            source_url: row["source_url"].as_str()
-                .and_then(|s| s.split(['?', '#']).next())
-                .filter(|url| valid_link(job.script.platform(), url))
-                .map(str::to_owned),
+            source_url: source_url.map(str::to_owned),
             ..Default::default()
         };
         if !item.title.trim().is_empty() && (item.views.is_some() || item.engagement().is_some()) {
@@ -357,6 +361,13 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
                     .get("source_url")
                     .is_none_or(|url| url == &p["target_url_list"])
         }
+        "collect" if spec.flow == "XHSSearchSuggestCollector" => {
+            let keywords = p["search_keywords"].as_str().context(error.to_owned())?.replace("\\n", "\n");
+            records.iter().all(|row| {
+                populated(row, "keyword") && populated(row, "suggestions")
+                    && keywords.lines().any(|word| row["keyword"] == word.trim())
+            })
+        }
         "collect" | "lead" => records.iter().all(|row| {
             row.get("action").is_none_or(|a| a == &spec.kind)
                 && [
@@ -395,6 +406,8 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
             let fields = [
                 "title",
                 "topic",
+                "keyword",
+                "suggestions",
                 "heat",
                 "author",
                 "nickname",

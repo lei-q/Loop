@@ -28,7 +28,7 @@ from sma_autoui.driver import Driver, Device
 from sma_autoui.common import logger, now_str, register_task_name, raise_if_blocking
 from sma_autoui.common.report import register_document
 from sma_autoui.models import parse_social_number
-from sma_autoui.platform import Platform, extract_url, resolve_unique_url
+from sma_autoui.platform import Platform, extract_short_url, extract_url, resolve_unique_url
 from sma_autoui.platform.xhs import XHSLoginChecker
 from sma_autoui.config.script_args import (
     BaseScriptArgs, add_dataclass_arguments, build_params,
@@ -88,7 +88,7 @@ class XHSAuthorNotesCollector:
     ]
 
     CSV_HEADER = ["author_id", "title", "content", "likes", "collects",
-                  "comments", "link", "collected_at"]
+                  "comments", "link", "short_link", "collected_at"]
 
     # 主页作品卡片：content-desc 以「笔记,」/「视频,」开头（与数据采集脚本同源）
     CARD_LOCATORS = [
@@ -166,6 +166,7 @@ class XHSAuthorNotesCollector:
                     note.get("collects", 0),
                     note.get("comments", 0),
                     note.get("link", ""),
+                    note.get("short_link", ""),
                     note.get("collected_at", ""),
                 ]
                 if self.deep_parse:
@@ -406,7 +407,7 @@ class XHSAuthorNotesCollector:
         try:
             return bool(self.driver.find_element(
                 locators=[(AppiumBy.XPATH, '//android.view.ViewGroup[@content-desc="暂停"]')],
-                timeout=3,
+                timeout=1,
                 intent=("识别视频笔记", "Detect video note"),
             ).element)
         except Exception:
@@ -504,10 +505,11 @@ class XHSAuthorNotesCollector:
                 break
         return texts
 
-    def _try_copy_link(self, is_video: bool) -> str:
+    def _try_copy_link(self, is_video: bool) -> tuple:
         """尽力取作品链接：分享/更多 → 复制链接 → 剪贴板。
 
-        有则记录，无则返回空串；不为它打断采集主流程。
+        Returns:
+            ``(分享短链, 唯一长链)``；没有则对应位置为空串，不为它打断采集主流程。
         """
         try:
             if is_video:
@@ -526,7 +528,7 @@ class XHSAuthorNotesCollector:
                 intent=("点击分享入口", "Click share entry"),
             ).element
             if not share_btn:
-                return ""
+                return "", ""
             share_btn.click()
             self.driver.random_wait(2, 3)
 
@@ -539,35 +541,42 @@ class XHSAuthorNotesCollector:
                 # 关掉分享面板，避免影响后续返回
                 self.driver.press_keycode(AndroidKey.BACK)
                 self.driver.random_wait(1, 2)
-                return ""
+                return "", ""
             copy_link.click()
             self.driver.random_wait(2, 3)
-            return resolve_unique_url(self.driver.get_clipboard_by_scrcpy(),
-                                     platform=Platform.XHS)
+            clipboard = self.driver.get_clipboard_by_scrcpy()
+            # 剪贴板分享文案里同时含分享短链；短链无法由长链反推，只能在复制时留存
+            return (extract_short_url(clipboard, platform=Platform.XHS),
+                    resolve_unique_url(clipboard, platform=Platform.XHS))
         except Exception as exc:
             logger.debug("获取作品链接失败，忽略: {}", "Get note link failed, ignored: {}", exc)
-            return ""
+            return "", ""
 
-    def _parse_media(self, is_video: bool):
+    def _parse_media(self, is_video: bool, first_shot: str = ""):
         """可选：调用框架媒体解析，返回本次内容的 AI 摘要与画面文字。
 
-        只认「有暂停控件」为明确的视频；其余（可能是图文，也可能是自动隐藏了
-        暂停键的视频）交给框架按「无法区分 → 当视频处理」多抽几帧，避免漏掉画面。
+        只认「有暂停控件」为明确的视频；其余交给框架用前后两帧画面差异自动判断，
+        图文只取一帧，视频再多抽几帧，避免把图文误判成视频。
         """
         if not self.deep_parse:
             return None
-        return self.driver.media.analyze(kind="video" if is_video else "auto")
+        return self.driver.media.analyze(kind="video" if is_video else "auto",
+                                         first_shot=first_shot)
 
     def collect_current_note(self, card_title: str = "") -> dict:
         """采集当前已打开的笔记：标题 / 正文 / 互动数 / 首屏截图 / 链接。"""
         with self.driver.step("采集笔记内容", "Collect note content"):
             is_video = self._is_video_note()
             # 首屏截图与互动数都必须在滑动之前取（兜底读正文会上滑）
-            screenshot = self.driver.take_screenshot()
-            insight = self._parse_media(is_video)
+            screenshot = self.driver.take_screenshot(
+                purpose=("采集首屏画面", "capture first screen"))
+            insight = self._parse_media(is_video, screenshot)
             stats = self.read_stats()
             texts = self._read_note_text()
-            link = self._try_copy_link(is_video) if self.collect_link else ""
+            if self.collect_link:
+                short_link, link = self._try_copy_link(is_video)
+            else:
+                short_link, link = "", ""
 
             title = (texts[0] if texts else card_title).strip() or card_title
             content = "\n".join(text for text in texts[1:] if text).strip()
@@ -581,6 +590,7 @@ class XHSAuthorNotesCollector:
                 "collects": stats["collects"],
                 "comments": stats["comments"],
                 "link": link,
+                "short_link": short_link,
                 "screenshot": screenshot,
                 "is_video": is_video,
             }

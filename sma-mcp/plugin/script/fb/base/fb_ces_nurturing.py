@@ -64,7 +64,8 @@ class FacebookNurturingParams(BaseScriptArgs):
     search_keywords: str = field(default="", metadata={"help": "搜索关键词（换行分隔）"})
     search_action_prob: int = field(default=50, metadata={"help": "搜索概率（百分比）"})
     score_threshold: int = field(default=0, metadata={"help": "热帖评分阈值"})
-    collect_hot_post: bool = field(default=False, metadata={"help": "是否收集热帖"})
+    collect_hot_post: int = field(default=0, metadata={
+        "help": "是否收集热帖（0=否，1=是）", "choices": {0: "否", 1: "是"}})
 
 
 class FacebookNurturing:
@@ -91,7 +92,7 @@ class FacebookNurturing:
 
         # 爆款文档收集
         self.hot_post_score_threshold = self.params.score_threshold
-        self.collection_hot_post = self.params.collect_hot_post
+        self.collection_hot_post = bool(int(self.params.collect_hot_post or 0))
 
         # CSV 文件路径
         if self.hot_post_score_threshold > 0 and self.collection_hot_post:

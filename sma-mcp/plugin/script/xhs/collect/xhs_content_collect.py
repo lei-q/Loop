@@ -23,7 +23,7 @@ from sma_autoui.engine import TaskRunner
 from sma_autoui.driver import Driver, Device
 from sma_autoui.common import logger, now_str, register_task_name, task_display_name
 from sma_autoui.common.report import TaskReport, register_document
-from sma_autoui.platform import Platform, resolve_unique_url
+from sma_autoui.platform import Platform, extract_short_url, resolve_unique_url
 from sma_autoui.platform.xhs import XHSLoginChecker
 from sma_autoui.config.script_args import (
     BaseScriptArgs, add_dataclass_arguments, build_params, parse_multiline,
@@ -93,7 +93,7 @@ class XHSContentCollect:
         {"key": "screenshot", "label": "内容截图", "type": "attachment"},
     ]
 
-    CSV_HEADER = ["source", "title", "content", "link", "media_kind",
+    CSV_HEADER = ["source", "title", "content", "link", "short_link", "media_kind",
                   "media_summary", "media_texts", "screenshot", "collected_at"]
 
     # 笔记详情页里不属于正文的常见控件文案
@@ -393,7 +393,7 @@ class XHSContentCollect:
         try:
             is_video = self.driver.find_element(
                 locators=[(AppiumBy.XPATH, '//android.view.ViewGroup[@content-desc="暂停"]')],
-                timeout=3,
+                timeout=1,
                 intent=("识别视频笔记", "Detect video note"),
             ).element
             if is_video:
@@ -425,10 +425,11 @@ class XHSContentCollect:
                 continue
         return False
 
-    def _try_copy_link(self, is_video: bool) -> str:
+    def _try_copy_link(self, is_video: bool) -> tuple:
         """尽力取作品链接：分享/更多 → 复制链接 → 剪贴板。
 
-        有则返回长链，没有返回空串；失败只记 debug 日志，不打断采集。
+        Returns:
+            ``(分享短链, 唯一长链)``；没有则对应位置为空串，失败只记 debug 日志，不打断采集。
         """
         try:
             if is_video:
@@ -447,7 +448,7 @@ class XHSContentCollect:
                 intent=("点击分享入口", "Click share entry"),
             ).element
             if not share_btn:
-                return ""
+                return "", ""
             share_btn.click()
             self.driver.random_wait(2, 3)
 
@@ -460,24 +461,27 @@ class XHSContentCollect:
                 # 关掉分享面板，避免影响后续返回
                 self.driver.press_keycode(AndroidKey.BACK)
                 self.driver.random_wait(1, 2)
-                return ""
+                return "", ""
             copy_link.click()
             self.driver.random_wait(2, 3)
-            return resolve_unique_url(self.driver.get_clipboard_by_scrcpy(),
-                                      platform=Platform.XHS)
+            clipboard = self.driver.get_clipboard_by_scrcpy()
+            # 剪贴板分享文案里同时含分享短链；短链无法由长链反推，只能在复制时留存
+            return (extract_short_url(clipboard, platform=Platform.XHS),
+                    resolve_unique_url(clipboard, platform=Platform.XHS))
         except Exception as exc:
             logger.debug("获取作品链接失败，忽略: {}", "Get note link failed, ignored: {}", exc)
-            return ""
+            return "", ""
 
-    def _parse_media(self, is_video: bool):
+    def _parse_media(self, is_video: bool, first_shot: str = ""):
         """可选：调用框架媒体解析，返回本次内容的 AI 摘要与画面文字。
 
-        只认「有暂停控件」为明确的视频；其余（可能是图文，也可能是自动隐藏了
-        暂停键的视频）交给框架按「无法区分 → 当视频处理」多抽几帧，避免漏掉画面。
+        只认「有暂停控件」为明确的视频；其余交给框架用前后两帧画面差异自动判断，
+        图文只取一帧，视频再多抽几帧，避免把图文误判成视频。
         """
         if not self.deep_parse:
             return None
-        return self.driver.media.analyze(kind="video" if is_video else "auto")
+        return self.driver.media.analyze(kind="video" if is_video else "auto",
+                                         first_shot=first_shot)
 
     def collect_current_note(self, fallback_title: str = "") -> Optional[dict]:
         """采集当前笔记的标题、正文与首屏截图；直播间返回 None。"""
@@ -489,8 +493,9 @@ class XHSContentCollect:
 
         with self.driver.step("采集笔记正文与截图", "Collect note text and screenshot"):
             is_video = self.is_video_note()
-            screenshot = self.driver.take_screenshot()
-            insight = self._parse_media(is_video)
+            screenshot = self.driver.take_screenshot(
+                purpose=("采集首屏画面", "capture first screen"))
+            insight = self._parse_media(is_video, screenshot)
             texts = []
 
             if is_video:
@@ -511,7 +516,7 @@ class XHSContentCollect:
                     locators=[(AppiumBy.XPATH,
                                '//android.widget.TextView[@resource-id="com.xingin.xhs:id/noteContentText"]')],
                     timeout=5,
-                    intent=("读取视频笔记文案", "Read video note caption"),
+                    intent=("读取图文笔记文案", "Read image note caption"),
                 ).element
                 if mutil_images_note:
                     text = (mutil_images_note.get_attribute("content-desc") or "").strip()
@@ -543,11 +548,15 @@ class XHSContentCollect:
 
             title = (texts[0] if texts else fallback_title).strip()
             content = "\n".join(t for t in texts[1:] if t).strip()
-            link = self._try_copy_link(is_video) if self.collect_link else ""
+            if self.collect_link:
+                short_link, link = self._try_copy_link(is_video)
+            else:
+                short_link, link = "", ""
             note = {
                 "title": title or fallback_title,
                 "content": content,
                 "link": link,
+                "short_link": short_link,
                 "screenshot": screenshot,
                 "is_video": is_video,
             }
@@ -616,6 +625,7 @@ class XHSContentCollect:
             "title": note["title"],
             "content": note["content"],
             "link": note.get("link", ""),
+            "short_link": note.get("short_link", ""),
             "media_kind": note.get("media_kind", ""),
             "media_summary": note.get("media_summary", ""),
             "media_texts": note.get("media_texts", ""),
@@ -640,7 +650,7 @@ class XHSContentCollect:
             if self.driver.expired:
                 break
             cards_now = [c for c in cards() if c[1] not in seen]
-            if not cards_now:
+            if not cards_now and source != "HomePage":
                 empty_rounds += 1
                 if empty_rounds >= empty_limit:
                     logger.info("连续无新内容，结束采集", "No new notes, stop")
@@ -746,7 +756,7 @@ class XHSContentCollect:
 
     def collect_by_feed(self) -> int:
         """采集首页信息流（养号式内容识别）。"""
-        return self.collect_notes("首页", self.relevant_feed_cards, empty_limit=3)
+        return self.collect_notes("HomePage", self.relevant_feed_cards, empty_limit=3)
 
     # ------------------------------------------------------------------
     #  主流程

@@ -39,19 +39,7 @@ class RedditSmartNurturingParams(BaseScriptArgs):
     )
     comment_goal: str = field(
         default="",
-        metadata={"help": "评论行为目标设定：评论要达成什么目的与方向，为空则仅受人设约束"},
-    )
-    search_action_prob: int = field(
-        default=50,
-        metadata={"help": "搜索行为概率（百分比）：命中时进入板块搜索，否则留在 Home 随机浏览"},
-    )
-    comment_action_prob: int = field(
-        default=100,
-        metadata={"help": "评论行为概率（百分比）：命中时尝试评论"},
-    )
-    reply_action_prob: int = field(
-        default=10,
-        metadata={"help": "回复行为概率（百分比）：命中时尝试回复评论"},
+        metadata={"help": "评论行为目标设定：评论要达成什么目的与方向；为空则不生成评论，本次只浏览互动"},
     )
     subreddits: str = field(
         default="",
@@ -98,10 +86,8 @@ class RedditSmartNurturing:
         self.comment_goal = self.params.comment_goal
         self.run_seconds = self.params.run_seconds
         self.max_posts_per_subreddit = self.params.max_posts_per_subreddit
-        # 搜索概率沿用通用参数（百分比）
-        self.search_action_prob = self.params.search_action_prob / 100
-        self.comment_action_prob = self.params.comment_action_prob / 100
-        self.reply_action_prob = self.params.reply_action_prob / 100
+        # 浏览节奏：配置了板块就「搜索 → Home 浏览」交替进行，不再按概率抽签
+        self.round_index = 0
         # 外部指定的板块；为空时只逛 Home
         raw = str(self.params.subreddits or "").replace(",", "\n").replace("，", "\n")
         queries = [q.strip() for q in raw.splitlines() if q.strip()]
@@ -111,6 +97,12 @@ class RedditSmartNurturing:
         self.persona_agent = PersonaAgent(
             persona=self.persona, comment_goal=self.comment_goal,
         )
+
+        # 评论行为目标为空时不生成评论，只保留浏览互动
+        self.comment_enabled = bool(str(self.comment_goal or "").strip())
+        if not self.comment_enabled:
+            logger.warning("未配置评论行为目标（comment_goal），本次只浏览不生成评论",
+                           "No comment_goal configured, browsing only without comments")
 
         # 统计与去重
         self.view_count = 0
@@ -127,7 +119,7 @@ class RedditSmartNurturing:
     #  主流程
     # ----------------------------------------------------------------
     def run_flow(self):
-        """主业务流：按概率进指定板块搜索，否则 Home 随机浏览；帖子为主、偶尔回复评论。"""
+        """主业务流：配置了板块就按板块轮换搜索，否则 Home 浏览；帖子为主、偶尔回复评论。"""
         if self.login_checker:
             self.login_checker.ensure_logged_in()
 
@@ -135,19 +127,17 @@ class RedditSmartNurturing:
         scope_text = "、".join(self.queries) or "仅 Home"
         self.driver.record(
             ("开始智能养号", "starting smart nurturing"),
-            result=("板块：%s；搜索概率 %d%%" % (scope_text, int(self.search_action_prob * 100)),
-                    "Subreddits: %s; search %d%%"
-                    % (scope_text, int(self.search_action_prob * 100))),
+            result=("板块：%s" % scope_text, "Subreddits: %s" % scope_text),
         )
-        logger.info("Reddit 智能养号启动: job_id={}, 板块={}, 搜索概率={}, 每次帖子上限={}, 运行上限={}s",
-                    "Reddit smart nurturing: job_id={}, subreddits={}, search prob={}, posts/round={}, {}s",
-                    self.job_id, self.queries or ["home"], self.search_action_prob,
+        logger.info("Reddit 智能养号启动: job_id={}, 板块={}, 每次帖子上限={}, 运行上限={}s",
+                    "Reddit smart nurturing: job_id={}, subreddits={}, posts/round={}, {}s",
+                    self.job_id, self.queries or ["home"],
                     self.max_posts_per_subreddit, self.run_seconds)
 
         start_time = time.time()
         while not self._expired():
-            if bool(self.queries) and random.random() < self.search_action_prob:
-                query = random.choice(self.queries)
+            if self._should_search():
+                query = self.queries[self.search_round % len(self.queries)]
                 self.search_round += 1
                 logger.info("[板块搜索第 {} 次] {}",
                             "[Subreddit search #{}] {}",
@@ -239,8 +229,14 @@ class RedditSmartNurturing:
         return time.time() >= self.deadline
 
     def _should_search(self) -> bool:
-        """配置了板块且命中搜索概率时才进搜索；频率由概率与 run_seconds 共同控制。"""
-        return bool(self.queries) and random.random() < self.search_action_prob
+        """配置了板块时按「搜索 → Home 浏览」交替进行，不再随机抽签。
+
+        交替让每轮行为可复现：同一份参数跑两遍，浏览路径一致。
+        """
+        if not self.queries:
+            return False
+        self.round_index += 1
+        return self.round_index % 2 == 1
 
     def _ensure_home(self):
         """确保停在 Home 列表：优先点 Home 页签，找不到就按返回。"""
@@ -305,7 +301,7 @@ class RedditSmartNurturing:
                     self.view_count += 1
                     viewed += 1
 
-                    if random.random() < self.comment_action_prob:
+                    if self.comment_enabled:
                         post_detail = self._read_post()
                         for i in range(random.randint(1, 3)):
                             self.driver.smart_swipe("UP")
@@ -457,7 +453,7 @@ class RedditSmartNurturing:
         result: List[Tuple[object, str]] = []
         for row in self._visible_elements(rows):
             text = row.text
-            if not text and len(text) > 12:
+            if not text or len(text.strip()) <= 12:
                 continue
             result.append((row, text))
         logger.info("可回复评论 {} 条", "Replyable comments: {}", len(result))
@@ -470,31 +466,31 @@ class RedditSmartNurturing:
         """一级评论与二级回复分开处理。
 
         - 二级回复：挑一条已有评论，结合帖子正文与这条评论生成楼中楼回复；
+          生成失败或发送失败自动回退一级评论，不再用概率决定是否尝试；
         - 一级评论：直接针对帖子正文生成评论。
         """
         context = ("Subreddit: %s" % scope) if scope.startswith(
             "r/") else "Home feed"
-        context += "注意：回复的语言优先使用英文，如果帖子内容是中文则使用中文"
+        context += "注意：回复语言跟随帖子或评论本身的语言，不要翻译成中文"
 
         for i in range(random.randint(1, 3)):
             self.driver.smart_swipe("UP")
 
-        if random.random() > self.reply_action_prob:
-            with self.driver.step("扫描评论行，尝试二级回复", "Scan comment rows, try reply"):
-                rows = self._scan_comment_rows()
+        with self.driver.step("扫描评论行，尝试二级回复", "Scan comment rows, try reply"):
+            rows = self._scan_comment_rows()
 
-            if rows:
-                with self.driver.step("AI 生成二级评论", "AI generate comment reply"):
-                    row, target = random.choice(rows[:8])
-                    logger.info("二级回复目标评论: {}", "Reply target comment: {}", target[:60])
-                    reply = self._generate(
-                        post_text, target_comment=target, extra_context=context,
-                    )
-                    if reply and self._send_comment_reply(row, reply):
-                        self._record_comment(post_text, reply, target=target)
-                        return True
-                    logger.debug("二级回复未发送成功，改为一级评论",
-                                 "Comment reply not sent, fallback to top-level comment")
+        if rows:
+            with self.driver.step("AI 生成二级评论", "AI generate comment reply"):
+                row, target = random.choice(rows[:8])
+                logger.info("二级回复目标评论: {}", "Reply target comment: {}", target[:60])
+                reply = self._generate(
+                    post_text, target_comment=target, extra_context=context,
+                )
+                if reply and self._send_comment_reply(row, reply):
+                    self._record_comment(post_text, reply, target=target)
+                    return True
+                logger.debug("二级回复未发送成功，改为一级评论",
+                             "Comment reply not sent, fallback to top-level comment")
 
         with self.driver.step("AI 生成一级评论", "AI generate comment"):
             comment = self._generate(

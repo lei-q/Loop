@@ -18,9 +18,6 @@ def load_script(job):
     module.__file__ = str(Path.cwd() / 'business.py')
     sys.modules[module.__name__] = module
     exec(compile(job['source'].lstrip('\ufeff'), module.__file__, 'exec'), module.__dict__)
-    # X's business class reads the pre-1.5 name of the agent switch.
-    if hasattr(module, 'XNurturingParams') and not hasattr(module.XNurturingParams, 'use_agent'):
-        module.XNurturingParams.use_agent = False
     return module
 
 
@@ -178,6 +175,9 @@ def business_params(spec, supplied):
             p.update(text=title, content=body)
         else:
             p['content' if 'content' in fields else 'text'] = (title + '\n' if title else '') + body
+        # The upstream Threads publisher now defaults to the first gallery item.
+        if spec['flow'] == 'ThreadsPublisher' and spec['media'] == 'text':
+            p['images_nums'] = 0
     elif kind == 'comment' and 'text' in fields:
         p['text'] = p.pop('comment_list')
     elif kind == 'article':
@@ -482,13 +482,6 @@ def execute(job):
     params = dict(job['params'], job_id=job['id'], account_id=job['account'])
     if comment:
         flow = mod.DouyinCommenter(driver=driver, **params)
-        # 原脚本不检查打开链接的返回值，打开失败绝不能在旧作品上做动作。
-        original = driver.browser.open_url_in_app
-        def checked_open(*args, **kwargs):
-            if not original(*args, **kwargs) or driver.driver.current_package != platform.package:
-                raise RuntimeError('open failed')
-            return True
-        driver.browser.open_url_in_app = checked_open
     elif browse:
         flow = browse_flow(mod, driver, params, spec)
         class Report:
@@ -512,6 +505,14 @@ def execute(job):
             swipes += 1
 
         driver.smart_swipe = browse_swipe
+    if comment or (business and business['flow'] == 'ThreadsArticleSearch'):
+        # 原脚本不检查打开链接的返回值，打开失败绝不能在旧作品上做动作。
+        original = driver.browser.open_url_in_app
+        def checked_open(*args, **kwargs):
+            if not original(*args, **kwargs) or driver.driver.current_package != platform.package:
+                raise RuntimeError('open failed')
+            return True
+        driver.browser.open_url_in_app = checked_open
     try:
         driver.connect()
         if driver.driver.capabilities.get('udid') != serial:

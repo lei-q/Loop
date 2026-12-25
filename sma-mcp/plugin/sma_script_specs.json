@@ -971,65 +971,6 @@
     "sha256": "132126abcc2031ba06c1b0dbe1dea4aae609f354111be90a05fcd4e8247336df"
   },
   {
-    "id": "custom/generic_send",
-    "title": "当前应用通用发送",
-    "app": "foreground",
-    "platform": "foreground",
-    "intent": "send",
-    "needs": [
-      "content",
-      "recipient"
-    ],
-    "gates": [
-      "发送"
-    ],
-    "browse": false,
-    "kind": "send",
-    "label": "准备 SMA 当前应用通用发送",
-    "media": "",
-    "flow": "GenericSend",
-    "fields": {
-      "content": {
-        "help": "要发送的内容，多条用 | 分隔",
-        "required": true,
-        "type": "str"
-      },
-      "package": {
-        "help": "目标包名；留空则自动读取当前前台 App",
-        "type": "str"
-      },
-      "input_hint": {
-        "help": "输入框提示文案，用于定位（可选）",
-        "type": "str"
-      },
-      "input_ratio": {
-        "help": "输入框坐标兜底，格式 x,y，取值 0~1，例如 0.5,0.93",
-        "type": "str"
-      },
-      "send_mode": {
-        "help": "发送方式",
-        "choices": {
-          "enter": "回车发送",
-          "button": "点击发送按钮"
-        },
-        "type": "str"
-      },
-      "send_button_text": {
-        "help": "发送按钮文案（send_mode=button 时使用）",
-        "type": "str"
-      },
-      "interval": {
-        "help": "多条内容之间的间隔秒数，默认 6s",
-        "type": "float"
-      },
-      "recipient": {
-        "type": "str",
-        "help": "当前会话顶部的收件人名称"
-      }
-    },
-    "sha256": "8a0b244c52752b982918502b7cd677b3412d032642b74c1d1efbd0a4c7598e47"
-  },
-  {
     "id": "doubao/doubao_geo_search",
     "title": "豆包品牌问答分析",
     "app": "com.larus.nova",
@@ -1302,7 +1243,7 @@
         "type": "int"
       }
     },
-    "sha256": "1f71b9480a7151cab77c7b72c8669f36fefdc8e0070dc1bec69636f478157002",
+    "sha256": "54ab3107b11a1de97d15991152c17d1c22d0a6dc76ca7830dd190f834abcf72c",
     "reason": "需要人工注册、验证码和支付确认"
   },
   {
@@ -1344,11 +1285,15 @@
         "type": "int"
       },
       "collect_hot_post": {
-        "help": "是否收集热帖",
-        "type": "bool"
+        "help": "是否收集热帖（0=否，1=是）",
+        "choices": {
+          "0": "否",
+          "1": "是"
+        },
+        "type": "int"
       }
     },
-    "sha256": "1f0aede2f7eb50574d9128d17af013620405ff3c4e622ccc293335f36d39ff13"
+    "sha256": "7087eb4e58f4783465fb9cc0127ed842d8b8bc63b55942f4103c6abdc25835e6"
   },
   {
     "id": "fb/base/fb_comment",
@@ -1444,6 +1389,35 @@
       }
     },
     "sha256": "c5dd2ac241fc9b741bb2c8e09c53e67904b1fcb01ac30d73d32c9bdb7058e934"
+  },
+  {
+    "id": "fb/collect/fb_metrics_tsdb_scraper",
+    "title": "Facebook采集作品指标",
+    "app": "com.facebook.katana",
+    "platform": "facebook",
+    "intent": "collect",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA Facebook采集作品指标",
+    "media": "",
+    "flow": "FacebookMetricsTsdbScraper",
+    "fields": {
+      "analyze_n_posts": {
+        "help": "需要采集的帖子数量",
+        "min": 1,
+        "max": 20,
+        "type": "int"
+      },
+      "max_scrolls": {
+        "help": "主页最多下滑屏数（帖子不足时继续找）",
+        "min": 1,
+        "max": 50,
+        "type": "int"
+      }
+    },
+    "sha256": "32928e4dbc2dc07f8f394a1d47b2899e5c22e4ee4ecbf00be781eb8c00f03182"
   },
   {
     "id": "fb/collect/fb_page_search_collect",
@@ -1584,7 +1558,7 @@
         "type": "str"
       }
     },
-    "sha256": "db370d40c777f625d26eb9653181b4fb8764c8302863348b60a7e9e48d861519"
+    "sha256": "3e44468d0164563ad12466cedb20e2621972d2246dc83ff7b1c3b49dc710f3cc"
   },
   {
     "id": "fb/msg/fb_lead_mining",
@@ -1913,20 +1887,8 @@
         "type": "str"
       },
       "comment_goal": {
-        "help": "评论行为目标设定：评论要达成什么目的与方向，为空则仅受人设约束",
+        "help": "评论行为目标设定：评论要达成什么目的与方向；为空则不生成评论，本次只浏览互动",
         "type": "str"
-      },
-      "search_action_prob": {
-        "help": "搜索行为概率（百分比）：命中时进入板块搜索，否则留在 Home 随机浏览",
-        "type": "int"
-      },
-      "comment_action_prob": {
-        "help": "评论行为概率（百分比）：命中时尝试评论",
-        "type": "int"
-      },
-      "reply_action_prob": {
-        "help": "回复行为概率（百分比）：命中时尝试回复评论",
-        "type": "int"
       },
       "subreddits": {
         "help": "要浏览的 Reddit 板块（换行或逗号分隔，如 AskReddit,technology）；为空时只在 Home 页随机浏览，不进搜索",
@@ -1937,7 +1899,81 @@
         "type": "int"
       }
     },
-    "sha256": "dd54014679f08428352c92003943c2a592791e17b2bc1484af311432ec78746a"
+    "sha256": "f288b9f384174e936f50381cc04d9ec5665155d3a5a09e728c9818641137e4c7"
+  },
+  {
+    "id": "threads/collect/threads_metrics_tsdb_scraper",
+    "title": "Threads采集作品指标",
+    "app": "com.instagram.barcelona",
+    "platform": "threads",
+    "intent": "collect",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA Threads采集作品指标",
+    "media": "",
+    "flow": "ThreadsMetricsTsdbScraper",
+    "fields": {
+      "analyze_n_posts": {
+        "help": "需要采集的作品数量",
+        "min": 1,
+        "max": 20,
+        "type": "int"
+      }
+    },
+    "sha256": "ae16c8194aa83eb39531d84d580d72ca37d4efb98e5879afe1c9c70a974f2025"
+  },
+  {
+    "id": "threads/threads_article_search",
+    "title": "Threads查找指定作品",
+    "app": "com.instagram.barcelona",
+    "platform": "threads",
+    "intent": "article",
+    "needs": [
+      "target_url_list"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "article",
+    "label": "准备 SMA Threads查找指定作品",
+    "media": "",
+    "flow": "ThreadsArticleSearch",
+    "fields": {
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "action": {
+        "help": "操作类型",
+        "choices": {
+          "0": "停留",
+          "1": "点赞"
+        },
+        "type": "int"
+      }
+    },
+    "sha256": "0a1197d9dd4418931991da8f307ec7d60124512d73c96881a581ea0ecfc68874"
+  },
+  {
+    "id": "threads/threads_login",
+    "title": "Threads登录",
+    "app": "com.instagram.barcelona",
+    "platform": "threads",
+    "intent": "manual",
+    "needs": [],
+    "gates": [
+      "登录"
+    ],
+    "browse": false,
+    "kind": "manual",
+    "label": "准备 SMA Threads登录",
+    "media": "",
+    "flow": "ThreadsLogin",
+    "fields": {},
+    "sha256": "8d1fb7a6c0898f4d97ec5744b966b18ac01b27c3a823c7f1f280139d9eee0343",
+    "reason": "登录和身份验证由用户在手机上完成"
   },
   {
     "id": "threads/threads_publisher",
@@ -1958,56 +1994,38 @@
     "flow": "ThreadsPublisher",
     "fields": {
       "content": {
-        "help": "帖子正文，支持换行（多段正文用换行分隔）",
+        "help": "帖子正文，支持换行；需要发串帖（thread）时用单独一行 --- 分隔，后续每段自动 Add to thread 后填入",
         "required": true,
         "type": "str"
       },
-      "topics": {
-        "help": "话题词，换行或逗号分隔，可选；自动追加为 #话题 形式",
+      "topic_or_community": {
+        "help": "话题词，thread话题只能有一个，可选；自动追加为 #话题 形式",
         "type": "str"
       },
       "publish": {
-        "help": "True=填写后点击发布；False=只填好内容停在编辑页，便于人工确认",
-        "type": "bool"
-      }
-    },
-    "sha256": "e74b397a8829df167c27c076581505d34d79e4cb48bf71045d38048718eca01f"
-  },
-  {
-    "id": "threads/threads_search_collect",
-    "title": "Threads搜索采集",
-    "app": "com.instagram.barcelona",
-    "platform": "threads",
-    "intent": "collect",
-    "needs": [
-      "keywords"
-    ],
-    "gates": [],
-    "browse": false,
-    "kind": "collect",
-    "label": "准备 SMA Threads搜索采集",
-    "media": "",
-    "flow": "ThreadsSearchCollector",
-    "fields": {
-      "keywords": {
-        "help": "搜索关键词，换行或逗号分隔，逐个采集",
-        "required": true,
+        "help": "1=填写后点击发布（默认）；0=只填好内容停在编辑页，便于人工确认",
+        "choices": {
+          "0": "只填写不发布",
+          "1": "填写后发布"
+        },
+        "type": "int"
+      },
+      "folder_name": {
+        "help": "图片文件夹名（保留参数）",
         "type": "str"
       },
-      "max_posts": {
-        "help": "每个关键词最多采集条数",
-        "min": 1,
-        "max": 200,
+      "images_nums": {
+        "help": "从设备相册选几张素材随帖发出，0=纯文字帖",
+        "min": 0,
+        "max": 18,
         "type": "int"
       },
-      "max_scrolls": {
-        "help": "每个关键词最多下滑屏数",
-        "min": 1,
-        "max": 100,
-        "type": "int"
+      "file": {
+        "help": "素材文件路径（保留参数）",
+        "type": "Optional[str]"
       }
     },
-    "sha256": "49788119c28d84b6a44634717e8521053352c3aca973a4ceddfae25ba1077526"
+    "sha256": "1214fca34f1d691fd2daa1ce2ddc0550a33ffb70dec3cac514989381b599138a"
   },
   {
     "id": "threads/threads_smart_nurturing",
@@ -2028,39 +2046,7 @@
     "flow": "ThreadsSmartNurturing",
     "fields": {
       "run_seconds": {
-        "help": "运行时长（秒）",
-        "type": "int"
-      },
-      "like_action_prob": {
-        "help": "点赞行为概率（百分比）",
-        "type": "int"
-      },
-      "collect_action_prob": {
-        "help": "收藏行为概率（百分比）",
-        "type": "int"
-      },
-      "follow_action_prob": {
-        "help": "关注行为概率（百分比）",
-        "type": "int"
-      },
-      "search_action_prob": {
-        "help": "搜索行为概率（百分比）",
-        "type": "int"
-      },
-      "search_keywords": {
-        "help": "搜索关键词（换行分隔）",
-        "type": "str"
-      },
-      "score_threshold": {
-        "help": "热帖评分阈值（不同平台不一样）",
-        "type": "int"
-      },
-      "collect_hot_post": {
-        "help": "是否采集热门帖子（0=关闭, 1=开启）",
-        "type": "int"
-      },
-      "enable_ai_agent": {
-        "help": "启用AI Agent（0=关闭, 1=开启）",
+        "help": "运行时长（秒），到点后停止（默认 600）",
         "type": "int"
       },
       "persona": {
@@ -2068,15 +2054,23 @@
         "type": "str"
       },
       "comment_goal": {
-        "help": "评论行为目标设定：评论要达成什么目的与方向，为空则仅受人设约束",
+        "help": "评论行为目标设定：评论要达成什么目的与方向；为空则不生成评论，本次只浏览互动",
         "type": "str"
       },
       "browse_goal": {
         "help": "浏览行为目标设定：要与什么样的内容互动，AI 按其生成关键词并判定帖子是否值得评论，为空则随机互动",
         "type": "str"
+      },
+      "with_screenshot": {
+        "help": "可选：1=生成评论与相关性判定时附带帖子截图，图文/封面内容也能被模型参考；需在框架配置里填视觉模型；0=关闭（默认）",
+        "choices": {
+          "0": "关闭",
+          "1": "开启"
+        },
+        "type": "int"
       }
     },
-    "sha256": "fd2a5686a39844de343bd118164c1bc1135308c518ad8766584d634054d5ba71"
+    "sha256": "45d37e9ebdfb5e5d4b7f9e3d6a5db72ffef0e5ddf432f1ec498435436fbf9772"
   },
   {
     "id": "tiktok/base/tiktok_account_health_check",
@@ -2407,7 +2401,7 @@
         "type": "str"
       }
     },
-    "sha256": "86b6cf64f76c35b7dfe7cee3743cebc85924c398f34d2a7db8bcddf76fba48fb"
+    "sha256": "6a825271c43ad5618ee8db49ab27bc7e4e78e1ae8ec62280ed072627196824eb"
   },
   {
     "id": "tiktok/base/tiktok_profile_editor",
@@ -2967,7 +2961,7 @@
         "type": "str"
       }
     },
-    "sha256": "a0cb95c644443017906fd88f428987acd53b3007182941e08e395dd75c1108a3"
+    "sha256": "3d5f42238d24baa7a3c0136385c5bbfed1e6c446468987f807f0501d39714368"
   },
   {
     "id": "tiktok/msg/tiktok_group_chat_scraper",
@@ -3207,8 +3201,8 @@
     "sha256": "4e0cade66bf8a064f07cfcb9609dbaad334a493e3115409a00392c8218c298a3"
   },
   {
-    "id": "x/x_nurturing",
-    "title": "X互动养号",
+    "id": "x/x_smart_nurturing",
+    "title": "X智能养号",
     "app": "com.twitter.android",
     "platform": "x",
     "intent": "nurture",
@@ -3222,68 +3216,41 @@
     ],
     "browse": false,
     "kind": "nurture",
-    "label": "准备 SMA X互动养号",
+    "label": "准备 SMA X智能养号",
     "media": "",
-    "flow": "XNurturing",
+    "flow": "XSmartNurturing",
     "fields": {
       "run_seconds": {
-        "help": "运行时长（秒）",
-        "type": "int"
-      },
-      "like_action_prob": {
-        "help": "点赞行为概率（百分比）",
-        "type": "int"
-      },
-      "collect_action_prob": {
-        "help": "收藏行为概率（百分比）",
-        "type": "int"
-      },
-      "follow_action_prob": {
-        "help": "关注行为概率（百分比）",
-        "type": "int"
-      },
-      "search_action_prob": {
-        "help": "搜索行为概率（百分比）",
-        "type": "int"
-      },
-      "search_keywords": {
-        "help": "搜索关键词（换行分隔）",
-        "type": "str"
-      },
-      "score_threshold": {
-        "help": "热帖评分阈值（不同平台不一样）",
-        "type": "int"
-      },
-      "collect_hot_post": {
-        "help": "是否采集热门帖子（0=关闭, 1=开启）",
-        "type": "int"
-      },
-      "enable_ai_agent": {
-        "help": "启用AI Agent（0=关闭, 1=开启）",
-        "type": "int"
-      },
-      "domain": {
-        "help": "领域名称（相关性判定用，为空则不限定领域）",
-        "type": "str"
+        "help": "运行时长（秒），到点后停止（默认 600）",
+        "type": "int",
+        "min": 60
       },
       "persona": {
         "help": "人设设定：影响AI回复的语言风格，如：关注科技与创业的投资人，语气专业但随和；为空用内置默认人设",
         "type": "str"
       },
-      "relevance_threshold": {
-        "help": "相关性阈值(%)，AI判定文章与领域关键词的相关性分数超过该值才评论",
-        "type": "int"
-      },
       "comment_goal": {
-        "help": "评论行为目标设定：AI回复要达成的目的与方向，为空则仅受人设约束",
+        "help": "评论行为目标设定：AI回复要达成的目的与方向；为空则不生成回复，本次只浏览互动",
         "type": "str"
       },
       "browse_goal": {
-        "help": "浏览行为目标设定：要与什么样的内容互动，未配置搜索词时由AI按其生成搜索词，为空则进入时间线浏览模式",
+        "help": "浏览行为目标设定：要与什么样的内容互动，AI 按其生成判定关键词；为空则只浏览不点赞/关注/回复",
         "type": "str"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）：配置后按关键词搜索推文，为空则只在 For You 时间线浏览",
+        "type": "str"
+      },
+      "with_screenshot": {
+        "help": "可选：1=生成回复与相关性判定时附带帖子截图，图文/视频内容也能被模型参考；需在框架配置里填视觉模型；0=关闭（默认）",
+        "choices": {
+          "0": "关闭",
+          "1": "开启"
+        },
+        "type": "int"
       }
     },
-    "sha256": "a28293245faf8410051c2bfb7b11cb4b400d2b189315c3597c945b2bb9aecd6e"
+    "sha256": "2bf98e5b085f991c92d544a91e9a5e9c01173be0d7f748f1127e9b59db0a809f"
   },
   {
     "id": "xhs/base/xhs_article_search",
@@ -3714,7 +3681,7 @@
         "type": "int"
       }
     },
-    "sha256": "9bfd01e5082533f9394f0b90158a0a6b109d72f4fdbb454d77e23b91c80cd4b5"
+    "sha256": "9553018b88f2b7ff5cac71d5bfaa24853fa8d773a2da8fc4b71c5874e9b37f69"
   },
   {
     "id": "xhs/collect/xhs_content_collect",
@@ -3782,7 +3749,7 @@
         "type": "int"
       }
     },
-    "sha256": "f6052b120c1d7fb82f7bfa47b196a9aade6bcddfa077dccecb6f0aa8a92039eb"
+    "sha256": "dcce9d67da180371eda50b8c397b021c676180656d8d85fd54fd6d34334cebc5"
   },
   {
     "id": "xhs/collect/xhs_creator_hot_topics",
@@ -3811,7 +3778,7 @@
         "type": "int"
       }
     },
-    "sha256": "685693150c00692e3af07c48afc336f4a4ffe10ee5d0ddaac9d8c563260defa4"
+    "sha256": "d1e826d43fbba771c44a06fb95f59e28dd30cc6a2d1aebd3afb0b9887a24c55a"
   },
   {
     "id": "xhs/collect/xhs_group_chat_scraper",
@@ -3862,6 +3829,50 @@
     "sha256": "3acdd2f6a6698f15eebf3f004b2418b5a6ec02f793e85c494f8df4d3175dfac5"
   },
   {
+    "id": "xhs/collect/xhs_search_suggest_collect",
+    "title": "小红书采集搜索联想词",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "collect",
+    "needs": [
+      "search_keywords"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA 小红书采集搜索联想词",
+    "media": "",
+    "flow": "XHSSearchSuggestCollector",
+    "fields": {
+      "search_keywords": {
+        "help": "搜索词，多个用换行分隔（每个词单独输入一次取联想词）",
+        "required": true,
+        "type": "str"
+      },
+      "wait_seconds": {
+        "help": "输入搜索词后等待联想词刷新的时长",
+        "min": 1,
+        "max": 15,
+        "type": "int"
+      },
+      "max_suggestions": {
+        "help": "每个搜索词最多保留联想词条数（按屏幕显示顺序取前面几条）",
+        "min": 1,
+        "max": 50,
+        "type": "int"
+      },
+      "collect_screenshot": {
+        "help": "是否在关键结果里带联想词截图",
+        "choices": {
+          "1": "开启",
+          "0": "关闭"
+        },
+        "type": "int"
+      }
+    },
+    "sha256": "f48510b5d11ce6523ac70785ac574a2714655306a49adbe27ccb28d9bd048b08"
+  },
+  {
     "id": "xhs/live/xhs_live_commit",
     "title": "小红书直播评论",
     "app": "com.xingin.xhs",
@@ -3898,10 +3909,10 @@
         "type": "int"
       }
     },
-    "sha256": "cf68e2d75775b234b4353c20089cbd8575c6f624bef3201d6615088d741e97eb"
+    "sha256": "ba81f3dc801cb5882410fd4a7ab509633fab4d92a715ce0a14163ad0ce9d8fe1"
   },
   {
-    "id": "xhs/msg/xhs_smart_nurturing",
+    "id": "xhs/smart/xhs_smart_nurturing",
     "title": "小红书智能养号",
     "app": "com.xingin.xhs",
     "platform": "xhs",
@@ -3919,8 +3930,9 @@
     "flow": "XHSSmartNurturing",
     "fields": {
       "run_seconds": {
-        "help": "运行时长上限（秒）：兜底保险丝，到时跳过剩余关键词（默认 1800）",
-        "type": "int"
+        "help": "运行时长上限（秒）：兜底保险丝，到时跳过剩余关键词（默认 600）",
+        "type": "int",
+        "min": 60
       },
       "persona": {
         "help": "人设设定：影响回复的语言风格，如：重度使用 AI 工具的开发者，语气随意具体；为空用内置 AI 老用户人设",
@@ -3931,7 +3943,7 @@
         "type": "str"
       },
       "comment_goal": {
-        "help": "评论行为目标设定：影响有价值评论判定与回复目的，为空用内置转化目标",
+        "help": "评论行为目标设定：影响有价值评论判定与回复目的；为空则不生成评论，本次只浏览笔记",
         "type": "str"
       },
       "meme_prob": {
@@ -3951,7 +3963,7 @@
         "type": "int"
       }
     },
-    "sha256": "9d629f2f5896bd7f8f87abed920d9f82ae0368f484eab9a1376d6705529b2744"
+    "sha256": "fe02819e87d5fe198e94fab81512dd103ff81172870e05d6bf92a52d732b9bd2"
   },
   {
     "id": "xhs/xhs_permission_setter",

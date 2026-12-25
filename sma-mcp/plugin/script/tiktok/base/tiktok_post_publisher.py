@@ -135,6 +135,27 @@ class TikTokPostPublisher:
             folder_btn.click()
             self.driver.random_wait(1, 3)
 
+            # 查找下一步按钮，如果没显示，说明select multiple按钮没有点击
+            next_btn = self.driver.find_element(
+                locators=[
+                    (AppiumBy.XPATH, '//android.widget.Button[contains(@text, "Next")]')
+                ],
+                timeout=3,
+                intent=("查找下一步按钮", "Find Next button"),
+                critical=True,
+            )
+
+            if not next_btn.found:
+                # 点击选择 multiple按钮
+                self.driver.find_element(
+                    locators=[
+                        (AppiumBy.XPATH, '//android.widget.TextView[contains(@text, "Select multiple")]')
+                    ],
+                    timeout=3,
+                    intent=("点击选择 multiple", "Click Select multiple"),
+                    critical=True,
+                ).element.click()
+
             # Select files
             for i in range(self.images_nums):
                 if self.images_nums > 1:

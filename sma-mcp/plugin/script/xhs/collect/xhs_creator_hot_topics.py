@@ -82,11 +82,13 @@ class XHSCreatorHotTopicsCollector:
          '//android.view.ViewGroup[contains(@content-desc, "人在看")'
          ' or contains(@content-desc, "热度")'
          ' or contains(@content-desc, "人参与")'
+         ' or contains(@content-desc, "篇")'
          ' or contains(@content-desc, "次播放")]'),
         (AppiumBy.XPATH,
          '//android.widget.TextView[contains(@text, "人在看")'
          ' or contains(@text, "热度")'
-         ' or contains(@text, "人参与")]'),
+         ' or contains(@text, "人参与")'
+         ' or contains(@text, "篇")]'),
     ]
 
     # 标签栏锚点：按顺序找第一个可见标签，用来拿横向滚动的那一行 y 坐标
@@ -120,9 +122,9 @@ class XHSCreatorHotTopicsCollector:
         self.max_scrolls = self.params.max_scrolls
 
         # 运行状态
-        self.current_tab = ""           # 当前正在采集的榜单标签
-        self.seen_topics = set()        # 当前榜单内已采集话题（换榜单时清空）
-        self.scrolls_done = 0           # 当前榜单已下滑屏数，用于滑回标签栏
+        self.current_tab = ""  # 当前正在采集的榜单标签
+        self.seen_topics = set()  # 当前榜单内已采集话题（换榜单时清空）
+        self.scrolls_done = 0  # 当前榜单已下滑屏数，用于滑回标签栏
         self._key_result_registered = False
 
         # 产出文件：直接写任务暂存目录，收尾上传的就是最新内容
@@ -242,26 +244,24 @@ class XHSCreatorHotTopicsCollector:
         ).element
 
     def _find_tab_anchor(self):
-        """找标签栏里任一可见标签，作为横向滚动的行锚点。"""
-        for text in self.TAB_ANCHORS:
-            anchor = self.driver.find_element(
-                locators=[
-                    (AppiumBy.XPATH, f'//android.view.ViewGroup[@content-desc="{text}"]'),
-                    (AppiumBy.XPATH, f'//*[@text="{text}"]'),
-                ],
-                timeout=1,
-                intent=(f"定位标签栏锚点「{text}」", f"Locate tab anchor '{text}'"),
-            ).element
-            if anchor:
-                return anchor
-        return None
+        """找标签栏里任一可见标签的屏幕坐标，作为横向滚动的行锚点。
+
+        候选文案一次交给 OCR 匹配，一张截图就能定位到任意一个可见标签；
+        逐个 XPath 探测要按候选数量叠加等待，标签多时反而更慢。
+        """
+        found = self.driver.find_ocr(
+            list(self.TAB_ANCHORS),
+            strict=True,
+            intent=("定位标签栏锚点", "Locate tab anchor"),
+        )
+        return found.point
 
     def _reveal_tab(self, name: str):
         """标签被横向隐藏时，沿标签行左右滑动把它露出来。"""
         anchor = self._find_tab_anchor()
         if not anchor:
             return None
-        _, center_y = self.driver.element_center(anchor)
+        _, center_y = anchor
         width = self.driver.screen_width
         # 先向左翻（热门话题通常排在末尾），再向右翻，覆盖两种初始位置
         moves = [(0.8, 0.2)] * 3 + [(0.2, 0.8)] * 3
@@ -281,14 +281,14 @@ class XHSCreatorHotTopicsCollector:
         with self.driver.step(f"打开榜单标签: {name}", f"Open tab: {name}"):
             # 创作灵感区块可能在首屏下方，先少量上滑再找
             tab = self._find_tab(name)
-            for direction in ('UP', 'UP', 'DOWN', 'DOWN', 'DOWN'):
+            for direction in ('UP', 'DOWN'):
                 if tab:
                     break
                 self.driver.smart_swipe(direction=direction, degree='SMALL', duration=400)
                 self.driver.random_wait(2, 3)
                 tab = self._find_tab(name)
 
-            if not tab:
+            if not tab and name != "热点":
                 tab = self._reveal_tab(name)
             if not tab:
                 logger.error("未找到榜单标签「{}」", "Tab not found: {}", name)
@@ -491,8 +491,8 @@ class XHSCreatorHotTopicsCollector:
             if added == 0:
                 empty_rounds += 1
                 if empty_rounds >= 2:
-                    logger.info("连续两屏没有新话题，结束采集",
-                                "No new topics on two screens, stop collecting")
+                    logger.info("连续三屏没有新话题，结束采集",
+                                "No new topics on three screens, stop collecting")
                     break
             else:
                 empty_rounds = 0
@@ -526,8 +526,8 @@ class XHSCreatorHotTopicsCollector:
         # 有「热点」采「热点」，有「热门话题」采「热门话题」，缺哪个就跳过采另一个
         totals = {}
         for index, name in enumerate(self.TOPIC_TABS):
-            if index:
-                self.back_to_tab_bar()
+            # if index:
+            #     self.back_to_tab_bar()
             if not self.open_topic_tab(name):
                 logger.warning("榜单标签「{}」不可用，跳过", "Tab unavailable, skipped: {}", name)
                 continue

@@ -32,8 +32,8 @@ from sma_autoui.ai import KeywordAgent, PersonaAgent, ImageGenAgent
 class XHSSmartNurturingParams(BaseScriptArgs):
     """小红书智能养号脚本业务参数"""
     run_seconds: int = field(
-        default=1800,
-        metadata={"help": "运行时长上限（秒）：兜底保险丝，到时跳过剩余关键词（默认 1800）"},
+        default=600,
+        metadata={"help": "运行时长上限（秒）：兜底保险丝，到时跳过剩余关键词（默认 600）"},
     )
     persona: str = field(
         default="",
@@ -46,7 +46,7 @@ class XHSSmartNurturingParams(BaseScriptArgs):
     )
     comment_goal: str = field(
         default="",
-        metadata={"help": "评论行为目标设定：影响有价值评论判定与回复目的，为空用内置转化目标"},
+        metadata={"help": "评论行为目标设定：影响有价值评论判定与回复目的；为空则不生成评论，本次只浏览笔记"},
     )
     meme_prob: int = field(
         default=40,
@@ -81,6 +81,12 @@ class XHSSmartNurturing:
     # 遮挡的比例：中心点落在底部 5% 的评论，文本会被裁切、点击也会误触底栏，采集时跳过
     BOTTOM_OCCLUDED_RATIO = 0.05
 
+    # KeywordAgent 不可用或扩词为空时的内置通用词表，避免主循环空跑
+    FALLBACK_KEYWORDS = [
+        "好物分享", "日常", "穿搭", "美食",
+        "旅行", "护肤", "数码", "家居",
+    ]
+
     def __init__(self, driver: Driver, **kwargs):
         self.params = build_params(self.PARAMS_CLASS, kwargs)
         self.driver = driver
@@ -113,6 +119,12 @@ class XHSSmartNurturing:
         self.persona_agent = PersonaAgent(
             persona=self.persona, comment_goal=self.comment_goal,
         )
+
+        # 评论行为目标为空时不生成评论，只浏览笔记
+        self.comment_enabled = bool(str(self.comment_goal or "").strip())
+        if not self.comment_enabled:
+            logger.warning("未配置评论行为目标（comment_goal），本次只浏览笔记不生成评论",
+                           "No comment_goal configured, browsing notes only without comments")
 
         # 评论配图：仅由 meme_prob 控制（0=不生图）；按概率随机给部分回复附图（更像真人、省生图成本）
         self.meme_prob = max(0, min(100, int(self.params.meme_prob)))
@@ -254,10 +266,11 @@ class XHSSmartNurturing:
     #  搜索词生成
     # ----------------------------------------------------------------
     def _build_keywords_from_goal(self) -> List[str]:
-        """按浏览行为目标让 KeywordAgent 扩展搜索词，失败/为空回退内置词库。
+        """按浏览行为目标让 KeywordAgent 扩展搜索词，失败/为空回退内置通用词表。
 
-        生成词排前、内置词补尾并去重；数量为随机 1~5 个，
-        不再单独设上限参数。
+        KeywordAgent 不可用或扩词为空时，直接返回一份内置通用词表，
+        避免 self.keywords 为空导致主循环空跑；
+        正常情况下数量为随机 1~5 个，不再单独设上限参数。
         """
         generated: List[str] = []
         keyword_agent = KeywordAgent()
@@ -268,10 +281,11 @@ class XHSSmartNurturing:
             logger.info("AI 按浏览目标生成 {} 个搜索词: {}",
                         "AI generated {} keywords from browse goal: {}",
                         len(generated), generated)
-        else:
-            logger.info("搜索词生成不可用，回退内置词库",
-                        "Keyword generation unavailable, fallback to built-in keywords")
-        return generated
+            return generated
+
+        logger.warning("关键词扩展失败，使用内置通用词表",
+                       "Keyword expansion failed, using built-in generic keywords")
+        return list(self.FALLBACK_KEYWORDS)
 
     def _find_search_box_in_tab_bar(self):
         """新版首页兜底：扫描 HorizontalScrollView 下的 TextView，取非「关注/发现/同城」页签的搜索框"""
@@ -629,7 +643,8 @@ class XHSSmartNurturing:
                     # 跳过落在底部交互栏遮挡区的评论：文本被裁切、点击会误触底栏。
                     # 不加入 seen，下滑后该评论完整可见时仍可被重新采集。
                     loc = tv.location
-                    center_y = loc.get('y', 0) + loc.get('height', 0) / 2
+                    size = tv.size or {}
+                    center_y = loc.get('y', 0) + size.get('height', 0) / 2
                     if center_y > occluded_y:
                         continue
                     seen.add(text)
@@ -682,6 +697,11 @@ class XHSSmartNurturing:
 
         参考: xhs_nested_comment.py _process_video_comments / _process_article_comments。
         """
+        # 未配置评论行为目标：不进入评论区，仅停留在笔记浏览
+        if not self.comment_enabled:
+            logger.debug("未配置 comment_goal，跳过评论区", "No comment_goal, skip comment section")
+            return False
+
         with self.driver.step("扫描评论区并挖掘线索", "Scan comments and mine leads"):
             is_video = self._enter_comment_section()
             if is_video is None:
@@ -805,7 +825,8 @@ class XHSSmartNurturing:
                 for idx, (target, ours) in enumerate(self.reply_history, 1):
                     lines.append(f"[{idx}] 对方评论: {target[:100]}\n    我的回复: {ours}")
                 history_block = (
-                        "\n\n### 你最近已发送过的回复（新回复不要重复这些内容，要有差异）\n"
+                        "\n\n你在当前笔记里已经发过的回复如下。它们只用来提醒你别重复，"
+                        "新回复不要引用、提及或模仿这些旧回复：\n"
                         + "\n".join(lines)
                 )
 
@@ -813,7 +834,7 @@ class XHSSmartNurturing:
                 post_content_text=note_text[:200],
                 target_comment=target_text,
                 extra_context=(
-                        f"当前关键词: {keyword}" + history_block
+                        "这条评论来自关键词「%s」下的笔记。" % keyword + history_block
                 ),
             )
 

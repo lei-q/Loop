@@ -68,15 +68,6 @@ pub(super) fn business_goal(text: &str, app: Option<&str>) -> Option<Script> {
     ]) {
         return None;
     }
-    if has(&[
-        "通用发送",
-        "向当前对话发送",
-        "custom/generic_send",
-        "在当前聊天发送",
-        "在当前对话发送",
-    ]) {
-        return Script::find("custom/generic_send");
-    }
     let mut names = APPS.iter().filter(|(_, aliases)| has(aliases));
     let named = names.next().map(|(pkg, _)| *pkg);
     let bound = app.filter(|a| !a.is_empty());
@@ -154,6 +145,7 @@ pub(super) fn business_goal(text: &str, app: Option<&str>) -> Option<Script> {
         return find("metrics_tsdb_scraper");
     }
     let rules: &[(&[&str], &str)] = &[
+        (&["搜索联想词", "采集联想词", "搜索建议词"], "search_suggest_collect"),
         (&["采集热榜"], "hot_rank_leads"),
         (&["采集评论用户"], "commit_user_collect"),
         (&["采集公共主页"], "page_search_collect"),

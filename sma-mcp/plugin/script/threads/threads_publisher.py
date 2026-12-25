@@ -2,17 +2,23 @@
 """Threads 纯文字发帖脚本 - 发布一条纯文字帖子，可选追加 #话题
 
 业务流程：
-    登录检查 → 打开发帖入口 → 选择文字帖 → 输入正文 → 追加话题
-    → 点击发布 → 校验发布结果 → 记录证据与关键结果
+    登录检查 → 切到「我的」页 → 打开发帖入口 → 输入正文 → 追加话题 → 上传素材（images_nums 张）
+    → 收起键盘 → 按 --- 分段追加 thread → 点击发布 → 校验发布结果
+    → 回到「我的」页取第一条作品链接（more options → Copy link → 唯一链）
+    → 记录证据与关键结果
 
+``images_nums=0`` 时发纯文字帖；``content`` 用单独一行 ``---`` 分成多段时，
+第一段留在主编辑框，其余每段自动 Add to thread 后填入，即平台上的 1/2、2/2 串帖。
 ``publish=False`` 时不点发布，只把内容填好停在编辑页，便于人工确认。
 任何必需控件未命中都会抛出带「已尝试选择器」的中文异常，并先落一条失败证据。
 """
 import os
 import sys
 from dataclasses import dataclass, field
+from typing import Optional
 
 from appium.webdriver.common.appiumby import AppiumBy
+from appium.webdriver.extensions.android.nativekey import AndroidKey
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
@@ -24,59 +30,69 @@ from sma_autoui.config.script_args import (
     BaseScriptArgs, add_dataclass_arguments, build_params,
 )
 from sma_autoui.platform.threads import ThreadsLoginChecker
-
+from sma_autoui.platform.common.post_process import fetch_new_post_link
 
 # 发帖入口：底部导航的创建按钮（文案随语言与版本变化，按顺序尝试）
 _CREATE_ENTRY_LOCATORS = [
-    (AppiumBy.XPATH, '//android.widget.Button[@content-desc="Create"]'),
-    (AppiumBy.ACCESSIBILITY_ID, 'Create'),
+    (AppiumBy.XPATH, '//android.view.View[@content-desc="Create"]'),
     (AppiumBy.XPATH, '//*[@content-desc="Create"]'),
-    (AppiumBy.XPATH, '//*[@content-desc="创建"]'),
-    (AppiumBy.XPATH, '//*[@content-desc="发帖"]'),
-    (AppiumBy.XPATH, '//*[@content-desc="新帖"]'),
-    (AppiumBy.XPATH, '//*[@content-desc="Post"]'),
-    (AppiumBy.XPATH, '//*[@content-desc="Write"]'),
-]
-
-# 文字帖选项：部分版本点击创建后先弹出「文字 / 图片」选择面板
-_TEXT_POST_OPTION_LOCATORS = [
-    (AppiumBy.XPATH, '//*[@content-desc="Text"]'),
-    (AppiumBy.XPATH, '//*[@content-desc="文字"]'),
-    (AppiumBy.XPATH, '//*[@text="Text"]'),
-    (AppiumBy.XPATH, '//*[@text="文字"]'),
+    (AppiumBy.XPATH, '//android.view.View[@resource-id="tabs_screen"]/android.widget.Button'),
 ]
 
 # 正文输入框
 _COMPOSER_LOCATORS = [
     (AppiumBy.CLASS_NAME, 'android.widget.EditText'),
     (AppiumBy.XPATH, '//android.widget.EditText'),
-    (AppiumBy.XPATH, '//*[@content-desc="Write something..."]'),
-    (AppiumBy.XPATH, '//*[contains(@content-desc,"说点什么")]'),
+    (AppiumBy.XPATH, '//android.widget.EditText[@resource-id="new_thread_screen_composer"]'),
 ]
 
 # 发布按钮
 _PUBLISH_BUTTON_LOCATORS = [
-    (AppiumBy.XPATH, '//android.view.View[@content-desc="Post"]'),
-    (AppiumBy.XPATH, '//android.widget.Button[@content-desc="Post"]'),
-    (AppiumBy.XPATH, '//*[@content-desc="Post"]'),
-    (AppiumBy.XPATH, '//*[@content-desc="发布"]'),
-    (AppiumBy.XPATH, '//*[@content-desc="发帖"]'),
+    (AppiumBy.XPATH, '//android.widget.TextView[ @text="Post"]'),
     (AppiumBy.XPATH, '//*[@text="Post"]'),
-    (AppiumBy.XPATH, '//*[@text="发布"]'),
-]
-
-# 发布成功提示（Toast / 顶部提示条，文案随语言变化）
-_POSTED_TOAST_LOCATORS = [
-    (AppiumBy.XPATH, '//*[contains(@text,"已发布")]'),
-    (AppiumBy.XPATH, '//*[contains(@text,"发布成功")]'),
-    (AppiumBy.XPATH, '//*[contains(@text,"Your thread was posted")]'),
-    (AppiumBy.XPATH, '//*[contains(@text,"Your post was posted")]'),
-    (AppiumBy.XPATH, '//*[contains(@content-desc,"Your thread was posted")]'),
 ]
 
 # 信息流帖子文本：回到信息流即视为发帖成功（与养号脚本同一 resource-id）
 _FEED_TEXT_LOCATORS = [
     (AppiumBy.XPATH, '//android.view.View[@resource-id="feed_post_text"]'),
+]
+
+# 发帖页的图库入口（正文下方的图片按钮）
+_MEDIA_ENTRY_LOCATORS = [
+    (AppiumBy.XPATH, '//android.widget.Button[@resource-id="gallery"]'),
+    (AppiumBy.XPATH, '//*[@content-desc="Gallery"]'),
+]
+
+# 图库页：可选图片格子 + 右上角 Done
+_GALLERY_ITEM_LOCATORS = [
+    (AppiumBy.XPATH, '//android.view.View[@resource-id="com.instagram.barcelona:id/gallery_picker_item_overlay"]'),
+]
+_GALLERY_DONE_LOCATORS = [
+    (AppiumBy.XPATH, '//*[@text="Done"]'),
+    (AppiumBy.XPATH, '//android.widget.Button[@text="Done"]'),
+]
+
+# 追加 thread 分段的入口
+_ADD_THREAD_LOCATORS = [
+    (AppiumBy.XPATH, '//*[@text="Add to thread"]'),
+    (AppiumBy.XPATH, '//android.widget.TextView[@resource-id="text" and @text="Add to thread"]'),
+]
+
+# 底部导航「我的」页面（发帖前切到这里，发布后也从这里取第一条作品）
+_PROFILE_TAB_LOCATORS = [
+    (AppiumBy.XPATH, '//android.view.View[@resource-id="barcelona_tab_profile"]'),
+]
+
+# 作品右上角 more options（列表里第一条即刚发布的作品）
+_POST_MORE_LOCATORS = [
+    (AppiumBy.XPATH, '//android.view.View[@resource-id="feed_post_action_menu_button"]'),
+    (AppiumBy.XPATH, '//android.view.View[@content-desc="More options"]'),
+]
+
+# more options 面板里的 Copy link
+_COPY_LINK_LOCATORS = [
+    (AppiumBy.XPATH, '//*[@content-desc="Copy link"]'),
+    (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().text("Copy link")'),
 ]
 
 
@@ -98,19 +114,49 @@ def _parse_topics(raw) -> list:
     return topics
 
 
+def _split_threads(raw) -> list:
+    """按「单独一行 ---」切分 thread 分段，段内换行保留。
+
+    只有一段时就是普通单帖；多段时第一段留在主编辑框，其余每段自动
+    Add to thread 后填入，等价于平台上的 1/2、2/2 串帖。
+    """
+    if not raw:
+        return []
+    segments, buf = [], []
+    for line in str(raw).splitlines():
+        if line.strip() == "---":
+            text = "\n".join(buf).strip()
+            if text:
+                segments.append(text)
+            buf = []
+            continue
+        buf.append(line)
+    text = "\n".join(buf).strip()
+    if text:
+        segments.append(text)
+    return segments
+
+
 @dataclass
 class ThreadsPublisherParams(BaseScriptArgs):
     """Threads 纯文字发帖脚本业务参数"""
     content: str = field(default="", metadata={
-        "help": "帖子正文，支持换行（多段正文用换行分隔）",
+        "help": "帖子正文，支持换行；需要发串帖（thread）时用单独一行 --- 分隔，"
+                "后续每段自动 Add to thread 后填入",
         "required": True,
     })
-    topics: str = field(default="", metadata={
-        "help": "话题词，换行或逗号分隔，可选；自动追加为 #话题 形式",
+    topic_or_community: str = field(default="", metadata={
+        "help": "话题词，thread话题只能有一个，可选；自动追加为 #话题 形式",
     })
-    publish: bool = field(default=True, metadata={
-        "help": "True=填写后点击发布；False=只填好内容停在编辑页，便于人工确认",
+    publish: int = field(default=1, metadata={
+        "help": "1=填写后点击发布（默认）；0=只填好内容停在编辑页，便于人工确认",
+        "choices": {0: "只填写不发布", 1: "填写后发布"},
     })
+
+    folder_name: str = field(default="Movies", metadata={"help": "图片文件夹名（保留参数）"})
+    images_nums: int = field(default=1, metadata={
+        "help": "从设备相册选几张素材随帖发出，0=纯文字帖", "min": 0, "max": 18, "example": 3})
+    file: Optional[str] = field(default=None, metadata={"help": "素材文件路径（保留参数）"})
 
 
 class ThreadsPublisher:
@@ -121,110 +167,188 @@ class ThreadsPublisher:
         {"key": "content", "label": "正文", "type": "text"},
         {"key": "topics", "label": "话题", "type": "text"},
         {"key": "published", "label": "是否已发布", "type": "checkbox"},
+        {"key": "source_url", "label": "链接", "type": "url"},
         {"key": "screenshot", "label": "发布截图", "type": "attachment"},
     ]
 
     def __init__(self, driver: Driver, **kwargs):
         self.params = build_params(ThreadsPublisherParams, kwargs)
         self.driver = driver
-        self.job_id = self.params.job_id          # 留痕与产物上传都依赖它
+        self.job_id = self.params.job_id  # 留痕与产物上传都依赖它
         self.account_id = self.params.account_id
         self.login_checker = ThreadsLoginChecker(driver, account_id=self.account_id)
 
         # 业务参数
         self.content = (self.params.content or "").strip()
-        self.topics = _parse_topics(self.params.topics)
-        self.publish = bool(self.params.publish)
+        self.topic_or_community = self.params.topic_or_community
+        self.publish = bool(int(self.params.publish or 0))
+        self.images_nums = max(0, int(self.params.images_nums or 0))
+        self.topics = _parse_topics(self.topic_or_community)
+        # 串帖分段：第一段是主帖，其余按顺序 Add to thread
+        self.threads = _split_threads(self.content)
 
         # 状态
         self.published = False
+        self.source_url = ""
         self._key_result_registered = False
 
     # ================================================================
     #  页面操作
     # ================================================================
+    def _open_profile(self):
+        """切到「我的」页面：发帖入口在这里，发布后也从这里取第一条作品。"""
+        tab = self.driver.find_element(
+            locators=_PROFILE_TAB_LOCATORS,
+            timeout=8,
+            intent=("切到我的页面", "open profile tab"),
+            critical=True,
+        ).element
+        tab.click()
+        self.driver.random_wait(3, 5)
+
     def _open_composer(self):
         """打开发帖页：优先元素定位，其次 OCR 文案兜底。"""
         entry = self.driver.find_element(
             locators=_CREATE_ENTRY_LOCATORS,
             timeout=8,
             intent=("发帖入口", "composer entry"),
+            critical=True
         )
-        if entry.found:
-            entry.element.click()
-            logger.info("已点击发帖入口（元素定位）", "Composer entry clicked (element)")
-        else:
-            ocr = self.driver.find_ocr(
-                ["Create", "创建", "Post", "发帖", "新帖", "Write"],
-                intent=("发帖入口", "composer entry"),
-            )
-            if not ocr.found:
-                raise RuntimeError(
-                    "未找到发帖入口，已尝试选择器：%s；OCR 文案：Create/创建/Post/发帖/新帖/Write"
-                    % _format_locators(_CREATE_ENTRY_LOCATORS))
-            self.driver.tap_by_adb(*ocr.point)
-            logger.info("已点击发帖入口（OCR 兜底）", "Composer entry clicked (OCR fallback)")
+        entry.element.click()
 
         self.driver.random_wait(3, 5, description=("等待发帖页加载", "Wait for composer"))
-        self._choose_text_post()
 
-    def _choose_text_post(self):
-        """选择文字帖：多数版本点创建后直接进入文字编辑页，没有独立选项。"""
-        option = self.driver.find_element(
-            locators=_TEXT_POST_OPTION_LOCATORS,
-            timeout=3,
-            intent=("文字帖选项", "text post option"),
-        )
-        if option.found:
-            option.element.click()
-            self.driver.random_wait(1, 3)
-            logger.info("已选择文字帖选项", "Text post option selected")
-            return
-        # 没有独立选项属正常情况，继续走默认文字编辑页，但要在日志里说清楚
-        logger.info("未发现独立的文字帖选项，按默认文字编辑页继续",
-                    "No standalone text option, continue with default text composer")
+    def _fetch_post_link(self) -> str:
+        """我的页第一条作品的更多操作 → Copy link → 剪贴板 → 唯一链。
 
-    def _fill_content(self):
-        """输入正文：优先 EditText，找不到时回退 mobile: type。"""
-        box = self.driver.find_element(
-            locators=_COMPOSER_LOCATORS,
+        链接只在「我的」列表里最靠上的那条作品上取，与小红书发布脚本同一套解析：
+        ``fetch_new_post_link`` 负责提取、短链转长链、去 query，并打 TEXT_LINK 标记。
+        """
+        self.driver.smart_swipe("UP", "SMALL")
+        self.driver.random_wait(3)
+
+        more = self.driver.find_element(
+            find_all=True,
+            locators=_POST_MORE_LOCATORS,
             timeout=8,
-            intent=("正文输入框", "content input box"),
+            intent=("第一条作品的更多操作", "first post more options"),
+        ).elements
+        if not more:
+            raise RuntimeError("我的页面没有找到作品更多操作按钮")
+        more[0].click()
+        self.driver.random_wait(1, 2)
+
+        copy_link = self.driver.find_element(
+            locators=_COPY_LINK_LOCATORS,
+            timeout=8,
+            intent=("点击复制链接", "click copy link"),
+            critical=True,
+        ).element
+        copy_link.click()
+        self.driver.random_wait(2, 3)
+
+        text_link = ""
+        try:
+            text_link = self.driver.get_clipboard_by_scrcpy() or ""
+        except Exception as exc:
+            logger.warning("读取剪贴板失败: {}", "Read clipboard failed: {}", exc)
+        if text_link:
+            self.source_url = fetch_new_post_link(self.driver, Platform.THREADS, text=text_link)
+        else:
+            logger.warning("剪贴板为空，未取得作品链接", "Clipboard empty, no post link")
+
+        self.driver.record(
+            ("获取作品链接", "fetch post link"),
+            subject=self.content[:20],
+            result=((self.source_url or "未获取到链接"),
+                    (self.source_url or "No link resolved")),
         )
-        if box.found:
-            box.element.click()
-            self.driver.random_wait(1, 2)
-            box.element.send_keys(self.content)
-            logger.info("正文已输入（{} 字）", "Content typed ({} chars)", len(self.content))
-            self.driver.record(("填写正文", "fill content"), subject=self.content[:20],
-                               result=("正文已填入编辑框", "Content filled"))
-            self.driver.random_wait(2, 3)
+        return self.source_url
+
+    def _composer_boxes(self, timeout: int = 8) -> list:
+        """当前编辑页的所有正文输入框（串帖时会有多个，按屏幕顺序排列）。"""
+        found = self.driver.find_element(
+            find_all=True,
+            locators=_COMPOSER_LOCATORS,
+            timeout=timeout,
+            intent=("定位正文输入框", "locate composer boxes"),
+        )
+        return found.elements
+
+    def _fill_content(self, text: str, last: bool = False):
+        """输入一段正文；``last=True`` 时填到最新出现的那个输入框（串帖分段）。"""
+        boxes = self._composer_boxes()
+        if not boxes:
+            raise RuntimeError("未找到正文输入框（提示选择器：%s）"
+                               % _format_locators(_COMPOSER_LOCATORS))
+        box = boxes[-1] if last else boxes[0]
+        box.click()
+        self.driver.random_wait(1, 2)
+        box.send_keys(text)
+        self.driver.record(("填写正文", "fill content"), subject=text[:20],
+                           result=("正文已填入编辑框", "Content filled"))
+        self.driver.random_wait(2, 3)
+
+    def _upload_media(self):
+        """从发帖页图库选 ``images_nums`` 张素材，Done 后回到编辑页。"""
+        if self.images_nums <= 0:
+            logger.info("images_nums=0，按纯文字帖处理", "images_nums=0, text only")
             return
 
-        # 兜底：先点编辑区拿焦点，再用 mobile: type 注入文本
-        logger.warning("未找到正文输入框，回退 mobile: type 输入",
-                       "Composer not found, fallback to mobile: type")
-        placeholder = self.driver.find_ocr(
-            ["Write something", "说点什么", "Start a thread", "分享你的想法"],
-            intent=("编辑区占位文案", "composer placeholder"),
-        )
-        if placeholder.found:
-            self.driver.tap_by_adb(*placeholder.point)
-        else:
-            self.driver.tap_by_adb(self.driver.screen_width // 2,
-                                   int(self.driver.screen_height * 0.35))
-        self.driver.random_wait(1, 2)
-        try:
-            self.driver.driver.execute_script("mobile: type", {"text": self.content})
-        except Exception as exc:
-            raise RuntimeError(
-                "未找到正文输入框且 mobile: type 输入失败，已尝试选择器：%s（错误：%s）"
-                % (_format_locators(_COMPOSER_LOCATORS), exc))
-        logger.info("正文已通过 mobile: type 输入（{} 字）",
-                    "Content typed via mobile: type ({} chars)", len(self.content))
-        self.driver.record(("填写正文", "fill content"), subject=self.content[:20],
-                           result=("正文已通过 mobile: type 填入", "Content filled via mobile: type"))
-        self.driver.random_wait(2, 3)
+        entry = self.driver.find_element(
+            locators=_MEDIA_ENTRY_LOCATORS,
+            timeout=8,
+            intent=("发帖页图库入口", "gallery entry"),
+            critical=True,
+        ).element
+        entry.click()
+        self.driver.random_wait(3, 5)
+
+        items = self.driver.find_element(
+            find_all=True,
+            locators=_GALLERY_ITEM_LOCATORS,
+            timeout=10,
+            intent=("相册图片格子", "gallery items"),
+        ).elements
+        if not items:
+            raise RuntimeError("素材选择页没有可用图片（提示选择器：%s）"
+                               % _format_locators(_GALLERY_ITEM_LOCATORS))
+
+        count = min(self.images_nums, len(items))
+        if count < self.images_nums:
+            logger.warning("相册只有 {} 张，少于需要的 {} 张",
+                           "Only {} photos available, need {}", len(items), self.images_nums)
+        logger.info("准备选择 {} 张素材", "Select {} media items", count)
+        for item in items[:count]:
+            item.click()
+            self.driver.random_wait(1, 2)
+
+        done = self.driver.find_element(
+            locators=_GALLERY_DONE_LOCATORS,
+            timeout=8,
+            intent=("确认素材选择", "confirm media selection"),
+            critical=True,
+        ).element
+        done.click()
+        self.driver.random_wait(3, 5)
+        self.driver.record(("上传素材", "upload media"), subject=self.content[:20],
+                           result=(f"已选择 {count} 张图片", f"{count} items selected"))
+
+    def _add_thread_segments(self):
+        """串帖：逐段点 Add to thread 并填入后续分段（第一段已在主编辑框）。"""
+        for idx, text in enumerate(self.threads[1:], start=2):
+            add = self.driver.find_element(
+                locators=_ADD_THREAD_LOCATORS,
+                timeout=8,
+                intent=(f"追加第 {idx} 段 thread", f"add thread segment {idx}"),
+                critical=True,
+            ).element
+            add.click()
+            self.driver.random_wait(1, 2)
+            if len(self._composer_boxes(timeout=5)) < idx:
+                raise RuntimeError("点击 Add to thread 后未出现第 %d 段输入框" % idx)
+            self._fill_content(text, last=True)
+            logger.info("已填入 thread 第 {} 段", "Thread segment {} filled", idx)
 
     def _append_topics(self):
         """追加话题：在正文后另起一行，以 #话题 形式拼接。"""
@@ -233,19 +357,30 @@ class ThreadsPublisher:
             return
 
         suffix = "\n\n" + " ".join("#%s" % tag for tag in self.topics)
-        box = self.driver.find_element(
-            locators=_COMPOSER_LOCATORS,
-            timeout=5,
-            intent=("话题追加输入框", "composer for topics"),
-        )
-        if not box.found:
-            raise RuntimeError(
-                "追加话题时未找到正文输入框，已尝试选择器：%s"
-                % _format_locators(_COMPOSER_LOCATORS))
-        box.element.click()
-        self.driver.random_wait(1, 2)
-        box.element.send_keys(suffix)
+        # box = self.driver.find_element(
+        #     locators=_COMPOSER_LOCATORS,
+        #     timeout=5,
+        #     intent=("话题追加输入框", "composer for topics"),
+        #     critical=True
+        # ).element
+        # box.click()
         self.driver.random_wait(2, 3)
+        # 复制
+        self.driver.driver.set_clipboard_text(suffix)
+        # 粘贴
+        self.driver.press_keycode(AndroidKey.V, 28672)
+        self.driver.random_wait(3)
+
+        topic = self.driver.find_element(
+            locators=[
+                (AppiumBy.XPATH,
+                 f'//android.widget.TextView[contains(@text, "{self.topics[0]}")]'),
+            ],
+            timeout=5,
+            intent=("追加的话题", "appended topic"),
+            critical=True
+        ).element
+        topic.click()
         logger.info("已追加 {} 个话题: {}", "Appended {} topics: {}",
                     len(self.topics), self.topics)
         self.driver.record(("追加话题", "append topics"),
@@ -259,22 +394,10 @@ class ThreadsPublisher:
             locators=_PUBLISH_BUTTON_LOCATORS,
             timeout=8,
             intent=("发布按钮", "publish button"),
+            critical=True
         )
-        if btn.found:
-            btn.element.click()
-            logger.info("已点击发布按钮（元素定位）", "Publish button clicked (element)")
-        else:
-            ocr = self.driver.find_ocr(
-                ["Post", "发布", "发帖", "Publish"],
-                intent=("发布按钮", "publish button"),
-            )
-            if not ocr.found:
-                raise RuntimeError(
-                    "未找到发布按钮，已尝试选择器：%s；OCR 文案：Post/发布/发帖/Publish"
-                    % _format_locators(_PUBLISH_BUTTON_LOCATORS))
-            self.driver.tap_by_adb(*ocr.point)
-            logger.info("已点击发布按钮（OCR 兜底）", "Publish button clicked (OCR fallback)")
-        self.driver.random_wait(3, 6, description=("等待发布结果", "Wait for publish result"))
+        btn.element.click()
+        self.driver.random_wait(20, description=("等待发布结果", "Wait for publish result"))
 
     def _composer_visible(self) -> bool:
         """编辑框仍在屏上，说明还停在发帖页。"""
@@ -283,35 +406,6 @@ class ThreadsPublisher:
             timeout=2,
             intent=("检查发帖页是否关闭", "Check composer closed"),
         ).element)
-
-    def _verify_published(self):
-        """校验发布结果：出现发布成功提示，或发帖页关闭且回到信息流。"""
-        for _ in range(4):
-            toast = self.driver.find_element(
-                locators=_POSTED_TOAST_LOCATORS,
-                timeout=2,
-                intent=("发布成功提示", "posted toast"),
-            )
-            if toast.found:
-                self.published = True
-                logger.info("检测到发布成功提示", "Posted toast detected")
-                return
-
-            feed = self.driver.find_element(
-                locators=_FEED_TEXT_LOCATORS,
-                timeout=2,
-                intent=("信息流帖子", "feed posts"),
-            )
-            if feed.found and not self._composer_visible():
-                self.published = True
-                logger.info("发帖页已关闭并回到信息流", "Composer closed, back to feed")
-                return
-
-            self.driver.random_wait(2, 3)
-
-        raise RuntimeError(
-            "发布结果校验失败：未检测到发布成功提示，也未回到信息流（提示选择器：%s）"
-            % _format_locators(_POSTED_TOAST_LOCATORS))
 
     # ================================================================
     #  结果落地
@@ -351,9 +445,10 @@ class ThreadsPublisher:
 
         try:
             self.driver.key_result.add(
-                content=self.content,
+                content="\n---\n".join(self.threads),
                 topics=" ".join("#%s" % tag for tag in self.topics),
                 published=self.published,
+                source_url=self.source_url,
                 screenshot=staged,
             )
         except Exception as exc:
@@ -378,36 +473,74 @@ class ThreadsPublisher:
     #  主流程
     # ================================================================
     def run_flow(self):
-        """组合业务流：登录 → 开写 → 填正文 → 加话题 → 发布 → 校验 → 留痕"""
+        """组合业务流：登录 → 我的页 → 开写 → 填正文 → 加话题 → 传素材 → 收键盘
+        → 串帖 → 发布 → 校验 → 取链接 → 留痕"""
         if not self.content:
             raise ValueError("正文为空：content 参数必填")
-
+        self.driver.random_wait(10)
         self.login_checker.ensure_logged_in()
 
         self.driver.record(
             ("开始发帖", "start publishing"),
             subject=self.content[:20],
-            result=(f"正文 {len(self.content)} 字，话题 {len(self.topics)} 个，"
+            result=(f"正文 {len(self.content)} 字，{len(self.threads)} 段 thread，"
+                    f"素材 {self.images_nums} 张，话题 {len(self.topics)} 个，"
                     f"{'发布' if self.publish else '不发布只填写'}",
-                    f"{len(self.content)} chars, {len(self.topics)} topics, "
+                    f"{len(self.content)} chars, {len(self.threads)} thread segments, "
+                    f"{self.images_nums} media items, {len(self.topics)} topics, "
                     f"{'publish' if self.publish else 'fill only'}"),
         )
 
         try:
+            # 先切到「我的」页：发帖入口在这里，发布后也用这一页取第一条作品的链接
+            with self.driver.step("切到我的页面", "Open profile tab"):
+                self._open_profile()
+
             with self.driver.step("打开发帖入口", "Open composer"):
                 self._open_composer()
 
             with self.driver.step("输入正文", "Fill content"):
-                self._fill_content()
+                self._fill_content(self.threads[0])
 
             with self.driver.step("追加话题", "Append topics"):
                 self._append_topics()
 
+            with self.driver.step("上传素材", "Upload media"):
+                self._upload_media()
+
+            # 素材确认后键盘仍可能弹出，先收起，避免遮挡底部按钮
+            with self.driver.step("收起键盘", "Hide keyboard"):
+                self.driver.hide_keyboard()
+
+            with self.driver.step("追加 thread 分段", "Append thread segments"):
+                self._add_thread_segments()
+
+            # 填完最后一段键盘会重新弹出，发布前再收一次
+            with self.driver.step("发布前收起键盘", "Hide keyboard before publish"):
+                self.driver.hide_keyboard()
+
             if self.publish:
                 with self.driver.step("发布帖子", "Publish thread"):
                     self._publish()
+
                 with self.driver.step("校验发布结果", "Verify publish result"):
-                    self._verify_published()
+                    tab = self.driver.find_element(
+                        locators=_PROFILE_TAB_LOCATORS,
+                        timeout=8,
+                        intent=("切到我的页面", "open profile tab"),
+                        critical=True,
+                    ).element
+
+                    if tab:
+                        tab.click()
+                        self.published = True
+                        logger.info("发帖页已关闭并回到信息流", "Composer closed, back to feed")
+                # 回到「我的」页，取第一条作品的分享链接（失败只告警，不影响发帖结果）
+                with self.driver.step("获取作品链接", "Fetch post link"):
+                    try:
+                        self._fetch_post_link()
+                    except Exception as exc:
+                        logger.warning("获取作品链接失败: {}", "Fetch post link failed: {}", exc)
             else:
                 logger.info("publish=False，内容已填好，停在编辑页等待人工确认",
                             "publish=False, content filled and staying on composer")

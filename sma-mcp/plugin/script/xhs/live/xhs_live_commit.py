@@ -27,7 +27,7 @@ from sma_autoui.platform.xhs import XHSLoginChecker
 class XHSLiveCommitParams(BaseScriptArgs):
     """小红书直播间评论脚本业务参数"""
     target_url: str = field(default="", metadata={"help": "直播间链接", "required": True,})
-    comment_list: str = field(default="真棒\n非常棒\nGood", metadata={"help": "评论列表（换行分隔）",})
+    comment_list: str = field(default="这个真的有意思\n主播讲得好细\n刚来，学到东西了", metadata={"help": "评论列表（换行分隔）",})
     min_interval: int = field(default=30, metadata={"help": "最小评论间隔（秒）"})
     max_interval: int = field(default=60, metadata={"help": "最大评论间隔（秒）"})
 

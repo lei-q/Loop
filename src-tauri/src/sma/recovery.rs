@@ -16,7 +16,7 @@ pub const RETRY_NOTE: &str = "已沿用原账号、手机和采集范围重新�
 pub fn metrics_scope(store: &Store, tid: &str, input: &str) -> Result<Option<(Script, Value)>> {
     static REQUEST: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-        r"^(?:请|麻烦|帮我|请帮我)?(?:先(?:看一下|看看|查看|看一眼)(?:当前)?(?:手机屏幕|手机|屏幕|页面|界面|账号|账号状态|这个号|附件|资料)[，,、 ]*(?:然后|再|然后再)?)?(?:现在|立即|重新|再)?(小红书|微博|酷安|Instagram|TikTok)?(?:采集|采|读取|读)(?:一下|一次)?(小红书|微博|酷安|Instagram|TikTok)?(?:这个号|当前账号|账号)?(?:最近|最新|前)?(?:([1-9][0-9]?)(?:篇|条|个))?(?:作品|笔记)?(?:数据|指标|表现数据|作品数据|作品指标)?[。！!]?$"
+        r"^(?:请|麻烦|帮我|请帮我)?(?:先(?:看一下|看看|查看|看一眼)(?:当前)?(?:手机屏幕|手机|屏幕|页面|界面|账号|账号状态|这个号|附件|资料)[，,、 ]*(?:然后|再|然后再)?)?(?:现在|立即|重新|再)?(小红书|微博|酷安|Instagram|TikTok|Facebook|Threads)?(?:采集|采|读取|读)(?:一下|一次)?(小红书|微博|酷安|Instagram|TikTok|Facebook|Threads)?(?:这个号|当前账号|账号)?(?:最近|最新|前)?(?:([1-9][0-9]?)(?:篇|条|个))?(?:作品|笔记)?(?:数据|指标|表现数据|作品数据|作品指标)?[。！!]?$"
     ).unwrap()
     });
     let input = chat::instruction(input);
@@ -57,6 +57,8 @@ pub fn metrics_scope(store: &Store, tid: &str, input: &str) -> Result<Option<(Sc
             "酷安" => "app:com.coolapk.market",
             "Instagram" => "instagram",
             "TikTok" => "tiktok",
+            "Facebook" => "facebook",
+            "Threads" => "threads",
             _ => return Ok(None),
         };
         if named != platform {
@@ -64,7 +66,8 @@ pub fn metrics_scope(store: &Store, tid: &str, input: &str) -> Result<Option<(Sc
         }
     }
     let count = c.get(3).map_or(10, |s| s.as_str().parse::<u32>().unwrap());
-    if count > 50 {
+    let max = script.spec().fields["analyze_n_posts"]["max"].as_u64().unwrap_or(50);
+    if u64::from(count) > max {
         return Ok(None);
     }
     Ok(Some((

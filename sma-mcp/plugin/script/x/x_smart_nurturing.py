@@ -1,4 +1,4 @@
-﻿"""X（推特）智能养号脚本 - 按领域与人设浏览内容并生成评论"""
+﻿"""X（推特）智能养号脚本 - 按浏览目标与人设浏览内容并生成回复"""
 
 import sys
 import os
@@ -16,34 +16,35 @@ from sma_autoui.driver import Driver, Device
 from sma_autoui.common import logger, parse_multiline, register_task_name
 from sma_autoui.platform import Platform
 from sma_autoui.ai import KeywordAgent, PersonaAgent
-from sma_autoui.config.script_args import add_dataclass_arguments
+from sma_autoui.config.script_args import BaseScriptArgs, add_dataclass_arguments, build_params
 from sma_autoui.platform.x import XLoginChecker
-
-from sma_autoui.base import BaseNurturingParams, NurturingBase
 
 
 @dataclass
-class XNurturingParams(BaseNurturingParams):
-    """X (Twitter) 养号脚本业务参数"""
-    # X 特有
-    domain: str = field(default="", metadata={"help": "领域名称（相关性判定用，为空则不限定领域）"})
+class XSmartNurturingParams(BaseScriptArgs):
+    """X (Twitter) 智能养号脚本业务参数"""
+    run_seconds: int = field(default=600,
+                             metadata={"help": "运行时长（秒），到点后停止（默认 600）"})
     persona: str = field(default="", metadata={"help": "人设设定：影响AI回复的语言风格，如：关注科技与创业的投资人，语气专业但随和；为空用内置默认人设"})
-    relevance_threshold: int = field(default=70, metadata={"help": "相关性阈值(%)，AI判定文章与领域关键词的相关性分数超过该值才评论"})
-    comment_goal: str = field(default="", metadata={"help": "评论行为目标设定：AI回复要达成的目的与方向，为空则仅受人设约束"})
-    browse_goal: str = field(default="", metadata={"help": "浏览行为目标设定：要与什么样的内容互动，未配置搜索词时由AI按其生成搜索词，为空则进入时间线浏览模式"})
+    comment_goal: str = field(default="", metadata={"help": "评论行为目标设定：AI回复要达成的目的与方向；为空则不生成回复，本次只浏览互动"})
+    browse_goal: str = field(default="", metadata={"help": "浏览行为目标设定：要与什么样的内容互动，AI 按其生成判定关键词；为空则只浏览不点赞/关注/回复"})
+    search_keywords: str = field(default="", metadata={"help": "搜索关键词（换行分隔）：配置后按关键词搜索推文，为空则只在 For You 时间线浏览"})
+    with_screenshot: int = field(default=0, metadata={
+        "help": "可选：1=生成回复与相关性判定时附带帖子截图，图文/视频内容也能被模型参考；需在框架配置里填视觉模型；0=关闭（默认）",
+        "choices": {0: "关闭", 1: "开启"}})
 
 
-class XNurturing(NurturingBase):
-    """业务类：X (Twitter) 养号脚本（领域相关性驱动互动养号）
+class XSmartNurturing:
+    """业务类：X (Twitter) 养号脚本（浏览目标驱动互动养号）
 
     核心逻辑：
-    1. 有关键词 → 按 search_prob 概率搜索领域关键词找推文；无关键词 → 纯时间线随便浏览
-    2. 点开推文后读取正文 → AI（Jev typesafe）判定正文与领域关键词的相关性分数
-    3. 相关性分数 >= relevance_threshold 才互动（点赞/关注/AI回复），否则直接返回继续浏览
+    1. 配置了搜索词 → 按关键词搜索推文；未配置 → 只在 For You 时间线浏览
+    2. 点开推文后读取正文 → AI 判定是否符合浏览目标（browse_goal），不相关直接跳过
+    3. 判定相关才点赞/关注/回复；未配 browse_goal 只浏览不互动
     4. 在 For You / 搜索结果间切换
     """
 
-    PARAMS_CLASS = XNurturingParams
+    PARAMS_CLASS = XSmartNurturingParams
     LOGIN_CHECKER_CLASS = XLoginChecker
 
     # 内置人设：参数为空时的默认 AI 回复口吻
@@ -52,16 +53,30 @@ class XNurturing(NurturingBase):
         "语气轻松具体，像真人用户闲聊，绝不机械或推销"
     )
 
+    def __init__(self, driver, **kwargs):
+        self.params = build_params(self.PARAMS_CLASS, kwargs)
+        self.driver = driver
+        self.job_id = self.params.job_id or ""
+        self.account_id = self.params.account_id or ""
+        self.login_checker = self.LOGIN_CHECKER_CLASS(driver, account_id=self.account_id) \
+            if self.LOGIN_CHECKER_CLASS else None
+        self._init_business()
+
     def _init_business(self):
         """X 流程与 xhs/tiktok 差异较大，覆盖默认 init"""
+        # 运行时长（到点停止，兜底保险丝）
+        self.run_seconds = max(60, int(self.params.run_seconds))
+
+        # 搜索词：显式配置则按关键词搜索，为空则只在时间线浏览
+        self.search_keywords = self.params.search_keywords
+        self.search_keywords_list = parse_multiline(self.search_keywords) if self.search_keywords else None
+
         # 业务参数
-        self.domain = self.params.domain
         self.persona = self.params.persona or self.DEFAULT_PERSONA
-        self.relevance_threshold = self.params.relevance_threshold / 100
         self.comment_goal = self.params.comment_goal
         self.browse_goal = self.params.browse_goal
-        # 相关性判定依据（搜索词清单 + 领域名）：脚本侧持有，判定时按次传入 Agent
-        self.judge_keywords = []
+        # 互动判定依据：按浏览目标生成的关键词，为空则随机互动
+        self.browse_keywords = []
 
         # 状态
         self.view_count = 0
@@ -71,24 +86,46 @@ class XNurturing(NurturingBase):
         self.skipped_count = 0
         self.commented_posts = set()
 
+        # 评论行为目标为空时不生成回复，只保留点赞/关注等浏览互动
+        self.comment_enabled = bool(str(self.comment_goal or "").strip())
+        if not self.comment_enabled:
+            logger.warning("未配置评论行为目标（comment_goal），本次只浏览不生成回复",
+                           "No comment_goal configured, browsing only without replies")
+
         # AI Agent
         self.keyword_agent = KeywordAgent()
 
-        # AI Agent（领域相关性判定 + 人设回复；不可用时自动回退随机/flow）
+        # AI Agent（互动判定 + 人设回复）：可用性由 Agent 自身判断，
+        # 是否生成回复只看 comment_goal 是否填写（comment_enabled）
         self.persona_agent = None
-        if self.params.use_agent:
-            agent = PersonaAgent(
-                persona=self.persona,
-                comment_goal=self.comment_goal,
-                # account_id=self.account_id,
-                accept_threshold=self.relevance_threshold,
-            )
-            if agent.comment_available or agent.judge_available:
-                self.persona_agent = agent
-                logger.info("人设Agent已启用: {}", "Persona agent enabled: {}", agent.describe())
-            else:
-                logger.warning("相关性Agent不可用，回退随机策略",
-                                "Relevance agent unavailable, falling back to random")
+        agent = PersonaAgent(persona=self.persona, comment_goal=self.comment_goal)
+        if agent.comment_available or agent.judge_available:
+            self.persona_agent = agent
+            logger.info("人设Agent已启用: {}", "Persona agent enabled: {}", agent.describe())
+        else:
+            logger.warning("人设Agent不可用，回退随机策略",
+                            "Persona agent unavailable, falling back to random")
+
+        # 可选：把帖子画面一起交给模型；未配置视觉模型时自动退回纯文本
+        self.with_screenshot = bool(int(self.params.with_screenshot or 0))
+        if self.with_screenshot and not (self.persona_agent and self.persona_agent.vision_available):
+            logger.warning("未配置视觉模型，已忽略推文截图，仅按文本判定与生成",
+                           "Vision model not configured, tweet screenshot ignored")
+            self.with_screenshot = False
+
+        # 浏览行为目标：AI 扩展为互动判定关键词；扩展失败时用原始目标兜底
+        if self.browse_goal:
+            if self.keyword_agent.available:
+                self.browse_keywords = self.keyword_agent.expand_by_topic(self.browse_goal, count=5)
+            if not self.browse_keywords:
+                # 扩词不可用或为空：直接用原始浏览目标做判定关键词
+                logger.warning("关键词扩展失败，按原始浏览目标判定",
+                               "Keyword expansion failed, judge by original browse goal")
+                self.browse_keywords = [self.browse_goal]
+            if self.browse_keywords:
+                logger.info("AI 按浏览目标生成 {} 个互动判定关键词: {}",
+                            "AI generated {} judge keywords from browse goal: {}",
+                            len(self.browse_keywords), self.browse_keywords)
 
 
     # ================================================================
@@ -181,74 +218,76 @@ class XNurturing(NurturingBase):
     #  互动操作
     # ================================================================
     def _like_tweet(self):
-        """点赞推文"""
-        if random.random() < self.like_action_prob:
-            like_btn = self.driver.find_element(
-                locators=[
-                    (AppiumBy.XPATH, '//android.view.View[@content-desc="Like"]'),
-                    (AppiumBy.XPATH, '//android.view.ViewGroup[contains(@content-desc,"Like")]'),
-                ],
-                timeout=2,
-                intent=("点赞", "Like"),
-            ).element
-            if like_btn:
-                like_btn.click()
-                self.driver.random_wait(1, 3)
-                self.like_count += 1
+        """点赞推文（仅在通过浏览目标判定后调用，不再按概率抽签）"""
+        like_btn = self.driver.find_element(
+            locators=[
+                (AppiumBy.XPATH, '//android.view.View[@content-desc="Like"]'),
+                (AppiumBy.XPATH, '//android.view.ViewGroup[contains(@content-desc,"Like")]'),
+            ],
+            timeout=2,
+            intent=("点赞", "Like"),
+        ).element
+        if like_btn:
+            like_btn.click()
+            self.driver.random_wait(1, 3)
+            self.like_count += 1
 
     def _follow_user(self):
-        """关注用户"""
-        if random.random() < self.follow_action_prob:
-            follow_btn = self.driver.find_element(
-                locators=[
-                    (AppiumBy.XPATH, '//android.view.View[@content-desc="Follow"]'),
-                    (AppiumBy.XPATH, '//android.widget.Button[contains(@content-desc,"Follow")]'),
-                ],
-                timeout=2,
-                intent=("关注", "Follow"),
-            ).element
-            if follow_btn:
-                follow_btn.click()
-                self.driver.random_wait(1, 3)
-                self.follow_count += 1
+        """关注用户（仅在通过浏览目标判定后调用，不再按概率抽签）"""
+        follow_btn = self.driver.find_element(
+            locators=[
+                (AppiumBy.XPATH, '//android.view.View[@content-desc="Follow"]'),
+                (AppiumBy.XPATH, '//android.widget.Button[contains(@content-desc,"Follow")]'),
+            ],
+            timeout=2,
+            intent=("关注", "Follow"),
+        ).element
+        if follow_btn:
+            follow_btn.click()
+            self.driver.random_wait(1, 3)
+            self.follow_count += 1
 
-    def _pass_relevance_gate(self, tweet_text: str) -> bool:
-        """AI 判定推文正文与领域关键词的相关性，超过阈值才放行互动。
+    def _pass_relevance_gate(self, tweet_text: str, screenshot_b64: str = "") -> bool:
+        """按浏览目标判定推文是否值得互动（与 Threads 一致的判定口径）。
 
-        - Agent 可用：Jev typesafe 概率 → accept_threshold 阈值裁决（相关性分数 >= relevance_threshold）
-        - Agent 不可用/判定失败：回退 comment_prob 随机策略，保证脚本仍能正常养号
+        - 未配置 browse_goal / 判定不可用：只浏览不互动，避免不可控的随机点赞/关注
+        - 判定失败（模型异常）：同样不互动，避免误操作
         """
-        if not tweet_text or len(tweet_text.strip()) < 10:
+        if not self.browse_keywords or not self.persona_agent \
+                or not self.persona_agent.judge_available:
             return False
 
-        decision = self.persona_agent.judge_relevance(tweet_text, keywords=self.judge_keywords)
+        decision = self.persona_agent.judge_relevance(
+            tweet_text, keywords=self.browse_keywords, screenshot_b64=screenshot_b64)
+        if decision is None:
+            return False
 
-        # decision.interested 已由 PersonaAgent 内部按 accept_threshold=阈值 裁决；
-        # confidence 是判定确信度（|概率-0.5|*2），不代表相关性概率，故不展示阈值比较
+        # confidence 是判定确信度（|概率-0.5|*2），不代表相关性概率
         confidence = int(round(decision.confidence * 100))
         if decision.interested:
-            logger.info("AI判定与领域相关（置信{}%），进入互动 | {}",
+            logger.info("AI判定与浏览目标相关（置信{}%），进入互动 | {}",
                         "AI judged relevant (confidence {}%), interact | {}",
                         confidence, (decision.reason or "")[:60])
             return True
 
         self.skipped_count += 1
-        logger.info("AI判定与领域无关（置信{}%），跳过互动 | {}",
+        logger.info("AI判定与浏览目标无关（置信{}%），跳过互动 | {}",
                     "AI judged irrelevant (confidence {}%), skip | {}",
                     confidence, (decision.reason or "")[:60])
         return False
 
-    def _leave_ai_reply(self, tweet_text: str):
+    def _leave_ai_reply(self, tweet_text: str, screenshot_b64: str = ""):
         """用AI按人设生成回复并发布（先点进输入态再生成，避免浪费LLM调用）
 
         Note:
-            不再做随机放行——是否回复已由 ``_pass_relevance_gate`` 的相关性判定决定。
+            是否回复只由 comment_goal（comment_enabled）与 ``_pass_relevance_gate`` 决定。
         """
-        if not self.enable_ai_agent:
+        if not self.comment_enabled:
             return
-        if tweet_text in self.commented_posts:
+        if tweet_text and tweet_text in self.commented_posts:
             return
-        if not tweet_text or len(tweet_text.strip()) < 10:
+        has_text = bool(tweet_text and len(tweet_text.strip()) >= 10)
+        if not has_text and not screenshot_b64:
             return
 
         # 点击回复按钮进入输入态
@@ -280,10 +319,11 @@ class XNurturing(NurturingBase):
             self.driver.random_wait(1, 2)
             return
 
-        # AI 按人设生成回复（PersonaAgent 统一处理）
+        # AI 按人设生成回复（PersonaAgent 统一处理；纯图片帖用占位文本 + 截图）
+        judge_text = tweet_text if has_text else "（纯图片/视频推文，正文缺失，请依据截图判断内容）"
         with self.driver.step("AI生成养号回复", "AI Generate Nurturing Reply"):
             reply = (
-                self.persona_agent.generate_comment(tweet_text)
+                self.persona_agent.generate_comment(judge_text, screenshot_b64=screenshot_b64)
                 if self.persona_agent and self.persona_agent.comment_available
                 else None
             )
@@ -318,7 +358,8 @@ class XNurturing(NurturingBase):
         # 截图作为这条记录的佐证，收尾统一上传
         b64 = self.driver.take_screenshot()
 
-        self.commented_posts.add(tweet_text)
+        if tweet_text:
+            self.commented_posts.add(tweet_text)
         self.comment_count += 1
         self.driver.record(("提交回复", "submitting reply"), subject=tweet_text.strip()[:40],
                            result=("已发送养号回复", "Nurturing reply sent"),
@@ -347,33 +388,49 @@ class XNurturing(NurturingBase):
         logger.warning("未能返回主页", "Failed to go home")
         return False
 
-    def _interact_with_tweet(self, tweet_text: str):
+    def _interact_with_tweet(self, tweet_text: str, screenshot_b64: str = ""):
         """对当前详情页推文执行互动三件套：点赞 + 关注 + AI回复"""
         self._like_tweet()
         self._follow_user()
-        self._leave_ai_reply(tweet_text)
+        self._leave_ai_reply(tweet_text, screenshot_b64)
         self.driver.press_keycode(AndroidKey.BACK)
         self.driver.random_wait(3, 6)
 
     def _inspect_tweet(self):
-        """点开一条推文后：读取正文 → AI相关性判定 → 达标才互动，否则直接返回
+        """点开一条推文后：读正文 → 取画面 → 判定是否值得互动 → 达标才互动
 
-        这是替代「随机浏览 + 随机评论」的统一入口：
-        是否互动完全由正文与领域关键词的相关性分数决定。
+        判定口径与 Threads 一致：只看配置的浏览目标，不再用领域分数阈值；
+        纯图片/视频帖开启 with_screenshot 时也可判定与回复。
         """
         tweet_text = self._read_tweet_text()
         self.view_count += 1
 
-        if not tweet_text or tweet_text in self.commented_posts \
-                or not self._pass_relevance_gate(tweet_text):
+        # 可选：截一张推文画面，和文本一起交给模型
+        shot = ""
+        if self.with_screenshot:
+            shot = self.driver.take_screenshot(
+                purpose=("取推文画面供模型参考", "capture tweet for model"))
+
+        has_text = bool(tweet_text and len(tweet_text.strip()) >= 10)
+        if not has_text and not shot:
+            self.driver.press_keycode(AndroidKey.BACK)
+            self.driver.random_wait(2, 4)
+            return
+        if has_text and tweet_text in self.commented_posts:
             self.driver.press_keycode(AndroidKey.BACK)
             self.driver.random_wait(2, 4)
             return
 
-        self._interact_with_tweet(tweet_text)
+        judge_text = tweet_text if has_text else "（纯图片/视频推文，正文缺失，请依据截图判断内容）"
+        if not self._pass_relevance_gate(judge_text, shot):
+            self.driver.press_keycode(AndroidKey.BACK)
+            self.driver.random_wait(2, 4)
+            return
+
+        self._interact_with_tweet(tweet_text, shot)
 
     def _browse_and_interact(self, search_word: str = None):
-        """搜索领域关键词后浏览推文，逐条做相关性判定再决定是否互动"""
+        """搜索关键词后浏览推文，逐条按浏览目标判定再决定是否互动"""
         if search_word:
             with self.driver.step(f"搜索: {search_word}", f"Search: {search_word}"):
                 self._search_keyword(search_word)
@@ -395,7 +452,7 @@ class XNurturing(NurturingBase):
             self._inspect_tweet()
 
     def _browse_timeline(self):
-        """浏览 For You 时间线（点开推文读正文，只对与领域关键词相关的内容互动）"""
+        """浏览 For You 时间线（点开推文读正文，只对符合浏览目标的内容互动）"""
         with self.driver.step("浏览For You时间线", "Browse For You timeline"):
             swipe_batches = random.randint(1, 4)
             for _ in range(swipe_batches):
@@ -421,18 +478,8 @@ class XNurturing(NurturingBase):
         with self.driver.step("准备搜索词", "Prepare search words"):
             if self.search_keywords and not self.search_keywords_list:
                 self.search_keywords_list = parse_multiline(self.search_keywords)
-            elif not self.search_keywords_list and self.browse_goal:
-                # 未显式配置搜索词：按浏览行为目标让 AI 生成搜索词
-                if self.enable_ai_agent and self.keyword_agent.available:
-                    generated = self.keyword_agent.expand_by_topic(
-                        topic=self.browse_goal, count=random.randint(3, 7))
-                    if generated:
-                        self.search_keywords_list = generated
-                        logger.info("AI 按浏览目标生成 {} 个搜索词: {}",
-                                    "AI generated {} keywords from browse goal: {}",
-                                    len(generated), generated)
             # AI 扩词：围绕随机一个关键词扩展同主题变体（KeywordAgent 统一处理）
-            if self.enable_ai_agent and self.search_keywords_list:
+            if self.search_keywords_list and self.keyword_agent.available:
                 topic = random.choice(self.search_keywords_list)
                 count = random.randint(3, 7)
                 try:
@@ -444,20 +491,17 @@ class XNurturing(NurturingBase):
                     logger.warning("AI扩展关键词失败，使用原始搜索词: {}", "Keyword expansion failed, using originals: {}", str(e))
             logger.info("搜索词列表: {}", "Search words: {}", self.search_keywords_list)
             if not self.search_keywords_list:
-                logger.info("未配置领域关键词，进入纯时间线浏览模式（按领域判定相关性互动）",
-                            "No keywords, timeline browsing mode (relevance-gated interactions)")
+                logger.info("未配置搜索关键词，进入纯时间线浏览模式（按浏览目标判定互动）",
+                            "No keywords, timeline browsing mode (browse-goal-gated interactions)")
 
-        # 相关性判定依据：搜索词清单 + 领域名（脚本侧持有，判定时按次传入）
-        self.judge_keywords = list(dict.fromkeys(
-            self.search_keywords_list + ([self.domain] if self.domain else [])))
-        if self.persona_agent:
-            logger.info("相关性判定领域关键词共{}个，阈值{}%",
-                        "Relevance keywords: {} in total, threshold {}%",
-                        len(self.judge_keywords), int(round(self.relevance_threshold * 100)))
+        if self.browse_keywords:
+            logger.info("互动判定关键词共{}个: {}",
+                        "Judge keywords: {} in total: {}",
+                        len(self.browse_keywords), self.browse_keywords)
 
         self.driver.record(("开始养号", "starting nurturing"),
-                           result=("搜索词 %d 个" % len(self.search_keywords_list),
-                                   "Search terms: %d" % len(self.search_keywords_list)))
+                           result=("搜索词 %d 个" % len(self.search_keywords_list or []),
+                                   "Search terms: %d" % len(self.search_keywords_list or [])))
 
         self.driver.start_deadline(self.run_seconds)
         try:
@@ -467,16 +511,16 @@ class XNurturing(NurturingBase):
                         logger.info("已达到运行时长{}秒", "Reached {} seconds", self.run_seconds)
                         break
 
-                    # 搜索模式与时间线模式二选一
-                    if self.search_keywords_list and random.random() < self.search_action_prob:
+                    # 配置了搜索词就按关键词搜索，否则只浏览 For You 时间线
+                    if self.search_keywords_list:
                         search_word = random.choice(self.search_keywords_list)
                         self._browse_and_interact(search_word)
                         self._back_to_home()
                     else:
                         self._browse_timeline()
 
-                    logger.info("养号进度: 浏览{}条, 相关性不达标跳过{}条, 回复{}条, 点赞{}条, 关注{}个",
-                                "Progress: {} viewed, {} skipped (low relevance), {} replied, {} liked, {} followed",
+                    logger.info("养号进度: 浏览{}条, 浏览目标不相关跳过{}条, 回复{}条, 点赞{}条, 关注{}个",
+                                "Progress: {} viewed, {} skipped (browse goal mismatch), {} replied, {} liked, {} followed",
                                 self.view_count, self.skipped_count, self.comment_count,
                                 self.like_count, self.follow_count)
 
@@ -507,7 +551,7 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser()
-    add_dataclass_arguments(parser, XNurturingParams)
+    add_dataclass_arguments(parser, XSmartNurturingParams)
 
     args = parser.parse_args()
 
@@ -540,7 +584,7 @@ if __name__ == "__main__":
                     task_name=register_task_name("X 养号", "X Nurturing"),
                     session_rebuild_minutes=args.session_rebuild_minutes or 15)
 
-    nurturing = XNurturing(driver=driver, **vars(args))
+    nurturing = XSmartNurturing(driver=driver, **vars(args))
 
     TaskRunner(driver=driver).run(
         task_func=nurturing.run_flow,

@@ -144,6 +144,8 @@ impl Script {
             && matches!(
                 self.id(),
                 "xhs/collect/xhs_metrics_tsdb_scraper"
+                    | "fb/collect/fb_metrics_tsdb_scraper"
+                    | "threads/collect/threads_metrics_tsdb_scraper"
                     | "weibo/collect/weibo_metrics_tsdb_scraper"
                     | "ins/collect/ins_metrics_tsdb_scraper"
                     | "tiktok/collect/tiktok_metrics_tsdb_scraper"

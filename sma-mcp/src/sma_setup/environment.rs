@@ -8,7 +8,7 @@ use std::fs;
 use tokio::process::Command;
 
 const WHEEL: &str = "sma_autoui-1.5.0-py3-none-any.whl";
-const SHA: &str = "99f07aa00db131834b0435cc1a2210e6173989794dbb3e2b615c12a939d2c165";
+const SHA: &str = "331a1748926aa3c40c2bdfc3bf07ca58b555145d9030c0fe4ea1a6fcc157ccb3";
 // 即使上次创建 venv 时被取消，也不能误用缺失 pyvenv.cfg 的解释器安装到系统目录。
 const CHECK_VENV: &str = r#"import sys, pathlib, pip
 assert sys.version_info >= (3,12) and sys.prefix != sys.base_prefix
