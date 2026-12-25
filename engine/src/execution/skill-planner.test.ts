@@ -142,6 +142,20 @@ describe("技能规划器：声明式步骤接入执行路径", () => {
     assert.match(calls2[0]!, /被守卫拦下/);
   });
 
+  test("技能实际派发使用实时容器边界，面板消失时把当前画面交回模型", async () => {
+    const sw = skill({ steps: [{ primitive: "act.swipe", args: { containerDirection: "up", layout: "portrait", region: "bottom",
+      containerId: "app:id/comments", ratio: 0.6 } }] });
+    const current = obs({ screen: { width: 720, height: 1280 }, elements: [{ scrollable: true, resourceId: "app:id/comments",
+      bounds: [0,520,720,1200], text: "", desc: "", clickable: false, editable: false, focused: false }] });
+    const step = await new SkillPlanner({ skill: sw, inner: inner([]) }).next(view(current));
+    assert.ok(step.kind === "act" && step.action.primitive === "act.swipe");
+    assert.deepEqual(step.action.args.container, [0,520,720,1200]);
+    assert.ok(Number(step.action.args.y2) > 520 && Number(step.action.args.y1) < 1200);
+    const calls: string[] = [];
+    await new SkillPlanner({ skill: sw, inner: inner(calls) }).next(view({ ...current, elements: [] }));
+    assert.match(calls[0]!, /滚动容器/);
+  });
+
   test("滑动方向按当前屏幕换算成像素；前台不是技能 app 时交给内层", async () => {
     const sw = skill({ steps: [{ primitive: "act.swipe", args: { direction: "up" } }] });
     const p = new SkillPlanner({ skill: sw, inner: inner([]) });

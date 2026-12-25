@@ -174,6 +174,22 @@ function deps(phone: FakePhone, planner: Planner, notices: LeakNotification[] = 
   };
 }
 
+test("微信旧页面图标成搜索页时，当前会话输入框的回车仍需经过提交检查", async () => {
+  const phone = new FakePhone();
+  phone.observe = async () => ({ package: "com.tencent.mm", activity: ".LauncherUI", fingerprint: "old-search",
+    texts: ["搜索", "联系人"], inputFocused: true, composerText: "测试", pageKind: null });
+  const env = deps(phone, { async next(view) {
+    assert.equal(view.observation.pageKind, null);
+    return { kind: "act", action: { primitive: "act.key", channel: "L0", args: { key: "ENTER" }, target: null,
+      targetKey: null, inverse: null, intent: { content: "测试", target: "", location: "微信" } } };
+  } });
+  env.pages = { lookup: () => ({ nodeId: "n", name: "旧搜索页", kind: "search", matchedBy: "exact" }) };
+  const result = await runTask(env, { ...replyTask("wechat-enter"), targetApp: "com.tencent.mm", taskText: "查找联系人",
+    subgoals: [{ id: "task", description: "查找联系人", accept: () => false, acceptanceRules: [] }] });
+  assert.equal(result.outcome, "partial");
+  assert.equal(phone.executions, 0);
+});
+
 test("小红书搜索入口等待聚焦后结束，公共技能与普通点击读取相同帧数", async () => {
   for (const via of [false, true]) {
     const phone = new FakePhone();

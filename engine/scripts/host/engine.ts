@@ -19,7 +19,7 @@ import { newPendingActionId } from "../../src/execution/ids.ts";
 import { PlaybookPlanner } from "../../src/execution/playbook-planner.ts";
 import { UNKNOWN_OUTCOME } from "../../src/execution/run.ts";
 import { categoryTarget, searchDestination, withSearchRoute } from "../../src/execution/navigation.ts";
-import { swipePixels } from "../../src/execution/scroll.ts";
+import { containerSwipe } from "../../src/execution/scroll.ts";
 import { SkillPlanner } from "../../src/execution/skill-planner.ts";
 import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
 import { recoverRun } from "../../src/execution/recovery.ts";
@@ -1429,7 +1429,7 @@ interface AndroidPlan {
   app: string; activity: string; treeXml: string; screen: { width: number; height: number };
   operation: "scroll" | "search" | "input" | "enter" | "category";
   category?: string;
-  bounds?: number[]; direction?: string; keyword?: string;
+  bounds?: number[]; direction?: "up" | "down" | "left" | "right"; keyword?: string;
 }
 
 /** 外部工具只有受限的语义请求。按当前树生成动作，宿主派发时再次核对。 */
@@ -1445,11 +1445,11 @@ async function planReadOnly(req: AndroidPlan, rulebook: RuleBook) {
   if (req.operation === "scroll") {
     const matches = obs.elements?.filter(e => e.scrollable && e.enabled !== false &&
       req.bounds?.length === 4 && e.bounds.every((v, i) => req.bounds![i] === v));
-    if (matches?.length !== 1 || obs.inputFocused) return null;
-    const pixels = swipePixels({ direction: req.direction }, req.screen, matches[0]!.bounds);
+    if (matches?.length !== 1 || obs.inputFocused || !req.direction) return null;
+    const pixels = containerSwipe({ ...obs, screen: req.screen }, matches[0]!, req.direction);
     if (!pixels) return null;
     primitive = "act.swipe";
-    args = { ...pixels, container: req.bounds };
+    args = pixels;
   } else if (req.operation === "category") {
     if (!validQuery || !target) return null;
     primitive = "act.tap";

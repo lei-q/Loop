@@ -13,6 +13,7 @@ import type { RankedScreen } from "../device/ranked-screen.ts";
 import { RankedResults, rankedRequest } from "./ranked-results.ts";
 import { ListMerger, type MergedList, type ScreenList } from "./list-merge.ts";
 import { LOOSENING_KINDS } from "../shared/page-kind.ts";
+import { pageFeatures } from "./page-features.ts";
 import { isCaptureScreen } from "../shared/screen-privacy.ts";
 import { SEARCH_TAP_FEEDBACK, unsafeSearchTap } from "./search-tap.ts";
 import { templateOf } from "../knowledge/playbook.ts";
@@ -47,6 +48,8 @@ export interface Observation {
   composerShowsHint?: boolean;
   /** 页面类型（来自知识上下文对节点的标注）。 */
   pageKind: PageKind;
+  /** 当帧输入语义只用于规划提示，不能授予提交权限。 */
+  inputRole?: "chat" | "search";
   /** 匹配到的页面图节点（有知识时由循环补上）。 */
   nodeId?: string | null;
   /** 屏幕上的元素（给规划方看）；假设备可以不提供。 */
@@ -379,7 +382,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
   const enrich = (obs: Observation, subgoalId: string | null): Observation => {
     const page = deps.pages?.lookup(obs.package, obs.fingerprint, obs.sketch, obs.activity) ?? null;
     // 相似匹配到的节点只能收紧守卫：会放宽判定的页面类型（如搜索页）只在精确匹配时采用
-    const kindUsable = page !== null && (page.matchedBy !== "similar" || !LOOSENING_KINDS.has(page.kind));
+    const kindUsable = page !== null && (!LOOSENING_KINDS.has(page.kind) ||
+      (page.matchedBy !== "similar" && obs.package !== "com.tencent.mm"));
     const typed = page && kindUsable && obs.pageKind === null ? { ...obs, pageKind: page.kind } : obs;
     const out = page ? { ...typed, nodeId: page.nodeId } : typed;
     const ev = recordObservation(rec, out, subgoalId, page?.nodeId ?? null);
@@ -1038,9 +1042,17 @@ async function claimAfterDemo(deps: LoopDeps, rec: RunRecorder, task: TaskSpec, 
 
 /** 当前页面上对这类任务走过弯路的动作，写成给规划方看的提示。 */
 function knowledgeHints(deps: LoopDeps, obs: Observation, task: TaskSpec, goal: string): string[] {
+  const context: string[] = [];
+  if (obs.inputRole === "chat") context.push("当前是微信聊天输入框，回车可能发送消息，搜索联系人需回到搜索入口");
+  if (obs.inputRole === "search") context.push("当前是微信顶部搜索框，按联系人或群聊分组核对结果，同名时先核实对象");
+  if (obs.package === "com.sankuai.meituan" && obs.screen) {
+    const regions = pageFeatures(obs)?.containers ?? [];
+    if (regions.includes("left") && regions.includes("right")) context.push("左右栏独立滚动，按当前分类与商品所在栏选容器");
+    if (regions.includes("bottom")) context.push("底部面板有独立滚动区域，按当前面板边界操作");
+  }
   const profile = task.targetApp === obs.package && task.appEnvironment && task.origin !== "shadow"
     ? deps.appProfile?.pageHints?.(obs.package, obs.fingerprint, task.appEnvironment, obs.screen, goal, deps.now()) ?? [] : [];
-  return [...negativeHints(deps, obs, task), ...profile].slice(0, 8).map(hint => hint.slice(0, 160));
+  return [...context, ...negativeHints(deps, obs, task), ...profile].slice(0, 8).map(hint => hint.slice(0, 160));
 }
 
 function negativeHints(deps: LoopDeps, obs: Observation, task: TaskSpec): string[] {

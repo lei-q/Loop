@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { jaccard } from "../shared/skeleton.ts";
+import { layoutOf, scrollRegion } from "../shared/page-features.ts";
 import type { EdgeAction, Locator, PageGraph } from "../knowledge/page-graph.ts";
 import type { KnowledgeChange, Provenance } from "../knowledge/store.ts";
 import { isParamToken, paramToken, playbookIdFor, templateOf, type Playbook, type PlaybookStep } from "../knowledge/playbook.ts";
@@ -218,6 +219,7 @@ function toTransition(
 ): Transition | { reason: string } {
   const p = req.payload;
   if (p.replay?.bundle_id) return { reason: "公共导航由来源包管理" };
+  if (p.primitive === "act.tap" && p.args.category) return { reason: "搜索分类需要实时核对关键词和分类栏" };
   if (!after.payload.fingerprint) return { reason: "页面没有指纹" };
   const crossApp = !before || before.payload.package !== after.payload.package;
   if (crossApp && p.primitive !== "act.launch") return { reason: "跨 app 的转移暂不建模" };
@@ -235,10 +237,21 @@ function toTransition(
     args["text"] = paramToken(index >= 0 ? index : 0, params.length);
   }
   if (p.primitive === "act.swipe") {
-    if (p.args["container"]) return { reason: "容器滑动依赖当帧边界，不能作为全屏滑动回放" };
+    if (p.args.container !== undefined) {
+      const { container, containerId, ratio } = p.args;
+      const screen = before?.payload.screen;
+      if (!screen || !Array.isArray(container) || container.length !== 4 || !container.every(Number.isSafeInteger) ||
+          typeof containerId !== "string" || !/^[A-Za-z0-9_.]+:id\/[A-Za-z_][A-Za-z0-9_]*$/.test(containerId) ||
+          containsSensitive(containerId, sensitive) || typeof ratio !== "number" || !(ratio > 0 && ratio <= 1)) {
+        return { reason: "容器缺少稳定定位证据，不能作为全屏滑动回放" };
+      }
+      Object.assign(args, { containerId, ratio, layout: layoutOf(screen), region: scrollRegion(container as [number, number, number, number], screen) });
+    }
     const direction = swipeDirection(p.args);
     if (!direction) return { reason: "滑动没有方向" };
-    args["direction"] = direction;
+    // 旧引擎只认 direction，不能让它把局部手势降级为全屏滑动。
+    if (args.containerId) args.containerDirection = direction;
+    else args.direction = direction;
   }
   let target: Locator | null = null;
   if (p.target) {

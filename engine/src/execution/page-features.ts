@@ -1,7 +1,9 @@
-import { ANCHORS, layoutOf, type PageFeatures, type Region } from "../shared/page-features.ts";
+import { ANCHORS, layoutOf, scrollRegion, type PageFeatures, type Region } from "../shared/page-features.ts";
 import type { Observation } from "./loop.ts";
 
 export function pageFeatures(obs: Observation): PageFeatures | undefined {
+  if (obs.package === "com.tencent.mm" && (obs.pageKind === "chat" ||
+    (obs.elements?.some(e => e.editable) && obs.inputRole !== "search"))) return;
   if (!obs.fingerprint || obs.screenOnly || obs.popup || obs.popupDismiss || obs.captureBlocked || !obs.elements?.length) return;
   const names = new Set<string>();
   const regions = new Set<Region>();
@@ -13,13 +15,7 @@ export function pageFeatures(obs: Observation): PageFeatures | undefined {
       names.add(el.desc);
     }
     if (!el.scrollable || !obs.screen || el.enabled === false) continue;
-    const [l, t, r, b] = el.bounds;
-    const { width, height } = obs.screen;
-    if (r <= width * 0.45) regions.add("left");
-    else if (l >= width * 0.15 && r > width * 0.75) regions.add("right");
-    else if (t >= height * 0.3) regions.add("bottom");
-    else if (b <= height * 0.4) regions.add("top");
-    else regions.add("main");
+    regions.add(scrollRegion(el.bounds, obs.screen));
   }
   const anchors = ANCHORS.filter(a => names.has(a));
   if (!anchors.length && !regions.size && !input) return;

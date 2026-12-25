@@ -31,6 +31,20 @@ export function inputKeyOf(pkg: string, n: UiNode): string {
   return `${pkg}|${n.resourceId || `${n.className}@${n.bounds?.join(",") ?? ""}`}`;
 }
 
+/** 微信聊天与全局搜索可能共用前台。仅用同帧输入框位置和公共控件识别。 */
+function wechatInput(pkg: string, activity: string | null, nodes: UiNode[], height?: number): Observation["inputRole"] {
+  if (pkg !== "com.tencent.mm" || !height) return;
+  const fields = nodes.filter(n => n.packageName === pkg && n.className.endsWith("EditText") && n.bounds && !n.password && n.enabled);
+  if (fields.length !== 1) return;
+  const [, top, , bottom] = fields[0]!.bounds!;
+  const labels = new Set(nodes.filter(n => n.packageName === pkg && !n.password && !n.className.endsWith("EditText") && n.bounds)
+    .flatMap(n => [n.text, n.contentDesc]));
+  const chat = activity?.endsWith(".ChattingUI") || ["发送", "切换到按住说话", "按住 说话", "表情"].some(t => labels.has(t));
+  if (chat && top >= height * 0.45) return "chat";
+  if (!chat && top >= 0 && bottom <= height * 0.25 && labels.has("取消") &&
+      ["搜索指定内容", "联系人", "群聊", "聊天记录", "搜一搜"].some(t => labels.has(t))) return "search";
+}
+
 export class Perception {
   private readonly hints = new Map<string, Set<string>>();
   private pendingHint: { key: string; textBefore: string } | null = null;
@@ -74,6 +88,7 @@ export class Perception {
     const screen = screenSize(nodes) ?? raw.screen;
     const showsHint = !!input && input.text !== "" && key !== null && (this.hints.get(key)?.has(input.text) ?? false);
     const shown = showsHint ? nodes.map((n) => (n === input ? { ...n, text: "" } : n)) : nodes;
+    const inputRole = wechatInput(pkg, activity, shown, screen?.height);
     const environment = raw.environment ?? null;
     // 弹窗：系统权限框任何时候都可以点；广告/更新提示只探测、不急着点（循环在一步没做成之后才用）。
     const popup = nodes.length > 0 ? findPopup(nodes, pkg, { generic: false }) : null;
@@ -87,7 +102,8 @@ export class Perception {
       inputFocused: input !== null,
       composerText: input && !input.password ? (showsHint ? "" : input.text) : null,
       composerShowsHint: showsHint,
-      pageKind: null,
+      pageKind: inputRole === "chat" ? "chat" : null,
+      ...(inputRole ? { inputRole } : {}),
       elements: screenElements(shown),
       ...(nodes.length > 0 ? { list: listItems(shown) } : {}),
       ...(screen ? { rankedScreen: rankedScreen(shown, pkg, screen.width) } : {}),

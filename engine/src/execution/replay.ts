@@ -3,7 +3,7 @@ import type { SkillStep } from "../skills/sandbox.ts";
 import type { ReplayRef, TargetElement } from "../trajectory/events.ts";
 import type { PageIndex, StartNavigator } from "./knowledge-adapters.ts";
 import type { Observation, Planner, PlannerView, Step } from "./loop.ts";
-import { swipePixels } from "./scroll.ts";
+import { replaySwipe } from "./scroll.ts";
 
 interface ReplayOptions {
   source: Omit<ReplayRef, "step" | "total" | "from" | "to">;
@@ -114,8 +114,8 @@ export class ReplayPlanner implements Planner {
       args[key] = value;
     }
     if (step.primitive === "act.swipe") {
-      const pixels = swipePixels(args, o.screen);
-      if (!pixels) return this.handover(view, "屏幕尺寸或滑动方向不可用");
+      const pixels = replaySwipe(args, o);
+      if (!pixels) return this.handover(view, "屏幕尺寸或滑动方向不可用，或无法唯一定位滚动容器");
       args = pixels;
     }
     this.replayed++;
@@ -172,6 +172,14 @@ export class ReplayPlanner implements Planner {
     this.navAttempts++;
     this.navigating = true;
     const first = route[0]!;
+    if (first.primitive === "act.swipe") {
+      const args = replaySwipe(first.args, o);
+      if (!args) {
+        this.deviation = { step: 0, reason: "起点导航的滚动区域已变化" };
+        return null;
+      }
+      return { kind: "act", action: { ...first, args } };
+    }
     const target = locateTarget(first.target, o, false);
     if (target && "reason" in target) {
       this.deviation = { step: 0, reason: target.reason };

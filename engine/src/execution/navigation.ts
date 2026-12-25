@@ -5,6 +5,7 @@ import { recordObservation } from "./observation-record.ts";
 import { actionOutcome, type RunRecorder } from "./run.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import { isCaptureScreen } from "../shared/screen-privacy.ts";
+import { replaySwipe } from "./scroll.ts";
 
 const XHS = "com.xingin.xhs";
 const DOUYIN = "com.ss.android.ugc.aweme";
@@ -200,6 +201,11 @@ async function observe(deps: NavigationDeps, rec: RunRecorder): Promise<Observat
 /** 经原语网关执行一个导航动作；返回是否放行且执行成功。 */
 async function perform(deps: NavigationDeps, rec: RunRecorder, a: PlannedAction): Promise<boolean> {
   const o = await deps.observer.observe();
+  if (a.primitive === "act.swipe" && (a.args.direction !== undefined || a.args.containerDirection !== undefined)) {
+    const args = replaySwipe(a.args, o);
+    if (!args) return false;
+    a = { ...a, args };
+  }
   const req = rec.record({
     type: "ActionRequested",
     source: "execution",

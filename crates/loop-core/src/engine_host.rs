@@ -288,7 +288,8 @@ impl<P: Phone> ShadowDevice<P> {
                     Some(Action::Swipe { .. }) if raw.get("container").is_some() => {
                         let before = frame.as_ref().unwrap();
                         let current = self.gateway.observe(ObserveMode::Tree).await;
-                        if !current.as_ref().is_ok_and(|now| before.foreground == now.foreground && valid_container(raw, now)) {
+                        if !current.as_ref().is_ok_and(|now| before.foreground == now.foreground
+                            && scroll_container(raw, now).is_some_and(|id| Some(id) == scroll_container(raw, before))) {
                             return self.complete(id, raw, sequence,
                                 json!({"ok":false,"error":"滚动区域已经变化，请重新观察"}),
                                 "rejected", Some("element_stale"));
@@ -874,20 +875,30 @@ fn tap_on_system_dialog(frame: &Observation, raw: &Value) -> bool {
         .is_some_and(|hit| (hit.x - x).abs() <= 40 && (hit.y - y).abs() <= 40)
 }
 
-fn valid_container(raw: &Value, frame: &Observation) -> bool {
-    let Some(tree) = frame.tree.as_ref() else { return false };
-    let Some([left, top, right, bottom]) = serde_json::from_value::<[i32; 4]>(raw["container"].clone()).ok() else {
-        return false;
-    };
-    let hits = tree.nodes.iter().filter(|n| {
+fn scroll_container<'a>(raw: &Value, frame: &'a Observation) -> Option<&'a str> {
+    let tree = frame.tree.as_ref()?;
+    let [left, top, right, bottom] = serde_json::from_value::<[i32; 4]>(raw["container"].clone()).ok()?;
+    let mut hits = tree.nodes.iter().filter(|n| {
         let b = n.bounds;
         n.scrollable && n.enabled && !n.password && frame.is_in_foreground(&n.package)
             && [b.left,b.top,b.right,b.bottom] == [left,top,right,bottom]
-    }).count();
-    hits == 1 && [("x1","y1"),("x2","y2")].iter().all(|(x,y)| {
-        raw[*x].as_i64().is_some_and(|v| (i64::from(left)..i64::from(right)).contains(&v)) &&
-        raw[*y].as_i64().is_some_and(|v| (i64::from(top)..i64::from(bottom)).contains(&v))
-    })
+    });
+    let node = hits.next()?;
+    if hits.next().is_some() { return None; }
+    let coord = |key: &str| i32::try_from(raw[key].as_i64()?).ok();
+    let (x1, y1, x2, y2) = (coord("x1")?, coord("y1")?, coord("x2")?, coord("y2")?);
+    if ![x1, x2].iter().all(|x| (left..right).contains(x)) || ![y1, y2].iter().all(|y| (top..bottom).contains(y)) {
+        return None;
+    }
+    // 读屏和派发之间若展开了新的半屏列表，终止原列表上的手势。
+    for other in tree.interesting().filter(|n| n.scrollable && n.enabled && n.idx != node.idx) {
+        let b = other.bounds;
+        if b.left <= left && b.top <= top && b.right >= right && b.bottom >= bottom { continue; }
+        if x1.max(x2) >= b.left && x1.min(x2) < b.right && y1.max(y2) >= b.top && y1.min(y2) < b.bottom {
+            return None;
+        }
+    }
+    Some(&node.id)
 }
 
 fn screen_dims(frame: &Observation) -> Option<(u32, u32)> {
@@ -972,7 +983,7 @@ fn shadow_action(
         }
         "swipe" if batch => {
             let frame = frame?;
-            if raw.get("container").is_some() && !valid_container(raw, frame) {
+            if raw.get("container").is_some() && scroll_container(raw, frame).is_none() {
                 return None;
             }
             if !policy?.matches_app(frame.foreground_package()) {
@@ -3789,6 +3800,22 @@ exec sleep 15
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn scroll_container_stops_on_overlapping_sheet_and_replaced_list() {
+        let frame = |id: &str, sheet: &str| Observation {
+            foreground: Some("com.sankuai.meituan/.Shop".into()),
+            tree: Some(UiTree::parse(&format!(r#"<hierarchy><node package="com.sankuai.meituan" bounds="[0,0][720,1280]">
+                <node package="com.sankuai.meituan" scrollable="true" resource-id="{id}" bounds="[180,200][720,1024]"/>
+                {sheet}</node></hierarchy>"#)).unwrap()),
+            ..Default::default()
+        };
+        let swipe = json!({"container":[180,200,720,1024],"x1":400,"y1":800,"x2":400,"y2":300});
+        assert_eq!(scroll_container(&swipe, &frame("list", "")), Some("list"));
+        assert_ne!(scroll_container(&swipe, &frame("replacement", "")), Some("list"));
+        let sheet = r#"<node package="com.sankuai.meituan" scrollable="true" bounds="[0,600][720,1200]"/>"#;
+        assert_eq!(scroll_container(&swipe, &frame("list", sheet)), None);
     }
 
     #[test]

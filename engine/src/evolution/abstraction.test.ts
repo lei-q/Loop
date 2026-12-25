@@ -791,6 +791,24 @@ describe("滑动进流程", () => {
     assert.deepEqual(pb.steps.map((s) => [s.action.primitive, s.action.args]), [["act.swipe", { direction: "up" }]]);
   });
 
+  test("容器滑动只保留区域、稳定资源 ID 和方向比例，缺少定位证据时拒绝入库", () => {
+    const extract = (containerId?: string) => extractTransitions([
+      ev(1, "RunStarted", { trigger: "user", task_text: "看看列表", mode: "learning" }),
+      ev(2, "ObservationTaken", { package: APP, activity: ".Shop", fingerprint: "fp-list", screen: { width: 1440, height: 2560 } }),
+      ev(3, "ActionRequested", { primitive: "act.swipe", channel: "L0", args: { x1: 720, y1: 1600, x2: 720, y2: 640,
+        container: [360,400,1440,2048], ratio: 0.6, containerId }, target: null, via_skill: null, inverse: null }),
+      ev(4, "GuardDecided", { verdict: "allow", risk_tier: "R0" }, { causation_id: "e3" }),
+      ev(5, "ActionExecuted", { ok: true, screen_changed: true, duration_ms: 300 }, { causation_id: "e3" }),
+      obs(6, "fp-list"),
+      ev(7, "SubgoalAccepted", { subgoal_id: "task", rule_results: { planner_claimed: true } }),
+    ]);
+    assert.equal(extract().transitions.length, 0);
+    assert.equal(extract("用户输入").transitions.length, 0);
+    assert.deepEqual(extract("app:id/list").transitions[0]?.action.args, {
+      containerId: "app:id/list", ratio: 0.6, region: "right", layout: "portrait", containerDirection: "up",
+    });
+  });
+
   test("照流程执行滑动：按当前屏宽高换算成像素", async () => {
     const { PlaybookPlanner } = await import("../execution/playbook-planner.ts");
     const pb = { id: "pb-1", app: APP, template: "看看列表", steps: [{ from: "n-list", to: "n-list", action: { primitive: "act.swipe", args: { direction: "up" }, target: null } }], outcomes: [], invalid: false };

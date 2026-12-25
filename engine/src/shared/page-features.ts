@@ -20,3 +20,11 @@ export function layoutOf(screen: { width: number; height: number } | undefined):
   if (screen.width === screen.height) return "square";
   return screen.width > screen.height ? "landscape" : "portrait";
 }
+
+export function scrollRegion([l, t, r, b]: readonly [number, number, number, number], screen: { width: number; height: number }): Region {
+  if (r <= screen.width * 0.45) return "left";
+  if (l >= screen.width * 0.15 && r > screen.width * 0.75) return "right";
+  if (t >= screen.height * 0.3) return "bottom";
+  if (b <= screen.height * 0.4) return "top";
+  return "main";
+}

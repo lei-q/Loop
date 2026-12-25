@@ -1,4 +1,5 @@
 import type { Observation, ScreenElement } from "./loop.ts";
+import { layoutOf, scrollRegion } from "../shared/page-features.ts";
 
 type Bounds = ScreenElement["bounds"];
 type Direction = "up" | "down" | "left" | "right";
@@ -12,9 +13,9 @@ export function swipePixels(
   const { width, height } = screen;
   const [left, top, right, bottom] = bounds ?? [0, 0, width, height];
   const x0 = Math.max(left, width * 0.1);
-  const x1 = Math.min(right, width * 0.9);
+  const x1 = Math.min(right - 1, width * 0.9);
   const y0 = Math.max(top, height * 0.15);
-  const y1 = Math.min(bottom, height * 0.72);
+  const y1 = Math.min(bottom - 1, height * 0.72);
   const ratio = args["ratio"] ?? (bounds ? 0.6 : 1);
   if (typeof ratio !== "number" || !Number.isFinite(ratio) || ratio <= 0 || ratio > 1) return null;
   const x = (x0 + x1) / 2;
@@ -31,6 +32,41 @@ export function swipePixels(
     return dx >= 8 ? { x1: Math.round(x + offset), y1: Math.round(y), x2: Math.round(x - offset), y2: Math.round(y) } : null;
   }
   return null;
+}
+
+/** 可学习的容器由资源 ID、布局和所在区域共同标识。屏幕像素仅供当次派发。 */
+export function containerSwipe(obs: Observation, container: ScreenElement, direction: Direction, ratio = 0.6) {
+  if (!obs.screen || !container.scrollable || container.enabled === false || obs.popup || obs.popupDismiss || obs.screenOnly) return null;
+  const bounds = container.bounds;
+  const matches = obs.elements?.filter(e => e.scrollable && e.enabled !== false && e.bounds.every((v, i) => bounds[i] === v));
+  if (matches?.length !== 1) return null;
+  const pixels = swipePixels({ direction, ratio }, obs.screen, bounds);
+  if (!pixels) return null;
+  // 子面板覆盖了手势的一部分时，不能把底层商品列表的滚动送给面板。
+  const [left, top, right, bottom] = bounds;
+  const blocked = obs.elements?.some(e => {
+    if (!e.scrollable || e.enabled === false || e === matches[0]) return false;
+    const [l, t, r, b] = e.bounds;
+    if (l <= left && t <= top && r >= right && b >= bottom) return false;
+    return Math.max(pixels.x1!, pixels.x2!) >= l && Math.min(pixels.x1!, pixels.x2!) < r &&
+      Math.max(pixels.y1!, pixels.y2!) >= t && Math.min(pixels.y1!, pixels.y2!) < b;
+  });
+  if (blocked) return null;
+  return { ...pixels, container: bounds, ratio, ...(container.resourceId ? { containerId: container.resourceId } : {}) };
+}
+
+export function replaySwipe(args: Record<string, unknown>, obs: Observation): Record<string, unknown> | null {
+  if (args.container !== undefined) return null;
+  if (args.containerId === undefined && args.region === undefined && args.containerDirection === undefined) return swipePixels(args, obs.screen);
+  if (!obs.screen || typeof args.containerId !== "string" || !args.containerId || args.layout !== layoutOf(obs.screen)) return null;
+  const screen = obs.screen;
+  const matches = obs.elements?.filter(e => e.scrollable && e.enabled !== false && e.resourceId === args.containerId &&
+    scrollRegion(e.bounds, screen) === args.region);
+  if (matches?.length !== 1) return null;
+  const { containerDirection: direction, ratio } = args;
+  if (direction !== "up" && direction !== "down" && direction !== "left" && direction !== "right") return null;
+  if (ratio !== undefined && typeof ratio !== "number") return null;
+  return containerSwipe(obs, matches[0]!, direction, ratio);
 }
 
 function labelsIn(elements: readonly ScreenElement[], bounds: Bounds): string[] {
@@ -75,10 +111,10 @@ export class ScrollSequence {
     if (!this.remaining) return { reason: "已达到滚动次数上限" };
     const signature = JSON.stringify(labels);
     if (this.seen.has(signature)) return { reason: "容器内没有新增内容，已停止滚动" };
-    const args = swipePixels({ direction: this.direction, ratio: this.ratio }, obs.screen, bounds);
+    const args = containerSwipe(obs, matches[0]!, this.direction, this.ratio);
     if (!args) return { reason: "容器可滑动区域不足" };
     this.seen.add(signature);
     this.remaining--;
-    return { args: { ...args, container: bounds } };
+    return { args };
   }
 }

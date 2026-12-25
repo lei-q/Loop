@@ -6,7 +6,7 @@ import type { ModelResponse, Part } from "./client.ts";
 import { firstJsonObject } from "./json.ts";
 import { isCaptureScreen } from "../shared/screen-privacy.ts";
 import { validWait, type WaitCondition } from "../shared/protocol.ts";
-import { ScrollSequence, swipePixels } from "../execution/scroll.ts";
+import { containerSwipe, ScrollSequence, swipePixels } from "../execution/scroll.ts";
 import { SEARCH_TAP_FEEDBACK, unsafeSearchTap } from "../execution/search-tap.ts";
 import type { ModelRouter } from "./router.ts";
 import { classifyModelError } from "./errors.ts";
@@ -414,9 +414,9 @@ export function toStep(d: Decision, obs: Observation, elements: readonly ScreenE
         onScroll?.(sequence);
         return act("act.swipe", first.args, null, "");
       }
-      const args = swipePixels({ direction: d.direction, ratio: d.ratio }, obs.screen, container.bounds);
+      const args = containerSwipe(obs, container, d.direction, d.ratio);
       if (!args) return "容器可滑动区域不足";
-      return act("act.swipe", { ...args, container: container.bounds }, null, "");
+      return act("act.swipe", args, null, "");
     }
     case "wait":
       return act("act.wait", { ms: 1500 }, null, "");

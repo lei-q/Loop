@@ -214,6 +214,52 @@ async fn android_stdio_readonly_search() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a foreground Meituan fixture with one visible scroll container"]
+async fn android_meituan_scroll() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    let (state, home, _) = isolated_phones().await?;
+    let phone = std::env::var("LOOP_ANDROID_TEST_PHONE")?;
+    let app = "com.sankuai.meituan";
+    let result = async {
+        let before = crate::android_bridge::call(
+            &state,
+            json!({"tool":"observe","phoneId":phone,"package":app}),
+        )
+        .await?;
+        let rows = before["elements"].as_array().context("未取得应用控件")?;
+        let containers: Vec<_> = rows
+            .iter()
+            .filter(|n| n["scrollable"] == true && n["enabled"] == true)
+            .collect();
+        ensure!(
+            containers.len() == 1 && before["truncated"] == false,
+            "首页需要唯一可见的滚动区"
+        );
+        let bounds = &containers[0]["bounds"];
+        let after = crate::android_bridge::call(
+            &state,
+            json!({"tool":"scroll","phoneId":phone,
+            "package":app,"bounds":bounds,"direction":"up"}),
+        )
+        .await?;
+        ensure!(
+            after["app"] == app && after["activity"] == before["activity"],
+            "页面发生跳转"
+        );
+        ensure!(!state.engine.orch.is_reserved(&phone), "占用未释放");
+        eprintln!(
+            "scroll bounds={bounds} changed={}",
+            before["elements"] != after["elements"]
+        );
+        Ok(())
+    }
+    .await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 #[ignore = "requires connected Android phones; read-only, isolated chat database"]
 async fn device_query_chat_acceptance() -> anyhow::Result<()> {
     use loop_core::Store;
