@@ -68,6 +68,8 @@ export interface BuiltinCandidateRecord {
   state: "candidate" | "promoted" | "rolled_back";
   installedAt: string;
   promotedAt?: string;
+  /** 现场验证的公共导航子图，只通过验签后的技能使用，不混入独立学习的本机图。 */
+  navigationGraph?: GraphSnapshot;
   validation?: { playbookId: string; runId: string; at: number; passed: boolean; failures: number };
 }
 
@@ -396,7 +398,7 @@ export class KnowledgeStore {
     const installed: string[] = [];
     const skipped: string[] = [];
     for (const item of items) {
-      if (this.builtin.candidates.some((c) => c.id === item.id)) {
+      if (this.builtin.candidates.some(c => c.id === item.id && (c.bundleId === item.bundleId || c.rollbackId === item.rollbackId))) {
         skipped.push(item.id);
         continue;
       }
@@ -415,14 +417,19 @@ export class KnowledgeStore {
   }
 
   /** 只有实际只读运行的结果可以激活自动召回；不复制到可被 curator 编辑的本地技能库。 */
-  recordBuiltinTrial(id: string, bundleId: string, playbookId: string, runId: string, passed: boolean, at: number): boolean {
-    if (!this.writes) return this.transaction(s => s.recordBuiltinTrial(id, bundleId, playbookId, runId, passed, at));
-    const c = this.builtin.candidates.find(c => c.id === id && c.bundleId === bundleId && c.kind === "skill" && c.state === "candidate");
-    if (!c || c.validation?.runId === runId) return false;
+  recordBuiltinTrial(id: string, bundleId: string, playbookId: string, runId: string, passed: boolean, at: number, graph?: GraphSnapshot): boolean {
+    if (!this.writes) return this.transaction(s => s.recordBuiltinTrial(id, bundleId, playbookId, runId, passed, at, graph));
+    const c = this.builtin.candidates.find(c => c.id === id && c.bundleId === bundleId && c.kind === "skill" && c.state !== "rolled_back");
+    if (!c || c.validation?.runId === runId || (c.validation && c.validation.at > at)) return false;
     c.validation = {playbookId,runId,at,passed,failures: passed ? 0 : (c.validation?.failures ?? 0) + 1};
     if (passed) {
       c.state = "promoted";
       c.promotedAt = new Date(at).toISOString();
+      if (graph) c.navigationGraph = PageGraph.fromSnapshot(graph).toSnapshot();
+    } else {
+      c.state = "candidate";
+      delete c.navigationGraph;
+      delete c.promotedAt;
     }
     this.persistBuiltin();
     return true;
@@ -456,9 +463,11 @@ export class KnowledgeStore {
    * 供按 rollbackId 精确回滚。与现有可信知识冲突时拒绝晋升，不覆盖已有内容。
    * 技能候选只把状态标为 promoted 并把内容交回调用方（由技能登记表安装）。
    */
-  promoteBuiltinCandidate(id: string, opts: { now: number }): { ok: boolean; error?: string; kind?: "knowledge" | "skill"; payload?: unknown } {
+  promoteBuiltinCandidate(id: string, opts: { now: number; bundleId?: string }): { ok: boolean; error?: string; kind?: "knowledge" | "skill"; payload?: unknown } {
     if (!this.writes) return this.transaction(s => s.promoteBuiltinCandidate(id, opts));
-    const cand = this.builtin.candidates.find((c) => c.id === id);
+    const matching = this.builtin.candidates.filter(c => c.id === id && (!opts.bundleId || c.bundleId === opts.bundleId));
+    if (matching.length > 1) return { ok: false, error: "请指定候选来源包" };
+    const cand = matching[0];
     if (!cand) return { ok: false, error: `没有这个内置候选：${id}` };
     if (cand.state !== "candidate") return { ok: false, error: `候选 ${id} 当前是 ${cand.state}，不能再次晋升` };
     if (cand.kind === "skill") {
@@ -511,7 +520,12 @@ export class KnowledgeStore {
     if (!contribution) {
       const affected = this.builtin.candidates.filter(c => c.rollbackId === rollbackId && c.state !== "rolled_back");
       if (!affected.length) return { ok: false, error: `没有回滚记录：${rollbackId}`, rolledBack };
-      for (const c of affected) c.state = "rolled_back";
+      for (const c of affected) {
+        c.state = "rolled_back";
+        rolledBack.nodes += c.navigationGraph?.nodes.length ?? 0;
+        rolledBack.edges += c.navigationGraph?.edges.length ?? 0;
+        delete c.navigationGraph;
+      }
       this.persistBuiltin();
       return {ok:true, rolledBack};
     }
@@ -554,7 +568,10 @@ export class KnowledgeStore {
       rolledBack.playbooks++;
     }
     if (playbooksChanged) this.persistPlaybooks();
-    for (const c of this.builtin.candidates) if (c.rollbackId === rollbackId) c.state = "rolled_back";
+    for (const c of this.builtin.candidates) if (c.rollbackId === rollbackId) {
+      c.state = "rolled_back";
+      delete c.navigationGraph;
+    }
     this.builtin.contributions = this.builtin.contributions.filter((c) => c.rollbackId !== rollbackId);
     this.persistBuiltin();
     return { ok: true, rolledBack };

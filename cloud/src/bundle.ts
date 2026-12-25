@@ -76,6 +76,7 @@ export function buildBundleFromAggregate(
     if (skill.status !== "candidate" || skill.sampleEvents.length < 2) continue;
     candidates.push({
       kind: "skill",
+      ...(skill.navigation ? { navigation: skill.navigation } : {}),
       id: skill.id,
       payload: skillPayload(skill),
       provenance: "builtin",
@@ -107,6 +108,8 @@ export function buildBundleFromAggregate(
     keyId: cfg.bundleKeyId,
   };
   const bundleId = `bnd-${shortHash(canonicalJson(content), 16)}`;
+  // 内容摘要确定版本后，再给每个版本分配独立的撤回范围。
+  for (const candidate of candidates) candidate.rollbackId = "rb-" + shortHash(bundleId + ":" + candidate.id, 16);
   const unsigned: Omit<BuiltinBundle, "signature"> = {
     schemaVersion: BUNDLE_SCHEMA_VERSION,
     bundleId,

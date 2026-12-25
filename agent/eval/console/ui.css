@@ -72,6 +72,22 @@ footer{justify-content:space-between;margin:20px 0;flex-wrap:wrap}
 .stats div{color:var(--muted);font-size:12px;background:var(--soft);padding:12px 14px;border-radius:8px}
 .stats b{display:block;font-size:20px;font-weight:500;margin-top:6px;color:var(--fg)}
 .stats b.mint{color:var(--mint)}.stats b.red{color:var(--red)}
+.cloudWorkspace .cloudEntry{padding:14px 0;border-top:1px solid var(--line);margin-top:12px;overflow-wrap:anywhere}
+.cloudEntry .row,.cloudEntry details,.cloudEntry input{margin-top:8px}
+.cloudEntry label{display:grid;gap:4px;max-width:410px}
+.cloudWorkspace [role=alert]{color:var(--red);margin-bottom:16px}
+.cloudWorkspace [role=status]{color:var(--mint);margin-bottom:16px}
+.cloudWorkspace h2{margin:0 0 8px;font-size:17px}
+.cloudWorkspace>h2{margin-top:24px}
+.cloudWorkspace summary{font-size:14px;color:var(--dim)}
+.cloudWorkspace .filters button{white-space:normal;overflow-wrap:anywhere}
+.cloudWorkspace .item[aria-pressed=true]{background:var(--hover)}
+.cloudVersions{margin:16px 0}
+@media(prefers-color-scheme:light){
+  :root:has(.cloudWorkspace){color-scheme:light;--bg:#f7f7f5;--panel:#fff;--soft:#f1f2ee;--hover:#e6eee9;--fg:#17231d;--dim:#42554b;--muted:#58675f;--line:#d7ded9;--edge:#b8c6be;--mint:#006644;--red:#a41c30}
+  .cloudWorkspace button.primary:hover{background:var(--mint);color:var(--panel)}
+}
+@media(max-width:520px){.cloudWorkspace .stats{grid-template-columns:1fr 1fr}.cloudWorkspace .row{flex-wrap:wrap}}
 .table{overflow:auto;max-height:360px;margin-top:14px}table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}
 th{font-weight:500;color:var(--muted)}th,td{padding:9px 6px;border-bottom:1px solid var(--line)}
 .wide{margin:0 0 16px;padding:14px}.wide div{background:none}

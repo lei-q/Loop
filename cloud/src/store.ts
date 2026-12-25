@@ -1,11 +1,8 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { BuiltinBundle, CloudEvolutionPackage } from "./protocol.ts";
-
-/**
- * 云端文件存储（P0 本地服务）：全部数据落在数据目录的 JSON 文件里，原子写入。
- * 生产部署应替换为数据库/对象存储；这里先保证幂等、可审计、可重跑。
- */
+import type { Release } from "./release.ts";
 
 export interface StoredPackage {
   packageId: string;
@@ -30,7 +27,7 @@ export interface InstallationRecord {
 
 export interface AuditEntry {
   at: string;
-  kind: "ingest" | "duplicate" | "reject" | "rate_limit" | "bundle" | "pull" | "receipt";
+  kind: "ingest" | "duplicate" | "reject" | "rate_limit" | "bundle" | "pull" | "receipt" | "release" | "retention" | "register" | "revoke" | "rotate";
   installationId?: string;
   packageId?: string;
   bundleId?: string;
@@ -44,12 +41,17 @@ export interface BundleRecord {
 }
 
 export interface ReceiptRecord {
+  counters?: Usage;
+  sinceMs?: number;
+  throughMs?: number;
   bundleId: string;
   installationId: string;
   status: string;
   reason?: string;
   at: string;
 }
+
+export type Usage = Record<"success" | "failed" | "fallback" | "verified" | "incident" | "costMicros" | "priced" | "decisions" | "durationMs", number>;
 
 export interface ResearchItem {
   id: string;
@@ -67,117 +69,122 @@ export interface ResearchItem {
   createdAt: string;
 }
 
-function writeAtomic(file: string, data: string): void {
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, data);
-  renameSync(tmp, file);
-}
 
+/** 和旧 JSON 服务共用数据目录，首次打开时在一个事务内迁移旧快照。 */
 export class CloudStore {
-  private readonly dir: string;
+  private readonly db: DatabaseSync;
+  private writing = false;
 
   constructor(dir: string) {
-    this.dir = dir;
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(join(dir, "evolution.sqlite"));
+    this.db.exec(`PRAGMA busy_timeout=5000;
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS records (
+        collection TEXT NOT NULL, id TEXT NOT NULL, content TEXT NOT NULL,
+        PRIMARY KEY(collection,id)
+      );
+      CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY, at TEXT NOT NULL, content TEXT NOT NULL);`);
+    this.transaction(() => {
+      if (this.get("metadata", "migrated")) return;
+      const legacy = <T>(name: string, fallback: T): T => {
+        const path = join(dir, name + ".json");
+        return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as T : fallback;
+      };
+      for (const p of legacy<StoredPackage[]>("packages", [])) this.appendPackage(p);
+      for (const i of Object.values(legacy<Record<string, InstallationRecord>>("installations", {}))) this.saveInstallation(i);
+      for (const b of legacy<BundleRecord[]>("bundles", [])) this.saveBundle(b);
+      for (const r of legacy<ReceiptRecord[]>("receipts", [])) this.addReceipt(r);
+      this.saveResearch(legacy("research", []));
+      this.saveAggregate(legacy("aggregates", null));
+      const log = join(dir, "audit.jsonl");
+      if (existsSync(log)) {
+        for (const line of readFileSync(log, "utf8").split("\n")) {
+          if (!line.trim()) continue;
+          let row: AuditEntry;
+          try { row = JSON.parse(line); } catch { continue; }
+          if (row?.at) this.audit(row);
+        }
+      }
+      this.set("metadata", "migrated", true);
+    });
   }
 
-  private path(name: string): string {
-    return join(this.dir, name);
+  close(): void { this.db.close(); }
+
+  transaction<T>(work: () => T): T {
+    if (this.writing) return work();
+    this.db.exec("BEGIN IMMEDIATE");
+    this.writing = true;
+    try {
+      const result = work();
+      if (result instanceof Promise) throw new Error("事务必须同步执行");
+      this.db.exec("COMMIT");
+      return result;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    } finally {
+      this.writing = false;
+    }
   }
 
-  private readJson<T>(name: string, fallback: T): T {
-    const file = this.path(name);
-    if (!existsSync(file)) return fallback;
-    return JSON.parse(readFileSync(file, "utf8")) as T;
+  private get<T>(collection: string, id: string): T | null {
+    const row = this.db.prepare("SELECT content FROM records WHERE collection=? AND id=?").get(collection, id);
+    return row ? JSON.parse(String(row.content)) as T : null;
   }
 
-  private writeJson(name: string, data: unknown): void {
-    mkdirSync(this.dir, { recursive: true });
-    writeAtomic(this.path(name), JSON.stringify(data, null, 1));
+  private all<T>(collection: string): T[] {
+    return this.db.prepare("SELECT content FROM records WHERE collection=? ORDER BY rowid").all(collection)
+      .map(row => JSON.parse(String(row.content)) as T);
   }
 
-  packages(): StoredPackage[] {
-    return this.readJson<StoredPackage[]>("packages.json", []);
+  private set(collection: string, id: string, data: unknown): void {
+    this.db.prepare(`INSERT INTO records VALUES (?,?,?) ON CONFLICT(collection,id)
+      DO UPDATE SET content=excluded.content`).run(collection, id, JSON.stringify(data));
   }
 
-  appendPackage(rec: StoredPackage): void {
-    const all = this.packages();
-    all.push(rec);
-    this.writeJson("packages.json", all);
-  }
-
+  packages(): StoredPackage[] { return this.all("packages"); }
+  appendPackage(rec: StoredPackage): void { this.set("packages", rec.packageId, rec); }
   installations(): Record<string, InstallationRecord> {
-    return this.readJson<Record<string, InstallationRecord>>("installations.json", {});
+    return Object.fromEntries(this.all<InstallationRecord>("installations").map(i => [i.anonymousId, i]));
   }
-
-  installation(id: string): InstallationRecord | null {
-    return this.installations()[id] ?? null;
-  }
-
-  saveInstallation(rec: InstallationRecord): void {
-    const all = this.installations();
-    all[rec.anonymousId] = rec;
-    this.writeJson("installations.json", all);
-  }
-
-  bundles(): BundleRecord[] {
-    return this.readJson<BundleRecord[]>("bundles.json", []);
-  }
-
-  bundle(bundleId: string): BundleRecord | null {
-    return this.bundles().find((b) => b.bundleId === bundleId) ?? null;
-  }
-
-  saveBundle(rec: BundleRecord): void {
-    const all = this.bundles();
-    if (all.some((b) => b.bundleId === rec.bundleId)) return;
-    all.push(rec);
-    this.writeJson("bundles.json", all);
-  }
-
-  research(): ResearchItem[] {
-    return this.readJson<ResearchItem[]>("research.json", []);
-  }
-
-  saveResearch(items: ResearchItem[]): void {
-    this.writeJson("research.json", items);
-  }
-
-  latestAggregate(): unknown | null {
-    return this.readJson<unknown>("aggregates.json", null);
-  }
-
-  saveAggregate(snapshot: unknown): void {
-    this.writeJson("aggregates.json", snapshot);
-  }
-
-  receipts(): ReceiptRecord[] {
-    return this.readJson<ReceiptRecord[]>("receipts.json", []);
-  }
-
+  installation(id: string): InstallationRecord | null { return this.get("installations", id); }
+  saveInstallation(rec: InstallationRecord): void { this.set("installations", rec.anonymousId, rec); }
+  bundles(): BundleRecord[] { return this.all("bundles"); }
+  bundle(id: string): BundleRecord | null { return this.get("bundles", id); }
+  saveBundle(rec: BundleRecord): void { this.set("bundles", rec.bundleId, rec); }
+  research(): ResearchItem[] { return this.get<ResearchItem[]>("snapshots", "research") ?? []; }
+  saveResearch(items: ResearchItem[]): void { this.set("snapshots", "research", items); }
+  latestAggregate(): unknown | null { return this.get("snapshots", "aggregate"); }
+  saveAggregate(snapshot: unknown): void { this.set("snapshots", "aggregate", snapshot); }
+  receipts(): ReceiptRecord[] { return this.all("receipts"); }
   addReceipt(rec: ReceiptRecord): void {
-    const all = this.receipts();
-    all.push(rec);
-    this.writeJson("receipts.json", all);
+    this.set("receipts", [rec.bundleId, rec.installationId, rec.status].join("/"), rec);
+  }
+  release(id: string): Release | null { return this.get("releases", id); }
+  identity(keyId: string): { installationId: string; publicKey: string; revoked: boolean } | null {
+    return this.get("identities", keyId);
+  }
+  saveIdentity(keyId: string, record: { installationId: string; publicKey: string; revoked: boolean }): void {
+    this.set("identities", keyId, record);
+  }
+  saveRelease(record: Release): void { this.set("releases", record.bundleId, record); }
+  releases(): Release[] { return this.all("releases"); }
+
+  prune(cutoff: string): void {
+    for (const [collection, field] of [["packages", "receivedAt"], ["receipts", "at"], ["installations", "lastSeenAt"]]) {
+      this.db.prepare("DELETE FROM records WHERE collection=? AND json_extract(content,?) < ?")
+        .run(collection!, "$." + field, cutoff);
+    }
+    this.db.prepare("DELETE FROM audit WHERE at < ?").run(cutoff);
   }
 
   audit(entry: AuditEntry): void {
-    mkdirSync(this.dir, { recursive: true });
-    appendFileSync(this.path("audit.jsonl"), JSON.stringify(entry) + "\n");
+    this.db.prepare("INSERT INTO audit(at,content) VALUES (?,?)").run(entry.at, JSON.stringify(entry));
   }
 
   readAudit(): AuditEntry[] {
-    const file = this.path("audit.jsonl");
-    if (!existsSync(file)) return [];
-    const out: AuditEntry[] = [];
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        out.push(JSON.parse(line) as AuditEntry);
-      } catch {
-        // 坏行跳过
-      }
-    }
-    return out;
+    return this.db.prepare("SELECT content FROM audit ORDER BY seq").all().map(row => JSON.parse(String(row.content)));
   }
 }

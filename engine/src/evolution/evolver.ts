@@ -142,6 +142,7 @@ export async function abstractAll(opts: {
         const reuseRecorded = usedPlaybook ? (store.playbook(usedPlaybook)?.outcomes.some((o) => o.runId === runId) ?? false) : false;
         const env = environmentIssues(events);
         if (judgment.admit) {
+          // 包贡献的入口由独立验证记录管理。禁止复制成无来源的本地经验，便于撤回。
           const ex = extractTransitions(events, opts.sketchFor?.(scope));
           dropped = ex.dropped;
           const apps = new Set(ex.transitions.map((t) => t.app));

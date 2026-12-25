@@ -82,6 +82,9 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         if let Err(e) = house.cycle {
             log::warn!("evolution cycle ({}): {e}", part.scope);
         }
+        if let Some(result) = &house.sync {
+            crate::idle_feedback::save_sync_status(&part.dir, result);
+        }
         match house.sync {
             Some(Err(e)) => log::warn!("idle feedback: {e}"),
             Some(Ok(report)) if report["ran"] == true => log::info!(

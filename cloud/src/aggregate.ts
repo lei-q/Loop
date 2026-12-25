@@ -1,5 +1,6 @@
 import type { CloudEvolutionPackage, FailureCluster } from "./protocol.ts";
-import { cmpVersion, shortHash } from "./protocol.ts";
+import { canonicalJson, cmpVersion, shortHash } from "./protocol.ts";
+import type { NavigationSample } from "../../engine/src/feedback/navigation-sample.ts";
 import type { ResearchItem } from "./store.ts";
 
 /**
@@ -61,6 +62,7 @@ export interface CandidateExperience {
 }
 
 export interface SkillDraft {
+  navigation?: NavigationSample;
   id: string;
   steps: SkillStepDraft[];
   installs: string[];
@@ -132,6 +134,19 @@ export interface AggregateOptions {
   generatedAt: string;
   minInstalls: number;
   researchMinCount: number;
+}
+
+function searchPrefix(events: unknown[]): unknown[] | null {
+  const frames = events as { type: string; payload: Record<string, unknown> }[];
+  const i = frames.findIndex(e => e.type === "ActionRequested");
+  const action = frames[i]?.payload;
+  const from = frames.slice(0, i).reverse().find(e => e.type === "ObservationTaken");
+  const receipt = frames[i + 1], to = frames[i + 2];
+  if (!from || !action || action.primitive !== "act.tap" || (action.target as { text?: string } | null)?.text !== "搜索" ||
+      !action.args || Object.keys(action.args as object).length || receipt?.type !== "ActionExecuted" || !receipt.payload.ok ||
+      !receipt.payload.screen_changed || to?.type !== "ObservationTaken" || from.payload.package !== to.payload.package ||
+      frames[0]?.type !== "RunStarted" || frames.at(-1)?.type !== "RunFinished") return null;
+  return [frames[0], from, frames[i], receipt, to, frames.at(-1)];
 }
 
 export function aggregatePackages(contributions: readonly PackageContribution[], opts: AggregateOptions): AggregateResult {
@@ -270,7 +285,10 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     }
 
     for (const c of pkg.cases ?? []) {
-      const steps = c.outcome === "success" ? skillStepsFromEvents(c.events) : null;
+      // 完整任务可以包含后续输入，进入导航候选的只有已核验的入口动作。
+      const events = c.navigation ? searchPrefix(c.events) : c.events;
+      if (!events) continue;
+      const steps = skillStepsFromEvents(events);
       if (!steps) continue;
       const apps = new Set(
         c.events.flatMap((e) => {
@@ -279,21 +297,27 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
         }),
       );
       if (apps.size !== 1 || (pkg.app && !apps.has(pkg.app.packageHash))) continue;
-      const signature = JSON.stringify([bucketKey, [...apps], c.knowledgeVersion, steps]);
+      const signature = c.navigation ? canonicalJson([bucketKey, [...apps], c.knowledgeVersion, steps, c.navigation])
+        : JSON.stringify([bucketKey, [...apps], c.knowledgeVersion, steps]);
       const id = `cloud.flow.${shortHash(signature, 12)}`;
       let row = skills.get(id);
       if (!row) {
         row = {
-          draft: { id, steps, appHash: [...apps][0]!, installs: [], runIds: [], sampleEvents: [], successRuns: 0, failRuns: 0, status: "observing" },
+          draft: { id, steps, appHash: [...apps][0]!, installs: [], runIds: [], sampleEvents: [], successRuns: 0, failRuns: 0, status: "observing",
+            ...(c.navigation ? { navigation: c.navigation } : {}) },
           installs: new Set(),
         };
         skills.set(id, row);
+      }
+      if (c.outcome === "fail") {
+        row.draft.failRuns++;
+        continue;
       }
       const newInstall = !row.installs.has(installationId);
       row.installs.add(installationId);
       addCapped(row.draft.runIds, [c.runId], 20);
       row.draft.successRuns++;
-      if (newInstall && row.draft.sampleEvents.length < 3) row.draft.sampleEvents.push(c.events);
+      if (newInstall && row.draft.sampleEvents.length < 3) row.draft.sampleEvents.push(events);
     }
   }
 
@@ -329,7 +353,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
   const resultSkills: SkillDraft[] = [...skills.values()]
     .map(({ draft, installs: inst }) => {
       const row: SkillDraft = { ...draft, installs: [...inst].sort(), sampleEvents: draft.sampleEvents.map((e) => [...e]) };
-      row.status = row.installs.length >= opts.minInstalls ? "candidate" : "observing";
+      row.status = row.installs.length >= opts.minInstalls && row.successRuns > row.failRuns ? "candidate" : "observing";
       return row;
     })
     .sort((a, b) => b.installs.length - a.installs.length || a.id.localeCompare(b.id));

@@ -1,0 +1,154 @@
+import { useEffect, useRef, useState } from "react";
+import type { CloudResult, Overview } from "./cloud";
+import type { ReleaseAction, Role, Stage } from "../../../cloud/src/release.ts";
+
+type Action = ReleaseAction["action"];
+type ReleaseRow = Overview["releases"][number];
+const roles: Record<Role, string> = { viewer: "查看", reviewer: "审核", publisher: "发布" };
+const stages: Record<Stage, string> = { pending: "待审核", evidence: "待补证", rejected: "已驳回", approved: "已通过",
+  internal: "内部验证", live: "灰度发布", paused: "已暂停", withdrawn: "已撤回" };
+const labels: Record<Action, string> = { approve: "通过审核", reject: "驳回", evidence: "要求补证", publish: "发布到内部设备",
+  expand: "扩大灰度", pause: "暂停分发", resume: "恢复分发", withdraw: "撤回更新" };
+const failureNames: Record<string, string> = { perception: "页面识别", task_gap: "任务理解", app_gap: "应用知识缺口", page_gap: "页面知识缺口",
+  environment: "设备环境", execution_fault: "执行异常", guard_leak: "守卫漏拦", judge_error: "核验错误", capability_gap: "能力缺口", other: "其他" };
+const date = (v: string) => new Date(v).toLocaleString("zh-CN", { hour12: false });
+
+function availableActions(r: ReleaseRow, role: Role): Action[] {
+  if (role === "reviewer" && ["pending", "evidence"].includes(r.stage)) return ["approve", "evidence", "reject"];
+  if (role !== "publisher") return [];
+  if (r.stage === "approved") return ["publish"];
+  if (r.stage === "paused") return ["resume", "withdraw"];
+  if (["internal", "live"].includes(r.stage)) return r.percent < 100 ? ["expand", "pause", "withdraw"] : ["pause", "withdraw"];
+  return [];
+}
+
+function ReleasePanel({ row, data, loading, submit }: {
+  row: ReleaseRow; data: Overview; loading: boolean; submit: (operation: ReleaseAction) => Promise<void>;
+}) {
+  const [action, choose] = useState<Action>();
+  const [evidence, edit] = useState("");
+  const actions = availableActions(row, data.actor.role);
+  const review = data.actor.role === "reviewer";
+  const next = [1, 10, 50, 100].find(v => v > row.percent);
+  const metrics = row.metrics;
+  return <section>
+    <div className="row"><h2>{stages[row.stage]}{row.percent ? " · " + row.percent + "%" : ""}</h2><code>{row.bundleId}</code></div>
+    <p>{row.fixtures} 份回放样本 · {row.candidates.length} 项候选 · {date(row.expires)} 到期</p>
+    {row.evidence && <p>审核记录 {row.evidence} · {row.reviewer}</p>}
+    <div className="stats">{([
+      ["下载", metrics.downloaded], ["安装", metrics.installed], ["验证", metrics.verified], ["实际使用", metrics.used],
+      ["独立成功", metrics.success], ["模型接手", metrics.fallback], ["失败", metrics.failed], ["已回退", metrics.reverted],
+    ] as const).map(([label, value]) => <div key={label}>{label} · {["验证", "独立成功", "模型接手", "失败"].includes(label) ? "任务数" : "安装数"}<b>{value}</b></div>)}</div>
+    {metrics.runs > 0 && <p>平均决策 {metrics.averageDecisions?.toFixed(1)} 次 · 平均用时 {((metrics.averageMs ?? 0) / 1000).toFixed(1)} 秒 ·
+      {metrics.averageCostMicros === null ? " 费用未知" : " 平均费用 $" + (metrics.averageCostMicros / 1_000_000).toFixed(4)}
+      {metrics.runs > metrics.priced && `（${metrics.runs - metrics.priced} 次缺少价格）`}</p>}
+    {metrics.incident > 0 && <p role="alert">{metrics.incident} 次任务报告了异常操作</p>}
+    <h3>本次更新</h3>
+    {row.candidates.map(id => {
+      const skill = data.candidates.find(c => c.id === id);
+      if (!skill) return <p key={id}>历史候选 <code>{id}</code></p>;
+      const route = skill.navigation;
+      return <div className="cloudEntry" key={id}>
+        <b>{skill.app} · {skill.steps.map(step => step === "act.back" ? "返回" : step).join(" → ")}</b>
+        <p>{skill.installs} 个独立安装支持 · {skill.success} 次成功 · {skill.failed} 次失败</p>
+        {route && <details><summary>核对页面特征 · {route.version} · {route.from.layout === "portrait" ? "竖屏" : "横屏或方屏"}</summary>
+          <p>起点　{route.from.anchors.join("、")}　<code>{route.from.skeleton}</code></p>
+          <p>终点　{route.to.anchors.join("、")} · 有输入框　<code>{route.to.skeleton}</code></p>
+        </details>}
+      </div>;
+    })}
+    {actions.length > 0 && <div className="cloudEntry">
+      {review && <label>评测或审核记录编号<input value={evidence} disabled={loading} onChange={e => edit(e.target.value)} placeholder="字母、数字、点、下划线或短横线"/></label>}
+      {action ? <div role="group" aria-label="操作确认">
+        <p>确认{labels[action]}{action === "expand" ? "至 " + next + "%" : ""}？本次涉及 {row.candidates.length} 项候选。</p>
+        <div className="row"><button disabled={loading} onClick={() => choose(undefined)}>取消</button>
+          <button className="primary" disabled={loading} onClick={() => void submit({ action, bundleId: row.bundleId,
+            revision: row.revision, ...(review ? { evidence: evidence.trim() } : {}) })}>确认{labels[action]}</button></div>
+      </div> : <div className="row">{actions.map((op, i) => <button key={op} disabled={loading || (review && !/^[a-zA-Z0-9._-]{3,100}$/.test(evidence.trim()))}
+        className={i === 0 ? "primary" : ""} onClick={() => choose(op)}>{labels[op]}{op === "expand" ? "至 " + next + "%" : ""}</button>)}</div>}
+    </div>}
+    <h3>操作记录</h3>
+    {data.audit.filter(e => e.bundleId === row.bundleId).map(e => <p key={String(e.detail?.revision)}>
+      {date(e.at)} · {String(e.detail?.actor)} · {labels[e.detail?.action as Action]}
+    </p>)}
+    {!row.revision && <small>暂无审核记录</small>}
+  </section>;
+}
+
+export function CloudWorkspace() {
+  const [data, setData] = useState<Overview>();
+  const [error, setError] = useState("");
+  const [selected, select] = useState(sessionStorage.getItem("loop-cloud-bundle") ?? "");
+  const [filter, setFilter] = useState(sessionStorage.getItem("loop-cloud-filter") ?? "");
+  const [loading, setLoading] = useState(false);
+  const lock = useRef(false);
+  const [notice, setNotice] = useState("");
+  async function refresh(action?: ReleaseAction) {
+    if (lock.current) return;
+    lock.current = true;
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await fetch("/api", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ space: "cloud", report: true, action }) });
+      if (!res.ok) throw Error("调试台连接失败");
+      const state: CloudResult = await res.json();
+      if (state.status !== "connected") {
+        if (state.status === "denied" || state.status === "unconfigured") setData(undefined);
+        setError(state.error);
+        return;
+      }
+      setData(state.data);
+      if (action) setNotice(labels[action.action] + "已完成");
+    } catch {
+      setError("调试台连接失败，请刷新核对");
+    } finally { lock.current = false; setLoading(false); }
+  }
+  useEffect(() => { void refresh(); }, []);
+  const rows = data?.releases.filter(r => !filter || r.candidates.includes(filter)) ?? [];
+  const current = rows.find(r => r.bundleId === selected) ?? rows[0];
+  const totals = data?.totals;
+  function inspect(id: string) {
+    setFilter(id);
+    sessionStorage.setItem("loop-cloud-filter", id);
+  }
+  return <main className="cloudWorkspace">
+    <div className="heading"><div><h1>应用知识与发布</h1>
+      {data && <small>{data.actor.name} · {roles[data.actor.role]}权限{data.generatedAt ? " · 统计更新于 " + date(data.generatedAt) : ""}</small>}</div>
+      <button disabled={loading} onClick={() => void refresh()}>{loading ? "读取中…" : "刷新"}</button></div>
+    {error && <p role="alert">{error}{data && "。下方为上次读取的结果。"}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {data && !totals && <section className="empty">尚未收到进化反馈</section>}
+    {data && totals && <>
+      <div className="tiles">
+        <article><span>任务完成率</span><b>{totals.runs ? (100 * totals.success / totals.runs).toFixed(1) + "%" : "—"}</b>
+          <small>{totals.success} / {totals.runs} 次{totals.runs < 20 && " · 样本不足"}</small></article>
+        <article><span>参与反馈</span><b>{data.counts.installs}</b><small>独立安装</small></article>
+        <article><span>共性问题</span><b>{data.counts.research}</b><small>{totals.failure} 次任务失败</small></article>
+        <article><span>待审核更新</span><b>{data.releases.filter(r => r.stage === "pending").length}</b><small>共 {data.releases.length} 个包</small></article>
+      </div>
+      <details className="cloudVersions"><summary>按版本查看任务表现</summary>
+        <div className="table"><table><thead><tr><th>客户端</th><th>引擎</th><th>安装数</th><th>完成 / 总计</th><th>失败</th><th>中止</th></tr></thead>
+          <tbody>{data.versions.map(r => <tr key={r.group}><td>{r.clientVersion}</td><td>{r.engineVersion}</td><td>{r.installs}</td>
+            <td>{r.success} / {r.runs}{r.runs < 20 && " · 样本不足"}</td><td>{r.failure}</td><td>{r.aborted}</td></tr>)}</tbody></table></div>
+      </details>
+      {data.issues.length > 0 && <section><h2>问题诊断</h2>{data.issues.map(issue => <div className="cloudEntry" key={issue.id}>
+        <div className="row"><b>{issue.app} · {failureNames[issue.primary] ?? issue.primary}</b>
+          <span>{issue.count} 次 · {issue.installs} 个安装</span></div><p>{issue.suggestion ?? "证据不足，继续观察"}</p>
+      </div>)}</section>}
+      <h2>导航候选与版本</h2>
+      <div className="filters"><button aria-pressed={!filter} onClick={() => inspect("")}>全部更新</button>
+        {data.candidates.map(c => <button key={c.id} aria-pressed={filter === c.id} onClick={() => inspect(c.id)}>
+          {c.app} · {c.steps.map(s => s === "act.back" ? "返回" : s).join(" → ")} · {c.installs} 个安装{c.status === "observing" && " · 观察中"}</button>)}</div>
+      {!rows.length ? <section className="empty">{filter ? "当前候选暂无可审核的更新包" : "暂无更新包"}</section> :
+        <div className="layout"><aside><div className="sidehead">版本记录 <small>{rows.length} 个包</small></div><div className="scroll">
+          {rows.map(row => <button key={row.bundleId} className="item" disabled={loading} aria-pressed={row.bundleId === current?.bundleId}
+            onClick={() => { select(row.bundleId); sessionStorage.setItem("loop-cloud-bundle", row.bundleId); }}>
+            <div><span>{stages[row.stage]}</span><em>{date(row.at)}</em></div><p>{row.bundleId}</p><small>{row.candidates.length} 项候选 · {row.metrics.installed} 次安装</small>
+          </button>)}</div></aside>
+          {current && <ReleasePanel key={current.bundleId + current.revision} row={current} data={data} loading={loading || !!error} submit={refresh}/>}
+        </div>}
+    </>}
+  </main>;
+}

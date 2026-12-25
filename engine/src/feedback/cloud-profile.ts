@@ -1,3 +1,5 @@
+import { validNavigation } from "./navigation-sample.ts";
+
 /** 联调域只允许固定的导航词与统计事实。用户文字、任意控件、观察内容不能成为云端技能。 */
 const hash = /^app-[a-f0-9]{16}$/;
 const opaque = /^ref-[a-f0-9]{24}$/;
@@ -156,6 +158,7 @@ export function validProjection(pkg: unknown): boolean {
         (c) =>
           record(c) &&
           match(c.runId, opaque) &&
+          (c.navigation === undefined || (c.outcome === "success" && validNavigation(c.navigation))) &&
           exact(c.expected, "outcome") &&
           op(c.rootOperation) &&
           (c.failureTag === null || tag(c.failureTag)) &&
@@ -175,6 +178,6 @@ export function privacyText(value: unknown): string {
     if (typeof v !== "string") return v;
     if (key === "digest" && /^[0-9a-f]{64}$/.test(v)) return "";
     if (key === "value" && /^[A-Za-z0-9+/]{86}==$/.test(v)) return "";
-    return v.replace(/\b(?:anon|smp|app|ref|pkg|inst)-[a-f0-9]{16,64}\b/g, "[摘要]");
+    return v.replace(/\b(?:anon|smp|app|ref|pkg|inst|page)-[a-f0-9]{16,64}\b/g, "[摘要]");
   });
 }

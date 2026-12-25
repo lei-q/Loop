@@ -1,0 +1,134 @@
+import { shortHash, type BuiltinBundle } from "./protocol.ts";
+import type { CloudStore } from "./store.ts";
+
+export type Role = "viewer" | "reviewer" | "publisher";
+export type Member = { name: string; role: Role };
+export type Stage = "pending" | "evidence" | "rejected" | "approved" | "internal" | "live" | "paused" | "withdrawn";
+export type Release = {
+  bundleId: string;
+  revision: number;
+  stage: Stage;
+  percent: number;
+  at: string;
+  baseline?: Record<string, import("./store.ts").Usage>;
+  evidence?: string;
+  reviewer?: string;
+};
+export interface ReleaseAction {
+  bundleId: string;
+  revision: number;
+  action: "approve" | "reject" | "evidence" | "publish" | "expand" | "pause" | "resume" | "withdraw";
+  evidence?: string;
+}
+export interface RolloutPolicy {
+  internal: string[];
+  minInstalls: number;
+  observationMs: number;
+  minSuccessRate: number;
+  maxCostIncrease: number;
+  baselineCostMicros?: number;
+}
+export const DEFAULT_ROLLOUT: RolloutPolicy = {
+  internal: [], minInstalls: 20, observationMs: 86_400_000, minSuccessRate: 0.95, maxCostIncrease: 0.1,
+};
+
+export function initialRelease(bundle: BuiltinBundle): Release {
+  return { bundleId: bundle.bundleId, revision: 0, stage: "pending", percent: 0, at: bundle.issuedAt };
+}
+
+export function inCohort(release: Release, installation: string, policy: RolloutPolicy): boolean {
+  if (release.stage === "internal") return policy.internal.includes(installation);
+  if (release.stage !== "live") return false;
+  return policy.internal.includes(installation) || parseInt(shortHash(release.bundleId + ":" + installation, 8), 16) % 100 < release.percent;
+}
+
+export function releaseMetrics(store: CloudStore, release: Release, since = "") {
+  const receipts = store.receipts().filter(r => r.bundleId === release.bundleId && r.at >= since);
+  const count = (event: string) => new Set(receipts.filter(r => r.status === event).map(r => r.installationId)).size;
+  const observed = receipts.flatMap(r => {
+    if (r.status !== "usage" || !r.counters) return [];
+    const previous = since ? release.baseline?.[r.installationId] : undefined;
+    const current = { ...r.counters };
+    if (previous) {
+      for (const key of Object.keys(current) as Array<keyof typeof current>) {
+        current[key] = Math.max(0, current[key] - previous[key]);
+      }
+    }
+    return current.success + current.failed + current.fallback ? [current] : [];
+  });
+  const sum = (key: keyof typeof observed[number]) => observed.reduce((total, r) => total + r[key], 0);
+  const runs = sum("success") + sum("failed") + sum("fallback");
+  return {
+    downloaded: count("downloaded"), installed: count("installed"), rejected: count("rejected"), verified: sum("verified"),
+    used: observed.length, success: sum("success"), fallback: sum("fallback"), failed: sum("failed"),
+    reverted: count("reverted"), incident: sum("incident"), runs, priced: sum("priced"),
+    averageCostMicros: sum("priced") ? sum("costMicros") / sum("priced") : null,
+    averageDecisions: runs ? sum("decisions") / runs : null, averageMs: runs ? sum("durationMs") / runs : null,
+  };
+}
+
+export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Member, now: number, policy: RolloutPolicy) {
+  const bundle = store.bundle(op.bundleId)?.bundle;
+  if (!bundle) return { error: "找不到发布包", status: 404 };
+  const current = store.release(op.bundleId) ?? initialRelease(bundle);
+  const review = ["approve", "reject", "evidence"].includes(op.action);
+  if (actor.role !== (review ? "reviewer" : "publisher")) return { error: "当前成员没有操作权限", status: 403 };
+  if (op.revision !== current.revision) return { error: "版本已变化，请刷新后核对", status: 409 };
+  if (Date.parse(bundle.expiresAt) <= now && op.action !== "withdraw") return { error: "发布包已过期", status: 409 };
+  const next: Release = { ...current, revision: current.revision + 1, at: new Date(now).toISOString() };
+  const invalid = { error: "当前阶段无法执行此操作", status: 409 };
+  switch (op.action) {
+    case "evidence":
+    case "reject":
+    case "approve": {
+      if (!["pending", "evidence"].includes(current.stage)) return invalid;
+      if (typeof op.evidence !== "string" || !/^[a-zA-Z0-9._-]{3,100}$/.test(op.evidence)) return { error: "请填写评测或审核记录编号", status: 400 };
+      next.evidence = op.evidence;
+      next.reviewer = actor.name;
+      next.stage = op.action === "approve" ? "approved" : op.action === "reject" ? "rejected" : "evidence";
+      break;
+    }
+    case "publish":
+      if (current.stage !== "approved" || !policy.internal.length) return invalid;
+      next.stage = "internal";
+      break;
+    case "expand": {
+      if (!["live", "internal"].includes(current.stage) || current.percent >= 100) return invalid;
+      const metrics = releaseMetrics(store, current, current.at);
+      if (policy.baselineCostMicros !== undefined && (metrics.averageCostMicros === null ||
+          metrics.priced !== metrics.runs || metrics.averageCostMicros > policy.baselineCostMicros * (1 + policy.maxCostIncrease))) {
+        return { status: 409, error: "费用数据缺失或增幅超过灰度要求" };
+      }
+      const eligible = metrics.success + metrics.failed + metrics.fallback;
+      if (now - Date.parse(current.at) < policy.observationMs || metrics.used < policy.minInstalls || !eligible ||
+          metrics.success / eligible < policy.minSuccessRate || metrics.incident) {
+        return { status: 409, error: "观察时间、独立使用数或成功率未达到灰度要求" };
+      }
+      next.stage = "live";
+      next.percent = [1, 10, 50, 100].find(n => n > current.percent)!;
+      break;
+    }
+    case "pause":
+      if (!["live", "internal"].includes(current.stage)) return invalid;
+      next.stage = "paused";
+      break;
+    case "resume":
+      if (current.stage !== "paused") return invalid;
+      next.stage = current.percent ? "live" : "internal";
+      break;
+    case "withdraw":
+      if (!["live", "internal", "paused"].includes(current.stage)) return invalid;
+      next.stage = "withdrawn";
+      break;
+    default: return invalid;
+  }
+  if (next.stage === "live" || next.stage === "internal") {
+    next.baseline = Object.fromEntries(store.receipts().flatMap(r => r.bundleId === next.bundleId && r.counters
+      ? [[r.installationId, r.counters]] : []));
+  }
+  store.saveRelease(next);
+  store.audit({ at: next.at, kind: "release", bundleId: op.bundleId,
+    detail: { actor: actor.name, action: op.action, revision: next.revision, stage: next.stage, percent: next.percent, evidence: next.evidence } });
+  const { baseline: _baseline, ...publicRelease } = next;
+  return { status: 200, release: publicRelease };
+}

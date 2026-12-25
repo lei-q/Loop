@@ -1,15 +1,19 @@
 import { aggregatePackages, researchFromClusters, type AggregateResult } from "./aggregate.ts";
 import { buildBundleFromAggregate } from "./bundle.ts";
 import {
+  appHashOf,
   cmpVersion,
   PROTOCOL_VERSION,
   shortHash,
+  canonicalJson,
+  signEd25519,
   type BuiltinBundle,
   type CloudEvolutionPackage,
   type CloudIngestResponse,
 } from "./protocol.ts";
-import { CloudStore, type AuditEntry, type InstallationRecord, type ResearchItem } from "./store.ts";
+import { CloudStore, type AuditEntry, type InstallationRecord, type ResearchItem, type Usage } from "./store.ts";
 import { validatePackageServer } from "./validate.ts";
+import { DEFAULT_ROLLOUT, initialRelease, inCohort, releaseDecision, releaseMetrics, type Member, type ReleaseAction, type RolloutPolicy } from "./release.ts";
 
 /**
  * 云端进化服务（P0 本地实现）：接收上报包 → 服务端二次校验/隐私门 → 幂等入库 →
@@ -17,6 +21,10 @@ import { validatePackageServer } from "./validate.ts";
  */
 
 export interface CloudServiceConfig {
+  registration?: boolean;
+  members?: Array<Member & { token: string }>;
+  rollout?: Partial<RolloutPolicy>;
+  retentionDays?: number;
   dataDir: string;
   /** 客户端安装级上传公钥：keyId → PEM。 */
   clientPublicKeys: Record<string, string>;
@@ -41,6 +49,23 @@ export interface IngestResult {
   body: CloudIngestResponse;
 }
 
+interface ReceiptInput {
+  installationId?: string;
+  status?: string;
+  reason?: string;
+  sinceMs?: number;
+  throughMs?: number;
+  counters?: Usage;
+}
+
+function validUsage(value: Usage | undefined): value is Usage {
+  if (!value || Object.keys(value).sort().join(" ") !== "costMicros decisions durationMs failed fallback incident priced success verified") return false;
+  if (Object.values(value).some(v => !Number.isSafeInteger(v) || v < 0)) return false;
+  const runs = value.success + value.failed + value.fallback;
+  return runs > 0 && runs <= 1_000_000 && value.priced <= runs && value.verified <= runs && value.verified >= value.success &&
+    value.incident <= runs && value.decisions <= runs * 10_000 && value.durationMs <= runs * DAY_MS && value.costMicros <= value.priced * 1_000_000_000;
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULTS = {
   maxPackageBytes: 256 * 1024,
@@ -63,11 +88,18 @@ function header(headers: Record<string, string | undefined>, name: string): stri
 }
 
 export class EvolutionCloudService {
+  private readonly policy: RolloutPolicy;
   private readonly store: CloudStore;
   private readonly cfg: CloudServiceConfig;
   private readonly now: () => number;
 
   constructor(config: CloudServiceConfig) {
+    this.policy = { ...DEFAULT_ROLLOUT, ...config.rollout };
+    if (!Number.isSafeInteger(this.policy.minInstalls) || this.policy.minInstalls < 1 ||
+        (config.retentionDays !== undefined && (!Number.isSafeInteger(config.retentionDays) || config.retentionDays < 1)) ||
+        !Number.isFinite(this.policy.maxCostIncrease) || this.policy.maxCostIncrease < 0 ||
+        !Number.isSafeInteger(this.policy.observationMs) || this.policy.observationMs < 0 ||
+        !(this.policy.minSuccessRate > 0 && this.policy.minSuccessRate <= 1)) throw Error("无效的灰度策略");
     this.cfg = config;
     this.store = new CloudStore(config.dataDir);
     this.now = config.now ?? (() => Date.now());
@@ -77,8 +109,41 @@ export class EvolutionCloudService {
     return this.cfg.dataDir;
   }
 
+  resolveIdentity(keyId: string) {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(keyId)) return null;
+    const saved = this.store.identity(keyId);
+    if (saved) return saved.revoked ? null : saved;
+    if (!Object.hasOwn(this.cfg.clientInstallations, keyId) || !Object.hasOwn(this.cfg.clientPublicKeys, keyId)) return null;
+    return { installationId: this.cfg.clientInstallations[keyId]!, publicKey: this.cfg.clientPublicKeys[keyId]!, revoked: false };
+  }
+
+  register(keyId: string, installationId: string, publicKey: string): boolean {
+    if (!this.cfg.registration || !/^anon-[a-f0-9]{24}$/.test(installationId) || keyId !== "inst-" + installationId.slice(5)) return false;
+    return this.store.transaction(() => {
+      const prior = this.store.identity(keyId) ?? this.resolveIdentity(keyId);
+      if (prior) return !prior.revoked && prior.publicKey === publicKey && prior.installationId === installationId;
+      this.store.saveIdentity(keyId, { installationId, publicKey, revoked: false });
+      this.store.audit({ kind: "register", installationId, at: new Date(this.now()).toISOString() });
+      return true;
+    });
+  }
+
+  changeIdentity(keyId: string, previousKey: string, nextKey?: string): boolean {
+    return this.store.transaction(() => {
+      const current = this.resolveIdentity(keyId);
+      if (!current || current.publicKey !== previousKey) return false;
+      this.store.saveIdentity(keyId, { ...current, publicKey: nextKey ?? current.publicKey, revoked: !nextKey });
+      this.store.audit({ kind: nextKey ? "rotate" : "revoke", installationId: current.installationId, at: new Date(this.now()).toISOString() });
+      return true;
+    });
+  }
+
   /** 接收一个客户端上报包；所有应用层结果都以 CloudIngestResponse 形式返回。 */
   ingest(input: { headers: Record<string, string | undefined>; rawBody: string }): IngestResult {
+    return this.store.transaction(() => this.ingestOnce(input));
+  }
+
+  private ingestOnce(input: { headers: Record<string, string | undefined>; rawBody: string }): IngestResult {
     const now = this.now();
     const at = new Date(now).toISOString();
     const rawBytes = Buffer.byteLength(input.rawBody, "utf8");
@@ -113,16 +178,17 @@ export class EvolutionCloudService {
     if (hSig !== undefined && hSig !== pkgObj?.integrity?.signature?.value)
       return this.rejected(installationId, "header_mismatch", "X-Signature 与包体不一致", at, packageId);
 
+    const keyId = pkgObj?.integrity?.signature?.keyId;
+    const identity = typeof keyId === "string" ? this.resolveIdentity(keyId) : null;
     const checked = validatePackageServer(parsed, {
       now,
-      clientPublicKeys: this.cfg.clientPublicKeys,
+      clientPublicKeys: identity && keyId ? { [keyId]: identity.publicKey } : {},
       ...(this.cfg.maxPackageBytes !== undefined ? { maxBytes: this.cfg.maxPackageBytes } : {}),
     });
     if (!checked.ok) return this.rejected(installationId, checked.code, checked.reason, at, packageId);
     const pkg = checked.pkg;
 
-    const key = pkg.integrity.signature!.keyId;
-    if (this.cfg.clientInstallations[key] !== pkg.installation.anonymousId) {
+    if (identity?.installationId !== pkg.installation.anonymousId) {
       return this.rejected(null, "wrong_installation", "安装公钥不匹配", at);
     }
     // 幂等：同一 packageId 重试返回 duplicate，不重复计数
@@ -219,11 +285,16 @@ export class EvolutionCloudService {
 
   /** 重新聚合、更新研究队列并发布签名反馈包；内容不变时 bundleId 稳定，不重复发布。 */
   rebuild(now: number): { aggregate: AggregateResult; research: ResearchItem[]; bundleId: string | null } {
+    return this.store.transaction(() => this.aggregate(now));
+  }
+
+  private aggregate(now: number): { aggregate: AggregateResult; research: ResearchItem[]; bundleId: string | null } {
     const at = new Date(now).toISOString();
+    this.store.prune(new Date(now - (this.cfg.retentionDays ?? 30) * DAY_MS).toISOString());
     // 端侧周期包是累计快照，同安装/作用域/版本只累计最新一期。
     const snapshots = new Map<string, ReturnType<CloudStore["packages"]>[number]>();
     for (const p of this.store.packages()) {
-      const { installation, app, consent } = p.pkg;
+      const { installation, app } = p.pkg;
       const k = [p.installationId, installation.clientVersion, installation.engineVersion, app?.packageHash, app?.version].join("|");
       const previous = snapshots.get(k);
       if (!previous || previous.pkg.createdAt <= p.pkg.createdAt) snapshots.set(k, p);
@@ -277,12 +348,47 @@ export class EvolutionCloudService {
     return { aggregate, research, bundleId: bundle.bundleId };
   }
 
-  /** 客户端拉取：只返回未过期且与客户端版本/引擎主版本兼容的反馈包。 */
+  close(): void { this.store.close(); }
+
+  manage(op: ReleaseAction, actor: Member) {
+    return this.store.transaction(() => releaseDecision(this.store, op, actor, this.now(), this.policy));
+  }
+
+  overview(actor: Member) {
+    const names = new Map([["com.xingin.xhs", "小红书"], ["com.ss.android.ugc.aweme", "抖音"],
+      ["com.sankuai.meituan", "美团"], ["com.tencent.mm", "微信"]].map(([pkg, name]) => [appHashOf(pkg!), name!]));
+    const appName = (hash: string | null) => hash ? names.get(hash) ?? hash : "跨应用";
+    const { aggregate, ...counts } = this.status();
+    const research = new Map(this.researchItems().map(item => [item.clusterKey, item.suggestion]));
+    return {
+      actor, counts, generatedAt: aggregate?.generatedAt ?? null, totals: aggregate?.totals ?? null,
+      versions: (aggregate?.buckets ?? []).map(({ key, ...row }) => ({ ...row, group: shortHash(key) })),
+      issues: (aggregate?.clusters ?? []).map(c => ({ id: shortHash(c.key), app: appName(c.app),
+        count: c.count, installs: c.installs.length, primary: c.primary, status: c.status,
+        suggestion: research.get(c.key) ?? null })),
+      candidates: (aggregate?.skills ?? []).map(skill => ({ id: skill.id, app: appName(skill.appHash),
+        installs: skill.installs.length, success: skill.successRuns, failed: skill.failRuns, status: skill.status,
+        navigation: skill.navigation, steps: skill.steps.map(s => String(s.target?.text ?? s.primitive)) })),
+      releases: this.bundleRecords().reverse().map(bundle => {
+        const { baseline: _baseline, ...release } = this.store.release(bundle.bundleId) ?? initialRelease(bundle);
+        return { ...release, expires: bundle.expiresAt, candidates: bundle.candidates.map(c => c.id),
+          metrics: releaseMetrics(this.store, release), fixtures: bundle.fixtures.length };
+      }),
+      audit: this.auditLog().filter(a => a.kind === "release").slice(-100).reverse(),
+    };
+  }
+
+  /** 有新用户导航特征的包必须先过审核和内测，旧的本机联调服务仍可发送旧格式候选。 */
   pullBundles(query: { installationId?: string; clientVersion?: string; engineMajor?: number }): { bundles: BuiltinBundle[] } {
     const now = this.now();
     const bundles = this.store
       .bundles()
       .map((b) => b.bundle)
+      .filter(b => {
+        const release = this.store.release(b.bundleId);
+        if (!release && !this.cfg.registration && !this.cfg.members && !b.candidates.some(c => c.navigation)) return true;
+        return !!release && !!query.installationId && inCohort(release, query.installationId, this.policy);
+      })
       .filter((b) => Date.parse(b.expiresAt) > now)
       .filter((b) => query.engineMajor === undefined || b.compatibility.engineMajor === query.engineMajor)
       .filter((b) => {
@@ -296,6 +402,8 @@ export class EvolutionCloudService {
         return true;
       })
       .sort((a, b) => Date.parse(b.issuedAt) - Date.parse(a.issuedAt));
+    if (query.installationId && bundles[0] && this.store.release(bundles[0].bundleId)) this.store.addReceipt({ bundleId: bundles[0].bundleId,
+      installationId: query.installationId, status: "downloaded", at: new Date(now).toISOString() });
     this.store.audit({
       at: new Date(now).toISOString(),
       kind: "pull",
@@ -305,21 +413,52 @@ export class EvolutionCloudService {
     return { bundles };
   }
 
+  /** 撤回单与更新包独立，离线设备即使没有可下载的新包也能收到撤回。 */
+  withdrawals() {
+    const ids = this.store.releases().filter(r => r.stage === "withdrawn").map(r => r.bundleId).sort();
+    const body = { kind: "withdrawals", keyId: this.cfg.bundleKeyId, ids };
+    return { ...body, signature: signEd25519(this.cfg.bundlePrivateKeyPem, Buffer.from(canonicalJson(body))) };
+  }
+
   /** 客户端安装回执（可选）：记录安装/拒绝结果供审计。 */
-  receipt(bundleId: string, body: { installationId?: string; status?: string; reason?: string }): { ok: boolean; error?: string } {
+  receipt(bundleId: string, body: ReceiptInput): { ok: boolean; error?: string } {
+    return this.store.transaction(() => this.acceptReceipt(bundleId, body));
+  }
+
+  private acceptReceipt(bundleId: string, body: ReceiptInput): { ok: boolean; error?: string } {
     const bundle = this.store.bundle(bundleId);
     if (!bundle) return { ok: false, error: "unknown_bundle" };
     const at = new Date(this.now()).toISOString();
     if (
-      !body ||
-      !["installed", "rejected"].includes(body.status ?? "") ||
-      !Object.values(this.cfg.clientInstallations).includes(body.installationId ?? "")
+      !body || typeof body.installationId !== "string" ||
+      !["installed", "rejected", "usage", "reverted"].includes(body.status ?? "") ||
+      (!Object.values(this.cfg.clientInstallations).includes(body.installationId ?? "") &&
+        this.resolveIdentity("inst-" + String(body.installationId).slice(5))?.installationId !== body.installationId)
     )
       return { ok: false, error: "bad_receipt" };
     const status = body.status!;
     if (body.reason && !/^[a-z_]{1,40}$/.test(body.reason)) return { ok: false, error: "bad_reason" };
     const installationId = typeof body.installationId === "string" ? body.installationId : "";
-    if (this.store.receipts().some((r) => r.bundleId === bundleId && r.installationId === installationId && r.status === status))
+    const release = this.store.release(bundleId);
+    const receipts = this.store.receipts().filter(r => r.bundleId === bundleId && r.installationId === installationId);
+    if (release && !receipts.some(r => r.status === "downloaded")) return { ok: false, error: "not_in_cohort" };
+    if (status === "usage") {
+      const { counters, sinceMs, throughMs } = body;
+      if (!validUsage(counters) || !Number.isSafeInteger(sinceMs) || !Number.isSafeInteger(throughMs) || !sinceMs || !throughMs ||
+          sinceMs > throughMs || sinceMs < 1 || throughMs > this.now() + 300_000 || !receipts.some(r => r.status === "installed") ||
+          Object.keys(body).some(k => !["installationId", "status", "counters", "sinceMs", "throughMs"].includes(k))) {
+        return { ok: false, error: "bad_usage" };
+      }
+      const prior = receipts.find(r => r.status === "usage");
+      if (prior && (throughMs <= prior.throughMs! || sinceMs < prior.sinceMs!)) return { ok: true };
+      this.store.addReceipt({ installationId, status, bundleId, counters, sinceMs, throughMs, at });
+      if (counters.incident && release) {
+        releaseDecision(this.store, { action: "withdraw", revision: release.revision, bundleId }, { role: "publisher", name: "保护性撤回" }, this.now(), this.policy);
+      }
+      return { ok: true };
+    }
+    if (Object.keys(body).some(k => !["installationId", "status", "reason"].includes(k))) return { ok: false, error: "bad_receipt" };
+    if (receipts.some(r => r.status === status))
       return { ok: true };
     this.store.addReceipt({ bundleId, installationId, status, ...(body.reason ? { reason: body.reason } : {}), at });
     this.store.audit({

@@ -93,7 +93,8 @@ function readSummaries(trajectoryRoot: string, limit?: number): Array<{ summary:
   for (const scope of listScopes(trajectoryRoot)) {
     for (const runId of listRuns(trajectoryRoot, scope)) {
       if (limit !== undefined && out.length >= limit) return out;
-      const { events } = readRun(trajectoryRoot, scope, runId);
+      const { events, corruptLines } = readRun(trajectoryRoot, scope, runId);
+      if (corruptLines) continue;
       const summary = summarizeRun({ runId, events });
       if (!summary) continue; // 未结束的运行不计入
       out.push({ summary, events });
@@ -102,18 +103,54 @@ function readSummaries(trajectoryRoot: string, limit?: number): Array<{ summary:
   return out;
 }
 
-/** 云端授权与本地学习相互独立。不能直接发送包含授权前历史的本地累计快照。 */
-export function authorizedTelemetry(root: string, sinceMs: number, now: number, samples: boolean): TelemetryPackage | null {
-  const rows = readSummaries(root).filter(({summary,events}) => {
+function authorizedRuns(root: string, sinceMs: number, now: number) {
+  return readSummaries(root).filter(({summary,events}) => {
     const start = events.find(e => e.type === "RunStarted");
     return start && start.payload.trigger !== "revalidation" && start.payload.origin !== "shadow" &&
       Date.parse(start.ts) >= sinceMs && Date.parse(summary.at) <= now;
   });
+}
+
+/** 每个包一份累计结果，无运行 ID、触发词、屏幕或动作正文。 */
+export function bundleUsage(root: string, sinceMs: number, now: number) {
+  const rows = new Map<string, { success: number; failed: number; fallback: number; verified: number;
+    incident: number; costMicros: number; priced: number; decisions: number; durationMs: number }>();
+  for (const { summary, events } of authorizedRuns(root, sinceMs, now)) {
+    const usage = summary.usage;
+    if (!usage || summary.outcome === "aborted") continue;
+    const packages = new Set(usage.replays.flatMap(r => r.bundleId && r.attempted ? [r.bundleId] : []));
+    for (const id of packages) {
+      if (!/^bnd-[a-f0-9]{16}$/.test(id)) continue;
+      const row = rows.get(id) ?? { success: 0, failed: 0, fallback: 0, verified: 0,
+        incident: 0, costMicros: 0, priced: 0, decisions: 0, durationMs: 0 };
+      const completed = usage.replays.filter(r => r.bundleId === id).every(r => r.independent);
+      if (events.some(e => e.type === "LeakDetected")) row.incident++;
+      if (usage.verification === "passed") row.verified++;
+      if (summary.outcome !== "success" || usage.uncertain) row.failed++;
+      else if (completed && usage.verification === "passed") row.success++;
+      else row.fallback++;
+      if (!usage.missingCost && summary.cost >= 0) {
+        row.priced++;
+        row.costMicros += Math.round(summary.cost * 1_000_000);
+      }
+      row.durationMs += usage.durationMs ?? 0;
+      row.decisions += usage.decisionCalls;
+      rows.set(id, row);
+    }
+  }
+  return rows;
+}
+
+/** 云端授权与本地学习相互独立。不能直接发送包含授权前历史的本地累计快照。 */
+export function authorizedTelemetry(root: string, sinceMs: number, now: number, samples: boolean): TelemetryPackage | null {
+  const rows = authorizedRuns(root, sinceMs, now);
   if (!rows.length) return null;
   const createdAt = new Date(now).toISOString();
   const analysis = analyzeSummaries(rows.map(r=>r.summary),createdAt);
   const runs = samples ? rows.reverse().flatMap(({summary,events}) => {
     const {outcome,runId} = summary;
+    if (events.some(e => e.type === "ActionRequested" && (e.payload.replay || e.payload.via_skill)) ||
+        summary.usage?.human || summary.usage?.uncertain || summary.playbookId) return [];
     return outcome === "success" || outcome === "fail" ? [{runId,events,outcome}] : [];
   }) : [];
   return buildTelemetryPackage({analysis, runs, createdAt});

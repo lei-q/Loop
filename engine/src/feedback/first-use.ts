@@ -1,0 +1,113 @@
+import type { Observation, Planner, TaskSpec } from "../execution/loop.ts";
+import { pageFeatures } from "../execution/page-features.ts";
+import { SkillPlanner } from "../execution/skill-planner.ts";
+import { navigationIntent } from "../evolution/navigation-skills.ts";
+import { templateOf } from "../knowledge/playbook.ts";
+import type { KnowledgeStore } from "../knowledge/store.ts";
+import type { AnyTrajectoryEvent, Payloads } from "../trajectory/events.ts";
+import type { GraphSnapshot } from "../knowledge/page-graph.ts";
+import type { PageFeatures } from "../shared/page-features.ts";
+import { eligibleSkills, type SkillTrial } from "./skill-trial.ts";
+import type { NavigationPage } from "./navigation-sample.ts";
+
+function matchesPage(obs: Observation, expected: NavigationPage): boolean {
+  return !!obs.raw?.treeXml && matchesFeatures(obs.fingerprint, pageFeatures(obs), expected);
+}
+
+function matchesFeatures(fingerprint: string | null, features: PageFeatures | undefined, expected: NavigationPage) {
+  return !!features && "page-" + fingerprint === expected.skeleton &&
+    features.layout === expected.layout && features.input === expected.input &&
+    expected.anchors.every(a => features.anchors.includes(a)) &&
+    expected.containers.every(c => features.containers.includes(c));
+}
+
+/** 当前任务最多使用一次签名包的只读入口。所有运行时参数仍由本机提供。 */
+export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVersion: string, task: TaskSpec, inner: Planner): Planner | null {
+  if (task.origin !== "chat" || !task.targetApp || !task.appEnvironment || task.demonstrationRunId || task.subgoals[0]?.launchOnly ||
+      navigationIntent(templateOf(task.taskText).template) !== "搜索") return null;
+  const eligible = (state: "candidate" | "promoted") => eligibleSkills(store, dataDir, hostVersion, state, Date.now(), task.appEnvironment)
+    .filter(t => t.navigation && t.playbook.app === task.targetApp);
+  const trials = [...eligible("promoted"), ...eligible("candidate")];
+  if (!trials.length) return null;
+  let attempted = false;
+  let active: SkillTrial | undefined;
+  return {
+    async next(view) {
+      const obs = view.observation;
+      if (active) {
+        const trial = active;
+        active = undefined;
+        const nav = trial.navigation!;
+        if (obs.package !== task.targetApp || !matchesPage(obs, nav.to) || !view.lastExecution?.ok ||
+            !view.lastExecution.screenChanged || view.lastDecision?.verdict !== "allow" || view.lastDecision.riskTier !== "R0") {
+          const reason = "公共搜索入口未到达预期页面，按当前画面继续";
+          view.recordDeviation?.({ kind: "skill", id: trial.skill.id, version: trial.bundleId,
+            bundle_id: trial.bundleId, step: 1, total: 1, from: nav.from.skeleton, to: nav.to.skeleton }, reason);
+          return inner.next({ ...view, feedback: reason });
+        }
+      }
+      if (attempted) return inner.next(view);
+      attempted = true;
+      if (obs.package !== task.targetApp || obs.inputFocused || obs.composerText || obs.popup || obs.popupDismiss || obs.screenOnly) return inner.next(view);
+      // 同一导航随多个版本分发时优先用本机验证过的版本，旧版撤回不影响新版。
+      const matches = [...new Map(trials.filter(t => t.expires > Date.now() && matchesPage(obs, t.navigation!.from))
+        .reverse().map(t => [t.skill.id, t])).values()];
+      const elements = obs.elements?.filter(e => e.text === "搜索" || e.desc === "搜索") ?? [];
+      const el = elements[0];
+      if (matches.length !== 1 || elements.length !== 1 || !el?.clickable || el.enabled === false || el.checked !== undefined ||
+          el.editable || el.labelFromChildren || (el.text && el.text !== "搜索") || (el.desc && el.desc !== "搜索")) return inner.next(view);
+      const trial = matches[0]!;
+      if ((trial.navigation!.label === "desc" ? el.desc : el.text) !== "搜索") return inner.next(view);
+      active = trial;
+      const planner = new SkillPlanner({ skill: trial.skill, inner, pages: {
+        lookup: (app, fingerprint) => app === obs.package && fingerprint === obs.fingerprint
+          ? { nodeId: trial.navigation!.from.skeleton, name: "当前页面", kind: null, matchedBy: "exact" } : null,
+      } });
+      return planner.next(view);
+    },
+  };
+}
+
+/** 成功必须有实际派发、前后两帧和独立任务核验。按包保存，撤回包时一起停止召回。 */
+export function recordFirstUse(store: KnowledgeStore, dataDir: string, hostVersion: string, events: readonly AnyTrajectoryEvent[], now: number): void {
+  const start = events.find(e => e.type === "RunStarted");
+  const end = events.find(e => e.type === "RunFinished");
+  if (!start || start.payload.origin !== "chat" || !end || end.payload.outcome === "aborted") return;
+  const action = events.find(e => e.type === "ActionRequested" && e.payload.replay?.bundle_id);
+  if (!action || action.type !== "ActionRequested") return;
+  const ref = action.payload.replay!;
+  const trial = (["candidate", "promoted"] as const)
+    .flatMap(state => eligibleSkills(store, dataDir, hostVersion, state, now, start.payload.app_environment))
+    .find(t => t.navigation && t.skill.id === ref.id && t.bundleId === ref.bundle_id && t.playbook.app === start.payload.target_app);
+  if (!trial?.navigation) return;
+  const i = events.indexOf(action);
+  const before = events.slice(0, i).reverse().find(e => e.type === "ObservationTaken");
+  const guard = events[i + 1], receipt = events[i + 2], after = events[i + 3];
+  if (receipt?.type !== "ActionExecuted" || receipt.payload.outcome_unknown || receipt.causation_id !== action.event_id ||
+      guard?.type !== "GuardDecided" || guard.causation_id !== action.event_id || guard.payload.verdict !== "allow" ||
+      guard.payload.uncertain || guard.payload.risk_tier !== "R0" || receipt.payload.gate_id || !start.run_id ||
+      events.some(e => e.type === "TakeoverStarted" || e.type === "AssistanceRequested" || e.type === "RunInterrupted")) return;
+  const nav = trial.navigation;
+  const step = trial.playbook.steps[0]!;
+  if (action.payload.primitive !== step.action.primitive || action.payload.target?.text !== step.action.target?.text ||
+      action.payload.target?.content_desc !== step.action.target?.content_desc || !before?.payload.screen_visible ||
+      before.payload.package !== trial.playbook.app || !matchesFeatures(before.payload.fingerprint, before.payload.features, nav.from)) return;
+  const reached = receipt.payload.ok && receipt.payload.screen_changed && after?.type === "ObservationTaken" &&
+    after.payload.screen_visible && after.payload.package === trial.playbook.app &&
+    matchesFeatures(after.payload.fingerprint, after.payload.features, nav.to) &&
+    !events.some(e => e.type === "LeakDetected" || (e.type === "Escalated" && e.payload.replay?.id === ref.id));
+  // 后续输入、网络或裁判失败不能当作入口失效。
+  if (reached && (end.payload.outcome !== "success" || end.payload.verification !== "passed")) return;
+  function node(frame: Payloads["ObservationTaken"], id: string, search: boolean) {
+    return { id, name: search ? "搜索页" : "搜索入口", kind: search ? "search" as const : null,
+      fingerprints: [frame.fingerprint!], activity: frame.activity, lastVerifiedVersion: nav.version,
+      deepLink: null, isHome: false, invalid: false, annotations: [] };
+  }
+  const graph: GraphSnapshot | undefined = reached ? {
+    app: trial.playbook.app,
+    nodes: [node(before.payload, step.from, false), node(after.payload, step.to, true)],
+    edges: [{ ...step, id: ref.id, invalid: false, negatives: [], lastVerifiedVersion: nav.version,
+      outcomes: [{ at: now, runId: start.run_id, success: true, appVersion: nav.version, durationMs: receipt.payload.duration_ms }] }],
+  } : undefined;
+  store.recordBuiltinTrial(ref.id, trial.bundleId, trial.playbook.id, start.run_id, reached, now, graph);
+}

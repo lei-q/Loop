@@ -28,6 +28,7 @@ import { localTrials, navigationIntent, shortNavigation } from "../../src/evolut
 import { recordReuseOutcome } from "../../src/evolution/reuse-feedback.ts";
 import { ProposalQueue } from "../../src/evolution/proposals.ts";
 import { eligibleSkills, trialPlanner, trialSucceeded, type SkillTrial } from "../../src/feedback/skill-trial.ts";
+import { firstUsePlanner, recordFirstUse } from "../../src/feedback/first-use.ts";
 import { syncIdleFeedback, type IdleSyncConfig } from "../../src/feedback/idle-sync.ts";
 import { runEvolutionCycle } from "../../src/evolution/cycle.ts";
 import { clusterContext, clusterFailedRuns } from "../../src/evolution/research/clusters.ts";
@@ -825,6 +826,10 @@ export class Engine {
     const playback = { inner, pages: knowledge, navigator: startNavigatorFrom(knowledge, template), applies: (id: string) => id.startsWith("task") };
     if (skill) return new SkillPlanner({ skill, ...playback });
     if (!custom && hit) return new PlaybookPlanner({ playbook: hit.playbook, params, ...playback });
+    if (!custom && model && this.hello) {
+      const firstUse = firstUsePlanner(knowledge, this.hello.dataDir, this.hello.hostVersion, task, model);
+      if (firstUse) return firstUse;
+    }
     const route = manifest.includes("act.deeplink") && !custom ? searchDestination(task) : null;
     if (route && model) return withSearchRoute(model, route);
     return (
@@ -1013,6 +1018,7 @@ export class Engine {
         feedback = { recorded: false, playbookId, reason: "核验不可用，不计入流程成败" };
       } else {
         feedback = recordReuseOutcome({ store: prep.knowledge, events, runId, now: Date.now() });
+        recordFirstUse(prep.knowledge, this.hello!.dataDir, this.hello!.hostVersion, events, Date.now());
         // 只消费本轮已经取得的裁判结论。不得从旧轨迹取证或再次调用模型。
         if (req.origin === "chat" && result.outcome === "success" && review?.pass) {
           await abstractAll({

@@ -2,6 +2,7 @@ import {publicAssets} from "./assets";
 import { lensApi } from "./lens-api";
 import { lensFiles } from "../../../shared/lens";
 import {summary} from "./reports";
+import { cloudReport } from "./cloud";
 import { Database } from "bun:sqlite";
 import { join,resolve } from "node:path";
 import { mkdirSync } from "node:fs";
@@ -47,6 +48,7 @@ Bun.serve({port,hostname:"127.0.0.1",maxRequestBodySize:4*1024*1024,
     if(path!=="/api" || req.method!=="POST" || req.headers.get("origin")!==origin || req.headers.get("content-type")!=="application/json")return reply({},403);
     try{
       const {space,revision,action,exportName,poll,inventory:list,report,assets,lens}=await req.json();
+      if (space === "cloud" && report === true) return reply(await cloudReport(action));
       if(space!=="demo" && space!=="local")return reply({},400);
       if(lens){
         server.timeout(req,0);

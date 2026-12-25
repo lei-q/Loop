@@ -9,8 +9,11 @@ import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
 import { checkBundleSafety, verifyBuiltinBundle, type BuiltinBundle } from "./builtin-bundle.ts";
 import { appHashOf, canonicalJson } from "./cloud-contract.ts";
 import { NAV_LABELS } from "./cloud-profile.ts";
+import type { NavigationSample } from "./navigation-sample.ts";
+import type { AppEnvironment } from "../shared/page-features.ts";
 
 export interface SkillTrial {
+  navigation?: NavigationSample;
   local?: boolean;
   ready?: boolean;
   skill: SkillForRun;
@@ -79,13 +82,14 @@ function matches(pb: Playbook, content: SkillContent, store: KnowledgeStore) {
   });
 }
 
-/** 复验和后续召回都重新验签。只认本分区已有的唯一流程及其任务模板，不使用云端提示词。 */
+/** 每次召回重新验签。旧包要求本地唯一流程，新入口要求版本、语言、布局和页面结构完全匹配。 */
 export function eligibleSkills(
   store: KnowledgeStore,
   dataDir: string,
   clientVersion: string,
   state: "candidate" | "promoted",
   now = Date.now(),
+  environment?: AppEnvironment,
 ): SkillTrial[] {
   const out: SkillTrial[] = [];
   const candidates = store.listBuiltinCandidates({ state }).filter((c) => c.kind === "skill");
@@ -136,6 +140,21 @@ export function eligibleSkills(
         continue;
       const fixtures = b.fixtures.filter((f) => (f as { candidateId?: string })?.candidateId === c.id);
       if (fixtures.length < 2 || !fixtures.every((f) => replay(f, hash, content))) continue;
+      const navigation = signed[0]!.navigation;
+      if (navigation) {
+        if (environment?.version !== navigation.version || environment.locale.split(/[-_]/)[0] !== navigation.language ||
+            (b.compatibility.apps && !b.compatibility.apps.includes(app))) continue;
+        const from = navigation.from.skeleton;
+        const to = navigation.to.skeleton;
+        const target = navigation.label === "text" ? { text: "搜索" } : { content_desc: "搜索" };
+        const step = { from, to, primitive: "act.tap", target };
+        const playbook: Playbook = { app, id: c.id, template: "进入搜索页", invalid: false, outcomes: [],
+          steps: [{ from, to, action: { primitive: step.primitive, args: {}, target } }] };
+        const skill = { id: c.id, version: b.bundleId, bundleId: b.bundleId,
+          content: { app, name: "打开搜索入口", notes: "", description: "核对搜索页", steps: [step] } };
+        out.push({ skill, playbook, navigation, bundleId: b.bundleId, expires: Date.parse(b.expiresAt) });
+        continue;
+      }
       const anchors = local.filter((p) => matches(p, content, store));
       const pb = anchors[0];
       if (!pb || anchors.length !== 1 || (trial && trial.playbookId !== pb.id)) continue;

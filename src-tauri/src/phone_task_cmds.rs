@@ -288,11 +288,7 @@ async fn drive_with_engine(
         };
         // 单次审计不复用。经验按手机、应用及宿主关联账号分区，换绑定即换目录。
         let out = engine.paths.runs.join(format!("engine-{id}")).join(loop_core::runlog::new_id("attempt"));
-        let mut accounts: Vec<_> = loop_core::view::accounts(&engine.store)?.into_iter()
-            .filter(|a| a.phone_id == start.phone_id && start.account_id.as_deref().is_none_or(|id| id == a.id))
-            .map(|a| a.id).collect();
-        accounts.sort();
-        let scope = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&start.phone_id, &app, &accounts))?));
+        let (scope, accounts) = app_scope(&engine.store, &start.phone_id, &app, start.account_id.as_deref())?;
         let data = engine.paths.runs.with_file_name("phone-engine").join(&scope);
         std::fs::create_dir_all(&out)?;
         std::fs::create_dir_all(&data)?;
@@ -337,6 +333,15 @@ async fn drive_with_engine(
     if let Err(err) = ran {
         let _ = phone_task::fail(&engine.store, id, &format!("{err:#}"));
     }
+}
+
+pub(crate) fn app_scope(store: &loop_core::Store, phone_id: &str, app: &str, account_id: Option<&str>) -> anyhow::Result<(String, Vec<String>)> {
+    let mut accounts: Vec<_> = loop_core::view::accounts(store)?.into_iter()
+        .filter(|a| a.phone_id == phone_id && account_id.is_none_or(|id| id == a.id))
+        .map(|a| a.id).collect();
+    accounts.sort();
+    let scope = format!("{:x}", Sha256::digest(serde_json::to_vec(&(phone_id, app, &accounts))?));
+    Ok((scope, accounts))
 }
 
 fn current_app(package: Option<&str>) -> anyhow::Result<&str> {

@@ -1,6 +1,17 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { EvolutionCloudService, type CloudServiceConfig } from "./service.ts";
 import { MAX_PACKAGE_BYTES, verifyEd25519 } from "./protocol.ts";
+import type { Member } from "./release.ts";
+import { createPublicKey } from "node:crypto";
+
+function publicKey(value: unknown): string | null {
+  if (typeof value !== "string" || !value.startsWith("-----BEGIN PUBLIC KEY-----")) return null;
+  try {
+    const key = createPublicKey(value);
+    if (key.asymmetricKeyType === "ed25519" && value === key.export({ type: "spki", format: "pem" }).toString()) return value;
+  } catch { return null; }
+  return null;
+}
 
 function send(res: ServerResponse, status: number, data: unknown) {
   const text = JSON.stringify(data);
@@ -22,24 +33,43 @@ async function read(req: IncomingMessage, limit: number) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** 联调服务：只暴露健康检查和签名交换接口，不对外提供运维写权限或样本查询。 */
+/** 管理成员与匿名客户端分别鉴权，客户端从不持有审核或发布凭据。 */
 export function createCloudServer(config: CloudServiceConfig) {
   const service = new EvolutionCloudService(config);
   const now = config.now ?? Date.now;
+  let registrationWindow = 0;
+  let registrations = 0;
   const server = createServer(async (req, res) => {
     try {
       const path = req.url ?? "/";
       const url = new URL(path, "http://127.0.0.1");
       const method = req.method;
       if (method === "GET" && ["/", "/health"].includes(url.pathname)) return send(res, 200, { ok: true, service: "evolution" });
-      if (method === "GET" && path === "/v1/evolution/status") {
+      if (method === "GET" && path === "/v1/evolution/status" && !config.members && !config.registration) {
         const { aggregate, ...counts } = service.status();
         return send(res, 200, { ...counts, runs: aggregate?.totals.runs ?? 0 });
       }
+      if (path === "/v1/evolution/admin/overview" || path === "/v1/evolution/admin/release") {
+        const member = config.members?.find(m => m.token.length >= 24 && req.headers.authorization === "Bearer " + m.token);
+        if (!member) return send(res, 401, { error: "没有管理权限" });
+        const actor: Member = { name: member.name, role: member.role };
+        if (method === "GET" && path.endsWith("/overview")) return send(res, 200, service.overview(actor));
+        if (method !== "POST" || !path.endsWith("/release")) return send(res, 405, { error: "不支持该请求" });
+        if (req.headers["content-type"]?.split(";")[0] !== "application/json") return send(res, 415, { error: "需要 JSON 请求" });
+        const body = await read(req, 4096);
+        if (!body) return send(res, 400, { error: "缺少发布参数" });
+        const op = JSON.parse(body);
+        if (!op || typeof op.bundleId !== "string" || !Number.isSafeInteger(op.revision)) return send(res, 400, { error: "缺少发布包或版本" });
+        const result = service.manage(op, actor);
+        return send(res, result.status, result);
+      }
       const ingest = method === "POST" && path === "/v1/evolution/ingest";
+      const register = config.registration && method === "POST" && path === "/v1/evolution/installations";
+      const rotate = method === "POST" && path === "/v1/evolution/installations/rotate";
+      const revoke = method === "POST" && path === "/v1/evolution/installations/revoke";
       const pull = method === "GET" && url.pathname === "/v1/evolution/bundles";
       const receipt = method === "POST" && /^\/v1\/evolution\/bundles\/(bnd-[a-f0-9]{16})\/receipt$/.exec(path);
-      if (!ingest && !pull && !receipt) return send(res, 404, { error: "not_found" });
+      if (!ingest && !pull && !receipt && !register && !rotate && !revoke) return send(res, 404, { error: "not_found" });
       if (method === "POST" && req.headers["content-type"]?.split(";")[0] !== "application/json")
         return send(res, 415, { error: "bad_content_type" });
       const body = await read(req, ingest ? (config.maxPackageBytes ?? MAX_PACKAGE_BYTES) : 1024);
@@ -47,15 +77,37 @@ export function createCloudServer(config: CloudServiceConfig) {
       const key = String(req.headers["x-client-key-id"] ?? "");
       const at = String(req.headers["x-request-time"] ?? "");
       const signature = String(req.headers["x-request-signature"] ?? "");
-      const id = config.clientInstallations[key];
+      const identity = service.resolveIdentity(key);
+      const registration = register ? JSON.parse(body) : null;
+      const id = identity?.installationId ?? registration?.installationId;
+      const pem = identity?.publicKey ?? publicKey(registration?.publicKey);
       if (
-        !id ||
+        !id || !pem ||
         !/^\d{13}$/.test(at) ||
         Math.abs(now() - Number(at)) > 300000 ||
-        !verifyEd25519(config.clientPublicKeys[key]!, Buffer.from([method, path, at, body].join("\n")), signature)
+        !verifyEd25519(pem, Buffer.from([method, path, at, body].join("\n")), signature)
       )
         return send(res, 401, { error: "unauthorized" });
       res.on("finish", () => console.log(`${method} ${url.pathname} ${res.statusCode}`));
+      if (register) {
+        if (typeof id !== "string" || !registration || id !== registration.installationId || publicKey(registration.publicKey) !== pem ||
+          Object.keys(registration).length !== 2) return send(res, 400, { ok: false });
+        if (!identity) {
+          const minute = Math.floor(now() / 60_000);
+          if (registrationWindow !== minute) { registrationWindow = minute; registrations = 0; }
+          if (++registrations > 60) return send(res, 429, { ok: false });
+        }
+        const ok = service.register(key, id, pem);
+        return send(res, ok ? 200 : 403, { ok });
+      }
+      if (rotate || revoke) {
+        const change = JSON.parse(body);
+        if (change?.installationId !== id) return send(res, 403, { ok: false });
+        const next = rotate ? publicKey(change.publicKey) : undefined;
+        if (rotate && !next) return send(res, 400, { ok: false });
+        const ok = service.changeIdentity(key, pem, next ?? undefined);
+        return send(res, ok ? 200 : 409, { ok });
+      }
       if (ingest) {
         const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v[0] : v]));
         const r = service.ingest({ headers, rawBody: body });
@@ -73,7 +125,7 @@ export function createCloudServer(config: CloudServiceConfig) {
         )
           return send(res, 400, { error: "bad_query" });
         const { bundles } = service.pullBundles({ installationId: id, clientVersion, engineMajor: Number(major) });
-        return send(res, 200, { bundles: bundles.slice(0, 1) });
+        return send(res, 200, { bundles: bundles.slice(0, 1), withdrawals: service.withdrawals() });
       }
       if (receipt) {
         const parsed = JSON.parse(body);
@@ -86,5 +138,6 @@ export function createCloudServer(config: CloudServiceConfig) {
       send(res, 503, { status: "retryable", reason: "暂时不可用" });
     }
   });
+  server.once("close", () => service.close());
   return { server, service };
 }

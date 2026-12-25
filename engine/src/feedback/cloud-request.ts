@@ -1,6 +1,34 @@
-import { createPublicKey, sign } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { newInstallation } from "./cloud-contract.ts";
+
+/** 同一部署、同一安装下的不同手机与账号共享一个投票身份。队列仍属于各分区。 */
+export function deploymentIdentity(dataDir: string, origin: string) {
+  const service = createHash("sha256").update(origin).digest("hex");
+  return ensureInstallation(join(dirname(dataDir), ".installations", service + ".json"));
+}
+
+export function ensureInstallation(file: string) {
+  if (!existsSync(file)) {
+    const inst = newInstallation();
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = file + "." + inst.anonymousId + ".tmp";
+    writeFileSync(tmp, JSON.stringify({ ...inst, keyId: "inst-" + inst.anonymousId.slice(5), privateKeyPem }), {
+      mode: 0o600, flag: "wx", flush: true,
+    });
+    try {
+      linkSync(tmp, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    } finally {
+      unlinkSync(tmp);
+    }
+  }
+  return readInstallation(file);
+}
 
 export function readInstallation(file: string) {
   const raw = JSON.parse(readFileSync(file, "utf8"));

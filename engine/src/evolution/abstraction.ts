@@ -217,6 +217,7 @@ function toTransition(
   params: readonly string[],
 ): Transition | { reason: string } {
   const p = req.payload;
+  if (p.replay?.bundle_id) return { reason: "公共导航由来源包管理" };
   if (!after.payload.fingerprint) return { reason: "页面没有指纹" };
   const crossApp = !before || before.payload.package !== after.payload.package;
   if (crossApp && p.primitive !== "act.launch") return { reason: "跨 app 的转移暂不建模" };

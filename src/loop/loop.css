@@ -1410,6 +1410,10 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .set-preference { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
 .set-preference + .set-preference { border-top: 1px solid var(--line); }
 .set-preference:last-child { padding-bottom: 2px; }
+.learning-feedback { border-top: 1px solid var(--line); margin-top: 14px; }
+.learning-feedback .set-preference { flex-wrap: wrap; }
+.learning-feedback select.input { width: auto; max-width: 100%; }
+.learning-feedback .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .set-card small, .account-distribute-entry small { display: block; margin-top: 3px; color: var(--fg3); font-size: 12px; }
 .account-distribute-entry { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .account-distribute-entry small { flex: 1 1 100%; }

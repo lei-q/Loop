@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import { FakeBackend, type HostAction } from "../../engine/scripts/host/backend.ts";
+import { Engine } from "../../engine/scripts/host/engine.ts";
+import { RpcEndpoint } from "../../engine/src/shared/rpc.ts";
+import { KnowledgeStore } from "../../engine/src/knowledge/store.ts";
+import { readRun } from "../../engine/src/trajectory/writer.ts";
+import { authorizedTelemetry, bundleUsage } from "../../engine/src/evolution/cycle.ts";
+import { buildCloudPackageFromTelemetry, ed25519Signer, newInstallation } from "../../engine/src/feedback/cloud-contract.ts";
+import { syncIdleFeedback } from "../../engine/src/feedback/idle-sync.ts";
+import { EvolutionCloudService } from "./service.ts";
+
+const app = "com.xingin.xhs";
+const version = "0.2.39";
+const scope = { kind: "account" as const, account_id: "fixture" };
+const env = { version: "9.49.0", locale: "zh-CN" };
+
+class SearchPhone extends FakeBackend {
+  private screen = 0;
+  private word = "";
+  override async observe(id: string) {
+    const screen = await super.observe(id);
+    const names = ["首页", "搜索历史", "搜索结果"];
+    const field = this.screen ? `<node class="android.widget.EditText" resource-id="app:id/query" focused="true" text="${this.word}" bounds="[10,50][760,180]"/>` : "";
+    const xml = `<hierarchy><node package="${app}" bounds="[0,0][1080,2400]">
+      <node text="搜索" clickable="true" bounds="[800,50][1020,180]"/>${field}
+      <node text="${names[this.screen]}" bounds="[20,260][500,360]"/>
+    </node></hierarchy>`;
+    return { ...screen, package: app, activity: [".Main", ".GlobalSearchActivity", ".Results"][this.screen]!, treeXml: xml };
+  }
+  override async act(_: string, action: HostAction) {
+    this.actions.push(action);
+    if (action.kind === "tap" && !this.screen) this.screen = 1;
+    else if (action.kind === "text" && this.screen === 1) this.word = String(action["text"]);
+    else if (action.kind === "tap" && this.screen === 1 && this.word) this.screen = 2;
+    else throw Error("意外动作");
+    return { ok: true, ms: 10 };
+  }
+}
+
+test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版本和撤回后不再派发公共步骤", async t => {
+  const root = mkdtempSync(join(tmpdir(), "loop-cold-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const release = generateKeyPairSync("ed25519");
+  const publicKeys = { release: release.publicKey.export({ type: "spki", format: "pem" }).toString() };
+  const installations = ["a", "b"].map(name => ({ ...newInstallation(), name, keys: generateKeyPairSync("ed25519") }));
+  const recipient = newInstallation();
+  const clientKeys = generateKeyPairSync("ed25519");
+  const clientId = "inst-" + recipient.anonymousId.slice(5);
+  const service = new EvolutionCloudService({
+    rollout: { internal: [recipient.anonymousId] },
+    dataDir: join(root, "cloud"), bundleKeyId: "release",
+    bundlePrivateKeyPem: release.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    clientInstallations: { ...Object.fromEntries(installations.map(i => [i.name, i.anonymousId])), [clientId]: recipient.anonymousId },
+    clientPublicKeys: { ...Object.fromEntries(installations.map(i => [i.name, i.keys.publicKey.export({ type: "spki", format: "pem" }).toString()])),
+      [clientId]: clientKeys.publicKey.export({ type: "spki", format: "pem" }).toString() },
+  });
+  t.after(() => service.close());
+  let phone: SearchPhone;
+  let currentKeyword = "";
+  let reviewing = false;
+  t.mock.method(globalThis, "fetch", async () => {
+    const reply = reviewing ? { verdict: "pass", reason: "已核实结果页" }
+      : phone.actions.length === 1 ? { action: "input", text: currentKeyword }
+      : phone.actions.length < 3 ? { action: "tap", element: 0 } : { action: "done", reason: "已到搜索结果页" };
+    if (reply.action === "done") reviewing = true;
+    const content = JSON.stringify(reply);
+    const chunk = { choices: [{ delta: { content }, finish_reason: "stop" }], usage: { prompt_tokens: 30, completion_tokens: 10, total_tokens: 40 } };
+    return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } });
+  });
+  async function run(name: string, runId: string, keyword: string, expectPrefix = false, appEnvironment = env) {
+    const dataDir = join(root, name);
+    const input = new PassThrough(), output = new PassThrough();
+    new Engine(new RpcEndpoint(input, output));
+    const host = new RpcEndpoint(output, input, { timeoutMs: 5000 });
+    phone = new SearchPhone();
+    currentKeyword = keyword;
+    reviewing = false;
+    host.on("device.observe", () => phone.observe("test"));
+    host.on("device.act", raw => {
+      const action = (raw as { action: HostAction }).action;
+      return phone.act("test", action);
+    });
+    await host.request("engine.hello", { protocolVersion: "1", hostVersion: version, deviceIds: ["test"],
+      primitiveManifest: ["act.tap", "act.input"], safetyFloor: { commitWords: [], humanOnlyKinds: [], taintedPolicy: true },
+      modelRoutes: { consent: { screenshots: false, uiTree: true, acknowledgedAt: "2026-12-18" },
+        endpoints: { test: { baseUrl: "http://127.0.0.1:9", apiKey: "test" } }, roles: { execution_decision: { endpoint: "test", model: "test" } } }, dataDir });
+    const done = new Promise<Record<string, unknown>>(resolve => host.on("run.finished", r => resolve(r as Record<string, unknown>)));
+    await host.request("run.start", { runId, deviceId: "test", scope, targetApp: app, appEnvironment,
+      origin: "chat", taskText: `在小红书搜索「${keyword}」`, budget: { maxSteps: 8 } });
+    const result = await done;
+    host.close();
+    assert.equal(result.outcome, "success", JSON.stringify(result));
+    const events = readRun(join(dataDir, "trajectory"), scope, runId).events;
+    const first = events.find(e => e.type === "ActionRequested");
+    assert.equal(!!first?.payload.replay?.bundle_id, expectPrefix);
+    assert.deepEqual(phone.actions.map(a => a.kind), ["tap", "text", "tap"]);
+    assert.equal(phone.actions[1]!["text"], keyword);
+    return events.filter(e => e.type === "ModelCalled" && e.payload.role === "execution_decision").length;
+  }
+
+  for (const i of installations) {
+    const keyword = i.name === "a" ? "露营" : "咖啡";
+    await run(i.name, "learn-" + i.name, keyword);
+    const telemetry = authorizedTelemetry(join(root, i.name, "trajectory"), 1, Date.now(), true)!;
+    const pkg = buildCloudPackageFromTelemetry({ telemetry, installationSecret: i.secret, signer: ed25519Signer(i.name, i.keys.privateKey),
+      installation: { anonymousId: i.anonymousId, clientVersion: version, engineVersion: version, platform: "darwin" },
+      consent: { mode: "samples", policyVersion: "2026-12-16" } });
+    assert.equal(pkg.cases?.[0]?.navigation?.operation, "open_search");
+    assert.ok(!JSON.stringify(pkg).includes(keyword));
+    assert.doesNotMatch(JSON.stringify(pkg), /测试手机|com.xingin.xhs|app:id|GlobalSearchActivity|treeXml|<node|fixture/);
+    const ingested = service.ingest({ headers: {}, rawBody: JSON.stringify(pkg) });
+    assert.equal(ingested.body.status, "accepted", JSON.stringify(ingested));
+    if (i.name === "a") assert.equal(service.status().bundles, 0);
+  }
+  const bundle = service.bundleRecords()[0]!;
+  assert.equal(bundle.candidates.length, 1);
+  assert.equal(bundle.fixtures.length, 2);
+  const query = { installationId: recipient.anonymousId, clientVersion: version, engineMajor: 0 };
+  const reviewer = { name: "review", role: "reviewer" as const };
+  const publisher = { name: "publish", role: "publisher" as const };
+  const bundleId = bundle.bundleId;
+  assert.equal(service.pullBundles(query).bundles.length, 0);
+  const approve = { bundleId, revision: 0, action: "approve" as const, evidence: "test-fixtures" };
+  assert.equal(service.manage(approve, publisher).status, 403);
+  assert.equal(service.manage(approve, { name: "viewer", role: "viewer" }).status, 403);
+  assert.equal(service.manage(approve, reviewer).status, 200);
+  assert.equal(service.manage(approve, reviewer).status, 409);
+  assert.equal(service.manage({ bundleId, revision: 1, action: "publish" }, publisher).status, 200);
+  assert.equal(service.pullBundles({ ...query, installationId: installations[0]!.anonymousId }).bundles.length, 0);
+  const dir = join(root, "c");
+  mkdirSync(join(dir, "cloud"), { recursive: true });
+  writeFileSync(join(dir, "cloud/keys.json"), JSON.stringify(publicKeys));
+  writeFileSync(join(dir, "cloud/identity.json"), JSON.stringify({ ...recipient, keyId: clientId,
+    privateKeyPem: clientKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString() }));
+  writeFileSync(join(dir, "scope.json"), JSON.stringify({ app }));
+  const store = () => KnowledgeStore.open(join(dir, "knowledge"));
+  const sync = (now: number) => syncIdleFeedback(dir, version, { mode: "receive", sinceMs: 1, port: 18787 }, async req => {
+    assert.doesNotMatch(req.path, /ingest/);
+    if (req.path.endsWith("/receipt")) return service.receipt(bundleId, JSON.parse(req.body));
+    return { ...service.pullBundles(query), withdrawals: service.withdrawals() };
+  }, now);
+  const now = Date.now();
+  const installed = await sync(now);
+  assert.ok(installed.ran && installed.installed === 1, JSON.stringify(installed));
+  assert.equal(store().graph(app), undefined);
+  assert.deepEqual(store().allPlaybooks(), []);
+  const c = await run("c", "cold", "书桌", true);
+  const d = await run("d", "control", "书桌");
+  assert.equal(d - c, 1);
+  const usage = bundleUsage(join(dir, "trajectory"), 1, Date.now()).get(bundleId)!;
+  assert.equal(usage.success, 1);
+  assert.equal(usage.decisions, 3);
+  assert.equal(service.overview(reviewer).releases[0]?.metrics.used, 0, "仅接收模式不贡献任务结果");
+  const receipt = { installationId: recipient.anonymousId, status: "usage", sinceMs: 1, throughMs: Date.now(), counters: usage };
+  assert.equal(service.receipt(bundleId, receipt).ok, true);
+  assert.equal(service.receipt(bundleId, receipt).ok, true);
+  assert.equal(service.overview(reviewer).releases[0]?.metrics.success, 1);
+  assert.equal(service.receipt(bundleId, { ...receipt, counters: { ...usage, verified: 0 } }).ok, false);
+  assert.equal(store().listBuiltinCandidates()[0]?.state, "promoted");
+  const mapped = store().listBuiltinCandidates()[0]?.navigationGraph;
+  assert.equal(mapped?.nodes.length, 2);
+  assert.equal(mapped?.edges[0]?.outcomes[0]?.runId, "cold");
+  assert.equal(mapped?.nodes[1]?.activity, ".GlobalSearchActivity");
+  await run("c", "next", "台灯", true);
+  assert.equal(authorizedTelemetry(join(dir, "trajectory"), 1, Date.now(), true)?.cases.length, 0);
+  await run("c", "changed", "书桌", false, { ...env, version: "10.0.0" });
+  const local = store().graph(app)?.toSnapshot();
+  assert.ok(local?.nodes.length);
+  assert.equal(service.manage({ bundleId, revision: 2, action: "expand" }, publisher).status, 409);
+  assert.equal(service.manage({ bundleId, revision: 2, action: "withdraw" }, publisher).status, 200);
+  await sync(now + 16 * 60_000);
+  assert.equal(store().listBuiltinCandidates()[0]?.state, "rolled_back");
+  assert.equal(store().listBuiltinCandidates()[0]?.navigationGraph, undefined);
+  assert.deepEqual(store().graph(app)?.toSnapshot(), local);
+  assert.equal(service.overview(reviewer).releases[0]?.metrics.reverted, 1);
+  await run("c", "rolled-back", "书桌");
+});

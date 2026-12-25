@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { loop } from "../../api";
 import { getTransport, tauriTransport } from "../../transport";
 import { Toggle } from "../../ui/kit";
+import { LearningFeedbackSettings } from "./LearningFeedbackSettings";
 
 export function ExperienceCard() {
   const desktop = getTransport() === tauriTransport;
@@ -36,5 +37,6 @@ export function ExperienceCard() {
       !state.destination ? "尚未配置接收服务，当前不收集、不发送。" :
       (state.failed ? "上次发送失败，将自动重试。" : state.lastSent ? "上次发送于 " + new Date(state.lastSent).toLocaleString() : "等待首批统计") + " · " + state.destination}</p>
     {error && <div role="alert">{state && error} <button className="btn sm" onClick={() => change()}>重新读取</button></div>}
+    <LearningFeedbackSettings />
   </section>;
 }

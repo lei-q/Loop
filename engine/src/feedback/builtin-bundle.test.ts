@@ -280,6 +280,26 @@ describe("签名反馈包（Task 10）", () => {
     assert.equal(s.graph(APP), undefined, "非法包不改变页面图");
   });
 
+  test("稳定候选跨版本重复出现，各自验签、晋升和撤回", () => {
+    const s = store();
+    const one = unsigned();
+    one.candidates = one.candidates.filter(c => c.kind === "skill");
+    const two = structuredClone(one);
+    two.bundleId = "bnd-next-version";
+    two.candidates[0]!.rollbackId = "rb-next-version";
+    for (const raw of [one, two]) {
+      const result = installBuiltinBundle(signBundle(raw), baseCtx(s));
+      assert.ok(result.ok && result.installed.length === 1);
+    }
+    const id = one.candidates[0]!.id;
+    assert.equal(s.recordBuiltinTrial(id, two.bundleId, "p", "trial", true, NOW), true);
+    assert.equal(s.rollbackBuiltinBundle(one.candidates[0]!.rollbackId, NOW).ok, true);
+    assert.equal(s.listBuiltinCandidates({ state: "promoted" })[0]?.bundleId, two.bundleId);
+    assert.equal(s.recordBuiltinTrial(id, two.bundleId, "p", "stale", false, NOW + 1), true);
+    assert.equal(s.listBuiltinCandidates({ state: "promoted" }).length, 0);
+    assert.equal(s.listBuiltinCandidates({ state: "candidate" })[0]?.validation?.failures, 1);
+  });
+
   test("合法包只安装为候选、不覆盖可信知识；提案只登记待审；离线回放与只读复验通过后才晋升", () => {
     const s = store();
     // 现有可信知识：同一 app 已有一个本地节点与流程

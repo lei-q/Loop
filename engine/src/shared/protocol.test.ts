@@ -90,6 +90,10 @@ const VALID: Record<string, unknown> = {
 };
 
 describe("协议 schema：每条消息都有可校验的样本", () => {
+  test("仅接收更新独立于两档贡献模式", () => {
+    assert.equal(validate(message("feedback.sync")!, { mode: "receive", sinceMs: 42, port: 18787 }).ok, true);
+    assert.equal(validate(message("feedback.sync")!, { mode: "anything", sinceMs: 42, port: 18787 }).ok, false);
+  });
   test("协议的每个方法都与一条合法样本对应", () => {
     assert.equal(MESSAGES.length, Object.keys(VALID).length);
     for (const m of MESSAGES) {

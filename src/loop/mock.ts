@@ -427,6 +427,14 @@ function saveMockModel(cap: CapView["id"], route: RouteCfg, provider: ProviderIn
   });
   return { ...settingsView };
 }
+let experienceEnabled = true;
+let feedbackView: import("./api").LearningFeedback = {
+  mode: "off", sinceMs: null, scope: "", destination: "https://feedback.example.invalid", idleEnabled: true,
+  partitions: q0.has("first") ? [] : [
+    { scope: "demo-100001", phone: "测试手机", app: "小红书", lastSync: null, failed: false, pending: 0 },
+    { scope: "demo-100002", phone: "测试手机", app: "抖音", lastSync: null, failed: false, pending: 0 },
+  ],
+};
 let idleLearningView: {
   config: { enabled: boolean; maxPerWindow: number; dailyLimit: number; dailyCostCny: number; dailyMinutes: number; staleDays: number | null };
   todayStart: number; usage: { count: number; costCny: number; minutes: number }; remainingToday: number | null; learned: any[];
@@ -508,6 +516,17 @@ const handlers: Record<string, (a: any) => any> = {
   },
   loop_cancel_scheduled_post: ({id}) => {scheduledPosts=scheduledPosts.filter(p=>p.id!==id)},
   loop_settings: () => ({ ...settingsView }),
+  loop_experience: ({ enabled }) => {
+    if (typeof enabled === "boolean") experienceEnabled = enabled;
+    return { enabled: experienceEnabled, destination: "", lastSent: null, failed: false };
+  },
+  loop_learning_feedback: ({ change }) => {
+    if (change) {
+      if (change.expectedSince !== feedbackView.sinceMs || q0.get("feedback") === "conflict") throw Error("设置已变化，请重新读取后再保存");
+      feedbackView = { ...feedbackView, mode: change.mode, scope: change.scope, sinceMs: change.mode === "off" ? null : Date.now() };
+    }
+    return { ...feedbackView, idleEnabled: idleLearningView.config.enabled };
+  },
   loop_idle_learning: () => idleLearningView,
   loop_set_idle_learning: ({ config }) => (idleLearningView = { ...idleLearningView, config: { ...idleLearningView.config, ...config } }),
   loop_set_harness: ({ harness }) => { settingsView.harness = harness; return { ...settingsView }; },

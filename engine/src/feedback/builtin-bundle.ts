@@ -9,6 +9,7 @@ import type { KnowledgeChange, KnowledgeStore } from "../knowledge/store.ts";
 import { validateSkillContent, type SkillContent } from "../skills/content.ts";
 import { canonicalJson } from "./cloud-contract.ts";
 import { replayBuiltinFixtures } from "../evolution/evolver.ts";
+import { validNavigation, type NavigationSample } from "./navigation-sample.ts";
 
 /**
  * 签名反馈包（12-15 计划 Task 10，P0：只处理本地合成/维护方签名包，不接真实下发服务）。
@@ -25,6 +26,7 @@ export const MAX_BUNDLE_CANDIDATES = 50;
 export const BUNDLE_CLOCK_SKEW_MS = 10 * 60 * 1000;
 
 export interface BundleCandidate {
+  navigation?: NavigationSample;
   kind: "knowledge" | "skill";
   id: string;
   payload: unknown;
@@ -74,7 +76,7 @@ const APP_ID = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
 
 const TOP_FIELDS = new Set(["schemaVersion", "bundleId", "issuedAt", "expiresAt", "keyId", "compatibility", "candidates", "proposals", "fixtures", "signature"]);
 const COMPAT_FIELDS = new Set(["minClient", "maxClient", "engineMajor", "apps"]);
-const CANDIDATE_FIELDS = new Set(["kind", "id", "payload", "provenance", "rollbackId"]);
+const CANDIDATE_FIELDS = new Set(["kind", "id", "payload", "provenance", "rollbackId", "navigation"]);
 const KNOWLEDGE_FIELDS = new Set(["app", "nodes", "edges", "playbooks", "annotations", "negatives"]);
 const GUARD_LIKE = /guard|rule|relax|policy|model|proposal/i;
 
@@ -277,11 +279,17 @@ export function checkBundleSafety(bundle: BuiltinBundle): BundleCheck {
   if (!Array.isArray(bundle.candidates)) return reject("bad_candidate", "candidates 必须是数组");
   if (bundle.candidates.length > MAX_BUNDLE_CANDIDATES) return reject("bad_candidate", `候选数超过上限 ${MAX_BUNDLE_CANDIDATES}`);
   const apps = bundle.compatibility?.apps;
+  const ids = new Set<string>();
   for (const [i, c] of bundle.candidates.entries()) {
     const e = keysWithin(c, CANDIDATE_FIELDS, `candidates[${i}]`);
     if (e) return reject("field_not_allowed", e);
     if (c.provenance !== "builtin") return reject("bad_candidate", `candidates[${i}] 来源必须是 builtin`);
     if (typeof c.id !== "string" || !c.id.trim()) return reject("bad_candidate", `candidates[${i}] 缺少 id`);
+    if (ids.has(c.id)) return reject("bad_candidate", "候选编号重复");
+    ids.add(c.id);
+    if (c.navigation !== undefined && (c.kind !== "skill" || !validNavigation(c.navigation))) {
+      return reject("bad_candidate", "导航特征或引用类型无效");
+    }
     if (typeof c.rollbackId !== "string" || !ROLLBACK_ID.test(c.rollbackId)) return reject("bad_candidate", `candidates[${i}] 的 rollbackId 不合法`);
     if (c.kind === "knowledge") {
       const r = checkKnowledgePayload(c.payload, apps);
@@ -289,6 +297,9 @@ export function checkBundleSafety(bundle: BuiltinBundle): BundleCheck {
     } else if (c.kind === "skill") {
       const payload = c.payload as SkillContent;
       const err = validateSkillContent(payload);
+      if (c.navigation && !err && canonicalJson(payload.steps) !== canonicalJson([{ primitive: "act.tap", target: { text: "搜索" } }])) {
+        return reject("bad_candidate", "公共入口的动作与导航条件不符");
+      }
       if (err) return reject(/原语/.test(err) ? "unknown_primitive" : "bad_candidate", err);
       if (apps && payload.app && !apps.includes(payload.app)) return reject("incompatible", `反馈包不适用于 app：${payload.app}`);
       for (const s of payload.steps) {
@@ -382,7 +393,7 @@ export function promoteBuiltinCandidate(input: {
   const fixtures = input.bundle.fixtures as ReadonlyArray<{ events: readonly AnyTrajectoryEvent[]; expected: { outcome: "success" | "fail" } }>;
   const replay = replayBuiltinFixtures(fixtures, input.judge);
   if (!replay.ok) return { ok: false, error: `离线回放未通过（${replay.failed}/${replay.total} 条不一致）` };
-  return input.store.promoteBuiltinCandidate(input.candidateId, { now: input.now });
+  return input.store.promoteBuiltinCandidate(input.candidateId, { now: input.now, bundleId: input.bundle.bundleId });
 }
 
 /** 回滚一个反馈包：按 rollbackId 精确撤销该包贡献的节点、边、playbook、负向标注与注释。 */

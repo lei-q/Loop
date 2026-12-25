@@ -215,7 +215,8 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
   },
   {
     name: "feedback.sync", direction: "host->engine",
-    fields: { mode: { type: S(["aggregate", "samples"]) }, sinceMs: { type:N }, port: {type:N} },
+    fields: { mode: { type: S(["aggregate", "samples", "receive"]) }, sinceMs: { type:N }, port: {type:N},
+      origin: { type: S(), optional: true }, releaseKeys: { type: ANY, optional: true } },
   },
   { name: "feedback.http.result", direction: "host->engine", fields: {ok:{type:B}, data:{type:ANY,optional:true}} },
 ];

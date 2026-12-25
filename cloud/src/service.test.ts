@@ -426,6 +426,42 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.equal(packageDigest(reordered), digest);
     assert.equal(canonicalJson({ b: 1, a: 2 }), '{"a":2,"b":1}');
   });
+
+  test("发布按阶段核对样本和成本，重复回执幂等，事故触发撤回", () => {
+    const a = newInstall(), b = newInstall(), c = newInstall();
+    let now = NOW;
+    const service = makeService([a, b, c], { now: () => now, members: [], rollout: {
+      internal: [c.anonymousId], minInstalls: 1, observationMs: 1000, baselineCostMicros: 50,
+    } });
+    for (const i of [a, b]) assert.equal(ingest(service, pkgFor(i, i.keyId)).body.status, "accepted");
+    const bundleId = service.bundleRecords()[0]!.bundleId;
+    const admin = { name: "发版", role: "publisher" as const };
+    const review = { name: "评测", role: "reviewer" as const };
+    const advance = (revision: number) => service.manage({ action: "expand", bundleId, revision }, admin);
+    const query = { installationId: c.anonymousId, clientVersion: "0.1.43", engineMajor: 0 };
+    assert.equal(service.pullBundles(query).bundles.length, 0);
+    assert.equal(service.manage({ bundleId, action: "approve", revision: 0, evidence: "report-1" }, review).status, 200);
+    assert.equal(service.manage({ bundleId, action: "publish", revision: 1 }, admin).status, 200);
+    assert.equal(service.pullBundles(query).bundles.length, 1);
+    assert.ok(service.receipt(bundleId, { status: "installed", installationId: c.anonymousId }).ok);
+    const report = (costMicros: number, incident = 0) => service.receipt(bundleId, {
+      status: "usage", installationId: c.anonymousId, sinceMs: NOW, throughMs: now,
+      counters: { costMicros, success: 1, failed: 0, verified: 1, incident, durationMs: 500, decisions: 1, fallback: 0, priced: 1 },
+    });
+    now += 1100;
+    assert.ok(report(300).ok);
+    assert.equal(advance(2).status, 409);
+    now++;
+    assert.ok(report(40).ok);
+    assert.equal(advance(2).release?.percent, 1);
+    assert.equal(advance(3).status, 409);
+    now += 1500;
+    assert.ok(report(40, 1).ok);
+    assert.deepEqual(service.withdrawals().ids, [bundleId]);
+    assert.equal(service.pullBundles(query).bundles.length, 0);
+    assert.equal(service.overview(admin).releases[0]?.stage, "withdrawn");
+    service.close();
+  });
 });
 
 test("签名安装身份、嵌套字段与版本隔离", () => {

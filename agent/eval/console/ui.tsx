@@ -8,6 +8,7 @@ import {recorded} from "./diagnose";
 import {Performance,Findings,useReports} from "./quality-view";
 import {Assets} from "./asset-view";
 import {Lens} from "./lens-view";
+import { CloudWorkspace } from "./cloud-view";
 import {Atlas} from "./atlas";
 import {Strategies} from "./strategies";
 import {assessments,policy,states,allowsTraining,today} from "./life";
@@ -34,13 +35,21 @@ function Diff({from,to}:{from:string;to:string}){
   return <div className="diff"><p><b>−</b>{from||"无"}</p><p><b>+</b>{to||"无"}</p></div>;
 }
 function App(){
-  const [space,setSpace]=useState(localStorage.getItem("loop-console-space")==="local"?"local":"demo");
+  const [space,setSpace]=useState(() => {
+    const saved=localStorage.getItem("loop-console-space");
+    return saved==="local" || saved==="cloud" ? saved : "demo";
+  });
   const [feedError,setFeedError]=useState("");
   const busy=useRef(false);
   const [data,setData]=useState<Payload>(),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [library,setLibrary]=useState(false);
   const [tab,setTab]=useState(location.hash==="#lens"?8:6),[modal,setModal]=useState(false),[target,setTarget]=useState(0);
-  useEffect(()=>{let live=true;request({space}).then(d=>{if(live)setData(d)}).catch(e=>setError(e.message));return()=>{live=false}},[space]);
+  useEffect(()=>{
+    if(space==="cloud")return;
+    let live=true;
+    request({space}).then(d=>{if(live)setData(d)}).catch(e=>{if(live)setError(e.message)});
+    return()=>{live=false};
+  },[space]);
   useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(""),3200);return()=>clearTimeout(t)}},[notice]);
   useEffect(()=>{
     if(space!=="local"||!data?.state.feed?.enabled||modal)return;
@@ -87,17 +96,19 @@ function App(){
   useEffect(()=>{const t=setInterval(()=>changeDay(today()),30000);return ()=>clearInterval(t)},[]);
   const s=data?.state;
   const view=s&&assessments(s);
-  const reports=useReports(demo);
+  const reports=useReports(space!=="local");
   const props=s && {s,save,demo,download};
   return <>
     <header><div className="brand"><svg width="33" height="24" viewBox="0 0 34 24"><path d="M17 12C10-2 2 2 2 12s8 14 15 0S32-1 32 12 24 26 17 12Z" stroke="currentColor" fill="none" strokeWidth="3.5"/></svg>LOOP <span>调试台</span></div>
-      <nav>{[6,8,4,3,7,1].map(i=><button key={i} aria-current={i===tab} onClick={()=>go(i)}>{tabs[i]}</button>)}</nav>
+      {space!=="cloud" && <><nav>{[6,8,4,3,7,1].map(i=><button key={i} aria-current={i===tab} onClick={()=>go(i)}>{tabs[i]}</button>)}</nav>
       <select aria-label="高级功能" value={[0,5,2].includes(tab)?tab:""} onChange={e=>go(e.target.value===""?6:Number(e.target.value))}>
         <option value="">高级功能</option>{[0,5,2].map(i=><option key={i} value={i}>{tabs[i]}</option>)}
-      </select>
+      </select></>}
       <select aria-label="工作区" value={space} onChange={e=>switchSpace(e.target.value)}>
         <option value="demo">示例工作区</option><option value="local">本地工作区</option>
+        <option value="cloud">Loop Cloud 工作区</option>
       </select></header>
+    {space==="cloud" && <CloudWorkspace/>}
     {error&&<button className="toast bad" role="alert" onClick={()=>setError("")}>{error}<Icon n="close"/></button>}
     {notice&&<div role="status" className="toast"><Icon n="check"/>{notice}</div>}
     {s && props && <main>

@@ -220,6 +220,16 @@ export interface IdleLearningView {
   learned: LearnedItem[];
 }
 
+export type FeedbackMode = "off" | "receive" | "aggregate" | "samples";
+export interface LearningFeedback {
+  destination: string;
+  idleEnabled: boolean;
+  scope: string;
+  mode: FeedbackMode;
+  sinceMs: number | null;
+  partitions: { scope: string; phone: string; app: string; lastSync: number | null; failed: boolean; pending: number }[];
+}
+
 function desktopSetting<T>(command: string, args?: Record<string, unknown>) {
   if (getTransport() !== tauriTransport) return Promise.reject(new Error("请在电脑上修改手机设置"));
   return invoke<T>(command, args);
@@ -289,6 +299,8 @@ export const loop = {
   resetLocate: () => desktopSetting<SettingsView>("loop_reset_locate"),
   experience: (enabled?: boolean) => desktopSetting<{enabled:boolean;destination:string;lastSent:number|null;failed:boolean}>("loop_experience", {enabled:enabled ?? null}),
   idleLearning: () => desktopSetting<IdleLearningView>("loop_idle_learning"),
+  learningFeedback: (change?: { scope: string; mode: FeedbackMode; expectedSince: number | null }) =>
+    desktopSetting<LearningFeedback>("loop_learning_feedback", { change: change ?? null }),
   setIdleLearning: (config: IdleLearningConfig) =>
     desktopSetting<IdleLearningView>("loop_set_idle_learning", { config }),
   saveModel: (cap: Exclude<CapView["id"], "phone">, route: RouteCfg, provider: ProviderInput) =>

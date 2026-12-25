@@ -1,9 +1,8 @@
-import { readInstallation } from "../src/feedback/cloud-request.ts";
-import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { ensureInstallation } from "../src/feedback/cloud-request.ts";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { installBuiltinBundle, type BuiltinBundle } from "../src/feedback/builtin-bundle.ts";
-import { buildCloudPackageFromTelemetry, CONSENT_POLICY_VERSION, ed25519Signer, newInstallation } from "../src/feedback/cloud-contract.ts";
+import { buildCloudPackageFromTelemetry, CONSENT_POLICY_VERSION, ed25519Signer } from "../src/feedback/cloud-contract.ts";
 import { CloudOutbox } from "../src/feedback/cloud-outbox.ts";
 import { KnowledgeStore } from "../src/knowledge/store.ts";
 import { cloudHttp } from "./cloud-http.ts";
@@ -17,19 +16,6 @@ function required(name: string) {
   if (!v || v.startsWith("--")) throw new Error(`缺少 --${name}`);
   return v;
 }
-function identity(file: string) {
-  if (!existsSync(file)) {
-    const inst = newInstallation();
-    const kp = generateKeyPairSync("ed25519");
-    const privateKeyPem = kp.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify({ ...inst, keyId: `inst-${inst.anonymousId.slice(5)}`, privateKeyPem }), {
-      mode: 0o600,
-      flag: "wx",
-    });
-  }
-  return readInstallation(file);
-}
 async function main() {
   if (process.argv.includes("--help")) {
     console.log(
@@ -39,7 +25,7 @@ async function main() {
   }
   if (process.argv.includes("--promote")) throw new Error("联调不能代替只读复验，仅允许安装候选");
   const file = resolve(required("installation"));
-  const inst = identity(file);
+  const inst = ensureInstallation(file);
   const { anonymousId, publicKeyPem, keyId } = inst;
   if (process.argv.includes("--print-public-key")) return console.log(JSON.stringify({ anonymousId, publicKeyPem, keyId }));
   const mode = arg("mode") ?? "exchange";

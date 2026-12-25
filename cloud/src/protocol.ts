@@ -61,6 +61,7 @@ export interface EvolutionSnapshot {
 }
 
 export interface CloudCase {
+  navigation?: import("../../engine/src/feedback/navigation-sample.ts").NavigationSample;
   sampleId: string;
   runId: string;
   events: unknown[];
@@ -94,6 +95,7 @@ export type CloudIngestResponse =
   | { status: "rejected"; reason: string; code: string };
 
 export interface BundleCandidate {
+  navigation?: import("../../engine/src/feedback/navigation-sample.ts").NavigationSample;
   kind: "knowledge" | "skill";
   id: string;
   payload: unknown;
