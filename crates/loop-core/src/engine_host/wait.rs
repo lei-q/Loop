@@ -176,7 +176,11 @@ impl<P: Phone> ShadowDevice<P> {
             if matches!(condition, Condition::Stable) {
                 reference = Some(frame);
             }
-            sleep_until(deadline.min(Instant::now() + Duration::from_millis(250))).await;
+            tokio::select! {
+                biased;
+                _ = self.gateway.takeover().interrupted() => break "takeover",
+                _ = sleep_until(deadline.min(Instant::now() + Duration::from_millis(250))) => {}
+            }
         };
         Ok(json!({"status":status, "polls":polls, "ms":start.elapsed().as_millis()}))
     }

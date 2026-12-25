@@ -14,6 +14,7 @@ import { I, Ico, Icon } from "../ui/icons";
 import { startTeach, useTeach } from "../ui/Teach";
 import { RemoveSheet, Rename } from "../ui/Manage";
 import { AppDiagnosis, Diagnose } from "../ui/Diagnose";
+import { TextWatch } from "../ui/TextWatch";
 import { getTransport, tauriTransport } from "../transport";
 import { fsize } from "../ui/Files";
 import { Sheet } from "../ui/Sheet";
@@ -388,6 +389,7 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
   const [installing, setInstalling] = useState<string[]>([]);
   const [removing, setRemoving] = useState<PhoneApp | null>(null);
   const [diagnosing, setDiagnosing] = useState<PhoneApp | null>(null);
+  const [watching, setWatching] = useState<PhoneApp | null>(null);
   const [q, setQ] = useState("");
   const appLink = (a:{name:string;package:string}) => {
     const id = platforms.find(x=>x.package===a.package)?.id ?? "app:"+a.package;
@@ -464,6 +466,7 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
               </div>
               <span className="mono dim" style={{ fontSize: 11.5 }}>{a.version || "—"}</span>
               <div className="row">
+                {getTransport() === tauriTransport && <button className="btn sm" onClick={() => setWatching(a)}>监测文字</button>}
                 {getTransport() === tauriTransport && <button className="btn sm" onClick={() => setDiagnosing(a)}>诊断</button>}
                 <button className="btn sm gh danger" onClick={() => setRemoving(a)}>卸载</button>
               </div>
@@ -473,6 +476,7 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
       </div>
       <div className="src">安装包从这台电脑装到手机（.apk）· 系统自带的 App 不在列表里 · <a onClick={() => { reload(); loadApps(); }}>刷新</a></div>
       {diagnosing && <AppDiagnosis phone={p} app={diagnosing} onClose={() => setDiagnosing(null)}/>}
+      {watching && <TextWatch phone={p} app={watching} onClose={() => setWatching(null)}/>}
       {removing && (
         <Sheet icon="⊖" title={`卸载 ${removing.name || "这个应用"}？`} width={480} onClose={() => setRemoving(null)}
           foot={<><span className="sp" /><button className="btn gh" onClick={() => setRemoving(null)}>取消</button><button className="btn rd" onClick={() => uninstall(removing)}>卸载</button></>}>

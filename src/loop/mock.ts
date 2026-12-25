@@ -1093,6 +1093,22 @@ const handlers: Record<string, (a: any) => any> = {
       { package: "com.xingin.xhs", name: "小红书", region: "cn", version: a.phoneId==="A"?"8.64.0":"8.63.1", skills: ["回评论", "读数据", "发布", "养号", "晨检"], verifiedRange: ">=8.0", verified: true },
       { package: "com.tencent.mm", name: "微信", region: "cn", version: "8.0.80", skills: [], verifiedRange: "", verified: null } ] }),
   loop_stop_diagnosis: ({ requestId }: { requestId: string }) => { diagnosing.delete(requestId); },
+  loop_watch_app: async ({ requestId, spec }: { requestId: string; spec: import("./api").WatchSpec }) => {
+    if (q0.has("offlineDiagnosis")) throw "手机已断开";
+    diagnosing.add(requestId);
+    const sample = [{ kind: "added", text: "下载 30%" }, { kind: "changed", text: "下载完成", previous: "下载 30%" }, { kind: "removed", text: "下载完成" }];
+    let frames = 0;
+    let matched = false;
+    while (frames * spec.intervalMs < spec.durationMs) {
+      if (!diagnosing.has(requestId)) throw "监测已停止";
+      const delta = sample[frames++];
+      if (delta) (window as any).__mockEmit?.("loop://watch/" + requestId, [{ ...delta, atMs: Date.now() }]);
+      if (delta && delta.kind !== "removed" && delta.text === spec.until) { matched = true; break; }
+      await new Promise(resolve => setTimeout(resolve, Math.min(spec.intervalMs, spec.durationMs - (frames - 1) * spec.intervalMs)));
+    }
+    diagnosing.delete(requestId);
+    return { frames, matched, changes: Math.min(frames, sample.length) };
+  },
   loop_diagnose_app: async ({ requestId }: { requestId: string }) => {
     diagnosing.add(requestId);
     await new Promise(resolve => setTimeout(resolve, q0.has("slowDiagnosis") ? 6000 : 700));

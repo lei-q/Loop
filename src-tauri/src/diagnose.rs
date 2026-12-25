@@ -14,6 +14,73 @@ use tokio_util::sync::CancellationToken;
 static RUNNING: LazyLock<Mutex<HashMap<String, CancellationToken>>> =
     LazyLock::new(Default::default);
 
+struct Inspection(String);
+
+impl Inspection {
+    fn start(id: String) -> Result<(Self, CancellationToken), String> {
+        let token = CancellationToken::new();
+        let mut runs = RUNNING.lock().unwrap();
+        if runs.contains_key(&id) || !loop_core::engine_host::safe_package_id(&id) {
+            return Err("请重新发起检查".into());
+        }
+        runs.insert(id.clone(), token.clone());
+        Ok((Self(id), token))
+    }
+}
+
+impl Drop for Inspection {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap().remove(&self.0);
+    }
+}
+
+#[tauri::command]
+pub async fn loop_watch_app(
+    state: tauri::State<'_, crate::AppState>,
+    window: tauri::WebviewWindow,
+    phone_id: String,
+    request_id: String,
+    spec: loop_core::text_watch::Watch,
+) -> Result<loop_core::text_watch::Summary, String> {
+    use loop_core::{gateway::Gateway, text_watch::ScreenReader};
+    use tauri::Emitter;
+    let engine = &state.engine;
+    crate::phone_tools::check_phone_in(&state.store, &engine.orch, &phone_id)
+        .map_err(|e| e.to_string())?;
+    let phone = loop_core::view::phones(&state.store)
+        .map_err(|_| "无法读取手机列表")?
+        .into_iter()
+        .find(|p| p.id == phone_id)
+        .ok_or("手机已移除")?;
+    if phone.running.is_some() || !engine.orch.reserve(&phone_id) {
+        return Err("手机正在使用，请稍后再试".into());
+    }
+    struct Lease<'a>(&'a crate::engine::Engine, String);
+    impl Drop for Lease<'_> {
+        fn drop(&mut self) {
+            self.0.orch.unreserve(&self.1);
+        }
+    }
+    let lease = Lease(engine, phone_id);
+    let (_inspection, token) = Inspection::start(request_id.clone())?;
+    let reader = ScreenReader(loop_device::device::Device::new(
+        &phone.serial,
+        state.mgr.clone(),
+    ));
+    let gateway = Gateway::read_only(reader, engine.orch.takeover(&lease.1));
+    let event = format!("loop://watch/{request_id}");
+    let result = tokio::select! {
+        biased;
+        _=token.cancelled()=>Err("监测已停止".into()),
+        done=spec.run(&gateway, |delta| {
+            window.emit_to(window.label(), &event, delta)?;
+            Ok(())
+        })=>done.map_err(|e| e.to_string()),
+    };
+    loop_device::reader::stop(&phone.serial).await;
+    result
+}
+
 #[tauri::command]
 pub fn loop_stop_diagnosis(request_id: String) {
     if let Some(token) = RUNNING.lock().unwrap().get(&request_id) {
@@ -57,16 +124,13 @@ pub async fn loop_diagnose_app(
         .find(|p| p.id == phone_id)
         .ok_or("找不到这部手机")?;
     let device = loop_device::device::Device::new(phone.serial, state.mgr.clone());
-    let token = CancellationToken::new();
-    {
-        let mut runs = RUNNING.lock().unwrap();
-        if runs.contains_key(&request_id) || request_id.len() > 64 || request_id.is_empty() {
-            return Err("请重新发起诊断".into());
-        }
-        runs.insert(request_id.clone(), token.clone());
-    }
-    let result = loop_device::diagnostics::diagnose(&device, &package, &token).await;
-    RUNNING.lock().unwrap().remove(&request_id);
+    let (_inspection, token) = Inspection::start(request_id)?;
+    let takeover = state.engine.orch.takeover(&phone_id);
+    let result = tokio::select! {
+        biased;
+        _ = takeover.interrupted() => return Err("手机已被接管，诊断已停止".into()),
+        result = loop_device::diagnostics::diagnose(&device, &package, &token) => result,
+    };
     let mut checks = result.map_err(|e| e.to_string())?;
     let since = loop_core::runlog::now_ms() - 86_400_000;
     let recent = state.store.conn().query_row(

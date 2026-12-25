@@ -2693,6 +2693,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn takeover_interrupts_a_pending_tree_read() -> Result<()> {
+        let dir = TestDir::new();
+        let phone = FakePhone { slow_tree: true, ..Default::default() };
+        let takeover = Takeover::default();
+        let mut device = ShadowDevice::new(phone, takeover.clone(), "r1".into(), &dir.0.join("audit"))?;
+        let request = json!({"deviceId":"fixture","runId":"r1","timeoutMs":5000,
+            "condition":{"kind":"id","value":"loader","gone":true}});
+        let interrupt = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            takeover.take();
+            takeover.release();
+        };
+        let (result, _) = tokio::join!(device.request("device.waitUntil", &request), interrupt);
+        assert_eq!(result?["status"], "takeover");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn wait_until_bounds_slow_reads_and_never_interprets_failure_as_gone() -> Result<()> {
         let dir = TestDir::new();
         let phone = FakePhone { slow_tree: true, ..Default::default() };

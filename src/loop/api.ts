@@ -174,6 +174,8 @@ export interface PhoneApp { package: string; name: string; version: string }
 export interface LiveDevice { serial: string; online: boolean; model: string | null; state: string; transport?: string }
 /** One step of 连接排查. */
 export interface DiagCheck { key: string; title: string; status: "ok" | "warn" | "fail" | "skip"; detail: string; fix: string[] }
+export interface TextChange { atMs: number; kind: "added" | "removed" | "changed"; text: string; previous?: string }
+export interface WatchSpec { package: string; region: number[]; durationMs: number; intervalMs: number; until?: string }
 /** 交代给它的事: 日常 (jobs), what is waiting or going (runs), accounts Loop paused. */
 export interface ReplyRule { questions: string[]; answer: string }
 export interface JobTask { originThread?: string | null; replyRules?: ReplyRule[]; id: string; accountId: string; handle: string; phoneId: string; skillId: string; schedule: string; trust: string; enabled: boolean; nextAt: number | null; lastAt: number | null; runs30d: number; ok30d: number; params: any }
@@ -433,6 +435,8 @@ export const loop = {
   diagnose: (serial: string) => invoke<DiagCheck[]>("loop_diagnose", { serial }),
   diagnoseApp: (phoneId: string, pkg: string, requestId: string) => desktopSetting<DiagCheck[]>("loop_diagnose_app", { phoneId, package: pkg, requestId }),
   stopDiagnosis: (requestId: string) => desktopSetting<void>("loop_stop_diagnosis", { requestId }),
+  watchApp: (phoneId: string, requestId: string, spec: WatchSpec) =>
+    desktopSetting<{frames: number; changes: number; matched: boolean}>("loop_watch_app", { phoneId, requestId, spec }),
   rebootPhone: (phoneId: string) => invoke("loop_reboot_phone", { phoneId }),
   phoneApps: (phoneId: string) => invoke<PhoneApp[]>("loop_phone_apps", { phoneId }),
   loginApps: (phoneId: string) => invoke<Pick<PhoneApp, "package" | "name">[]>("loop_login_apps", { phoneId }),

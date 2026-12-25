@@ -1182,6 +1182,11 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .apl { display: grid; max-height: 360px; overflow: auto; }
 .apr3 { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .apr3:first-child { border-top: 0; }
+.text-watch { display:grid; gap:var(--space-4); }
+.text-watch fieldset { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; border:0; margin:0; padding:0; }
+.text-watch label { display:grid; gap:6px; min-width:0; }
+.text-watch .tin { min-width:0; }
+.text-watch article { display:grid; grid-template-columns:auto auto minmax(0,1fr); gap:10px; padding:8px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
 .apr3-n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .apr3-p { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .st.or { color: var(--orange); background: color-mix(in srgb, var(--orange) 13%, transparent); }

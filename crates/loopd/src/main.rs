@@ -5,6 +5,7 @@
 //! loopd devices
 //! loopd info     <serial>
 //! loopd diagnose <serial> <package>                          # bounded app health report
+//! loopd watch <serial> <package> [--region 0,0,100,100] [--ms 10000] [--interval 500] [--until TEXT]
 //! loopd observe  <serial> [tree|screen|both] [--out DIR]   # prints timings, saves png/xml/txt
 //! loopd bench    <serial> [N]                               # N observes, latency stats
 //! loopd act      <serial> '<action json>'                   # e.g. '{"type":"tap","x":540,"y":1200}'
@@ -113,6 +114,29 @@ async fn main() -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&device(1)?.info().await?)?
         ),
+        Some("watch") => {
+            use loop_core::text_watch::{ScreenReader, Watch};
+            let phone = device(1)?;
+            let region = flag("--region").unwrap_or_else(|| "0,0,100,100".into());
+            let region = region.split(',').map(str::parse::<u8>).collect::<Result<Vec<_>,_>>()?;
+            let spec = Watch {
+                package: arg(2).context("missing <package>")?.into(),
+                region: region.try_into().map_err(|_| anyhow::anyhow!("--region left,top,right,bottom"))?,
+                duration_ms: flag("--ms").as_deref().unwrap_or("10000").parse()?,
+                interval_ms: flag("--interval").as_deref().unwrap_or("500").parse()?,
+                until: flag("--until"),
+            };
+            let gw = loop_core::gateway::Gateway::read_only(ScreenReader(phone), Default::default());
+            let result = tokio::select! {
+                report = spec.run(&gw, |delta| {
+                    println!("{}", serde_json::to_string(&delta)?);
+                    Ok(())
+                }) => report,
+                _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("监测已停止")),
+            };
+            loop_device::reader::stop(gw.serial()).await;
+            println!("{}", serde_json::to_string(&result?)?);
+        }
         Some("diagnose") => {
             let phone = device(1)?;
             let package = arg(2).context("missing <package>")?;

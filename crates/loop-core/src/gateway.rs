@@ -13,26 +13,38 @@ use crate::policy::{AskKind, HumanOnlyHit, detect_human_only};
 use crate::selector::{Selector, nodes_at, tap_target};
 use loop_device::device::{ActResult, Action, Observation, ObserveMode};
 use loop_device::uitree::UiTree;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 const KEYCODE_ENTER: i32 = 66;
 const KEYCODE_NUMPAD_ENTER: i32 = 160;
 
 /// Shared per-phone switch flipped by the UI's 接管 / 交还给 Loop.
-#[derive(Debug, Clone, Default)]
-pub struct Takeover(Arc<AtomicBool>);
+#[derive(Debug, Clone)]
+pub struct Takeover(tokio::sync::watch::Sender<bool>);
+
+impl Default for Takeover {
+    fn default() -> Self {
+        Self(tokio::sync::watch::channel(false).0)
+    }
+}
 
 impl Takeover {
     pub fn take(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.send_replace(true);
     }
     pub fn release(&self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.0.send_if_modified(|held| std::mem::take(held));
     }
     pub fn is_held(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        *self.0.borrow()
+    }
+    /// Interrupt a pending read even when takeover ends before the next poll.
+    pub async fn interrupted(&self) {
+        let mut events = self.0.subscribe();
+        if !*events.borrow() {
+            let _ = events.changed().await;
+        }
     }
 }
 
@@ -138,7 +150,11 @@ impl<P: Phone> Gateway<P> {
     /// (the caller decides); the next successful dump is screened again.
     pub async fn observe(&self, mode: ObserveMode) -> Result<Observation, GateError> {
         self.check_open()?;
-        let obs = self.phone.observe(mode).await;
+        let obs = tokio::select! {
+            biased;
+            _ = self.takeover.interrupted() => return Err(GateError::TakenOver),
+            obs = self.phone.observe(mode) => obs,
+        };
         // 读屏失败时不能拿上一页的控件树给下一次点击放行。
         *self.last_tree.lock().unwrap() = obs.tree.clone();
         if let Some(tree) = &obs.tree
