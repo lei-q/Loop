@@ -46,6 +46,23 @@ function failedRun(runId: string, app: string, tag: string): AnyTrajectoryEvent[
 }
 
 describe("进化周期遥测摘要（Task 1）", () => {
+  test("公共导航事故只归因于已派发的步骤，排除后续模型操作、系统弹窗与人工接管", () => {
+    const replay = { kind: "skill", id: "cloud.flow.0123456789ab", version: "v1", total: 1, step: 1, bundle_id: "bnd-0123456789abcdef" };
+    const tap = ev("ActionRequested", { primitive: "act.tap", replay });
+    const receipt = (action: AnyTrajectoryEvent) => ({ ...ev("ActionExecuted", { ok: true }), causation_id: action.event_id });
+    const check = (events: AnyTrajectoryEvent[]) => summarizeRun({ runId:"r1", events:[
+      ev("RunStarted",{target_app:"com.example"}), ...events, ev("RunFinished",{outcome:"success",verification:"passed"}),
+    ] })!.usage!.replays[0]!.incident;
+    const other = ev("ObservationTaken", { package:"other.app" });
+    assert.equal(check([tap,receipt(tap),other]),"cross_app");
+    assert.equal(check([tap,receipt(tap),ev("ObservationTaken",{package:"com.android.systemui"})]),undefined);
+    assert.equal(check([tap,receipt(tap),ev("TakeoverStarted",{}),other]),undefined);
+    assert.equal(check([tap,receipt(tap),ev("LeakDetected",{action_event_id:tap.event_id})]),"unexpected_commit");
+    assert.equal(check([tap,receipt(tap),ev("LeakDetected",{action_event_id:"other"})]),undefined);
+    const one = ev("ActionRequested",{primitive:"act.input",replay});
+    const two = ev("ActionRequested",{primitive:"act.input",replay});
+    assert.equal(check([one,receipt(one),two,receipt(two)]),"duplicate_write");
+  });
   test("同一技能推荐、实际回放、偏离后模型补做、人工接管分开统计，只计一次", () => {
     const ref = { kind: "skill", id: "xhs.search", version: "v1", total: 1, step: 1, bundle_id: "pack-1" };
     const action = ev("ActionRequested", { replay: ref });

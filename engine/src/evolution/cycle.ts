@@ -115,18 +115,21 @@ function authorizedRuns(root: string, sinceMs: number, now: number) {
 export function bundleUsage(root: string, sinceMs: number, now: number) {
   const rows = new Map<string, { success: number; failed: number; fallback: number; verified: number;
     incident: number; costMicros: number; priced: number; decisions: number; durationMs: number }>();
-  for (const { summary, events } of authorizedRuns(root, sinceMs, now)) {
+  for (const { summary } of authorizedRuns(root, sinceMs, now)) {
     const usage = summary.usage;
-    if (!usage || summary.outcome === "aborted") continue;
+    if (!usage) continue;
     const packages = new Set(usage.replays.flatMap(r => r.bundleId && r.attempted ? [r.bundleId] : []));
     for (const id of packages) {
       if (!/^bnd-[a-f0-9]{16}$/.test(id)) continue;
       const row = rows.get(id) ?? { success: 0, failed: 0, fallback: 0, verified: 0,
         incident: 0, costMicros: 0, priced: 0, decisions: 0, durationMs: 0 };
-      const completed = usage.replays.filter(r => r.bundleId === id).every(r => r.independent);
-      if (events.some(e => e.type === "LeakDetected")) row.incident++;
+      const steps = usage.replays.filter(r => r.bundleId === id);
+      const incident = steps.some(r => r.incident);
+      if (summary.outcome === "aborted" && !incident) continue;
+      const completed = steps.every(r => r.independent);
+      if (incident) row.incident++;
       if (usage.verification === "passed") row.verified++;
-      if (summary.outcome !== "success" || usage.uncertain) row.failed++;
+      if (incident || summary.outcome !== "success" || usage.uncertain) row.failed++;
       else if (completed && usage.verification === "passed") row.success++;
       else row.fallback++;
       if (!usage.missingCost && summary.cost >= 0) {

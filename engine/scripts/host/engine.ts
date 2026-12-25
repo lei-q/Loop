@@ -56,6 +56,7 @@ import { loadRuleBook } from "../../src/governance/leak.ts";
 import { TrajectoryPendingActions } from "../../src/governance/pending-action.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
 import { inventory } from "../../src/evolution/inventory.ts";
+import { summarizeRun } from "../../src/evolution/telemetry.ts";
 import { demonstratedSearches, recordDemonstrationTrial, saveDemonstratedSearch, type DemonstratedSearch } from "../../src/evolution/demonstrated-search.ts";
 import { fillTemplate, templateKey, templateOf } from "../../src/knowledge/playbook.ts";
 import { resolveModelsConfig, type ModelsConfig } from "../../src/models/config.ts";
@@ -608,6 +609,15 @@ export class Engine {
       result = await runTask(deps, task);
     } catch (e) {
       failure = failureText(e);
+    }
+    if (req.origin === "chat" || trial) {
+      try {
+        const events = readRun(prep.root, req.scope, req.runId).events;
+        const usage = summarizeRun({ runId: req.runId, events })?.usage;
+        for (const replay of usage?.replays ?? []) {
+          if (replay.bundleId && replay.incident) prep.knowledge.suspendBuiltin(replay.bundleId);
+        }
+      } catch { failure = "无法核对本机公共包状态，请先检查记录"; }
     }
     if (trial) {
       let promoted=false;

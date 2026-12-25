@@ -155,6 +155,11 @@ export function createCloudServer(config: CloudServiceConfig) {
       send(res, 503, { status: "retryable", reason: "暂时不可用" });
     }
   });
-  server.once("close", () => service.close());
+  const maintenance = setInterval(() => {
+    try { service.maintain(); }
+    catch { console.error("灰度与留存检查失败，下一分钟重试"); }
+  }, 60_000);
+  maintenance.unref();
+  server.once("close", () => { clearInterval(maintenance); service.close(); });
   return { server, service };
 }

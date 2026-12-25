@@ -61,6 +61,11 @@ function ReleasePanel({ row, data, loading, submit }: {
     <div className="row"><h2>{stages[row.stage]}{row.percent ? " · " + row.percent + "%" : ""}</h2><code>{row.bundleId}</code></div>
     <p>{row.fixtures} 份回放样本 · {row.candidates.length} 项候选 · {date(row.expires)} 到期</p>
     {row.evidence && <p>审核记录 {row.evidence} · {row.reviewer}</p>}
+    {row.stage === "paused" && row.pauseReason && <p role="alert">暂停记录 · {row.pauseReason}</p>}
+    {row.health && ["internal", "live", "paused"].includes(row.stage) && <p>{row.stage === "paused" ? "暂停时" : "本阶段"} {row.health.metrics.used} 个使用安装 · 独立成功率
+      {row.health.rate === null ? " 暂无样本" : " " + (100 * row.health.rate).toFixed(1) + "%"} · 最低要求 {(100 * row.health.floor).toFixed(1)}%
+      {!row.health.enough && " · 等待样本或观察期"}{row.health.missingPrice && " · 费用缺测"}</p>}
+    {metrics.rejected > 0 && <p role="alert">{metrics.rejected} 个安装曾拒收此包</p>}
     <div className="stats">{([
       ["下载", metrics.downloaded], ["安装", metrics.installed], ["验证", metrics.verified], ["实际使用", metrics.used],
       ["独立成功", metrics.success], ["模型接手", metrics.fallback], ["失败", metrics.failed], ["已回退", metrics.reverted],

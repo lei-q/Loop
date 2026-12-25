@@ -570,23 +570,76 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.equal(service.manage({ bundleId, action: "publish", revision: 1 }, admin).status, 200);
     assert.equal(service.pullBundles(query).bundles.length, 1);
     assert.ok(service.receipt(bundleId, { status: "installed", installationId: c.anonymousId }).ok);
-    const report = (costMicros: number, incident = 0) => service.receipt(bundleId, {
+    const report = (costMicros: number, incident = 0, success = 1) => service.receipt(bundleId, {
       status: "usage", installationId: c.anonymousId, sinceMs: NOW, throughMs: now,
-      counters: { costMicros, success: 1, failed: 0, verified: 1, incident, durationMs: 500, decisions: 1, fallback: 0, priced: 1 },
+      counters: { costMicros, success, failed: 0, verified: success, incident, durationMs: 500 * success, decisions: success, fallback: 0, priced: success },
     });
     now += 1100;
     assert.ok(report(300).ok);
     assert.equal(advance(2).status, 409);
+    assert.equal(service.overview(admin).releases[0]?.stage, "paused");
+    assert.equal(service.pullBundles(query).bundles.length, 0);
+    assert.equal(service.manage({ bundleId, action: "resume", revision: 3 }, admin).status, 200);
     now++;
-    assert.ok(report(40).ok);
-    assert.equal(advance(2).release?.percent, 1);
-    assert.equal(advance(3).status, 409);
-    now += 1500;
-    assert.ok(report(40, 1).ok);
+    assert.equal(advance(4).status, 409);
+    for (const [i, stage] of [1, 10, 50, 100].entries()) {
+      now += 1100;
+      assert.ok(report(300 + (i+1) * 40, 0, i+2).ok);
+      const response = advance(4+i);
+      assert.equal(response.release?.percent, stage);
+      assert.ok(!JSON.stringify(response).includes(c.anonymousId));
+      assert.equal(advance(5+i).status, 409);
+    }
+    now++;
+    assert.ok(report(500, 1, 6).ok);
     assert.deepEqual(service.withdrawals().ids, [bundleId]);
     assert.equal(service.pullBundles(query).bundles.length, 0);
     assert.equal(service.overview(admin).releases[0]?.stage, "withdrawn");
     service.close();
+  });
+
+  test("分组稳定、部分安装失败和失败率降级，观察期满后拉取前暂停", t => {
+    const a = newInstall(), b = newInstall(), c = newInstall(), d = newInstall(), other = newInstall();
+    let now = NOW;
+    const service = makeService([a,b,c,d,other], { now: () => now, members: [], rollout: {
+      internal:[c.anonymousId,d.anonymousId], minInstalls:1, observationMs:1000,
+      minSuccessRate:0.6, baselineSuccessRate:0.95, maxSuccessDrop:0.05,
+    } });
+    t.after(()=>service.close());
+    for (const i of [a,b]) assert.equal(ingest(service,pkgFor(i,i.keyId)).body.status,"accepted");
+    const bundleId = service.bundleRecords()[0]!.bundleId;
+    const admin = { name:"publisher", role:"publisher" as const };
+    service.manage({bundleId,action:"approve",revision:0,evidence:"report-1"},{name:"reviewer",role:"reviewer"});
+    service.manage({bundleId,action:"publish",revision:1},admin);
+    const pull = (i:Install) => service.pullBundles({installationId:i.anonymousId,engineMajor:0}).bundles.length;
+    assert.deepEqual([pull(c),pull(d),pull(other),pull(c)], [1,1,0,1]);
+    assert.ok(service.receipt(bundleId,{installationId:d.anonymousId,status:"rejected",reason:"bad_signature"}).ok);
+    assert.ok(service.receipt(bundleId,{installationId:c.anonymousId,status:"installed"}).ok);
+    const usage = {installationId:c.anonymousId,status:"usage",sinceMs:NOW,throughMs:now,
+      counters:{success:3,failed:1,verified:3,fallback:0,incident:0,costMicros:0,priced:0,decisions:4,durationMs:40}};
+    assert.ok(service.receipt(bundleId,usage).ok);
+    assert.equal(pull(c),1);
+    now+=1001;
+    assert.equal(pull(c),0);
+    const row = service.overview(admin).releases[0]!;
+    assert.equal(row.stage,"paused");
+    assert.equal(row.health.rate,0.75);
+    assert.match(row.pauseReason!,/独立成功率/);
+    assert.equal(row.metrics.rejected,1);
+    assert.equal(row.metrics.used,1);
+    assert.equal(row.metrics.runs,4);
+    assert.equal(service.manage({bundleId,action:"resume",revision:row.revision},admin).status,200);
+    now+=1100;
+    assert.ok(service.receipt(bundleId,{...usage,sinceMs:NOW+1002,throughMs:now,counters:{...usage.counters,success:1,failed:0,verified:1}}).ok);
+    assert.equal(service.overview(admin).releases[0]?.health.metrics.runs,1);
+    assert.equal(service.manage({bundleId,action:"expand",revision:row.revision+1},admin).release?.percent,1);
+    const group = pull(other);
+    assert.equal(pull(other),group);
+    now+=31*86400_000;
+    service.maintain();
+    assert.equal(service.status().packages,0);
+    assert.equal(service.status().receipts,0);
+    assert.equal(service.status().aggregate?.totals.runs,0);
   });
 });
 

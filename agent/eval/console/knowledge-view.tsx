@@ -4,6 +4,7 @@ import type { AppReport, PhoneKnowledge } from "./phone-knowledge";
 type Skill = AppReport["skills"][number];
 const stateName: Record<string, string> = {
   expired: "已过期",
+  suspended: "本机已停用",
   withdrawn: "已撤回",
   invalid: "失效",
   stale: "待复验",

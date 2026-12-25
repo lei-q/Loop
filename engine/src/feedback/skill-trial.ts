@@ -69,6 +69,7 @@ export function eligibleSkills(
   const local = store.allPlaybooks().filter((p) => p.app === app && !p.invalid);
   for (const c of candidates) {
     try {
+      if (store.isSuspended(c.bundleId)) continue;
       const trial = c.validation;
       if (state === "promoted" && !trial?.passed) continue;
       if (state === "candidate" && trial && (trial.failures >= 3 || now - trial.at < 86_400_000)) continue;

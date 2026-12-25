@@ -104,6 +104,7 @@ export interface BuiltinProposal {
 }
 
 interface BuiltinState {
+  suspended?: string[];
   signed?: Record<string, unknown>;
   candidates: BuiltinCandidateRecord[];
   contributions: RollbackContribution[];
@@ -153,6 +154,7 @@ export class KnowledgeStore {
         try {
           const raw = JSON.parse(readFileSync(bf, "utf8")) as Partial<BuiltinState>;
           store.builtin = {
+            suspended: Array.isArray(raw.suspended) ? raw.suspended : [],
             signed: raw.signed,
             candidates: Array.isArray(raw.candidates) ? raw.candidates : [],
             contributions: Array.isArray(raw.contributions) ? raw.contributions : [],
@@ -414,6 +416,18 @@ export class KnowledgeStore {
 
   signedBundle(id: string): unknown {
     return structuredClone(this.builtin.signed?.[id]);
+  }
+
+  isSuspended(id: string): boolean {
+    return this.builtin.suspended?.includes(id) ?? false;
+  }
+
+  /** 严重偏离先在本机停止使用，不依赖是否授权贡献或能否联网。 */
+  suspendBuiltin(id: string): void {
+    if (!this.writes) return this.transaction(s => s.suspendBuiltin(id));
+    if (!this.builtin.signed?.[id] || this.isSuspended(id)) return;
+    (this.builtin.suspended ??= []).push(id);
+    this.persistBuiltin();
   }
 
   /** 只有实际只读运行的结果可以激活自动召回；不复制到可被 curator 编辑的本地技能库。 */

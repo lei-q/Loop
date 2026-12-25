@@ -203,7 +203,7 @@ export interface PhoneKnowledge {
   warnings: string[];
 }
 
-type PublicRecords = { candidates: BuiltinCandidateRecord[]; signed?: Record<string, BuiltinBundle> };
+type PublicRecords = { candidates: BuiltinCandidateRecord[]; signed?: Record<string, BuiltinBundle>; suspended?: string[] };
 type DemoRecord = {
   id: string;
   app: string;
@@ -280,6 +280,7 @@ function readPartition(dir: string, scope: string, now: number, warnings: Set<st
     const state =
       c.state === "rolled_back"
         ? "withdrawn"
+        : installed.suspended?.includes(c.bundleId) ? "suspended"
         : !(expires > now)
           ? "expired"
           : c.state === "promoted"

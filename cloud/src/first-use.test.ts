@@ -265,9 +265,12 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   await run("c", "next", "台灯", true);
   assert.equal(authorizedTelemetry(join(dir, "trajectory"), 1, Date.now(), true)?.cases.length, 0);
   await run("c", "changed", "书桌", false, { ...env, version: "10.0.0" });
-  const local = store().graph(app)?.toSnapshot();
-  assert.ok(local?.nodes.length);
   assert.equal(service.manage({ bundleId, revision: 4, action: "expand" }, publisher).status, 409);
+  store().suspendBuiltin(bundleId);
+  assert.equal(store().isSuspended(bundleId), true);
+  await run("c", "offline-suspension", "书桌");
+  const local = store().graph(app)?.toSnapshot();
+  assert.ok(local?.nodes.some(n => n.profiles?.some(p=>p.evidence.some(e=>e.runId === "offline-suspension"))));
   const negative = authorizedTelemetry(join(root, "a", "trajectory"), 1, Date.now(), true)!;
   const example = negative.cases[0]!;
   const action = example.events.findIndex(e => e.type === "ActionRequested");

@@ -13,10 +13,13 @@ export type Release = {
   percent: number;
   at: string;
   baseline?: Record<string, import("./store.ts").Usage>;
+  baselineSince?: Record<string, number>;
   evidence?: string;
   reviewer?: string;
   reportId?: string;
   published?: boolean;
+  pauseReason?: string;
+  pausedHealth?: ReturnType<typeof rolloutHealth>;
 };
 export interface ReleaseAction {
   bundleId: string;
@@ -32,6 +35,8 @@ export interface RolloutPolicy {
   minSuccessRate: number;
   maxCostIncrease: number;
   baselineCostMicros?: number;
+  baselineSuccessRate?: number;
+  maxSuccessDrop?: number;
 }
 export const DEFAULT_ROLLOUT: RolloutPolicy = {
   internal: [], minInstalls: 20, observationMs: 86_400_000, minSuccessRate: 0.95, maxCostIncrease: 0.1,
@@ -52,12 +57,12 @@ export function releaseMetrics(store: CloudStore, release: Release, since = "") 
   const count = (event: string) => new Set(receipts.filter(r => r.status === event).map(r => r.installationId)).size;
   const observed = receipts.flatMap(r => {
     if (r.status !== "usage" || !r.counters) return [];
-    const previous = since ? release.baseline?.[r.installationId] : undefined;
+    const previous = since && (!release.baselineSince || release.baselineSince[r.installationId] === r.sinceMs)
+      ? release.baseline?.[r.installationId] : undefined;
     const current = { ...r.counters };
     if (previous) {
-      for (const key of Object.keys(current) as Array<keyof typeof current>) {
-        current[key] = Math.max(0, current[key] - previous[key]);
-      }
+      for (const key of Object.keys(current) as Array<keyof typeof current>) current[key] -= previous[key];
+      if (Object.values(current).some(n => n < 0)) return [];
     }
     return current.success + current.failed + current.fallback ? [current] : [];
   });
@@ -70,6 +75,28 @@ export function releaseMetrics(store: CloudStore, release: Release, since = "") 
     averageCostMicros: sum("priced") ? sum("costMicros") / sum("priced") : null,
     averageDecisions: runs ? sum("decisions") / runs : null, averageMs: runs ? sum("durationMs") / runs : null,
   };
+}
+
+/** 观察期与使用分母达标后才按比例判定。事故由回执入口即时处理。 */
+export function rolloutHealth(store: CloudStore, release: Release, now: number, policy: RolloutPolicy) {
+  const metrics = releaseMetrics(store, release, release.at);
+  const enough = now - Date.parse(release.at) >= policy.observationMs && metrics.used >= policy.minInstalls && metrics.runs > 0;
+  const floor = Math.max(policy.minSuccessRate, (policy.baselineSuccessRate ?? 0) - (policy.maxSuccessDrop ?? 0));
+  const rate = metrics.runs ? metrics.success / metrics.runs : null;
+  const missingPrice = policy.baselineCostMicros !== undefined && metrics.priced !== metrics.runs;
+  let reason: string | null = null;
+  if (enough && rate !== null && rate < floor) reason = "独立成功率低于要求";
+  else if (enough && !missingPrice && policy.baselineCostMicros !== undefined && metrics.averageCostMicros !== null &&
+    metrics.averageCostMicros > policy.baselineCostMicros * (1 + policy.maxCostIncrease)) reason = "平均费用超过要求";
+  return { metrics, enough, rate, floor, missingPrice, reason };
+}
+
+export function pauseIfRegressed(store: CloudStore, release: Release, now: number, policy: RolloutPolicy) {
+  if (release.stage !== "internal" && release.stage !== "live") return;
+  const { reason } = rolloutHealth(store, release, now, policy);
+  if (!reason) return;
+  releaseDecision(store, { action: "pause", bundleId: release.bundleId, revision: release.revision },
+    { role: "publisher", name: "自动暂停 · " + reason }, now, policy);
 }
 
 export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Member, now: number, policy: RolloutPolicy) {
@@ -131,14 +158,9 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
       break;
     case "expand": {
       if (!["live", "internal"].includes(current.stage) || current.percent >= 100) return invalid;
-      const metrics = releaseMetrics(store, current, current.at);
-      if (policy.baselineCostMicros !== undefined && (metrics.averageCostMicros === null ||
-          metrics.priced !== metrics.runs || metrics.averageCostMicros > policy.baselineCostMicros * (1 + policy.maxCostIncrease))) {
-        return { status: 409, error: "费用数据缺失或增幅超过灰度要求" };
-      }
-      const eligible = metrics.success + metrics.failed + metrics.fallback;
-      if (now - Date.parse(current.at) < policy.observationMs || metrics.used < policy.minInstalls || !eligible ||
-          metrics.success / eligible < policy.minSuccessRate || metrics.incident) {
+      const health = rolloutHealth(store, current, now, policy);
+      if (health.reason || health.missingPrice) return { status: 409, error: health.reason ?? "费用数据缺失" };
+      if (!health.enough || health.metrics.incident) {
         return { status: 409, error: "观察时间、独立使用数或成功率未达到灰度要求" };
       }
       next.stage = "live";
@@ -148,10 +170,14 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
     case "pause":
       if (!["live", "internal"].includes(current.stage)) return invalid;
       next.stage = "paused";
+      next.pauseReason = actor.name;
+      next.pausedHealth = rolloutHealth(store, current, now, policy);
       break;
     case "resume":
       if (current.stage !== "paused") return invalid;
       next.stage = current.percent ? "live" : "internal";
+      delete next.pauseReason;
+      delete next.pausedHealth;
       break;
     case "withdraw":
       if (current.stage === "withdrawn" || (!current.published && !["live", "internal", "paused"].includes(current.stage))) return invalid;
@@ -160,13 +186,14 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
     default: return invalid;
   }
   if (next.stage === "live" || next.stage === "internal") {
-    next.baseline = Object.fromEntries(store.receipts().flatMap(r => r.bundleId === next.bundleId && r.counters
-      ? [[r.installationId, r.counters]] : []));
+    const prior = store.receipts().filter(r => r.bundleId === next.bundleId && r.status === "usage" && r.counters);
+    next.baseline = Object.fromEntries(prior.map(r => [r.installationId, r.counters!]));
+    next.baselineSince = Object.fromEntries(prior.map(r => [r.installationId, r.sinceMs ?? 0]));
   }
   store.saveRelease(next);
   store.audit({ at: next.at, kind: "release", bundleId: op.bundleId,
     detail: { actor: actor.name, action: op.action, revision: next.revision, stage: next.stage, percent: next.percent,
       evidence: next.evidence, reportId: next.reportId } });
-  const { baseline: _baseline, ...publicRelease } = next;
+  const { baseline: _baseline, baselineSince: _since, ...publicRelease } = next;
   return { status: 200, release: publicRelease };
 }

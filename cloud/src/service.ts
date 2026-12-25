@@ -15,7 +15,7 @@ import {
 } from "./protocol.ts";
 import { CloudStore, type AuditEntry, type InstallationRecord, type ResearchItem, type Usage } from "./store.ts";
 import { validatePackageServer } from "./validate.ts";
-import { DEFAULT_ROLLOUT, initialRelease, inCohort, releaseDecision, releaseMetrics, type Member, type ReleaseAction, type RolloutPolicy } from "./release.ts";
+import { DEFAULT_ROLLOUT, initialRelease, inCohort, pauseIfRegressed, releaseDecision, releaseMetrics, rolloutHealth, type Member, type ReleaseAction, type RolloutPolicy } from "./release.ts";
 
 /**
  * 云端进化服务（P0 本地实现）：接收上报包 → 服务端二次校验/隐私门 → 幂等入库 →
@@ -98,12 +98,14 @@ export class EvolutionCloudService {
   constructor(config: CloudServiceConfig) {
     this.policy = { ...DEFAULT_ROLLOUT, ...config.rollout };
     if (!Number.isSafeInteger(this.policy.minInstalls) || this.policy.minInstalls < 1 ||
+        [this.policy.baselineSuccessRate, this.policy.maxSuccessDrop].some(n => n !== undefined && (!Number.isFinite(n) || n < 0 || n > 1)) ||
+        (this.policy.maxSuccessDrop !== undefined && this.policy.baselineSuccessRate === undefined) ||
         (this.policy.baselineCostMicros !== undefined && (!Number.isSafeInteger(this.policy.baselineCostMicros) || this.policy.baselineCostMicros < 0)) ||
         !Array.isArray(this.policy.internal) || this.policy.internal.some(id => typeof id !== "string" || !/^anon-[0-9a-f]{24}$/.test(id)) ||
         (config.retentionDays !== undefined && (!Number.isSafeInteger(config.retentionDays) || config.retentionDays < 1)) ||
         !Number.isFinite(this.policy.maxCostIncrease) || this.policy.maxCostIncrease < 0 ||
         !Number.isSafeInteger(this.policy.observationMs) || this.policy.observationMs < 0 ||
-        !(this.policy.minSuccessRate > 0 && this.policy.minSuccessRate <= 1)) throw Error("无效的灰度策略");
+        !Number.isFinite(this.policy.minSuccessRate) || !(this.policy.minSuccessRate > 0 && this.policy.minSuccessRate <= 1)) throw Error("无效的灰度策略");
     const members = config.members ?? [];
     if (members.some(m => typeof m.name !== "string" || !m.name.trim() || typeof m.token !== "string" || m.token.length < 24 ||
           !["viewer", "reviewer", "publisher"].includes(m.role)) ||
@@ -399,8 +401,28 @@ export class EvolutionCloudService {
 
   close(): void { this.store.close(); }
 
+  /** 观察窗口可能在最后一条回执之后结束。下一次拉取或变更发布状态之前复核。 */
+  private checkRollouts(now: number) {
+    for (const release of this.store.releases()) {
+      if (now - Date.parse(release.at) >= this.policy.observationMs) pauseIfRegressed(this.store, release, now, this.policy);
+    }
+  }
+
+  maintain() {
+    this.store.transaction(() => {
+      const now = this.now();
+      const last = (this.store.latestAggregate() as AggregateResult | null)?.generatedAt;
+      if (!last || now - Date.parse(last) >= DAY_MS) this.aggregate(now);
+      this.checkRollouts(now);
+    });
+  }
+
   manage(op: ReleaseAction, actor: Member) {
-    return this.store.transaction(() => releaseDecision(this.store, op, actor, this.now(), this.policy));
+    return this.store.transaction(() => {
+      const now = this.now();
+      this.checkRollouts(now);
+      return releaseDecision(this.store, op, actor, now, this.policy);
+    });
   }
 
   overview(actor: Member) {
@@ -424,9 +446,11 @@ export class EvolutionCloudService {
         installs: skill.installs.length, success: skill.successRuns, failed: skill.failRuns, status: skill.status,
         navigation: skill.navigation, steps: skill.steps.map(s => String(s.target?.text ?? s.primitive)) })),
       releases: this.bundleRecords().reverse().map(bundle => {
-        const { baseline: _baseline, ...release } = this.store.release(bundle.bundleId) ?? initialRelease(bundle);
+        const saved = this.store.release(bundle.bundleId) ?? initialRelease(bundle);
+        const { baseline: _baseline, baselineSince: _since, ...release } = saved;
+        const health = saved.pausedHealth ?? rolloutHealth(this.store, saved, this.now(), this.policy);
         const evaluation = release.reportId && this.store.evaluation(release.reportId);
-        return { ...release, expires: bundle.expiresAt, candidates: bundle.candidates.map(c => c.id),
+        return { ...release, health, expires: bundle.expiresAt, candidates: bundle.candidates.map(c => c.id),
           digest: sha256Hex(canonicalJson(bundle)), requiresReport: bundle.candidates.some(c => c.navigation),
           comparison: evaluation ? compare(evaluation, bundle) : null,
           entries: bundle.candidates.map(c => {
@@ -444,7 +468,12 @@ export class EvolutionCloudService {
 
   /** 有新用户导航特征的包必须先过审核和内测，旧的本机联调服务仍可发送旧格式候选。 */
   pullBundles(query: { installationId?: string; clientVersion?: string; engineMajor?: number; appHash?: string }): { bundles: BuiltinBundle[] } {
+    return this.store.transaction(() => this.selectBundles(query));
+  }
+
+  private selectBundles(query: Parameters<EvolutionCloudService["pullBundles"]>[0]) {
     const now = this.now();
+    this.checkRollouts(now);
     const bundles = this.store
       .bundles()
       .map((b) => b.bundle)
@@ -471,7 +500,8 @@ export class EvolutionCloudService {
         return true;
       })
       .sort((a, b) => Date.parse(b.issuedAt) - Date.parse(a.issuedAt));
-    if (query.installationId && bundles[0] && this.store.release(bundles[0].bundleId)) this.store.addReceipt({ bundleId: bundles[0].bundleId,
+    if (query.installationId && bundles[0] && this.store.release(bundles[0].bundleId) &&
+        !this.store.receipts().some(r => r.bundleId === bundles[0]!.bundleId && r.installationId === query.installationId && r.status === "downloaded")) this.store.addReceipt({ bundleId: bundles[0].bundleId,
       installationId: query.installationId, status: "downloaded", at: new Date(now).toISOString() });
     this.store.audit({
       at: new Date(now).toISOString(),
@@ -524,10 +554,12 @@ export class EvolutionCloudService {
         return { ok: false, error: "bad_usage" };
       }
       const prior = receipts.find(r => r.status === "usage");
-      if (prior && (throughMs <= prior.throughMs! || sinceMs < prior.sinceMs!)) return { ok: true };
-      this.store.addReceipt({ installationId, status, bundleId, counters, sinceMs, throughMs, at });
+      const stale = prior && (throughMs <= prior.throughMs! || sinceMs < prior.sinceMs!);
+      if (!stale) this.store.addReceipt({ installationId, status, bundleId, counters, sinceMs, throughMs, at });
       if (counters.incident && release) {
         releaseDecision(this.store, { action: "withdraw", revision: release.revision, bundleId }, { role: "publisher", name: "保护性撤回" }, this.now(), this.policy);
+      } else if (release) {
+        pauseIfRegressed(this.store, release, this.now(), this.policy);
       }
       return { ok: true };
     }

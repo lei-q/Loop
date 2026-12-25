@@ -201,13 +201,13 @@ export async function syncIdleFeedback(
       const hashes = state.usageHash ??= {};
       const rows = bundleUsage(join(dataDir, "trajectory"), cfg.sinceMs, now);
       let sent = 0;
-      for (const [id, counters] of rows) {
+      for (const [id, counters] of [...rows].sort((a,b) => b[1].incident - a[1].incident)) {
         const hash = createHash("sha256").update(canonicalJson(counters)).digest("hex");
         if (hashes[id] === hash) continue;
         const result = await http(`/v1/evolution/bundles/${id}/receipt`, {
           installationId: identity.anonymousId, status: "usage", counters, sinceMs: cfg.sinceMs, throughMs: now,
-        }) as { ok: boolean };
-        if (!result.ok) throw Error("进化效果回执失败");
+        }) as { ok: boolean; error?: string };
+        if (!result.ok && !["erased", "not_in_cohort", "unknown_bundle"].includes(result.error ?? "")) throw Error("进化效果回执失败");
         hashes[id] = hash;
         save();
         if (++sent >= 3) break;

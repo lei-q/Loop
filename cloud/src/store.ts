@@ -196,6 +196,7 @@ export class CloudStore {
     for (const r of this.releases()) {
       if (!r.baseline?.[installationId]) continue;
       delete r.baseline[installationId];
+      if (r.baselineSince) delete r.baselineSince[installationId];
       this.saveRelease(r);
     }
     this.set("erased", installationId, through);
@@ -208,6 +209,18 @@ export class CloudStore {
         .run(collection!, "$." + field, cutoff);
     }
     this.db.prepare("DELETE FROM audit WHERE at < ?").run(cutoff);
+    const live = new Set(this.receipts().filter(r=>r.status === "usage").map(r=>r.bundleId + "/" + r.installationId));
+    for (const release of this.releases()) {
+      if (!release.baseline) continue;
+      let changed = false;
+      for (const id of Object.keys(release.baseline)) {
+        if (live.has(release.bundleId + "/" + id)) continue;
+        delete release.baseline[id];
+        if (release.baselineSince) delete release.baselineSince[id];
+        changed = true;
+      }
+      if (changed) this.saveRelease(release);
+    }
   }
 
   audit(entry: AuditEntry): void {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AnyTrajectoryEvent, FailureTag, ReplayRef } from "../trajectory/events.ts";
+import { SYSTEM_PACKAGES } from "../device/popups.ts";
 
 /**
  * 进化周期数据模型（12-15 计划 Task 1）：从轨迹里只提取结构化聚合事实，供周期快照与脱敏外发使用。
@@ -50,6 +51,7 @@ interface RunUsage {
     completed: number;
     expected: number;
     deviationAt?: number;
+    incident?: "unexpected_commit" | "duplicate_write" | "cross_app";
     independent: boolean;
   }>;
 }
@@ -80,11 +82,17 @@ function runUsage(events: readonly AnyTrajectoryEvent[]): RunUsage {
   for (const skill of start?.payload.recommended_skills ?? []) {
     entry({ kind: "skill", id: skill.skill_id, version: skill.version, step: 0, total: 0 }).recommended = true;
   }
-  const requests = new Map<string, Entry>();
+  const requests = new Map<string, { item: Entry; primitive: string; step: number }>();
+  const dispatched = new Map<string, Entry>();
+  const writes = new Set<string>();
+  let landing: Entry | undefined;
   for (const event of events) {
     switch (event.type) {
       case "ObservationTaken":
         if (event.payload.frame) usage.screenshots++;
+        if (landing && start?.payload.target_app && event.payload.package && event.payload.package !== start.payload.target_app &&
+            !SYSTEM_PACKAGES.has(event.payload.package)) landing.incident = "cross_app";
+        landing = undefined;
         break;
       case "ModelCalled":
         if (event.payload.role === "execution_decision") usage.decisionCalls++;
@@ -97,25 +105,48 @@ function runUsage(events: readonly AnyTrajectoryEvent[]): RunUsage {
       case "HumanActionObserved":
       case "AssistanceRequested":
         usage.human = true;
+        landing = undefined;
         break;
       case "ActionRequested": {
+        landing = undefined;
         const ref = event.payload.replay;
         if (!ref || requests.has(event.event_id)) break;
         const item = entry(ref);
         item.attempted++;
-        requests.set(event.event_id, item);
+        requests.set(event.event_id, { item, primitive: event.payload.primitive, step: ref.step });
         break;
       }
       case "ActionExecuted": {
         const id = event.causation_id;
-        const item = id && requests.get(id);
-        if (item && event.payload.ok) item.completed++;
+        const request = id && requests.get(id);
+        if (request && event.payload.ok) {
+          const { item, primitive, step } = request;
+          item.completed++;
+          if (item.bundleId && id) {
+            dispatched.set(id, item);
+            landing = item;
+            if (["act.input", "act.clear_input", "act.key"].includes(primitive)) {
+              const key = JSON.stringify([item.bundleId, item.id, step]);
+              item.incident = writes.has(key) ? "duplicate_write" : "unexpected_commit";
+              writes.add(key);
+            }
+          }
+        }
         if (id) requests.delete(id);
         if (event.payload.outcome_unknown) usage.uncertain = true;
         break;
       }
       case "CompensationExecuted":
         if (event.payload.outcome_unknown) usage.uncertain = true;
+        break;
+      case "LeakDetected": {
+        const owner = dispatched.get(event.payload.action_event_id);
+        if (owner) owner.incident = "unexpected_commit";
+        break;
+      }
+      case "TakeoverEnded":
+      case "RunInterrupted":
+        landing = undefined;
         break;
       case "Escalated":
         if (event.payload.replay) entry(event.payload.replay).deviationAt = event.payload.replay.step;
@@ -125,7 +156,7 @@ function runUsage(events: readonly AnyTrajectoryEvent[]): RunUsage {
   usage.replays = [...byVersion.values()];
   for (const item of usage.replays) {
     item.independent = item.expected > 0 && item.attempted === item.expected && item.completed === item.expected &&
-      item.deviationAt === undefined && !usage.human && !usage.uncertain && end?.payload.outcome === "success";
+      item.deviationAt === undefined && !item.incident && !usage.human && !usage.uncertain && end?.payload.outcome === "success";
   }
   return usage;
 }
