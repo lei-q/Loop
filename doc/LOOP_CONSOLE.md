@@ -1,5 +1,13 @@
 # LOOP 调试台
 
+## 手机专用模型配对评测
+
+在仓库根目录运行 `node engine/scripts/eval/specialists.ts <评测集.json> <基线路由.json> <候选路由.json>`。两组路由沿用引擎模型配置，使用相同的超时、输出和思考预算。页面识别使用 `page_recognition`，核验使用 `judging`，定位、规划、恢复使用 `execution_decision`。此命令会向两个已授权的服务发送审核后的题面与选项，按实际路由计费。
+
+评测集格式见 [Corpus 定义](../engine/scripts/eval/specialists.ts) 和 [合成用例](../engine/scripts/eval/specialists.test.ts)。每次运行重新读取授权，`grants` 记录用途、有效期、允许的服务地址，`revoked` 记录失效授权。每题需审核通过，包含场景分组、应用与版本、去标识界面上下文、候选项、正确下标、审核人、授权编号和问题频次。相同场景下的不同布局与问法共用 `group`。按组稳定留出约五分之一，仅留出组交替请求模型，训练可用数只计另有训练授权的开发组。
+
+报告记录数据版本、样本数、命中、修复、退化、耗时中位数及 P95、费用缺测和两个模型名称。该工具使用固定选项任务评测。审核时同时核对独立真机效果，模型回退使用同次基线路由文件。
+
 ## Cloud 工作区
 
 启动调试台前在服务进程配置 `LOOP_EVOLUTION_ORIGIN`（HTTPS 源地址或本机回环 HTTP）和 `LOOP_EVOLUTION_ADMIN_TOKEN`（个人管理凭据）。凭据由本地服务持有。右上角切到 Cloud 查看进化服务的统计、问题、候选和发布记录。Experience 的匿名统计仍按原口径展示。
