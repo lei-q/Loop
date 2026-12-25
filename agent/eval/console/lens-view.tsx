@@ -590,7 +590,7 @@ function Health({ list, open }: { list: LensList; open: (id: string) => void }) 
     </div>
   );
 }
-export function Lens({ demo }: { demo: boolean }) {
+export function Lens({ demo, trace }: { demo: boolean; trace?: string }) {
   const [list, setList] = useState<LensList>();
   const [detail, setDetail] = useState<LensDetail>();
   const [id, setId] = useState("");
@@ -622,7 +622,13 @@ export function Lens({ demo }: { demo: boolean }) {
     try {
       const next = await api<LensList>({ op, mode });
       setList(next);
-      if (!next.rows.find((r) => r.id === id)) setId(next.rows[0]?.id ?? "");
+      if (trace && !id) {
+        const match = next.traces[trace];
+        if (!match) setError("没有找到对应的手机请求，记录可能未采集或已过期。");
+        setId(match ?? "");
+      } else if (!next.rows.find((r) => r.id === id)) {
+        setId(trace ? "" : next.rows[0]?.id ?? "");
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -634,6 +640,7 @@ export function Lens({ demo }: { demo: boolean }) {
   }, []);
   useEffect(() => {
     let live = true;
+    setDetail(undefined);
     if (id && list)
       api<LensDetail>({ op: "show", id })
         .then((d) => {

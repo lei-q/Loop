@@ -43,6 +43,8 @@ function App(){
   const busy=useRef(false);
   const [data,setData]=useState<Payload>(),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [library,setLibrary]=useState(false);
+  const [phoneTrace,setPhoneTrace]=useState("");
+  const [release,setRelease]=useState<{id:string;bundle:string}>();
   const [tab,setTab]=useState(location.hash==="#lens"?8:6),[modal,setModal]=useState(false),[target,setTarget]=useState(0);
   useEffect(()=>{
     if(space==="cloud")return;
@@ -87,11 +89,17 @@ function App(){
     }catch(e){setError((e as Error).message)}
   }
   const demo=space==="demo";
-  function switchSpace(value:string){
+  function switchSpace(value:string, nextTab=tab===8?8:6){
     if(busy.current||value===space)return;
-    setData(undefined);setSpace(value);localStorage.setItem("loop-console-space",value);go(tab===8?8:6);setError("");setFeedError("");
+    setData(undefined);setSpace(value);localStorage.setItem("loop-console-space",value);go(nextTab);setError("");setFeedError("");setRelease(undefined);
   }
-  function go(i:number,id=0){history.replaceState(null,"",i===8?"#lens":"/");if(i===1)setLibrary(false);setTarget(id);setTab(i)}
+  function go(i:number,id=0){history.replaceState(null,"",i===8?"#lens":"/");if(i===1)setLibrary(false);setTarget(id);setTab(i);setPhoneTrace("")}
+  function openCloud(id:string,bundle:string){
+    if(busy.current)return;
+    switchSpace("cloud");
+    setRelease({id,bundle});
+  }
+  function openLens(trace:string){go(8);setPhoneTrace(trace)}
   const [,changeDay]=useState(today);
   useEffect(()=>{const t=setInterval(()=>changeDay(today()),30000);return ()=>clearInterval(t)},[]);
   const s=data?.state;
@@ -108,7 +116,7 @@ function App(){
         <option value="demo">示例工作区</option><option value="local">本地工作区</option>
         <option value="cloud">Loop Cloud 工作区</option>
       </select></header>
-    {space==="cloud" && <CloudWorkspace/>}
+    {space==="cloud" && <CloudWorkspace target={release} back={()=>switchSpace("local",4)}/>}
     {error&&<button className="toast bad" role="alert" onClick={()=>setError("")}>{error}<Icon n="close"/></button>}
     {notice&&<div role="status" className="toast"><Icon n="check"/>{notice}</div>}
     {s && props && <main>
@@ -122,7 +130,8 @@ function App(){
       {[0,1,2,7].includes(tab)&&!!view?.conflicts.size&&<button className="link warn" onClick={()=>go(5)}>{view.conflicts.size} 条策略待裁决，查看冲突 →</button>}
       {tab===1&&<div className="filters"><button aria-pressed={!library} onClick={()=>setLibrary(false)}>小红书入口规则</button><button aria-pressed={library} onClick={()=>setLibrary(true)}>提示词与技能版本</button></div>}
       {tab===3&&<Findings {...props} go={go} {...reports}/>}
-      {tab===8?<Lens key={space} demo={demo}/>:tab===6?<Performance {...props} go={go} {...reports} key={space}/>:tab===7?<><Diagnostics {...props} go={go} evolve/><Findings {...props} go={go} {...reports} review/></>:tab===4?<Atlas s={s} demo={demo} go={go}/>:tab===5?<Strategies {...props} target={target} go={go}/>:tab===0?<Queue {...props} target={target} go={go} key={space+target}/>:tab===1&&library?<Assets {...props}/>:tab===1?<Versions {...props} target={target} go={go} key={space+target}/>:tab===3?<Diagnostics {...props} go={go}/>:<Training {...props}/>}
+      {tab===8 && phoneTrace && <button className="link" onClick={()=>go(4)}>← 返回应用知识</button>}
+      {tab===8?<Lens key={space+phoneTrace} demo={demo} trace={phoneTrace}/>:tab===6?<Performance {...props} go={go} {...reports} key={space}/>:tab===7?<><Diagnostics {...props} go={go} evolve/><Findings {...props} go={go} {...reports} review/></>:tab===4?<Atlas s={s} demo={demo} go={go} openCloud={openCloud} openLens={openLens}/>:tab===5?<Strategies {...props} target={target} go={go}/>:tab===0?<Queue {...props} target={target} go={go} key={space+target}/>:tab===1&&library?<Assets {...props}/>:tab===1?<Versions {...props} target={target} go={go} key={space+target}/>:tab===3?<Diagnostics {...props} go={go}/>:<Training {...props}/>}
       <footer><span>案例与候选版本仅保存在本机 · {demo?"示例":"内部"}工作区</span><span>生效改动　{view?.effective.map(i=>"R"+i).join("、")||"R0"}　·　引擎 {data.engine}</span></footer>
       {JSON.stringify(s.base)!==JSON.stringify(xhsGuide)&&<p className="warn">仓库 Skill 已变化。本工作区保留原来的基线，导出前请核对差异。</p>}
       {modal&&<ImportBox {...props} close={()=>setModal(false)} done={()=>{setModal(false);go(0,-Date.now())}}/>}

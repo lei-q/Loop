@@ -84,7 +84,7 @@ footer{justify-content:space-between;margin:20px 0;flex-wrap:wrap}
 .cloudWorkspace .item[aria-pressed=true]{background:var(--hover)}
 .cloudVersions{margin:16px 0}
 @media(prefers-color-scheme:light){
-  :root:has(.cloudWorkspace){color-scheme:light;--bg:#f7f7f5;--panel:#fff;--soft:#f1f2ee;--hover:#e6eee9;--fg:#17231d;--dim:#42554b;--muted:#58675f;--line:#d7ded9;--edge:#b8c6be;--mint:#006644;--red:#a41c30}
+  :root:has(.cloudWorkspace,.phoneKnowledge){color-scheme:light;--bg:#f7f7f5;--panel:#fff;--soft:#f1f2ee;--hover:#e6eee9;--fg:#17231d;--dim:#42554b;--muted:#58675f;--line:#d7ded9;--edge:#b8c6be;--mint:#006644;--red:#a41c30}
   .cloudWorkspace button.primary:hover{background:var(--mint);color:var(--panel)}
 }
 @media(max-width:520px){.cloudWorkspace .stats{grid-template-columns:1fr 1fr}.cloudWorkspace .row{flex-wrap:wrap}}
@@ -186,3 +186,17 @@ nav{display:flex;height:43px;overflow:auto;flex-wrap:nowrap;justify-content:spac
 .lens fieldset select{width:auto;max-width:100%;margin:10px 0}.lens input[type=checkbox]{display:inline;width:auto;margin-right:8px}
 @media(max-width:1150px){header{gap:12px}nav{gap:6px;overflow:auto}nav button{padding:6px}}
 @media(max-width:820px){.lensStats{grid-template-columns:repeat(2,1fr)}.lensStats div{padding:12px}.lensStats div:last-child{grid-column:span 2}.lens .layout,.lens .compare{grid-template-columns:1fr}.lens aside{position:static}.lens .scroll{max-height:220px}.lensParts summary code{float:none;margin-left:8px}}
+
+.phoneKnowledge .row{flex-wrap:wrap}
+.phoneKnowledge h2{margin:0}
+.phoneKnowledge .item[aria-pressed=true],.phoneKnowledge .ref[aria-pressed=true]{background:var(--hover);box-shadow:inset 3px 0 var(--mint)}
+.phoneKnowledge .tag{background:var(--hover);color:var(--fg)}
+.phoneKnowledge .fields{margin-top:10px;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
+.phoneKnowledge label{display:grid;gap:5px;min-width:0;color:var(--dim)}
+.phoneKnowledge select{width:100%;color:var(--fg);text-overflow:ellipsis}
+.phoneKnowledge .table{max-height:440px;margin-bottom:8px}
+.phoneKnowledge td{vertical-align:top;min-width:90px}
+.phoneKnowledge .warn{color:var(--fg);font-weight:600;border-left:2px solid var(--amber);padding-left:8px}
+.phoneKnowledge .knowledgeFailures{max-height:200px;overflow:auto}
+.knowledgeBook{padding:12px 0;border-bottom:1px solid var(--line)}
+.knowledgeBook summary{font-size:14px;color:var(--dim)}

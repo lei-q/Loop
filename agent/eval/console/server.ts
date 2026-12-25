@@ -10,6 +10,7 @@ import { dataset, demo, demoEvidence, demoStrategies, fresh, recordExport, updat
 import { current, type Store } from "./domain";
 import { available, collect } from "./inbox";
 import { inventory } from "./inventory";
+import { phoneKnowledge } from "./phone-knowledge";
 import { assessments } from "./life";
 
 const dir=import.meta.dir;
@@ -56,6 +57,7 @@ Bun.serve({port,hostname:"127.0.0.1",maxRequestBodySize:4*1024*1024,
       }
       if(assets===true)return reply(publicAssets());
       if(report===true)return space==="local"?reply(await summary()):reply({},400);
+      if(list==="phone")return reply(phoneKnowledge(space==="local"));
       if(list===true)return reply(inventory(space==="local"));
       const row=read.get(space)!;
       const state=JSON.parse(row.body) as Store;

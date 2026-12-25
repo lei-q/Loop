@@ -126,11 +126,11 @@ function ReleasePanel({ row, data, loading, submit }: {
   </section>;
 }
 
-export function CloudWorkspace() {
+export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:string}; back:()=>void }) {
   const [data, setData] = useState<Overview>();
   const [error, setError] = useState("");
-  const [selected, select] = useState(sessionStorage.getItem("loop-cloud-bundle") ?? "");
-  const [filter, setFilter] = useState(sessionStorage.getItem("loop-cloud-filter") ?? "");
+  const [selected, select] = useState(target?.bundle ?? sessionStorage.getItem("loop-cloud-bundle") ?? "");
+  const [filter, setFilter] = useState(target?.id ?? sessionStorage.getItem("loop-cloud-filter") ?? "");
   const [loading, setLoading] = useState(false);
   const lock = useRef(false);
   const [notice, setNotice] = useState("");
@@ -151,7 +151,7 @@ export function CloudWorkspace() {
         return;
       }
       setData(state.data);
-      if (filter && !state.data.candidates.some(c => c.id === filter) && !state.data.releases.some(r => r.candidates.includes(filter))) {
+      if (!target && filter && !state.data.candidates.some(c => c.id === filter) && !state.data.releases.some(r => r.candidates.includes(filter))) {
         inspect("");
       }
       if (action) setNotice(labels[action.action] + "已完成");
@@ -161,13 +161,16 @@ export function CloudWorkspace() {
   }
   useEffect(() => { void refresh(); }, []);
   const rows = data?.releases.filter(r => !filter || r.candidates.includes(filter)) ?? [];
-  const current = rows.find(r => r.bundleId === selected) ?? rows[0];
+  const missing = !!target && selected === target.bundle && filter === target.id && !rows.some(r=>r.bundleId===selected);
+  const current = rows.find(r => r.bundleId === selected) ?? (missing ? undefined : rows[0]);
   const totals = data?.totals;
   function inspect(id: string) {
     setFilter(id);
     sessionStorage.setItem("loop-cloud-filter", id);
   }
   return <main className="cloudWorkspace">
+    {target && <button className="link" onClick={back}>← 返回本机应用知识</button>}
+    {data && missing && <p role="alert">当前服务没有匹配的发布记录 · {target.bundle}</p>}
     <div className="heading"><div><h1>应用知识与发布</h1>
       {data && <small>{data.actor.name} · {roles[data.actor.role]}权限{data.generatedAt ? " · 统计更新于 " + date(data.generatedAt) : ""}</small>}</div>
       <button disabled={loading} onClick={() => void refresh()}>{loading ? "读取中…" : "刷新"}</button></div>

@@ -2,8 +2,13 @@ import {useState,useEffect} from "react";
 import type {inventory} from "./inventory";
 import type {Store} from "./domain";
 import {catalog, type Entry} from "./catalog";
+import {KnowledgeView} from "./knowledge-view";
 
-export function Atlas({s,demo,go}:{s:Store;demo:boolean;go:(tab:number,id?:number)=>void}){
+export function Atlas({s,demo,go,openCloud,openLens}:{s:Store;demo:boolean;go:(tab:number,id?:number)=>void;
+  openCloud:(id:string,bundle:string)=>void;openLens:(trace:string)=>void}){
+  const storage = demo ? "demo-atlas" : "local-atlas";
+  const [phone,showPhone]=useState(sessionStorage.getItem(storage)==="phone");
+  function change(active:boolean){showPhone(active);sessionStorage.setItem(storage,active?"phone":"catalog")}
   const [data,setData]=useState<ReturnType<typeof inventory>>(),[err,setErr]=useState("");
   const [key,setKey]=useState(""),[q,search]=useState(""),[kind,pick]=useState("技能"),[tick,refresh]=useState(0);
   const [only,setOnly]=useState(false);
@@ -20,6 +25,9 @@ export function Atlas({s,demo,go}:{s:Store;demo:boolean;go:(tab:number,id?:numbe
   const b=rows.find(x=>id(x)===key)??rows[0];
   const traces=s.samples.filter(x=>x.status!=="excluded"&&x.flow);
   return <>
+    <div className="filters"><button aria-pressed={!phone} onClick={()=>change(false)}>能力目录</button>
+      <button aria-pressed={phone} onClick={()=>change(true)}>应用知识</button></div>
+    {phone ? <KnowledgeView demo={demo} openCloud={openCloud} openLens={openLens}/> : <>
     <div className="source"><div><b>{demo?"示例仅列仓库定义和模拟记录":"仓库定义、本机安装和历史记录"}</b>
       <p>{traces.length} 条有轨迹，{traces.filter(x=>x.flow?.partial).length} 条仅部分记录。工具包含常用内置项和本机轨迹中出现的动态项。</p>
       <small>开关按本机配置判断，运行中的客户端版本和权限可能不同。未记录不代表从未使用。</small></div>
@@ -43,5 +51,6 @@ export function Atlas({s,demo,go}:{s:Store;demo:boolean;go:(tab:number,id?:numbe
       {b.cases.map(x=><button className="ref" key={x.id} onClick={()=>go(0,x.id)}>#{x.id}　{x.question}</button>)}
       {!b.cases.length&&<p className="subtle">{b.offered?"已提供给模型，未发现参与记录。":"没有可匹配的参与记录，可检查是否启用以及记录是否完整。"}</p>}
     </section>:<section className="empty">{data?"没有匹配的能力":"正在读取目录…"}</section>}</div>
+    </>}
   </>;
 }

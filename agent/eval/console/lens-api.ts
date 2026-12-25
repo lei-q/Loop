@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { knowledgeRef } from "./phone-knowledge";
 import {
   annotate,
   configureLens,
@@ -105,7 +106,8 @@ export async function lensApi(demo: boolean, raw: unknown) {
     case "configure":
     case "clear": {
       const settings = demo ? undefined : lensSettings();
-      return { ...overview(runs), mode: settings?.mode, until: settings?.until, targets: demo ? [] : replayTargets() };
+      const traces = Object.fromEntries(runs.flatMap(r => r.trace && r.method === "engine" ? [[knowledgeRef(r.trace), r.id]] : []));
+      return { ...overview(runs), traces, mode: settings?.mode, until: settings?.until, targets: demo ? [] : replayTargets() };
     }
     case "show": {
       const run = get(q.id);
