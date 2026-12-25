@@ -13,6 +13,7 @@ use std::{
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
+mod target;
 mod wait;
 mod metrics;
 #[cfg(test)]
@@ -300,10 +301,13 @@ impl<P: Phone> ShadowDevice<P> {
                         let before = frame.as_ref().unwrap();
                         let point = tap_target(raw).unwrap_or((-1, -1));
                         match self.gateway.observe(ObserveMode::Both).await {
+                            Ok(now) if before.foreground == now.foreground && !target::current(before, &now, raw) => {
+                                return self.complete(id, raw, sequence,
+                                    json!({"ok":false,"error":"目标控件已改变或无法唯一定位，请重新观察"}),
+                                    "rejected", Some("element_stale"));
+                            }
                             Ok(now) if same_target(before, &now, point.0, point.1)
-                                && raw.get("searchTab").is_none_or(|req| android::category_action(&now, req, raw))
-                                && (raw["kind"] != "longPress" || now.tree.as_ref().and_then(|tree|
-                                    crate::selector::node_at(tree, point.0, point.1)).is_some_and(|n| n.long_clickable)) => action,
+                                && raw.get("searchTab").is_none_or(|req| android::category_action(&now, req, raw)) => action,
                             Err(GateError::TakenOver) => {
                                 return self.complete(
                                     id,
@@ -487,6 +491,11 @@ impl<P: Phone> ShadowDevice<P> {
                 Some("no_frame_evidence"),
             );
         };
+        if !self.policy.as_ref().is_some_and(|p| p.batch && p.matches_app(frame.foreground_package()))
+            || raw["text"].as_str() != Some("") {
+            return self.complete(id, raw, sequence, json!({"ok":false,"error":"当前任务不能清空该输入框"}),
+                "rejected", Some("clear_unsupported"));
+        }
         let Some(count) = clear_count(&frame) else {
             return self.complete(
                 id,
@@ -497,6 +506,10 @@ impl<P: Phone> ShadowDevice<P> {
                 Some("no_focused_field"),
             );
         };
+        if count > CLEAR_MAX {
+            return self.complete(id, raw, sequence, json!({"ok":false,"error":"输入内容超过可安全清空的长度"}),
+                "rejected", Some("clear_unsupported"));
+        }
         match self.gateway.observe(ObserveMode::Both).await {
             Ok(now) if same_input(&frame, &now) => {}
             Err(GateError::TakenOver) => {
@@ -530,6 +543,9 @@ impl<P: Phone> ShadowDevice<P> {
                 );
             }
         }
+        if count == 0 {
+            return self.complete(id, raw, sequence, json!({"ok":true,"ms":0}), "succeeded", None);
+        }
         let mut ms = 0;
         let keys = std::iter::once(KEY_MOVE_END).chain(std::iter::repeat_n(KEY_DEL, count));
         for code in keys {
@@ -555,13 +571,15 @@ const CLEAR_MAX: usize = 120;
 fn focused_editable(frame: &Observation) -> Option<&loop_device::uitree::Node> {
     let tree = frame.tree.as_ref()?;
     let package = frame.foreground_package()?;
-    tree.nodes.iter().find(|n| {
+    let mut fields = tree.nodes.iter().filter(|n| {
         n.focused
             && n.enabled
             && !n.password
             && n.package == package
             && n.class.contains("EditText")
-    })
+    });
+    let field = fields.next()?;
+    fields.next().is_none().then_some(field)
 }
 
 pub(crate) fn xhs_search_input(frame: &Observation) -> bool {
@@ -580,7 +598,7 @@ fn same_input(before: &Observation, now: &Observation) -> bool {
 }
 
 fn clear_count(frame: &Observation) -> Option<usize> {
-    Some(focused_editable(frame)?.text.chars().count().min(CLEAR_MAX))
+    Some(focused_editable(frame)?.text.chars().count())
 }
 
 /// 点击前核对：前台一致，且点击点下的节点（文字、描述、类名、边界）与上次观察一致。
@@ -825,7 +843,7 @@ fn reject_reason(
             "clear_unsupported"
         };
     }
-    let supported = matches!(kind, "back" | "tap")
+    let supported = matches!(kind, "back" | "tap" | "longPress")
         || (batch && matches!(kind, "home" | "launch" | "swipe" | "text" | "key"));
     if !supported {
         return "unsupported_kind";
@@ -839,7 +857,7 @@ fn reject_reason(
     if frame.screenshot.is_none() {
         return "no_screen_evidence";
     }
-    if kind == "tap" && batch && policy.is_some_and(|p| !p.matches_app(frame.foreground_package())) {
+    if matches!(kind, "tap" | "longPress") && batch && policy.is_some_and(|p| !p.matches_app(frame.foreground_package())) {
         // 系统权限框 / 无响应框会盖在目标 app 上面：前台包变成权限控制器，不是「跑到了别的 app」。
         // 引擎的弹窗规则可以点它上面的按钮，宿主认同一个按钮就放行；其余越界点击照旧拒绝。
         if !tap_on_system_dialog(frame, raw) {
@@ -849,7 +867,7 @@ fn reject_reason(
     if kind == "launch" && policy.is_some_and(|p| !p.matches_app(raw["package"].as_str())) {
         return "launch_other_app";
     }
-    if kind == "tap" {
+    if matches!(kind, "tap" | "longPress") {
         let (Some((x, y)), Some((width, height))) = (tap_target(raw), screen_dims(frame)) else {
             return "malformed_action";
         };
@@ -951,7 +969,7 @@ fn any_tappable(
             && n.enabled
             && !n.password
             && n.package == foreground
-            && (n.clickable || n.has_label() || n.class.contains("EditText"))
+            && (n.clickable || n.long_clickable || n.has_label() || n.class.contains("EditText"))
     })
 }
 
@@ -1033,15 +1051,9 @@ fn shadow_action(
             if !policy?.matches_app(frame.foreground_package()) {
                 return None;
             }
-            let focused = frame.tree.as_ref()?.nodes.iter().find(|node| {
-                node.focused && node.enabled && !node.password && node.class.contains("EditText")
-            })?;
-            if Some(focused.package.as_str()) != frame.foreground_package() {
-                return None;
-            }
+            focused_editable(frame)?;
             let text = raw["text"].as_str()?;
-            // 宿主设备层没有「清空输入框」原语，空文本输入在设备上会报错并被记成结果未知。
-            // 影子批次明确拒绝清空（从复位后的干净起点开始，输入框本来就是空的），不向设备发空输入。
+            // 清空由 clear_focused 单独处理，不能派发空文本。
             if raw["clear"] == true || text.is_empty() {
                 return None;
             }
@@ -2762,6 +2774,43 @@ mod tests {
                 .unwrap()
                 .contains("page_changed")
         );
+    }
+
+    #[tokio::test]
+    async fn locator_requires_unique_live_target_and_preserves_dispatch_identity() -> Result<()> {
+        let dir = TestDir::new();
+        let node = r#"<node text="选项" package="com.demo.app" resource-id="app:id/more" clickable="true" long-clickable="true" bounds="[10,100][100,160]"/>"#;
+        let frame = |body: &str| format!("<hierarchy>{body}</hierarchy>");
+        let phone = crate::gateway::tests::FakePhone::new(&[frame(node)]);
+        phone.focus("com.demo.app/.Main");
+        *phone.screenshot.lock().unwrap() = Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
+        let mut bridge = ShadowDevice::make(phone, Takeover::default(), "r1".into(), &dir.0.join("audit"), false)?;
+        bridge.policy = Some(ShadowPolicy::delegated());
+        for (i, changed) in [
+            node.replace("选项", "发送"),
+            node.replace("more", "other"),
+            node.replace("<node ", r#"<node enabled="false" "#),
+            node.replace("long-clickable=\"true", "long-clickable=\"false"),
+            format!("{node}{}", node.replace("100][100,160", "200][100,260")),
+            node.to_string(),
+        ].iter().enumerate() {
+            *bridge.gateway.phone_ref().current.lock().unwrap() = frame(node);
+            bridge.request("device.observe", &json!({"deviceId":"fake","mode":"both"})).await?;
+            *bridge.gateway.phone_ref().current.lock().unwrap() = frame(changed);
+            let params = json!({"deviceId":"fake", "runId":"r1", "actionId":i.to_string(), "action":{
+                "kind":"longPress", "target":{"text":"选项", "resource_id":"app:id/more",
+                    "locator":{"resource_id":"app:id/more"}, "bounds":[10,100,100,160]}}});
+            let result = bridge.request("device.act", &params).await?;
+            assert_eq!(result, bridge.request("device.act", &params).await?);
+            if changed == node {
+                assert_eq!(result["ok"], true, "{result}");
+            } else {
+                assert_eq!(result["errorCode"], "element_stale", "{result}");
+            }
+        }
+        let actions = bridge.gateway.phone_ref().actions.lock().unwrap();
+        assert!(matches!(actions.as_slice(), [Action::LongPress { x:55, y:130, ms:Some(650) }]));
+        Ok(())
     }
 
     #[tokio::test]

@@ -44,6 +44,8 @@ export interface BlobRef {
 }
 
 export interface TargetElement {
+  /** 同帧唯一匹配的原始条件。守卫根据点击位置补全的名称不能覆盖定位条件。 */
+  locator?: import("../shared/protocol.ts").Locator;
   text?: string;
   resource_id?: string;
   content_desc?: string;

@@ -1,3 +1,4 @@
+import type { Locator } from "../shared/protocol.ts";
 import { Confidence, type Outcome } from "../shared/confidence.ts";
 import { jaccard } from "../shared/skeleton.ts";
 
@@ -8,11 +9,7 @@ export type { PageKind };
 export type KnowledgeState = "candidate" | "trusted" | "invalid";
 
 /** 稳定的控件定位方式：不保存坐标，执行时按这些标识在当前界面重新定位。 */
-export interface Locator {
-  text?: string;
-  content_desc?: string;
-  resource_id?: string;
-}
+export type { Locator } from "../shared/protocol.ts";
 
 /** 边上的动作：从起点页面到达终点页面所做的动作。 */
 export interface EdgeAction {

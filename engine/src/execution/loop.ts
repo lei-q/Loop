@@ -823,7 +823,22 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           return finish(deps, rec, "partial", "awaiting_confirmation", created.id, stats, result.blocked.word);
         }
         const before = screenSignature(obs);
-        let rawAfter = await deps.observer.observe();
+        const writing = result.ok && task.trigger !== "submission" && obs.inputFocused &&
+          (a.primitive === "act.input" || a.primitive === "act.clear_input");
+        let rawAfter: Observation;
+        if (writing) {
+          const confirmed = await verifyEdit(deps, obs, a, sleep);
+          if (!confirmed) {
+            const unknown = { ...result, ok: false, outcomeUnknown: true, errorCode: "input_unconfirmed",
+              error: "未能核对同一输入框的内容，请检查手机后再继续" };
+            rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
+              payload: actionOutcome(unknown, false, deps.now() - startedAt) });
+            return finish(deps, rec, "fail", UNKNOWN_OUTCOME, null, stats);
+          }
+          rawAfter = confirmed;
+        } else {
+          rawAfter = await deps.observer.observe();
+        }
         // 只重读，不重发。切页中间可能短暂出现漏拦提示，不能让后续画面将其抹掉。
         const observedTexts = new Set(rawAfter.texts);
         const stopped = () => deps.signal?.aborted || (budget?.maxMinutes !== undefined && deps.now() - runStartedAt >= budget.maxMinutes * 60_000);
@@ -839,7 +854,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         if (result.ok && a.primitive === "act.swipe" && screenSignature(rawAfter) === before) {
           await reread(Math.min(500, deps.settleMs ?? 500));
         }
-        if (result.ok && PAGE_NAV.has(a.primitive)) {
+        if (result.ok && !writing && PAGE_NAV.has(a.primitive)) {
           const settleMs = deps.settleMs ?? 1200;
           // 搜索等延迟切页，首帧仍是旧屏。返回时即使首帧已变，也可能是新 Activity 配上旧树。
           if (screenSignature(rawAfter) === before) await reread(settleMs);
@@ -1093,6 +1108,48 @@ export function titleBand(o: Observation): string[] {
   return out;
 }
 
+/** 输入回执仅说明已派发。读回时核对同一应用、页面、输入框和实际文字，最多补读两帧。 */
+async function verifyEdit(
+  deps: LoopDeps,
+  before: Observation,
+  action: PlannedAction,
+  sleep: (ms: number) => Promise<void>,
+): Promise<Observation | null> {
+  const typed = action.primitive === "act.clear_input" ? "" : String(action.args.text ?? "");
+  const focused = (o: Observation) => o.elements?.filter((e) => e.focused && e.editable && e.enabled !== false) ?? [];
+  const previous = focused(before);
+  if (previous.length > 1 || (before.elements && !previous.length)) return null;
+  const field = previous[0];
+  for (const delay of [0, 180, 320]) {
+    if (delay) await sleep(Math.min(delay, deps.settleMs ?? delay));
+    if (deps.signal?.aborted) return null;
+    const current = await deps.observer.observe().catch(() => null);
+    if (
+      !current ||
+      isCaptureScreen(current) ||
+      current.package !== before.package ||
+      current.activity !== before.activity ||
+      current.popup ||
+      !current.inputFocused ||
+      current.composerText === null
+    )
+      return null;
+    const fields = focused(current);
+    const hit = fields[0];
+    if (
+      fields.length !== previous.length ||
+      (field &&
+        (!hit ||
+          hit.resourceId !== field.resourceId ||
+          (!field.resourceId && !hit.bounds.every((v, i) => v === field.bounds[i]))))
+    )
+      return null;
+    if (current.composerText === typed || (typed && current.composerText === (before.composerText ?? "") + typed))
+      return current;
+  }
+  return null;
+}
+
 function sameCommitTarget(action: PlannedAction, current: Observation): boolean {
   const spot = tapSpot(action);
   if (!spot || action.primitive !== "act.tap") return true;
@@ -1117,6 +1174,7 @@ function resolveTaskTap(action: PlannedAction, obs: Observation): PlannedAction 
   if (hit.text) target.text = hit.text;
   if (hit.desc) target.content_desc = hit.desc;
   if (action.target?.resource_id) target.resource_id = action.target.resource_id;
+  if (action.target?.locator) target.locator = action.target.locator;
   const name = hit.desc.trim() || hit.text.trim();
   if (/^(?:点赞|赞)(?:按钮)?(?:[ ,，、:：。]|$)/.test(name) && (hit.checked || hit.selected)) target.label = "取消点赞";
   return { ...action, target };

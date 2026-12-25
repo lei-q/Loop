@@ -186,6 +186,22 @@ describe("执行器", () => {
     assert.equal(adb.last(), "shell input tap 990 2150");
   });
 
+  test("定位过期、同名、禁用或不支持长按时都不退回旧坐标", async () => {
+    const adb = new FakeAdb();
+    const tap = (longPress = false) => dev(adb).execute("act.tap", { longPress }, { text: "选项", bounds: [0, 200, 1080, 300] });
+    assert.equal((await tap()).errorCode, "element_stale");
+    adb.xml = tree(["选项", "选项"]);
+    assert.equal((await tap()).ok, false);
+    adb.xml = tree(["选项"]).replace('text="选项"', 'text="选项" enabled="false"');
+    assert.equal((await tap()).ok, false);
+    adb.xml = tree(["选项"]);
+    assert.equal((await tap(true)).ok, false);
+    assert.equal(adb.calls.some(c => c[1] === "input"), false);
+    adb.xml = adb.xml.replace('text="选项"', 'text="选项" long-clickable="true"');
+    assert.equal((await tap(true)).ok, true);
+    assert.equal(adb.last(), "shell input swipe 540 250 540 250 650");
+  });
+
   test("只有坐标时点坐标中心；找不到控件时报错且不点击", async () => {
     const adb = new FakeAdb();
     await dev(adb).execute("act.tap", {}, { bounds: [0, 0, 100, 200], nearest: true });

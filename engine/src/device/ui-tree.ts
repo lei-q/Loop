@@ -1,3 +1,4 @@
+import type { Locator } from "../shared/protocol.ts";
 import { createHash } from "node:crypto";
 import { sketchOf } from "../shared/skeleton.ts";
 
@@ -144,11 +145,7 @@ export function focusedInput(nodes: readonly UiNode[]): UiNode | null {
   return nodes.find((n) => n.focused && /EditText/.test(n.className)) ?? null;
 }
 
-export interface Locator {
-  text?: string;
-  resource_id?: string;
-  content_desc?: string;
-}
+export type { Locator } from "../shared/protocol.ts";
 
 /**
  * 按 resource-id、文字、content-desc 找控件；同时给了多个条件时须全部满足。只返回有坐标的控件。
@@ -164,18 +161,18 @@ export function locate(nodes: readonly UiNode[], loc: Locator): UiNode | null {
   if (!want.rid && !want.text && !want.desc) return null;
   const matches = nodes.filter(
     (n) =>
-      n.bounds !== null &&
+      n.bounds !== null && hasVisibleArea(n) &&
       (!want.rid || n.resourceId === want.rid) &&
       (!want.text || n.text.trim() === want.text || n.contentDesc.trim() === want.text) &&
       (!want.desc || n.contentDesc.trim() === want.desc),
   );
-  const direct = matches.find((n) => n.clickable);
-  if (direct) return direct;
+  const candidates = new Set<UiNode>();
   for (const m of matches) {
-    const anc = clickableAncestor(nodes, m);
-    if (anc) return anc;
+    const hit = m.clickable || m.longClickable ? m : clickableAncestor(nodes, m) ?? m;
+    if (m.password || hit.password || m.enabled === false || hit.enabled === false || !hasVisibleArea(hit)) return null;
+    candidates.add(hit);
   }
-  return matches[0] ?? null;
+  return candidates.size === 1 ? [...candidates][0]! : null;
 }
 
 function clickableAncestor(nodes: readonly UiNode[], n: UiNode): UiNode | null {

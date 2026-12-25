@@ -149,6 +149,11 @@ export class Run {
     if (!first || first.type !== "RunStarted") throw new RunError("bad_history", "运行的第一条事件必须是 RunStarted");
     const run = new Run(first);
     for (const e of rest) run.apply(e);
+    // 宿主派发后、读回输入框前进程可能退出。已放行但无最终回执的编辑不能自动续写。
+    if (run.status !== "finished" && [...run.requests.values()].some(r =>
+      r.allowed && !r.executed && (r.primitive === "act.input" || r.primitive === "act.clear_input"))) {
+      run.uncertain = true;
+    }
     return run;
   }
 

@@ -26,6 +26,19 @@ export function validWait(condition: unknown, timeoutMs: unknown): condition is 
   return c.value === undefined;
 }
 
+export interface Locator {
+  text?: string;
+  resource_id?: string;
+  content_desc?: string;
+}
+
+export function validLocator(value: unknown): value is Locator {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const fields = Object.entries(value);
+  return fields.length > 0 && fields.every(([key, v]) =>
+    ["text", "content_desc", "resource_id"].includes(key) && typeof v === "string" && !!v.trim() && v.length <= 512);
+}
+
 export type Type =
   | { kind: "string"; enum?: readonly string[] }
   | { kind: "number" }
@@ -294,6 +307,16 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
   {
     name: "device.act",
     direction: "engine->host",
+    check(value) {
+      const action = value.action as Record<string, unknown>;
+      const target = action.target as { locator?: unknown; bounds?: number[] } | undefined;
+      if (target?.locator === undefined) return null;
+      if (!["tap", "longPress"].includes(String(action.kind)) || action.x !== undefined || action.y !== undefined ||
+          !validLocator(target.locator) || !Array.isArray(target.bounds) || target.bounds.length !== 4 ||
+          !target.bounds.every(Number.isSafeInteger) || target.bounds[0]! >= target.bounds[2]! ||
+          target.bounds[1]! >= target.bounds[3]!) return "定位动作需要唯一条件与同帧控件边界";
+      return null;
+    },
     fields: {
       deviceId: { type: S() },
       runId: { type: S() },

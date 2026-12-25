@@ -1,3 +1,4 @@
+import { resolveLocator } from "../execution/locator.ts";
 import { SYSTEM_PROMPT } from "../prompts.ts";
 export { SYSTEM_PROMPT };
 import { submittedContent, type Observation, type Planner, type PlannedAction, type PlannerView, type ScreenElement, type Step } from "../execution/loop.ts";
@@ -5,7 +6,7 @@ import type { TargetElement } from "../trajectory/events.ts";
 import type { ModelResponse, Part } from "./client.ts";
 import { firstJsonObject } from "./json.ts";
 import { isCaptureScreen } from "../shared/screen-privacy.ts";
-import { validWait, type WaitCondition } from "../shared/protocol.ts";
+import { validLocator, validWait, type WaitCondition } from "../shared/protocol.ts";
 import { containerSwipe, ScrollSequence, swipePixels } from "../execution/scroll.ts";
 import { SEARCH_TAP_FEEDBACK, unsafeSearchTap } from "../execution/search-tap.ts";
 import type { ModelRouter } from "./router.ts";
@@ -42,6 +43,7 @@ export interface Decision {
   maxSwipes?: number;
   ratio?: number;
   element?: number;
+  locator?: TargetElement["locator"];
   /** 没有屏幕元素时按截图点击：屏幕宽、高的千分比（0~1000）。 */
   point?: [number, number];
   /** 按坐标点击时，点的是什么（供守卫审查与记录）。 */
@@ -120,7 +122,7 @@ export class ModelPlanner implements Planner {
     for (let i = 0; i <= this.retries; i++) {
       const parts: Part[] = [{ type: "text", text: describe(view, hist, elements, note, this.router.mayShareUiTree, !!png, this.memory?.block ?? null, budget, this.skills?.block ?? null) }];
       if (png) parts.push({ type: "image", data: png, mimeType: "image/png" });
-      const system = this.allowLongPress ? SYSTEM_PROMPT + "\n需要长按时用 long_press，element 必须是可长按控件编号。" : SYSTEM_PROMPT;
+      const system = this.allowLongPress ? SYSTEM_PROMPT + "\n需要长按时用 long_press，用 element 或 locator 选择可长按控件。" : SYSTEM_PROMPT;
       const res = await this.router.call("execution_decision", { system, parts });
       view.recordModelCall({
         role: "execution_decision",
@@ -301,6 +303,11 @@ export function parseDecision(text: string): Decision | string {
     if (!Array.isArray(p) || p.length !== 2 || !p.every((v) => Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 1000)) return "point 必须是 [x, y]，两个 0~1000 的数（屏幕宽、高的千分比）";
     d.point = [Number(p[0]), Number(p[1])];
   }
+  if (r.locator !== undefined) {
+    if (!["tap", "long_press"].includes(action) || d.element !== undefined || d.point) return "locator 仅用于点按或长按，不能混用编号或坐标";
+    if (!validLocator(r.locator)) return "请按完整文字、描述或资源 ID 定位";
+    d.locator = Object.fromEntries(Object.entries(r.locator).map(([key, value]) => [key, value.trim()]));
+  }
   if (typeof r["label"] === "string") d.label = r["label"];
   if (typeof r["text"] === "string") d.text = r["text"];
   if (typeof r["package"] === "string") d.package = r["package"];
@@ -313,7 +320,8 @@ export function parseDecision(text: string): Decision | string {
 
 function summarize(d: Decision, elements: readonly ScreenElement[]): string {
   if (d.action === "tap" && d.point) return ` 坐标(${d.point.join(",")})「${clip(d.label ?? "")}」`;
-  if (d.action === "tap" && d.element !== undefined) {
+  if (d.locator) return "「" + clip(d.locator.text ?? d.locator.content_desc ?? d.locator.resource_id ?? "") + "」";
+  if ((d.action === "tap" || d.action === "long_press") && d.element !== undefined) {
     const e = elements[d.element];
     return ` [${d.element}]${e ? `「${clip(e.text || e.desc)}」` : ""}`;
   }
@@ -355,6 +363,13 @@ export function toStep(d: Decision, obs: Observation, elements: readonly ScreenE
   switch (d.action) {
     case "long_press":
     case "tap": {
+      if (d.locator) {
+        const target = resolveLocator(elements, d.locator, d.action === "long_press");
+        if ("reason" in target) return target.reason;
+        const [left, top, right, bottom] = target.bounds;
+        if (unsafeSearchTap(obs, (left + right) / 2, (top + bottom) / 2)) return SEARCH_TAP_FEEDBACK;
+        return act("act.tap", d.action === "long_press" ? { longPress: true } : {}, target, target.text || target.content_desc || target.label || "");
+      }
       if (d.action === "long_press" && (d.element === undefined || !elements[d.element]?.longClickable)) return "请指定可长按的控件";
       const w = obs.screen?.width;
       const h = obs.screen?.height;
@@ -386,6 +401,7 @@ export function toStep(d: Decision, obs: Observation, elements: readonly ScreenE
       if (!obs.inputFocused) return "当前没有获得焦点的输入框，先点击输入框";
       return act("act.input", { text: d.text }, null, d.text);
     case "clear":
+      if (!obs.inputFocused) return "需要先聚焦要清空的输入框";
       return act("act.clear_input", {}, null, "");
     case "enter":
       return act("act.key", { key: "ENTER" }, null, obs.composerText ?? "");

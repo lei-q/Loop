@@ -78,7 +78,7 @@ export const SYSTEM_PROMPT = `你是手机操作助手的“执行决策”模�
 JSON 字段：
 - observe：一句话（不超过 30 字）点明当前画面里与任务相关的要点；不要逐条复述屏幕上的内容（元素列表里已有），把输出额度留给 action 和 reason，输出太长会被截断
 - action：下列之一
-  - tap：点击元素，需给 element（元素编号）；只有在没有屏幕元素列表时，才改给 point 和 label：point 是 [x, y]，按屏幕宽、高的千分比（0~1000 的整数，左上角为 [0,0]），label 写你要点的东西上的文字或它是什么
+  - tap：点击元素，给 element（元素编号）或 locator，例如 {"text":"设置"}、{"resource_id":"app:id/search"} 或 {"content_desc":"搜索"}。定位条件必须同时满足且只匹配一项；只有在没有屏幕元素列表时，才改给 point 和 label：point 是 [x, y]，按屏幕宽、高的千分比（0~1000 的整数，左上角为 [0,0]），label 写你要点的东西上的文字或它是什么
   - input：在当前获得焦点的输入框里输入文字，需给 text
   - clear：清空当前获得焦点的输入框
   - enter：按回车键，结合页面判断搜索、换行或发送。

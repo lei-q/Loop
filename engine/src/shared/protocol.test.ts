@@ -100,6 +100,15 @@ const VALID: Record<string, unknown> = {
 };
 
 describe("协议 schema：每条消息都有可校验的样本", () => {
+  test("同帧定位要求明确条件、合法边界，不能混用坐标", () => {
+    const tap = (locator: unknown, extra = {}) => validate(message("device.act")!, {
+      ...VALID["device.act"] as object,
+      action: { kind: "longPress", target: { locator, bounds: [0, 0, 50, 50] }, ...extra },
+    }).ok;
+    assert.ok(tap({ text: "选项", resource_id: "app:id/more" }));
+    for (const invalid of [null, {}, { text: " " }, { text: [] }, { xpath: "*" }]) assert.equal(tap(invalid), false);
+    assert.equal(tap({ text: "选项" }, { x: 12, y: 5 }), false);
+  });
   test("抖音分类仅允许受控标签，导航和点击协议一致", () => {
     for (const category of ["视频", "综合", "直播", "用户", "发布"]) {
       const tab = { category, keyword: "狗狗" };

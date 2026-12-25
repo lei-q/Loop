@@ -1,3 +1,4 @@
+import { resolveLocator } from "./locator.ts";
 import { isParamToken, paramIndexOf, templateOf } from "../knowledge/playbook.ts";
 import type { SkillStep } from "../skills/sandbox.ts";
 import type { ReplayRef, TargetElement } from "../trajectory/events.ts";
@@ -17,26 +18,11 @@ interface ReplayOptions {
   applies?: (subgoalId: string) => boolean;
 }
 
-function locateTarget(t: TargetElement | null, o: Observation, requireElements: boolean): TargetElement | { reason: string } | null {
+function locateTarget(t: TargetElement | null, o: Observation, requireElements: boolean, longPress = false): TargetElement | { reason: string } | null {
   if (!t) return null;
   // 旧的直连执行器没有元素列表时仍由设备按定位符解析。桌面观察始终有元素列表。
   if (!requireElements && !o.elements && !t.bounds) return t;
-  const label = t.text || t.content_desc || t.resource_id;
-  if (!label) return { reason: "缺少稳定的目标定位信息" };
-  const matches = (o.elements ?? []).filter((e) =>
-    (!t.text || (!e.labelFromChildren && e.text === t.text)) &&
-    (!t.content_desc || e.desc === t.content_desc) &&
-    (!t.resource_id || e.resourceId === t.resource_id));
-  if (!matches.length) return { reason: `屏幕上找不到「${label}」` };
-  if (matches.length > 1) return { reason: `屏幕上有多个「${label}」，无法唯一定位` };
-  const hit = matches[0]!;
-  if (hit.enabled === false) return { reason: `「${label}」当前不可点` };
-  return {
-    ...(t.text ? { text: t.text } : {}),
-    ...(t.content_desc ? { content_desc: t.content_desc } : {}),
-    ...(t.resource_id ? { resource_id: t.resource_id } : {}),
-    bounds: hit.bounds,
-  };
+  return resolveLocator(o.elements ?? [], t, longPress);
 }
 
 /** 统一回放。每一步都返回主循环判定、派发和观察，偏离后由调用方决定接手或严格终止。 */
@@ -103,7 +89,7 @@ export class ReplayPlanner implements Planner {
     }
     if (app && o.package !== app) return this.handover(view, `当前前台不是技能适用的 app（${app}）`);
     if (step.from && node !== step.from) return this.handover(view, "当前页面与这一步的起点不符");
-    const target = locateTarget(step.target ?? null, o, source.kind === "skill");
+    const target = locateTarget(step.target ?? null, o, source.kind === "skill", step.args?.longPress === true);
     if (target && "reason" in target) return this.handover(view, target.reason);
     let args = { ...step.args };
     for (const [key, token] of Object.entries(args)) {

@@ -43,7 +43,7 @@ const fail = (r: RunRecorder, id: string) =>
   r.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: id, payload: { subgoal_id: id, rule_results: {} } });
 
 /** 请求 → 判定 →（放行时）执行。返回请求事件的 ID。 */
-function act(r: RunRecorder, opts: { reversible?: boolean; verdict?: "allow" | "block" | "draft"; execute?: boolean } = {}): string {
+function act(r: RunRecorder, opts: { primitive?: string; reversible?: boolean; verdict?: "allow" | "block" | "draft"; execute?: boolean } = {}): string {
   const sg = r.run.activeSubgoalId;
   const inverse = opts.reversible ? { primitive: "act.tap", args: { text: "删除" } } : null;
   const req = r.record({
@@ -51,7 +51,7 @@ function act(r: RunRecorder, opts: { reversible?: boolean; verdict?: "allow" | "
     source: "execution",
     causation_id: null,
     subgoal_id: sg,
-    payload: { primitive: "act.tap", channel: "L1", args: {}, target: { text: "加入购物车" }, via_skill: null, inverse },
+    payload: { primitive: opts.primitive ?? "act.tap", channel: "L1", args: {}, target: { text: "加入购物车" }, via_skill: null, inverse },
   });
   const verdict = opts.verdict ?? "allow";
   r.record({
@@ -79,6 +79,20 @@ function expectRun(fn: () => unknown, code: string): void {
 }
 
 describe("子目标与运行模式", () => {
+  test("输入或清空已放行但读取结果前退出，恢复仅提示核对，明确未放行的可继续", () => {
+    for (const primitive of ["act.input", "act.clear_input"]) {
+      for (const verdict of ["allow", "block"] as const) {
+        const id = primitive + "-" + verdict;
+        const rec = start(id, "user", "execution");
+        subgoal(rec, "s1");
+        act(rec, { primitive, verdict, execute: false });
+        const restored = RunRecorder.resume(root, writer, ACC, id);
+        restored.markInterrupted(clock);
+        assert.equal(restored.run.recoveryPlan(clock)?.next.kind, verdict === "allow" ? "end_and_notify" : "resume");
+        if (verdict === "allow") expectRun(() => act(restored), "outcome_unknown");
+      }
+    }
+  });
   test("未知结果写盘后崩溃，重建运行仍拒绝补偿、续做、重发或重提确认", () => {
     for (const trigger of ["user", "submission", "revalidation"] as const) {
       const rec = start(trigger, trigger, "execution");

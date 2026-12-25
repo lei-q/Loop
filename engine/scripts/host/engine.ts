@@ -1416,7 +1416,7 @@ function toHostAction(
   target: Parameters<Executor["execute"]>[2],
 ): Record<string, unknown> | null {
   const t = target
-    ? { text: target.text, desc: target.content_desc, resource_id: target.resource_id, bounds: target.bounds }
+    ? { text: target.text, desc: target.content_desc, resource_id: target.resource_id, bounds: target.bounds, ...(target.locator ? { locator: target.locator } : {}) }
     : undefined;
   switch (primitive) {
     case "act.deeplink": {

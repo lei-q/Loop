@@ -118,6 +118,7 @@ endpoint.on("device.observe", async (raw) => {
 });
 
 endpoint.on("device.act", async (raw) => {
+  assertMessage("device.act", raw);
   const r = raw as { deviceId: string; runId: string; actionId: string; action: { kind: string } };
   const result = await device.act(r.deviceId, r.action);
   assertMessage("device.act.result", result);
@@ -222,7 +223,7 @@ const hello = {
   hostVersion: "fake-host/0.1",
   deviceIds: [deviceId],
   primitiveManifest: ["act.tap", "act.swipe", "act.input", "act.clear_input", "act.key", "act.back", "act.home", "act.launch", "act.force_stop", "act.wait",
-    ...(deviceKind === "fake" ? ["device.waitUntil", "device.searchTab"] : [])],
+    ...(deviceKind === "fake" ? ["device.waitUntil", "device.searchTab", "act.longPress"] : [])],
   safetyFloor: { commitWords: ["发送", "发布", "购买", "支付", "关注"], humanOnlyKinds: ["captcha", "payment", "face", "login"], taintedPolicy: true },
   modelRoutes,
   dataDir,

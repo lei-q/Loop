@@ -2,7 +2,8 @@ import type { ExecResult, Executor } from "../governance/gateway.ts";
 import type { Observation, Observer } from "../execution/loop.ts";
 import type { TargetElement } from "../trajectory/events.ts";
 import { assertPackage, shQuote, type AdbRunner } from "./adb.ts";
-import { center, focusedInput, locate, parseResumedActivity, parseUiTreeSafe, screenSize, type UiNode } from "./ui-tree.ts";
+import { resolveLocator } from "../execution/locator.ts";
+import { screenElements, center, focusedInput, locate, parseResumedActivity, parseUiTreeSafe, screenSize, type UiNode } from "./ui-tree.ts";
 import { inputKeyOf, Perception } from "./perception.ts";
 
 export interface AdbDeviceOptions {
@@ -124,7 +125,7 @@ export class AdbDevice implements Observer, Executor {
     switch (primitive) {
       case "act.tap": {
         const p = await this.pointFor(args, target);
-        if (!p) return { ok: false, error: "找不到目标控件" };
+        if (!p) return { ok: false, error: "无法唯一定位可用的目标控件", errorCode: "element_stale" };
         if (args["longPress"] === true) {
           const point = p.map(String);
           return this.shell(["input", "swipe", ...point, ...point, "650"]);
@@ -172,16 +173,22 @@ export class AdbDevice implements Observer, Executor {
   }
 
   private async pointFor(args: Record<string, unknown>, target: TargetElement | null): Promise<[number, number] | null> {
-    if (args["x"] !== undefined && args["y"] !== undefined) return [int(args["x"], "x"), int(args["y"], "y")];
-    if (target?.bounds && !target.text && !target.resource_id && !target.content_desc) return center(target.bounds);
-    if (target && (target.text || target.resource_id || target.content_desc)) {
-      // 按标识在当前界面重新定位，避免用过时的坐标
+    if (target?.locator) {
       const xml = await this.dumpTree();
-      const node: UiNode | null = xml ? locate(parseUiTreeSafe(xml), target) : null;
-      if (node?.bounds) return center(node.bounds);
-      return target.bounds ? center(target.bounds) : null;
+      if (!xml) return null;
+      const current = resolveLocator(screenElements(parseUiTreeSafe(xml), Infinity), target.locator, args.longPress === true);
+      if ("reason" in current || !target.bounds || !current.bounds.every((v, i) => v === target.bounds![i]) ||
+          current.text !== target.text || current.content_desc !== target.content_desc) return null;
+      return center(current.bounds);
     }
-    return null;
+    if (args["x"] !== undefined && args["y"] !== undefined && !args.longPress) return [int(args["x"], "x"), int(args["y"], "y")];
+    if (target && (target.text || target.resource_id || target.content_desc)) {
+      const xml = await this.dumpTree();
+      const node = xml ? locate(parseUiTreeSafe(xml), target) : null;
+      if (!node?.bounds || (args.longPress && !node.longClickable)) return null;
+      return center(node.bounds);
+    }
+    return target?.bounds && !args.longPress ? center(target.bounds) : null;
   }
 
   private async inputText(text: string): Promise<ExecResult> {

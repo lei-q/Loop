@@ -1,3 +1,4 @@
+import { resolveLocator } from "./locator.ts";
 import type { DemoStep, PlannedAction, Planner, PlannerView, Step } from "./loop.ts";
 
 /**
@@ -31,10 +32,16 @@ export class DemoReplayPlanner implements Planner {
     this.lastWasOurs = false;
     if (!this.deviation && this.cursor < this.steps.length) {
       const st = this.steps[this.cursor]!;
+      const o = view.observation;
+      const locator = st.text ? { text: st.text } : { content_desc: st.desc };
+      const target = st.kind === "tap" && o.elements ? resolveLocator(o.elements, locator) : locator;
+      if ("reason" in target) {
+        this.deviation = { step: this.cursor + 1, reason: target.reason };
+        return this.handover(view);
+      }
       this.cursor++;
       this.replayed++;
       this.lastWasOurs = true;
-      const o = view.observation;
       const location = `${o.package}/${o.activity ?? ""}`;
       const action: PlannedAction =
         st.kind === "input"
@@ -43,13 +50,17 @@ export class DemoReplayPlanner implements Planner {
               primitive: "act.tap",
               channel: "L1",
               args: {},
-              target: st.text ? { text: st.text } : { content_desc: st.desc },
+              target,
               targetKey: null,
               inverse: null,
               intent: { content: st.text || st.desc, target: "", location },
             };
       return { kind: "act", action };
     }
+    return this.handover(view);
+  }
+
+  private handover(view: PlannerView): Promise<Step> {
     let note: string | null = null;
     if (!this.handedOver) {
       this.handedOver = true;

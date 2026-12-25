@@ -217,10 +217,11 @@ function toPrimitive(action: HostAction): { primitive: string; args: Record<stri
     }
     case "longPress":
     case "tap": {
-      const t = action["target"] as { text?: string; desc?: string; resource_id?: string; bounds?: [number, number, number, number] } | undefined;
+      const t = action["target"] as (TargetElement & { desc?: string }) | undefined;
       const target: TargetElement | null = t
         ? {
             ...(t.text !== undefined ? { text: t.text } : {}),
+            ...(t.locator ? { locator: t.locator } : {}),
             ...(t.desc !== undefined ? { content_desc: t.desc } : {}),
             ...(t.resource_id !== undefined ? { resource_id: t.resource_id } : {}),
             ...(t.bounds !== undefined ? { bounds: t.bounds } : {}),

@@ -79,6 +79,7 @@ const MODEL_ROUTES = {
 };
 
 interface HarnessOptions {
+  longPress?: boolean;
   waitUntil?: (params: unknown) => unknown;
   dataDir?: string;
   useModel?: boolean;
@@ -180,7 +181,7 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
     protocolVersion: PROTOCOL_VERSION,
     hostVersion: "test",
     deviceIds: ["fake-device"],
-    primitiveManifest: opts.waitUntil ? ["act.tap", "device.waitUntil"] : ["act.tap"],
+    primitiveManifest: ["act.tap", ...(opts.waitUntil ? ["device.waitUntil"] : []), ...(opts.longPress ? ["act.longPress"] : [])],
     safetyFloor: { commitWords: [], humanOnlyKinds: [], taintedPolicy: true },
     modelRoutes: opts.modelRoutes ?? MODEL_ROUTES,
     dataDir,
@@ -736,6 +737,119 @@ const done = { action: "done", reason: "看到了账号与安全" };
 const pass = { verdict: "pass", reason: "已进入设置" };
 
 describe("桌面对话：核验与学习", () => {
+  test("清空、中文输入都以同一聚焦框读回为准，迟到的帧只补读，失败后停止派发", async (t) => {
+    const d = desktop(t);
+    for (const mode of ["ok", "partial", "clear", "focus", "offline"]) {
+      let reads = 0;
+      class Editor extends FakeBackend {
+        override async observe(id: string) {
+          const frame = await super.observe(id);
+          const edits = this.actions.length;
+          if (edits === 2 && mode === "offline") throw Error("offline");
+          const text =
+            edits === 0 || mode === "clear"
+              ? "旧词"
+              : edits === 1 || reads++ === 0
+                ? ""
+                : mode === "partial"
+                  ? "北"
+                  : "北京";
+          const field = edits === 2 && mode === "focus" ? "other" : "query";
+          const treeXml =
+            '<hierarchy><node class="android.widget.EditText" package="com.demo.app" resource-id="app:id/' +
+            field +
+            '" text="' +
+            text +
+            '" focused="true" enabled="true" bounds="[10,10][500,90]"/></hierarchy>';
+          return { ...frame, treeXml };
+        }
+      }
+      d.answers.length = 0;
+      d.answers.push(
+        { action: "clear" },
+        { action: "input", text: "北京" },
+        mode === "ok" ? done : { action: "input", text: "北京" },
+        pass,
+      );
+      const { fin, actRequests, events } = await d.run("editor-" + mode, "chat", { maxSteps: 5 }, new Editor());
+      const expected = [
+        { kind: "text", text: "", clear: true },
+        { kind: "text", text: "北京" },
+      ];
+      assert.deepEqual(
+        actRequests.map((r) => r.action),
+        expected.slice(0, mode === "clear" ? 1 : 2),
+        JSON.stringify(fin),
+      );
+      if (mode === "ok") {
+        assert.equal(fin.outcome, "success");
+        assert.ok(reads >= 2);
+      } else {
+        assert.equal(fin.outcome, "fail");
+        assert.ok(
+          events.some(
+            (e) =>
+              e.type === "ActionExecuted" && e.payload.outcome_unknown && e.payload.error_code === "input_unconfirmed",
+          ),
+        );
+      }
+    }
+  });
+
+  test("决策按资源 ID 长按和按文字点击，经守卫传到宿主，拒绝同名和禁用项", async (t) => {
+    const d = desktop(t);
+    const treeXml =
+      '<hierarchy><node package="com.demo.app" bounds="[0,0][1080,2400]">' +
+      '<node text="选项" resource-id="app:id/more" clickable="true" long-clickable="true" bounds="[10,100][100,160]"/>' +
+      '<node text="选项" clickable="true" bounds="[10,200][100,260]"/>' +
+      '<node text="下一页" enabled="false" bounds="[10,300][100,360]"/>' +
+      '<node text="设置" clickable="true" bounds="[10,400][100,460]"/></node></hierarchy>';
+    const backend = new FakeBackend({ screens: [{ package: "com.demo.app", activity: "com.demo.app.Main", treeXml }] });
+    const conn = await connect({
+      backend,
+      dataDir: d.dataDir,
+      modelRoutes: d.modelRoutes,
+      useModel: true,
+      longPress: true,
+    });
+    d.answers.push(
+      { action: "long_press", locator: { text: "选项" } },
+      { action: "long_press", locator: { resource_id: "app:id/more" } },
+      { action: "tap", locator: { text: "下一页" } },
+      { action: "tap", locator: { text: "设置" } },
+      done,
+      pass,
+    );
+    await conn.host.request("run.start", {
+      runId: "by-locator",
+      deviceId: "fake-device",
+      scope: { kind: "user" },
+      taskText: "长按选项再进入设置",
+      targetApp: "com.demo.app",
+      origin: "chat",
+      budget: { maxSteps: 6 },
+    });
+    const fin = await conn.nextFinished();
+    assert.deepEqual(
+      conn.actRequests.map((r) => r.action),
+      [
+        {
+          kind: "longPress",
+          target: {
+            text: "选项",
+            resource_id: "app:id/more",
+            locator: { resource_id: "app:id/more" },
+            bounds: [10, 100, 100, 160],
+          },
+        },
+        { kind: "tap", target: { text: "设置", locator: { text: "设置" }, bounds: [10, 400, 100, 460] } },
+      ],
+      JSON.stringify(fin),
+    );
+    assert.equal(conn.events.filter((e) => e.type === "GuardDecided").length, 2);
+    assert.match(d.requests[1]!, /无法唯一定位/);
+    assert.match(d.requests[3]!, /不可点/);
+  });
   test("搜索示范只在当前分区保存结构，独立复验通过后可复用，错版本和错目标不派发", async t => {
     const d = desktop(t);
     const app = "com.xingin.xhs";
@@ -920,7 +1034,8 @@ describe("桌面对话：核验与学习", () => {
       assert.equal(events[0]!.payload["playbook_id"], trusted ? pb.id : null);
       assert.equal(events.filter((e) => e.type === "ModelCalled").length, trusted ? 2 : 3);
       assert.equal(actRequests.length, 1);
-      assert.deepEqual(actRequests[0]!.action, { kind: "tap", target: { text: "设置", bounds: [100, 200, 500, 300] } });
+      assert.deepEqual(actRequests[0]!.action, { kind: "tap", target: { text: "设置", bounds: [100, 200, 500, 300],
+        ...(trusted ? { locator: { text: "设置" } } : {}) } });
     }
     const before = d.knowledge().playbook(pb.id)!;
     assert.equal(before.outcomes.length, 4);
