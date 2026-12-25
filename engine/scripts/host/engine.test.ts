@@ -285,10 +285,32 @@ describe("假宿主 × 引擎：握手与运行", () => {
       && (e.payload["matched_rules"] as string[]).includes("c-live")));
   });
 
+  test("外部导航只在已审核目标、同帧容器和空白搜索框中生成动作", async t => {
+    const conn = await connect({});
+    t.after(() => rmSync(conn.dataDir, { recursive: true, force: true }));
+    const req = { app: "com.xingin.xhs", activity: ".Main", screen: { width: 1080, height: 2400 },
+      treeXml: '<hierarchy><node package="com.xingin.xhs" scrollable="true" bounds="[0,0][1080,2400]"/></hierarchy>' };
+    const plan = async (op: object) => (await conn.host.request("android.plan", { ...req, ...op }) as { action: Record<string, unknown> | null }).action;
+    const scroll = { operation: "scroll", direction: "up", bounds: [0, 0, 1080, 2400] };
+    assert.equal((await plan(scroll))?.kind, "swipe");
+    assert.equal(await plan({ ...scroll, bounds: [1, 0, 1080, 2400] }), null);
+    assert.equal((await plan({ operation: "search" }))?.kind, "navigate");
+    assert.equal(await plan({ operation: "search", app: "other.app" }), null);
+    const input = { operation: "input", activity: ".GlobalSearchActivity", keyword: "测试",
+      treeXml: '<hierarchy><node package="com.xingin.xhs" class="android.widget.EditText" focused="true" bounds="[0,0][1080,100]"/></hierarchy>' };
+    assert.equal((await plan(input))?.kind, "text");
+    assert.equal(await plan({ ...input, activity: ".Chat" }), null);
+    assert.equal(await plan({ ...input, operation: "enter" }), null);
+    const filled = { ...input, treeXml: input.treeXml.replace("focused=", 'text="测试" focused=') };
+    assert.equal(await plan(filled), null);
+    assert.equal((await plan({ ...filled, operation: "enter" }))?.kind, "key");
+    assert.equal(conn.actRequests.length, 0);
+  });
+
   test("握手应答符合契约，运行从 RunStarted 走到 RunFinished", async () => {
     const { reply, events, fin } = await runOnce();
     assert.equal(typeof reply["kernelVersion"], "string");
-    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory"]);
+    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan"]);
     assert.equal(events[0]?.type, "RunStarted");
     // ReuseRecorded 是回写结果，不属于运行轨迹；看轨迹最后一条是不是结束
     assert.equal(events.filter((e) => e.type !== "ReuseRecorded").at(-1)?.type, "RunFinished", "最后一条轨迹事件是结束");

@@ -1,7 +1,6 @@
 use super::*;
-#[tokio::test]
-#[ignore = "requires connected Android phones; read-only, isolated chat database"]
-async fn device_query_chat_acceptance() -> anyhow::Result<()> {
+
+async fn isolated_phones() -> anyhow::Result<(AppState, std::path::PathBuf, usize)> {
     use crate::engine::{AgentSlot, Engine, Paths};
     use loop_core::{Store, orchestrator::Orchestrator};
     use loop_device::{adb, device::Device, scrcpy::SessionManager};
@@ -78,6 +77,127 @@ async fn device_query_chat_acceptance() -> anyhow::Result<()> {
         audio: loop_device::audio::AudioPlayer::new(jar),
         account: Arc::new(crate::account::Account::new(home.clone(), settings)),
     };
+    Ok((state, home, count))
+}
+
+#[tokio::test]
+#[ignore = "requires loopd, a foreground Xiaohongshu fixture and a connected test phone"]
+async fn android_stdio_readonly_search() -> anyhow::Result<()> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (state, home, _) = isolated_phones().await?;
+    let phone = std::env::var("LOOP_ANDROID_TEST_PHONE")?;
+    let token = format!("{:032x}", rand::random::<u128>());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut proc = tokio::process::Command::new(std::env::var("LOOP_ANDROID_TEST_CLI")?)
+        .arg("android-mcp")
+        .env("LOOP_ANDROID_TOKEN", &token)
+        .env(
+            "LOOP_ANDROID_PORT",
+            listener.local_addr()?.port().to_string(),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = proc.stdin.take().unwrap();
+    let mut lines = BufReader::new(proc.stdout.take().unwrap()).lines();
+    for (i, method) in [
+        "initialize",
+        "tools/list",
+        "devices",
+        "observe",
+        "wait",
+        "navigate",
+        "locate",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut args = json!({"phoneId":phone,"package":"com.xingin.xhs"});
+        match *method {
+            "devices" => args = json!({}),
+            "wait" => {
+                args["timeoutMs"] = json!(4000);
+                args["condition"] = json!({"kind":"package","value":"com.xingin.xhs"});
+            }
+            "navigate" => args["keyword"] = json!("咖啡"),
+            "locate" => args["selector"] = json!({"text":"综合"}),
+            _ => {}
+        }
+        let rpc = if i < 2 { *method } else { "tools/call" };
+        let request = json!({"jsonrpc":"2.0","id":i,"method":rpc,"params":{"name":format!("loop_android_{method}"),"arguments":args}});
+        stdin.write_all(format!("{request}\n").as_bytes()).await?;
+        if i >= 2 {
+            let (stream, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                    .await??;
+            loop_core::android_bridge::serve_one(stream, &token, |args| {
+                crate::android_bridge::call(&state, args)
+            })
+            .await?;
+        }
+        let raw = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+            .await??
+            .unwrap();
+        let result: Value = serde_json::from_str(&raw)?;
+        assert_eq!(result["id"], i);
+        let reply = &result["result"];
+        if reply["isError"] == true {
+            anyhow::bail!("{method}: {}", reply["content"][0]["text"]);
+        }
+        if i < 2 {
+            continue;
+        }
+        let value: Value = serde_json::from_str(reply["content"][0]["text"].as_str().unwrap())?;
+        match *method {
+            "devices" => assert!(
+                value["devices"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["phoneId"] == phone)
+            ),
+            "wait" => assert_eq!(value["status"], "matched"),
+            _ => assert!(
+                value["count"].as_u64().unwrap_or(0) > 0,
+                "missing {method} result"
+            ),
+        }
+        assert!(!state.engine.orch.is_reserved(&phone));
+    }
+    state.engine.orch.takeover(&phone).take();
+    assert!(
+        crate::android_bridge::call(
+            &state,
+            json!({"tool":"observe","phoneId":phone,"package":"com.xingin.xhs"})
+        )
+        .await
+        .is_err()
+    );
+    let mut actions = 0;
+    for entry in std::fs::read_dir(&state.engine.paths.runs)? {
+        if let Ok(log) = std::fs::read_to_string(entry?.path().join("host-audit.jsonl")) {
+            assert!(!log.contains("咖啡"));
+            actions += log.matches("succeeded").count();
+        }
+    }
+    assert!((1..=3).contains(&actions));
+    drop(stdin);
+    proc.kill().await.ok();
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires connected Android phones; read-only, isolated chat database"]
+async fn device_query_chat_acceptance() -> anyhow::Result<()> {
+    use loop_core::Store;
+    let (state, home, count) = isolated_phones().await?;
+    let store = state.store.clone();
+    let engine = state.engine.clone();
+    let orch = engine.orch.clone();
     let question = "查看所有手机电量、前台应用和存储空间";
     let response = chat_impl(
         &state,

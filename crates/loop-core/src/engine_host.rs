@@ -14,6 +14,7 @@ use std::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 mod wait;
+pub mod android;
 
 /// 读屏可以在重连后重试，已派发的动作则无论结果如何都不重发。
 pub fn single_dispatch(device: Device) -> impl Phone {
@@ -364,7 +365,8 @@ impl<P: Phone> ShadowDevice<P> {
                         if frame.as_ref().is_some_and(xhs_search_input) =>
                     {
                         let now = self.gateway.observe(ObserveMode::Both).await;
-                        if !now.as_ref().is_ok_and(xhs_search_input) {
+                        if !now.as_ref().is_ok_and(|current| xhs_search_input(current)
+                            && frame.as_ref().is_some_and(|before| same_input(before, current))) {
                             return self.complete(
                                 id,
                                 raw,
@@ -1493,12 +1495,15 @@ fn engine_command(engine_root: &Path) -> Result<tokio::process::Command> {
     });
     if source.is_file() {
         let mut c = tokio::process::Command::new("node");
+        c.env_remove("LOOP_ANDROID_TOKEN");
         // Node can fail with EISDIR on the verbatim drive path returned by
         // Windows canonicalize(). Keep the original path for filesystem checks.
         c.arg(dunce::simplified(&source));
         Ok(c)
     } else if bundled.is_file() {
-        Ok(tokio::process::Command::new(&bundled))
+        let mut c = tokio::process::Command::new(&bundled);
+        c.env_remove("LOOP_ANDROID_TOKEN");
+        Ok(c)
     } else {
         anyhow::bail!(
             "找不到引擎：{} 与 {} 都不存在",
@@ -1577,6 +1582,10 @@ async fn ask_engine_once(
                 Some(1) => {
                     if method == "knowledge.inventory" {
                         anyhow::ensure!(supports_inventory(&msg), "请升级手机引擎后查看应用知识");
+                    }
+                    if method == "android.plan" {
+                        anyhow::ensure!(msg["result"]["schemaVersion"] == 1 && msg["result"]["capabilities"].as_array()
+                            .is_some_and(|caps| caps.iter().any(|cap| cap == method)), "请升级手机引擎后使用外部导航");
                     }
                     send(&mut stdin, request.clone()).await?;
                 }

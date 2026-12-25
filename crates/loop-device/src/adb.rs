@@ -86,6 +86,7 @@ pub fn adb_path() -> PathBuf {
 
 pub fn adb_cmd() -> Command {
     let mut c = Command::new(adb_path());
+    c.env_remove("LOOP_ANDROID_TOKEN");
     c.stdin(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     {

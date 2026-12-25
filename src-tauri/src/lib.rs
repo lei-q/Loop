@@ -2,6 +2,7 @@ mod account;
 mod account_cmds;
 mod app_knowledge;
 mod adb_setup;
+mod android_bridge;
 mod browser;
 mod bus;
 mod business;
@@ -246,6 +247,7 @@ pub fn run() {
             };
             // Phones reach this computer through the relay, when one is configured (relay_link.rs).
             relay_link::start(state.clone());
+            android_bridge::start(state.clone());
             phone_task_cmds::start_post_queue(state.clone());
             browser::start(state.clone());
             #[cfg(target_os = "macos")]

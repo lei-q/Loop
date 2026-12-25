@@ -28,6 +28,8 @@ const VALID: Record<string, unknown> = {
     budget: { maxSteps: 20, maxCostCny: 50, maxMinutes: 10 },
   },
   "run.stop": { runId: "task-1", reason: "user" },
+  "android.plan": { app: "com.demo.app", activity: ".Main", treeXml: "<hierarchy/>", screen: { width: 1080, height: 1920 }, operation: "scroll", direction: "up", bounds: [0, 0, 1080, 1920] },
+  "android.plan.reply": { action: { kind: "swipe" } },
   "run.resume": { runId: "task-1" },
   "pending.confirm": { pendingActionId: "pa-1", editedText: "改过的内容" },
   "pending.reject": { pendingActionId: "pa-1" },

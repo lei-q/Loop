@@ -365,6 +365,7 @@ pub mod sidecar {
             }
             let mut child = cmd
                 .args(&args)
+                .env_remove("LOOP_ANDROID_TOKEN")
                 .envs(envs)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

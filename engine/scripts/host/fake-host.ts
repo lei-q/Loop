@@ -28,7 +28,8 @@ const flag = (name: string): string | null => {
 
 const taskText = flag("--task");
 // 空闲调度不需要指定任务：任务来自引擎给的复验队列
-if (!taskText && !argv.includes("--idle-revalidate")) {
+const offlineProbe = argv.includes("--inventory") || argv.includes("--plan-scroll");
+if (!taskText && !argv.includes("--idle-revalidate") && !offlineProbe) {
   console.error("用法：node scripts/host/fake-host.ts --task \"要做的事\" [--device fake|adb] [--serial 序列号] [--models path] [--data-dir path] [--steps N] [--trace]");
   console.error("      node scripts/host/fake-host.ts --idle-revalidate [--device adb --serial 序列号] [--limit N] [--stale-days D]");
   process.exit(2);
@@ -50,7 +51,8 @@ if (deviceKind === "adb" && serial === "") {
 // 模型路由由宿主下发（契约 §1.2）：宿主读配置文件，引擎只收路由
 let modelRoutes: unknown;
 try {
-  modelRoutes = resolveModelsConfig({ fallbackFile: modelsFile });
+  modelRoutes = offlineProbe ? { consent: { screenshots: false, uiTree: false, acknowledgedAt: "local" }, roles: {}, endpoints: {} }
+    : resolveModelsConfig({ fallbackFile: modelsFile });
 } catch (e) {
   console.error(`读不到模型配置（${modelsFile}）：${(e as Error).message}`);
   process.exit(2);
@@ -230,13 +232,20 @@ const reply = await endpoint.request("engine.hello", hello);
 console.log(`【握手】${JSON.stringify(reply)}`);
 
 // 只握手：验证「宿主 spawn 引擎 + 双侧 JSON-RPC over stdio」这件事本身，不花模型钱
+if (argv.includes("--plan-scroll") && deviceKind === "fake") {
+  const frame = await device.observe(deviceId);
+  const result = await endpoint.request("android.plan", { ...frame, app: frame.package, operation: "scroll", direction: "up",
+    treeXml: '<hierarchy><node package="com.demo.app" scrollable="true" bounds="[0,0][1080,1920]"/></hierarchy>', bounds: [0,0,1080,1920] });
+  assertMessage("android.plan.reply", result);
+  console.log(JSON.stringify(result));
+}
 if (argv.includes("--inventory")) {
   const result = await endpoint.request("knowledge.inventory", { app: flag("--app") ?? "com.demo.app",
     version: flag("--version") ?? "", locale: flag("--locale") ?? "zh-CN" });
   assertMessage("knowledge.inventory.reply", result);
   console.log(JSON.stringify(result));
 }
-if (argv.includes("--hello-only") || argv.includes("--inventory")) {
+if (argv.includes("--hello-only") || argv.includes("--inventory") || argv.includes("--plan-scroll")) {
   finished = true;
   endpoint.close();
   child.stdin.end();

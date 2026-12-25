@@ -1,6 +1,7 @@
 //! Loop core: domain data, the local SQLite store, and the skill execution base
 //! (see doc/TECH_DESIGN.md §3).
 pub mod agent;
+pub mod android_bridge;
 pub mod appnotes;
 pub mod assistant;
 pub mod billing;

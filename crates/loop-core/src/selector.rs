@@ -80,7 +80,8 @@ impl Selector {
             || self.desc_regex.is_some()
             || self.label_regex.is_some()
             || self.class.is_some()
-            || self.clickable.is_some();
+            || self.clickable.is_some()
+            || self.scrollable == Some(true);
         if !has_criterion {
             bail!(
                 "selector needs at least one of id/text/text_contains/text_any/text_regex/desc/desc_contains/class"

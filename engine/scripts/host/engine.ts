@@ -19,6 +19,7 @@ import { newPendingActionId } from "../../src/execution/ids.ts";
 import { PlaybookPlanner } from "../../src/execution/playbook-planner.ts";
 import { UNKNOWN_OUTCOME } from "../../src/execution/run.ts";
 import { searchDestination, withSearchRoute } from "../../src/execution/navigation.ts";
+import { swipePixels } from "../../src/execution/scroll.ts";
 import { SkillPlanner } from "../../src/execution/skill-planner.ts";
 import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
 import { recoverRun } from "../../src/execution/recovery.ts";
@@ -228,7 +229,7 @@ export class Engine {
       this.rulebook ??= loadRuleBook(join(cfg.dataDir, "trajectory"), { signed: this.hooks.constitution }).rulebook;
       this.models = models;
       this.hello = cfg;
-      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory"];
+      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan"];
       for (const feature of ["device.waitUntil", "act.longPress", "act.deeplink"]) {
         if (cfg.primitiveManifest.includes(feature)) capabilities.push(feature);
       }
@@ -304,6 +305,15 @@ export class Engine {
     this.endpoint.on("pending.reject", (raw) => {
       assertMessage("pending.reject", raw);
       return this.rejectPending(raw as { pendingActionId: string });
+    });
+
+    this.endpoint.on("android.plan", async raw => {
+      assertMessage("android.plan", raw);
+      if (!this.rulebook || this.active) throw new RpcError(RPC_ERRORS.refused, "引擎尚未就绪或正在运行");
+      const action = await planReadOnly(raw as AndroidPlan, this.rulebook);
+      const reply = { action };
+      assertMessage("android.plan.reply", reply);
+      return reply;
     });
 
     this.endpoint.on("knowledge.inventory", raw => {
@@ -1397,6 +1407,54 @@ function toHostAction(
     default:
       return null;
   }
+}
+
+interface AndroidPlan {
+  app: string; activity: string; treeXml: string; screen: { width: number; height: number };
+  operation: "scroll" | "search" | "input" | "enter";
+  bounds?: number[]; direction?: string; keyword?: string;
+}
+
+/** 外部工具只有受限的语义请求。按当前树生成动作，宿主派发时再次核对。 */
+async function planReadOnly(req: AndroidPlan, rulebook: RuleBook) {
+  const obs = new Perception().observe({ pkg: req.app, activity: req.activity, treeXml: req.treeXml, screen: req.screen, png: null });
+  if (!obs.fingerprint || obs.popup || obs.popupDismiss || obs.captureBlocked) return null;
+  const xhs = req.app === "com.xingin.xhs";
+  const query = req.keyword;
+  const validQuery = query && query.trim() && [...query].length <= 100 && !/[\x00-\x1f\x7f]/.test(query);
+  let primitive: string;
+  let args: Record<string, unknown>;
+  if (req.operation === "scroll") {
+    const matches = obs.elements?.filter(e => e.scrollable && e.enabled !== false &&
+      req.bounds?.length === 4 && e.bounds.every((v, i) => req.bounds![i] === v));
+    if (matches?.length !== 1 || obs.inputFocused) return null;
+    const pixels = swipePixels({ direction: req.direction }, req.screen, matches[0]!.bounds);
+    if (!pixels) return null;
+    primitive = "act.swipe";
+    args = { ...pixels, container: req.bounds };
+  } else if (req.operation === "search") {
+    if (obs.inputFocused || (!xhs && (req.app !== "com.ss.android.ugc.aweme" || !validQuery))) return null;
+    primitive = "act.deeplink";
+    args = xhs ? { package: req.app, destination: "search" } : { package: req.app, destination: "search_results", keyword: query };
+  } else {
+    if (!xhs || !validQuery || !req.activity.endsWith(".GlobalSearchActivity") || !obs.inputFocused ||
+        obs.elements?.filter(e => e.editable && e.focused && e.enabled !== false).length !== 1) return null;
+    if (req.operation === "input") {
+      if (obs.composerText) return null;
+      primitive = "act.input";
+      args = { text: query };
+    } else {
+      if (obs.composerText !== query) return null;
+      primitive = "act.key";
+      args = { key: "ENTER" };
+    }
+  }
+  const guard = new GuardService({ rulebook, manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 1000 });
+  const decision = await guard.evaluate({ primitive, channel: "L0", args, target: null, targetKey: null, app: req.app,
+    pageTexts: obs.texts, activity: req.activity, inputFocused: obs.inputFocused, pageKind: obs.pageKind },
+    { mode: "execution", stopAtCommit: true, autonomy: null, hasInverse: false, subgoalRequiresSocial: false, socialQuotaRemaining: 0 });
+  if (decision.verdict !== "allow" || decision.riskTier !== "R0" || (decision.uncertain && primitive !== "act.swipe")) return null;
+  return toHostAction(primitive, args, null);
 }
 
 /** 起一个引擎端点：从给定的输入输出走 RPC（生产入口与测试共用）。 */

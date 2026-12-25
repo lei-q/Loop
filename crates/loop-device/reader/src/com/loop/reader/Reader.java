@@ -210,7 +210,11 @@ public final class Reader {
         Rect r = new Rect();
         n.getBoundsInScreen(r);
         sb.append("<node index=\"").append(index).append('"');
-        attr(sb, "text", n.getText());
+        // Android can expose placeholder text as the value of an empty search field.
+        // Keep the hint separate so checking the field never mistakes it for typed text.
+        boolean hint = android.os.Build.VERSION.SDK_INT >= 26 && n.isEditable() && n.isShowingHintText();
+        attr(sb, "text", hint ? "" : n.getText());
+        if (hint) attr(sb, "hint", n.getText());
         attr(sb, "resource-id", n.getViewIdResourceName());
         attr(sb, "class", n.getClassName());
         attr(sb, "package", n.getPackageName());

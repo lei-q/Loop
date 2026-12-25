@@ -181,6 +181,14 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     },
   },
   { name: "run.stop", direction: "host->engine", fields: { runId: { type: S() }, reason: { type: S() } } },
+  {
+    name: "android.plan", direction: "host->engine",
+    fields: { app: { type: S() }, activity: { type: S() }, treeXml: { type: S() },
+      screen: { type: obj({ width: { type: N }, height: { type: N } }) },
+      operation: { type: S(["scroll", "search", "input", "enter"]) },
+      bounds: { type: arr(N), optional: true }, direction: { type: S(["left", "right", "up", "down"]), optional: true },
+      keyword: { type: S(), optional: true } },
+  },
   { name: "run.resume", direction: "host->engine", fields: { runId: { type: S() } } },
   { name: "pending.confirm", direction: "host->engine", fields: { pendingActionId: { type: S() }, editedText: { type: S(), optional: true } } },
   { name: "pending.reject", direction: "host->engine", fields: { pendingActionId: { type: S() } } },
@@ -332,6 +340,10 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     name: "run.event",
     direction: "engine->host",
     fields: { runId: { type: S() }, event: { type: ANY } },
+  },
+  {
+    name: "android.plan.reply", direction: "engine->host",
+    fields: { action: { type: ANY } },
   },
   {
     name: "knowledge.inventory.reply", direction: "engine->host",

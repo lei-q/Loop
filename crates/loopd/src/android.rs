@@ -1,0 +1,206 @@
+//! CLI and stdio MCP use the same bounded desktop transport. Never replay a lost request.
+use anyhow::{Context, Result, ensure};
+use loop_core::android_bridge::request;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+fn tools() -> Vec<Value> {
+    let mut result = Vec::new();
+    let text = json!({"type":"string","minLength":1});
+    let region = json!({"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4});
+    let mut add = |name: &str, description: &str, extra: Value, mut required: Vec<&str>| {
+        let mut properties = extra;
+        if name != "devices" {
+            properties["phoneId"] = text.clone();
+            properties["package"] = text.clone();
+            required.extend(["phoneId", "package"]);
+        }
+        result.push(json!({"name":format!("loop_android_{name}"),"description":description,
+            "annotations":{"readOnlyHint":!matches!(name,"scroll"|"navigate"),"destructiveHint":false},
+            "inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required}}));
+    };
+    add(
+        "devices",
+        "List registered Loop phones, task occupancy and takeover",
+        json!({}),
+        vec![],
+    );
+    add(
+        "observe",
+        "Read visible elements of the foreground app",
+        json!({}),
+        vec![],
+    );
+    add(
+        "locate",
+        "Find visible elements by resource ID, text or description",
+        json!({"selector":{"type":"object","properties":{"id":text,"text":text,"desc":text,"text_contains":text,"scrollable":{"type":"boolean"}},"additionalProperties":false}}),
+        vec!["selector"],
+    );
+    add(
+        "wait",
+        "Wait for text, id, package, activity, input_focused, stable or list_updated",
+        json!({"condition":{"type":"object","properties":{"kind":text,"value":text,"gone":{"type":"boolean"}},"required":["kind"]},"timeoutMs":{"type":"integer","minimum":1,"maximum":10000}}),
+        vec!["condition", "timeoutMs"],
+    );
+    add(
+        "scroll",
+        "Scroll one visible container identified by observed bounds",
+        json!({"bounds":region,"direction":{"enum":["up","down","left","right"]}}),
+        vec!["bounds", "direction"],
+    );
+    add(
+        "navigate",
+        "Open Xiaohongshu search or search for a keyword on Xiaohongshu or Douyin",
+        json!({"keyword":text}),
+        vec![],
+    );
+    add(
+        "diagnose",
+        "Read app process, resources, exits and reader health",
+        json!({}),
+        vec![],
+    );
+    add(
+        "watch",
+        "Read text changes in [left,top,right,bottom] percent of current window",
+        json!({"region":region,"durationMs":{"type":"integer","minimum":500,"maximum":60000},"intervalMs":{"type":"integer","minimum":250,"maximum":60000},"until":text}),
+        vec!["region", "durationMs", "intervalMs"],
+    );
+    result
+}
+
+fn arguments(name: &str, mut args: Value) -> Result<Value> {
+    let entry = tools()
+        .into_iter()
+        .find(|t| t["name"] == format!("loop_android_{name}"))
+        .context("未知的 Android 工具")?;
+    let schema = &entry["inputSchema"];
+    let obj = args.as_object_mut().context("参数需要是 JSON 对象")?;
+    ensure!(
+        obj.keys().all(|k| schema["properties"].get(k).is_some()),
+        "存在不支持的参数"
+    );
+    for field in schema["required"].as_array().unwrap() {
+        ensure!(
+            obj.contains_key(field.as_str().unwrap()),
+            "缺少参数 {field}"
+        );
+    }
+    obj.insert("tool".into(), json!(name));
+    Ok(args)
+}
+
+pub async fn cli(args: &[String]) -> Result<()> {
+    let name = args.first().context(
+        "loopd android <devices|observe|locate|wait|scroll|navigate|diagnose|watch> [JSON]",
+    )?;
+    ensure!(args.len() <= 2, "请使用单个 JSON 参数对象");
+    let raw = args.get(1).map(String::as_str).unwrap_or("{}");
+    let value = request(arguments(name, serde_json::from_str(raw)?)?).await?;
+    println!("{value}");
+    Ok(())
+}
+
+async fn reply(r: Value) -> Option<Value> {
+    let id = r.get("id")?;
+    let result = match r["method"].as_str() {
+        Some("initialize") => {
+            json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"loop-android","version":env!("CARGO_PKG_VERSION")}})
+        }
+        Some("ping") => json!({}),
+        Some("tools/list") => json!({"tools":tools()}),
+        Some("tools/call") => {
+            let params = &r["params"];
+            let result = async {
+                let tool = params["name"]
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("loop_android_"))
+                    .context("未知的工具")?;
+                let args = arguments(
+                    tool,
+                    params
+                        .get("arguments")
+                        .cloned()
+                        .unwrap_or_else(|| json!({})),
+                )?;
+                request(args).await
+            }
+            .await;
+            match result {
+                Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
+                Err(error) => {
+                    json!({"isError":true,"content":[{"type":"text","text":error.to_string()}]})
+                }
+            }
+        }
+        _ => {
+            return Some(
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
+            );
+        }
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+pub async fn mcp() -> Result<()> {
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut pending = tokio::task::JoinSet::<Option<Value>>::new();
+    let mut calls = std::collections::HashMap::<Value, tokio::task::AbortHandle>::new();
+    let mut eof = false;
+    while !eof || !pending.is_empty() {
+        tokio::select! {
+            line = lines.next_line(), if !eof => {
+                let Some(line) = line? else { eof = true; continue; };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                    println!("{}",json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}));
+                    continue;
+                };
+                if msg["method"] == "notifications/cancelled" {
+                    if let Some(handle) = calls.remove(&msg["params"]["requestId"]) {
+                        handle.abort();
+                    }
+                } else if let Some(id) = msg.get("id").cloned() {
+                    if calls.contains_key(&id) || pending.len() >= 8 {
+                        println!("{}",json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"Duplicate or busy"}}));
+                        continue;
+                    }
+                    calls.insert(id, pending.spawn(reply(msg)));
+                }
+            },
+            done = pending.join_next_with_id(), if !pending.is_empty() => {
+                if let Some(Ok((task, Some(msg)))) = done {
+                    if calls.get(&msg["id"]).is_some_and(|handle| handle.id() == task) {
+                        calls.remove(&msg["id"]);
+                        println!("{msg}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn tools_are_limited_to_the_read_only_surface() {
+        let list = reply(json!({"id":1,"method":"tools/list"})).await.unwrap();
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        assert!(
+            arguments(
+                "navigate",
+                json!({"phoneId":"a","package":"com.xingin.xhs","uri":"anything"})
+            )
+            .is_err()
+        );
+        assert!(arguments("watch", json!({"package":"com.xingin.xhs"})).is_err());
+        assert!(arguments("devices", json!({"tool":"tap"})).is_err());
+        let denied =
+            reply(json!({"id":2,"method":"tools/call","params":{"name":"loop_android_tap"}}))
+                .await
+                .unwrap();
+        assert_eq!(denied["result"]["isError"], true);
+    }
+}

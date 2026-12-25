@@ -22,7 +22,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$ROOT/crates/loop-device/assets"
 
-javac --release 8 -Xlint:-options -cp "$ANDROID_JAR" -d "$TMP/classes" $(find "$SRC" -name '*.java')
+javac -encoding UTF-8 --release 8 -Xlint:-options -cp "$ANDROID_JAR" -d "$TMP/classes" $(find "$SRC" -name '*.java')
 # d8 wants the classes, and --min-api low enough for any phone Loop talks to.
 "$D8" --min-api 24 --lib "$ANDROID_JAR" --output "$TMP" $(find "$TMP/classes" -name '*.class')
 # A fixed timestamp, so the same source gives the same jar.
@@ -31,7 +31,7 @@ cp "$TMP/loop-reader.jar" "$OUT"
 echo "built $OUT ($(wc -c < "$OUT") bytes, $ANDROID_JAR)"
 
 # Album helper is separate so previewing media never starts the screen reader.
-javac --release 8 -cp "$ANDROID_JAR" -d "$TMP" "$ROOT/crates/loop-device/reader/Album.java"
+javac -encoding UTF-8 --release 8 -cp "$ANDROID_JAR" -d "$TMP" "$ROOT/crates/loop-device/reader/Album.java"
 "$D8" --min-api 24 --lib "$ANDROID_JAR" --output "$TMP" "$TMP/Album.class"
 (cd "$TMP" && touch -t 202001010000 classes.dex && zip -q -X -9 loop-album.jar classes.dex)
 cp "$TMP/loop-album.jar" "$ROOT/crates/loop-device/assets/"

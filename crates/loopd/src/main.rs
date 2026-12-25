@@ -3,6 +3,8 @@
 //!
 //! ```text
 //! loopd devices
+//! loopd android <devices|observe|locate|wait|scroll|navigate|diagnose|watch> [JSON]
+//! loopd android-mcp                                      # stdio adapter to the desktop gateway
 //! loopd info     <serial>
 //! loopd diagnose <serial> <package>                          # bounded app health report
 //! loopd watch <serial> <package> [--region 0,0,100,100] [--ms 10000] [--interval 500] [--until TEXT]
@@ -45,6 +47,7 @@
 //!                # run the orchestrator: due jobs -> per-phone queues; type `take <serial>` /
 //!                # `give <serial>` on stdin to take over / hand back a phone
 //! ```
+mod android;
 mod eval;
 mod shadow_engine;
 
@@ -59,6 +62,11 @@ use std::time::{Duration, Instant};
 async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("android") => return android::cli(&args[1..]).await,
+        Some("android-mcp") => return android::mcp().await,
+        _ => {}
+    }
     // ~/.loop/settings.json (models, keys, adb) — shared with the app; imports ./.env once.
     let shadow_eval = args.first().is_some_and(|arg| arg == "eval")
         && args.iter().any(|arg| arg == "--shadow-engine");

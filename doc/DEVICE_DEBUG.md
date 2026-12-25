@@ -74,7 +74,21 @@ Android 11 及以上设备点投屏下方「声音」，声音转到电脑后点
 
 本地转写需要含 `numpy` 和 `sherpa-onnx` 的 Python 环境，默认查找设置文件同级的 `sma/venv`，或由 `LOOP_ASR_PYTHON` 指定解释器绝对路径。将 `model.int8.onnx` 和 `tokens.txt` 放在设置目录的 `asr/` 或指定 `LOOP_ASR_MODEL` 目录，启动 Loop 后使用。已验证 [SenseVoice 2024-07-17 量化版](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07)。
 
-## 7. 还是不行
+## 7. 外部 Agent 与本机 Android 工具
+
+构建 `cargo build --locked -p loopd`。桌面和外部客户端通过各自的启动环境配置同一个随机 `LOOP_ANDROID_TOKEN`（32–128 个可打印非空格 ASCII 字符）。默认关闭。启用后仅在本机回环地址监听，默认端口 18791，可用 `LOOP_ANDROID_PORT` 指定。持有这个凭据的本机程序可以查看已登记手机的应用元素，在前台执行受限搜索和容器滚动。移除桌面启动环境中的凭据并重启即可关闭。
+
+MCP 客户端的命令为 `loopd`，参数为 `["android-mcp"]`。工具和操作流程见 [loop-android](../skills/loop-android/SKILL.md)。命令行同样使用桌面当前设备和接管状态。先运行 `loopd android devices`，把返回的在线手机编号填入下面的 `phoneId`，并在手机上打开小红书。
+
+```sh
+loopd android observe '{"phoneId":"设备编号","package":"com.xingin.xhs"}'
+loopd android navigate '{"phoneId":"设备编号","package":"com.xingin.xhs","keyword":"咖啡"}'
+loopd android locate '{"phoneId":"设备编号","package":"com.xingin.xhs","selector":{"text":"综合"}}'
+```
+
+动作审计位于桌面应用数据目录 `runs/android_*/host-audit.jsonl`。中断或回执未知时先核对手机当前状态。提交、登录等需要人处理的操作在桌面完成。
+
+## 8. 还是不行
 
 把日志发给我们：
 
