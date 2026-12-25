@@ -2,10 +2,20 @@
 use super::{Conversation, R, inspect_editor, same_recipient, send_button};
 use loop_device::{
     device::{Action, Device},
-    scrcpy::Session,
+    scrcpy::{Session, SessionManager},
     uitree::{Node, UiTree},
 };
 use tokio::time::{Duration, sleep};
+
+#[cfg(any(windows, target_os = "macos"))]
+fn wechat_needs_ocr(tree: &UiTree) -> bool {
+    // Some builds leave only a full-screen container in the accessibility tree.
+    // Don't use OCR over a different app, a password field or a readable list.
+    tree.package().is_none_or(|p| p == "com.tencent.mm")
+        && !tree.nodes.iter().any(|n| {
+            n.password || !n.bounds.is_empty() && (n.has_label() || n.class.ends_with("EditText"))
+        })
+}
 
 pub async fn screen(dev: &Device) -> R<UiTree> {
     let (tree, activity) = tokio::join!(dev.ui_dump_full(), dev.foreground());
@@ -19,7 +29,7 @@ pub async fn screen(dev: &Device) -> R<UiTree> {
     })?;
     let activity = activity.map_err(|e| e.to_string())?.unwrap_or_default();
     #[cfg(any(windows, target_os = "macos"))]
-    if activity.starts_with("com.tencent.mm/") && tree.nodes.iter().all(|n| n.bounds.is_empty()) {
+    if activity.starts_with("com.tencent.mm/") && wechat_needs_ocr(&tree) {
         return super::wechat::read(dev, &activity).await;
     }
     if tree.package().is_none() || tree.package() != activity.split('/').next() {
@@ -95,16 +105,17 @@ fn target_on_screen(
 
 pub async fn open_visible_conversation(
     dev: &Device,
-    session: &Session,
+    mirrors: &std::sync::Arc<SessionManager>,
     expected: &Conversation,
     check: impl Fn() -> R<()>,
 ) -> R<Conversation> {
     let act = |action: Action| async move {
-        dev.act(&action)
+        dev.act_awake(&action)
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
     };
+    check()?;
     act(Action::Key { code: 224 }).await?;
     let prefix = format!("{}/", expected.package);
     if !dev
@@ -114,11 +125,12 @@ pub async fn open_visible_conversation(
         .flatten()
         .is_some_and(|a| a.starts_with(&prefix))
     {
+        check()?;
         act(Action::Launch {
             package: expected.package.clone(),
         })
         .await?;
-        sleep(Duration::from_millis(600)).await;
+        sleep(Duration::from_millis(250)).await;
     }
     let qq = is_qq(expected);
     let mut searching = false;
@@ -129,8 +141,14 @@ pub async fn open_visible_conversation(
             sleep(Duration::from_millis(180)).await;
         }
         check()?;
-        let Ok(tree) = snapshot(dev).await else {
-            continue;
+        let tree = match snapshot(dev).await {
+            Ok(tree) => tree,
+            Err(e) if expected.package == "com.tencent.mm" && e.contains("打开聊天会话") => {
+                return Err(
+                    "微信未提供可识别的列表，请接管手机打开该会话，Loop 会自动核对。".into(),
+                );
+            }
+            Err(_) => continue,
         };
         if tree.package() != Some(expected.package.as_str()) {
             continue;
@@ -175,6 +193,15 @@ pub async fn open_visible_conversation(
                 && n.bounds.center().1 < root.top + root.height() / 3
         });
         if searching && !typed {
+            // A cold mirror start can take seconds. Re-read the search field
+            // after it finishes rather than pasting into an outdated screen.
+            let Some(session) = mirrors.get(&dev.serial) else {
+                mirrors
+                    .ensure(&dev.serial)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                continue;
+            };
             if qq {
                 if !qq_search || !tree.nodes.iter().any(|n| node_label(n) == "搜索指定内容") {
                     continue;
@@ -360,6 +387,26 @@ async fn select_wechat_draft(
     Err("无法确认已选中完整的手机草稿，未替换。请在投屏中检查。".into())
 }
 
+fn validate_turn(
+    expected: &Conversation,
+    current: &Conversation,
+    managed: bool,
+    before_paste: bool,
+) -> R<()> {
+    if managed {
+        if !super::same_chat(expected, current) || before_paste && !current.empty {
+            return Err("托管已停止，最新消息或输入框有变化，请核对手机。".into());
+        }
+    } else if !super::same_chat(expected, current)
+        && !(expected.lines.is_empty()
+            && current.lines.is_empty()
+            && same_recipient(expected, current))
+    {
+        return Err("最新消息已变化或不可见，未发送。请同步会话后核对草稿。".into());
+    }
+    Ok(())
+}
+
 // Only a read may be retried after dispatching a paste. A lost clipboard
 // acknowledgement does not imply the app rejected the input.
 pub async fn prepare_reply(
@@ -373,11 +420,9 @@ pub async fn prepare_reply(
     check: impl Fn() -> R<()>,
 ) -> R<Prepared> {
     let validated = |tree: &UiTree, before_paste: bool| -> R<()> {
-        if managed {
+        if managed || send {
             let (current, _) = inspect_editor(tree, &expected.phone_id)?;
-            if !super::same_chat(expected, &current) || before_paste && !current.empty {
-                return Err("托管已停止，最新消息或输入框有变化，请核对手机。".into());
-            }
+            validate_turn(expected, &current, managed, before_paste)?;
         }
         Ok(())
     };
@@ -482,6 +527,40 @@ mod tests {
     use super::*;
     use crate::business::inspect;
 
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn wechat_container_without_accessible_text_needs_visual_read() {
+        let mut tree = UiTree::parse(
+            r#"<hierarchy><node package="com.tencent.mm" bounds="[0,0][1080,2200]"/></hierarchy>"#,
+        )
+        .unwrap();
+        assert!(wechat_needs_ocr(&tree));
+        tree.nodes[0].password = true;
+        assert!(!wechat_needs_ocr(&tree));
+        tree.nodes[0].password = false;
+        tree.nodes[0].text = "微信（2）".into();
+        assert!(!wechat_needs_ocr(&tree));
+    }
+
+    #[test]
+    fn manual_and_managed_send_recheck_the_latest_turn() {
+        let mut expected = inspect(&super::super::tests::chat(), "p").unwrap().0;
+        expected.empty = true;
+        let mut empty = expected.clone();
+        empty.lines.clear();
+        assert!(!empty.can_host());
+        assert!(validate_turn(&empty, &empty, false, true).is_ok());
+        assert!(validate_turn(&empty, &expected, false, true).is_err());
+        let changed = expected.clone().expect_reply("已处理");
+        for managed in [true, false] {
+            for before in [true, false] {
+                assert!(validate_turn(&expected, &expected, managed, before).is_ok());
+                assert!(validate_turn(&expected, &changed, managed, before).is_err());
+                assert!(validate_turn(&expected, &empty, managed, before).is_err());
+            }
+        }
+    }
+
     #[test]
     fn qq_selection_requires_the_foreground_editor_and_all_utf16_units() {
         let ime =
@@ -567,7 +646,7 @@ mod tests {
                 focused: false,
                 empty: true,
             };
-            open_visible_conversation(&dev, &session, &target, || Ok(()))
+            open_visible_conversation(&dev, &mgr, &target, || Ok(()))
                 .await
                 .unwrap();
         }

@@ -1,5 +1,5 @@
 import {useState} from "react";
-import {diagnose,components,recorded,kindNames,name,path,proposals} from "./diagnose";
+import {diagnose,components,recorded,kindNames,name,path,candidates} from "./diagnose";
 import {titles,type Sample,type Store} from "./domain";
 import type {Step} from "../../planner/skill-trace";
 
@@ -19,8 +19,8 @@ export function Path({x}:{x:Sample}){
     {x.flow.catalog&&<p>主对话提供的可选技能　{x.flow.catalog.join("、")||"无"}</p>}
     {x.flow.initialTools&&<p>初始工具　{x.flow.initialTools.join("、")||"无"}</p>}
     {steps.map((t,i)=><div className="traceRow" key={i}><code>{i+1}. {t.id} {t.rev&&"· "+t.rev}</code>
-      <small>{t.status?states[t.status]:"已提供"}</small></div>)}
-    <small>规则表示当时提供给模型的说明。工具调用不代表任务最终成功。委派结果单独列在末尾，部分记录可能缺失技能名称。</small></details>
+      <small>{t.phase && (t.phase==="initial"?"初始 · ":"补载 · ")}{t.chars!=null&&t.chars+" 字符 · "}{t.status?states[t.status]:"已提供"}</small></div>)}
+    <small>规则表示当时提供给模型的说明。工具调用不代表任务最终成功。部分历史记录可能缺失技能名称。</small></details>
   </div>
 }
 type Props={s:Store;demo:boolean;go:(tab:number,id?:number)=>void;save:(action:unknown,message:string)=>Promise<boolean>};
@@ -32,25 +32,28 @@ function action(step:Step,cases:Sample[]){
   if(step.kind==="skill"||step.kind==="selected"||step.kind==="policy")return "固定同一批输入和可用数据，只替换这一项说明，对比新旧回答。未做对照前不能确定它是原因。";
   return "对照同类正确样本，核对缺失的数据、执行结果和最终答复。";
 }
-export function Diagnostics({s,demo,go,save}:Props){
+export function Diagnostics({s,demo,go,save,evolve=false}:Props&{evolve?:boolean}){
   const [choice,select]=useState("");
   const [scope,setScope]=useState("all");
   const groups=components(s);
   const rows=groups.filter(b=>scope==="all"||(scope==="skills"?["policy","skill","selected","file"].includes(b.step.kind):b.failed>0));
   const key=(t:Step)=>[t.kind,t.id,t.agent,t.rev].join("|");
   const active=rows.find(b=>key(b.step)===choice)??rows[0];
-  const ideas=proposals(s);
+  const ideas=evolve?candidates(s):[];
   const covered=s.samples.filter(x=>x.flow&&x.status!=="excluded").length;
   const unseen=s.samples.filter(x=>!x.flow&&x.status!=="excluded").length;
-  return <>
+  if(evolve)return <>
     {ideas.map(p=><section key={p.key} className="recommend">
-      <div className="row"><b>{demo?"示例建议":"待审核建议"} · 小红书数据判断</b><small>{p.blocked?"需复核":"本地回放通过"}</small></div>
+      <div className="row"><b>{demo?"示例建议":"待审核建议"} · 小红书数据判断</b><small>{p.dismissed?"已搁置":p.blocked?"需复核":"本地回放通过"}</small></div>
       <h2>{p.improved.length} 条纠正可以一起处理</h2>
       <p>{p.reason}</p>
+      {p.inferred.length>0&&<><p className="warn">其中 {p.inferred.length} 条根据用户纠正推断。采纳时一并确认这些入口标签，仅作本地回归，不授权训练。</p>
+        {p.inferred.map(x=><p key={x.id}>#{x.id}　{x.question} → {x.correction}</p>)}</>}
       <div className="row chips">{p.improved.map(x=><button key={x.id} onClick={()=>go(0,x.id)}>#{x.id}　{x.question}</button>)}</div>
       <div className="row bottom"><span>判断符合　{p.counts.prior}/{p.counts.total} → <b className="mint">{p.counts.passed}/{p.counts.total}</b>　退步 {p.counts.broken}</span>
-        <button className="primary" disabled={p.blocked} onClick={async()=>{
-          if(await save({type:"adopt",parent:s.rounds.length,key:p.key,author:demo?"示例审核员":localStorage.getItem("reviewer")||"本机审核员"},"已保存到本地经验版本，尚未发布"))go(1);
+        <button onClick={()=>save({type:"candidate",parent:s.rounds.length,signature:p.signature,author:demo?"示例审核员":localStorage.getItem("reviewer")||"本机审核员",decision:p.dismissed?"restore":"dismiss"},p.dismissed?"已恢复建议":"已搁置建议")}>{p.dismissed?"恢复建议":"搁置"}</button>
+        <button className="primary" disabled={p.blocked||p.dismissed} onClick={async()=>{
+          if(await save({type:"candidate",parent:s.rounds.length,signature:p.signature,decision:"approve",author:demo?"示例审核员":localStorage.getItem("reviewer")||"本机审核员"},"已保存到本地经验版本，尚未发布"))go(1);
         }}>采纳为本地版本</button></div>
       {p.controls.length+p.masked.length>0&&<p className="red">另有 {p.controls.length+p.masked.length} 条判断变化需复核，不能采纳。{[...p.controls,...p.masked].map(x=>"#"+x.id).join(" ")}</p>}
       {p.failed.map(([q,k])=><p key={q} className="red">边界检查未通过 · {q} 应为「{titles[k]}」</p>)}
@@ -58,6 +61,8 @@ export function Diagnostics({s,demo,go,save}:Props){
     </section>)}
     {!ideas.length&&<div className="source"><div><b>暂无可批量采纳的入口调整</b><p>至少两条不同问法的纠正可由同一类已知规则修复时，会在这里显示建议。</p></div>
       <button onClick={()=>go(0)}>查看待审核</button></div>}
+  </>;
+  return <>
     <div className="filters">{[["all","全部环节"],["skills","技能与规则"],["errors","有报错"]].map(([k,t])=>
       <button key={k} aria-pressed={scope===k} onClick={()=>setScope(k)}>{t}</button>)}<small>{covered} 条有记录 · {unseen} 条无记录</small></div>
     {active?<div className="layout versions"><aside>

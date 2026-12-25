@@ -100,6 +100,20 @@
   display: block;
   padding: 14px 15px;
 }
+.idea-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.idea-tags span {
+  color: var(--fg2);
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
 .idea-copy strong {
   font-weight: 600;
   line-height: 1.55;
@@ -264,10 +278,407 @@
   color: var(--fg3);
   margin-top: 9px;
 }
-.idea-no-cover {
-  margin: 16px 0 4px;
-  color: var(--fg3);
+.ideas dialog.idea-reading[open] {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+}
+.ideas .reading-links,
+.reading-tray {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 10px clamp(12px, 3vw, 48px);
+  gap: 6px;
+  color: var(--fg2);
+  font-size: 13px;
+}
+.reading-brand {
+  font-weight: 650;
+  color: var(--fg);
+  margin-right: auto;
+  letter-spacing: 0.06em;
+}
+.reading-brand i {
+  font: italic 20px Georgia;
+  color: var(--orange);
+  margin: 0 7px;
+}
+.reading-select {
+  max-width: 160px;
+}
+.reading-notes {
+  position: absolute;
+  z-index: 3;
+  top: 58px;
+  right: 12px;
+  width: min(460px, 95vw);
+  max-height: calc(100% - 72px);
+  overflow: auto;
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 16px 48px #0003;
+  padding: 20px;
+  border: 1px solid var(--line2);
+}
+.reading-text {
+  min-height: 0;
+  user-select: text;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: clamp(24px, 5vh, 66px) 26px 60px;
+  border-block: 1px solid var(--line);
+  font-size: 17px;
+  line-height: 1.56;
+  color: var(--fg);
+  scrollbar-gutter: stable both-edges;
+}
+.reading-sheet {
+  max-width: 720px;
+  margin: auto;
+}
+.reading-text p {
+  white-space: pre-wrap;
+  margin: 0 0 0.62em;
+}
+.reading-gap {
+  display: block;
+  height: 0.62em;
+  line-height: 0;
+}
+.reading-text ::selection {
+  background: color-mix(in srgb, var(--orange) 35%, transparent);
+}
+.reading-text h2,
+.reading-text h3,
+.reading-text h4 {
+  font-weight: 650;
+  line-height: 1.35;
+  text-wrap: pretty;
+}
+.loop .reading-text h2 {
+  font-size: clamp(26px, 3vw, 36px);
+  margin: 8px 0 20px;
+  letter-spacing: -0.03em;
+  line-height: 1.24;
+}
+.reading-text h3 {
+  font-size: 22px;
+  margin: 1.1em 0 0.5em;
+}
+.reading-text h4 {
+  font-size: 19px;
+  margin: 1.3em 0 0.65em;
+}
+.reading-text ul,
+.reading-text ol {
+  padding-left: 1.5em;
+  margin: 0.5em 0 1em;
+}
+.reading-text ul {
+  list-style: disc;
+}
+.reading-text ol {
+  list-style: decimal;
+}
+.reading-text li {
+  margin: 0.35em 0;
+}
+.reading-text li::marker {
+  color: var(--fg2);
+}
+.reading-text blockquote {
+  border-left: 3px solid var(--orange);
+  color: var(--fg2);
+  margin: 16px 0;
+  padding-left: 18px;
+}
+.reading-text pre,
+.reading-text code {
+  font: 14px/1.65 monospace;
+  white-space: pre-wrap;
+  background: var(--panel2);
+}
+.reading-text pre {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 15px;
+}
+.reading-text hr {
+  border: none;
+  border-top: 1px solid var(--line2);
+  margin: 24px 0;
+}
+.reading-by,
+.reading-text small,
+.reading-label,
+.reading-error {
+  color: var(--fg2);
+  font-size: 13px;
   line-height: 1.6;
+  margin-bottom: 12px;
+}
+.reading-photo {
+  position: relative;
+  user-select: none;
+  margin: 16px 0 22px;
+  text-align: center;
+  background: var(--panel2);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.reading-photo figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  gap: 10px;
+  color: var(--fg2);
+  font-size: 13px;
+}
+.reading-photo > span {
+  display: inline-block;
+  margin: 48px auto;
+  color: var(--fg2);
+  font-size: 13px;
+}
+.reading-photo .reading-zoom {
+  border: 0;
+  padding: 0;
+  display: block;
+  width: 100%;
+  background: none;
+  cursor: zoom-in;
+}
+.reading-zoom img {
+  display: block;
+  max-width: 100%;
+  max-height: 68vh;
+  margin: auto;
+  object-fit: contain;
+}
+.ideas dialog.reading-lightbox {
+  width: fit-content;
+  max-width: 96vw;
+  max-height: 96vh;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  cursor: zoom-out;
+}
+.reading-lightbox img {
+  display: block;
+  max-width: 94vw;
+  max-height: 94vh;
+  object-fit: contain;
+}
+.ideas dialog.reading-lightbox::backdrop {
+  background: #000c;
+}
+.reading-lightbox .reading-dismiss {
+  position: fixed;
+  top: 16px;
+  right: 20px;
+  border-radius: 50%;
+  font-size: 22px;
+}
+.reading-pick,
+.reading-selection,
+.reading-play {
+  position: absolute;
+  background: #202021ed;
+  color: #fff;
+  font: 500 13px/1.4 system-ui;
+  padding: 9px 14px;
+  border: 1px solid #fff3;
+  border-radius: 22px;
+  box-shadow: 0 3px 14px #0002;
+  cursor: pointer;
+  z-index: 1;
+}
+.reading-play {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+.reading-pick {
+  bottom: 14px;
+  right: 14px;
+}
+.reading-lightbox .reading-pick {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+}
+@media (hover: hover) {
+  .reading-photo:not(:hover, :focus-within) > .reading-pick {
+    opacity: 0;
+  }
+}
+.reading-selection {
+  position: fixed;
+  transform: translateX(-50%);
+}
+.reading-tray {
+  position: relative;
+  min-height: 58px;
+}
+.reading-notice {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--panel2);
+  color: var(--fg);
+  padding: 7px 12px;
+  border-radius: 10px;
+}
+.reading-picks,
+.reading-chip,
+.reading-chip button,
+.clip-range,
+.clip-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.reading-picks {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+.reading-chip {
+  background: var(--panel2);
+  border-radius: 9px;
+  flex: none;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+}
+.reading-chip button {
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+  padding: 3px;
+}
+.reading-chip span {
+  max-width: 165px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.reading-chip img {
+  width: 27px;
+  height: 27px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+.clip-editor {
+  background: var(--panel2);
+  border-radius: 12px;
+  overflow: hidden;
+  user-select: none;
+  margin-bottom: 12px;
+}
+.clip-editor video {
+  width: 100%;
+  max-height: 55vh;
+  display: block;
+  background: black;
+}
+.clip-range,
+.clip-info {
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 10px 6px;
+  font-size: 13px;
+}
+.clip-trim {
+  position: relative;
+  margin: 20px 24px 6px;
+  height: 6px;
+  border-radius: 6px;
+  background: var(--line2);
+}
+.clip-trim span {
+  position: absolute;
+  inset-block: 0;
+  background: var(--orange);
+}
+.loop .clip-trim input[type="range"] {
+  appearance: none;
+  pointer-events: none;
+  position: absolute;
+  width: calc(100% + 14px);
+  left: -7px;
+  top: -8px;
+  height: 22px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+.clip-trim input::-webkit-slider-thumb {
+  appearance: none;
+  pointer-events: auto;
+  background: var(--panel);
+  border: 3px solid var(--orange);
+  width: 14px;
+  height: 22px;
+  border-radius: 5px;
+  cursor: ew-resize;
+}
+.clip-range input {
+  width: 80px;
+  font-variant-numeric: tabular-nums;
+}
+.clip-info {
+  color: var(--fg2);
+  padding-top: 2px;
+}
+.reading-quote {
+  border-top: 1px solid var(--line2);
+  margin-top: 22px;
+  padding-top: 20px;
+}
+.reading-label {
+  color: var(--fg3);
+  float: right;
+}
+@media (max-width: 680px) {
+  .reading-text {
+    padding: 20px 18px;
+    scrollbar-gutter: auto;
+    font-size: 16px;
+  }
+  .ideas .reading-links,
+  .reading-tray {
+    gap: 3px;
+    padding: 6px 10px;
+  }
+  .reading-picks {
+    flex-basis: 100%;
+  }
+  .reading-picks > span {
+    display: none;
+  }
+  .reading-tray {
+    justify-content: flex-end;
+  }
+  .reading-brand {
+    display: none;
+  }
 }
 @container (max-width:600px) {
   .idea-wall {

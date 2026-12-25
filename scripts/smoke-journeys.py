@@ -131,7 +131,7 @@ def run(p, base):
     esc()
     expect(l(".ops-nav [aria-current]")).to_contain_text("横向对比")
     rail("创意")
-    search = p.get_by_placeholder("搜索想法或链接")
+    search = l(".main").get_by_role("searchbox")
     search.fill("海报")
     hit("飞书收录", ".main")
     hit("打开创意橱窗", ".main")

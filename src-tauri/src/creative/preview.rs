@@ -2,7 +2,12 @@
 use super::*;
 use anyhow::Context;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use loop_core::creative::PreviewInfo;
 use reqwest::Url;
+mod projects;
+mod reader;
+pub(super) use reader::{picture, read};
+mod x;
 use std::{
     io::{Cursor, Read},
     net::IpAddr,
@@ -12,20 +17,25 @@ use tokio::time::timeout;
 const PAGE_LIMIT: usize = 1_500_000;
 const IMAGE_LIMIT: usize = 8_000_000;
 
-pub(super) async fn worker(store: Arc<Store>, bus: EventBus, core: Gateway) {
+pub(super) async fn worker(store: Arc<Store>, bus: EventBus, core: Gateway, cache: Cache) {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut changes = bus.subscribe();
     loop {
         while let Ok(Some((id, links))) = store.pending_idea() {
-            let cover = timeout(Duration::from_secs(30), find(&links))
-                .await
-                .ok()
-                .flatten();
+            let mut info = None;
+            let cover = timeout(
+                Duration::from_secs(30),
+                find(&links, &mut info, Some((&cache, id))),
+            )
+            .await
+            .ok()
+            .flatten();
             match core
                 .call::<bool>(Command::CachePreview {
                     id,
                     at: now(),
                     cover,
+                    info,
                 })
                 .await
             {
@@ -102,9 +112,21 @@ async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
         let mobile = ["xhslink.com", "xiaohongshu.com", "xhscdn.com"]
             .iter()
             .any(|root| domain(host, root));
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        let builder = if url.scheme() == "https"
+            && matches!(
+                host,
+                "github.com"
+                    | "www.github.com"
+                    | "opengraph.githubassets.com"
+                    | "raw.githubusercontent.com"
+            ) {
+            builder
+        } else {
+            builder.no_proxy()
+        };
+        let client = builder
             .timeout(Duration::from_secs(9))
-            .no_proxy()
             .user_agent(if mobile {
                 "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 Loop/1.0"
             } else { "Loop/1.0 (link preview)" })
@@ -122,7 +144,7 @@ async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
         } else {
             request
         };
-        let mut response = request.send().await?;
+        let response = request.send().await?;
         if response.status().is_redirection() {
             url = url.join(
                 response
@@ -145,20 +167,25 @@ async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
             image || mime.starts_with("text/html") || mime.starts_with("application/xhtml+xml"),
             "unsupported preview"
         );
-        let limit = if image { IMAGE_LIMIT } else { PAGE_LIMIT };
-        let mut bytes = vec![];
-        while let Some(chunk) = response.chunk().await? {
-            if image {
-                ensure!(bytes.len() + chunk.len() <= limit, "large image")
-            }
-            bytes.extend_from_slice(&chunk[..chunk.len().min(limit - bytes.len())]);
-            if bytes.len() == limit && !image {
-                break;
-            }
-        }
+        let bytes = limited(response, image).await?;
         return Ok((url, image, bytes));
     }
     anyhow::bail!("too many redirects")
+}
+
+async fn limited(mut response: reqwest::Response, image: bool) -> Result<Vec<u8>> {
+    let limit = if image { IMAGE_LIMIT } else { PAGE_LIMIT };
+    let mut bytes = vec![];
+    while let Some(chunk) = response.chunk().await? {
+        if image {
+            ensure!(bytes.len() + chunk.len() <= limit, "large image")
+        }
+        bytes.extend_from_slice(&chunk[..chunk.len().min(limit - bytes.len())]);
+        if bytes.len() == limit && !image {
+            break;
+        }
+    }
+    Ok(bytes)
 }
 
 fn note_image(base: &Url, value: &str) -> Option<Url> {
@@ -219,7 +246,7 @@ fn note_covers(url: &Url, html: &str, doc: &dom_query::Document) -> Vec<Url> {
     urls
 }
 
-fn metadata(url: &Url, bytes: &[u8]) -> Vec<Url> {
+fn page_html(bytes: &[u8]) -> String {
     // Bilibili can send gzip even when the client did not request compression.
     let mut decoded = Vec::new();
     let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
@@ -228,14 +255,19 @@ fn metadata(url: &Url, bytes: &[u8]) -> Vec<Url> {
             .read_to_end(&mut decoded)
             .is_err()
         {
-            return vec![];
+            return String::new();
         }
         decoded.as_slice()
     } else {
         bytes
     };
-    let html = String::from_utf8_lossy(bytes);
-    let doc = dom_query::Document::from(html.as_ref());
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn metadata(url: &Url, bytes: &[u8], info: &mut Option<PreviewInfo>) -> Vec<Url> {
+    let html = page_html(bytes);
+    let doc = dom_query::Document::from(html.as_str());
+    *info = projects::inspect(url, &doc);
     if url
         .domain()
         .is_some_and(|host| domain(host, "xiaohongshu.com") || domain(host, "xhslink.com"))
@@ -310,6 +342,9 @@ fn youtube(url: &Url) -> Option<Url> {
 }
 
 fn thumbnail(bytes: Vec<u8>) -> Result<String> {
+    resize(bytes, false)
+}
+fn resize(bytes: Vec<u8>, reading: bool) -> Result<String> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
@@ -318,11 +353,11 @@ fn thumbnail(bytes: Vec<u8>) -> Result<String> {
     reader.limits(limits);
     let image = reader.decode()?;
     ensure!(image.width() >= 120 && image.height() >= 90, "icon");
-    for size in [680, 420] {
+    for size in if reading { [1600, 1100] } else { [680, 420] } {
         let rgb = image.thumbnail(size, size).into_rgb8();
         let mut out = vec![];
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&rgb)?;
-        if out.len() < 220_000 {
+        if out.len() < if reading { 1_500_000 } else { 220_000 } {
             return Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(out)));
         }
     }
@@ -336,9 +371,21 @@ async fn convert(bytes: Vec<u8>) -> Option<String> {
         .ok()
 }
 
-async fn find(links: &[String]) -> Option<String> {
-    for link in links.iter().take(3) {
+async fn find(
+    links: &[String],
+    info: &mut Option<PreviewInfo>,
+    cache: Option<(&Cache, i64)>,
+) -> Option<String> {
+    for (index, link) in links.iter().take(3).enumerate() {
         let Ok(url) = Url::parse(link) else { continue };
+        let mut other = None;
+        let details = if index == 0 { &mut *info } else { &mut other };
+        if let Some(id) = x::post_id(&url) {
+            if let Some(data) = x::preview(id, details, cache, link).await {
+                return Some(data);
+            }
+            continue;
+        }
         if let Some(cover) = youtube(&url)
             && let Ok((_, true, bytes)) = get(cover).await
             && let Some(data) = convert(bytes).await
@@ -354,9 +401,24 @@ async fn find(links: &[String]) -> Option<String> {
             }
             continue;
         }
-        let candidates = tokio::task::spawn_blocking(move || metadata(&url, &bytes))
-            .await
-            .unwrap_or_default();
+        if let Some(id) = x::post_id(&url) {
+            if let Some(data) = x::preview(id, details, cache, link).await {
+                return Some(data);
+            }
+            continue;
+        }
+        let target = cache.map(|(cache, id)| (cache.clone(), id, link.clone()));
+        let (candidates, page_info) = tokio::task::spawn_blocking(move || {
+            if let Some((cache, id, link)) = target {
+                reader::extract(&url, &bytes).save(&cache, id, &link);
+            }
+            let mut details = None;
+            let candidates = metadata(&url, &bytes, &mut details);
+            (candidates, details)
+        })
+        .await
+        .unwrap_or_default();
+        *details = page_info;
         for cover in candidates {
             if let Ok((_, true, bytes)) = get(cover).await
                 && let Some(data) = convert(bytes).await
@@ -371,6 +433,9 @@ async fn find(links: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn metadata(url: &Url, bytes: &[u8]) -> Vec<Url> {
+        super::metadata(url, bytes, &mut None)
+    }
     #[test]
     fn creative_xhs_note_cover() {
         let url = Url::parse("https://www.xiaohongshu.com/discovery/item/abc").unwrap();
@@ -413,7 +478,7 @@ mod tests {
     #[ignore = "requires direct access to www.rust-lang.org"]
     async fn creative_live_public_preview() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let data = find(&["https://www.rust-lang.org/".into()])
+        let data = find(&["https://www.rust-lang.org/".into()], &mut None, None)
             .await
             .expect("public og:image");
         assert!(data.starts_with("data:image/jpeg;base64,"));

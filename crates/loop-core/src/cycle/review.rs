@@ -101,6 +101,7 @@ pub(crate) fn claim(store: &Store, now: i64) -> Result<Option<Job>> {
         ORDER BY created_at DESC,rowid DESC LIMIT 1) AND json_extract(data,'$.analyzedAt') IS NULL",
         params![account,p.started_at],|r|r.get(0)).optional()?;
     facts["reviewId"] = json!(report);
+    facts["operatingPlan"] = json!(operating_state(&tx, &account)?);
     facts["focus"] = json!(p.focus);
     facts["target"] = json!(p.target);
     let lease = new_id("review");

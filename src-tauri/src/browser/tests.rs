@@ -165,6 +165,7 @@ async fn chrome_offline_handoff_and_proxy() -> Result<()> {
     let image = root.join("fixture.png");
     std::fs::write(&image, b"fixture")?;
     let post = Post {
+        distribution: None,
         account_ids: vec![],
         browser_binding: None,
         title: "本地测试".into(),
@@ -523,6 +524,7 @@ async fn desktop_browser_workflow() -> Result<()> {
     })
     .await?;
     let post = Post {
+        distribution: None,
         browser_binding: Some(id.clone()),
         account_ids: vec![account],
         title: "fixture".into(),

@@ -1,13 +1,17 @@
 import { useViewState } from "../sdk";
 import { useEffect, useState } from "react";
-import type { SpaceProps, SpaceAccount as AccountView, CalItem, LiveView, PostRow, SkillCard } from "../sdk";
+import type { SpaceProps, SpaceAccount as AccountView, CalItem, LiveView, PostRow, SkillCard, MonitorPlan } from "../sdk";
 import { fans, hhmm, schedText, signed, STATUS, ago, dateTimeLabel } from "./format";
+import { Audience, Spark, tone, total } from "./Trends";
+import { ContentComparison } from "./ContentComparison";
 import "./style.css";
 
-type IconName = "upload" | "chat" | "database" | "spark" | "clock" | "arrowRight";
+type IconName = "upload" | "chat" | "database" | "spark" | "clock" | "arrowRight" | "alert";
+const TASK: Record<string, string> = { publish: "发布", reply_comments: "回评论", read_stats: "读数据", warmup: "养号", morning_check: "晨检" };
 const ICON: Record<string, IconName> = { publish: "upload", reply_comments: "chat", read_stats: "database", warmup: "spark", morning_check: "clock" };
 function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   const content = name === "upload" ? <><path d="M10 13V3.5M6.5 7l3.5-3.5L13.5 7M4 12.5v3h12v-3" /></>
+    : name === "alert" ? <><circle cx="10" cy="10" r="7.5"/><path d="M10 6v5m0 3v.1"/></>
     : name === "chat" ? <><path d="M3 5.5A2.5 2.5 0 0 1 5.5 3h9A2.5 2.5 0 0 1 17 5.5v5A2.5 2.5 0 0 1 14.5 13H9l-4.5 4v-4.2A2.5 2.5 0 0 1 3 10.5z" /><path d="M6.5 7.5h7M6.5 10h4" /></>
     : name === "database" ? <><ellipse cx="10" cy="5" rx="6" ry="2.5" /><path d="M4 5v5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5V5M4 10v5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-5" /></>
     : name === "clock" ? <><circle cx="10" cy="10" r="7" /><path d="M10 6v4l2.5 1.5" /></>
@@ -16,191 +20,278 @@ function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{content}</svg>;
 }
 
-type Ops = Required<Pick<SpaceProps, "accounts" | "devices" | "analytics" | "skills" | "comments" | "tasks" | "insights" | "monitor" | "navigation" | "calendar" | "refresh" | "toast">>;
+type Ops = Pick<SpaceProps, "addAccount"> & Required<Pick<SpaceProps, "accounts" | "devices" | "analytics" | "skills" | "comments" | "tasks" | "insights" | "monitor" | "navigation" | "calendar" | "refresh" | "toast">>;
 
 export default function Operations(props: SpaceProps) {
   const { accounts, devices, analytics, skills, comments, tasks, insights, monitor, navigation, calendar, refresh, toast } = props;
   if (!accounts || !devices || !analytics || !skills || !comments || !tasks || !insights || !monitor || !navigation || !calendar) {
     return <p>运营空间缺少所需能力，请检查空间清单或更新宿主。</p>;
   }
-  const ctx: Ops = { accounts, devices, analytics, skills, comments, tasks, insights, monitor, navigation, calendar, refresh, toast };
+  const ctx: Ops = { addAccount: props.addAccount, accounts, devices, analytics, skills, comments, tasks, insights, monitor, navigation, calendar, refresh, toast };
   return <Overview extra={props.browserAccounts} ctx={ctx} name={props.manifest.name} tab={props.tab} tick={props.revision} />;
 }
 
-function Overview({ ctx, name, tab, tick, extra=[] }: { extra?:SpaceProps["browserAccounts"]; ctx: Ops; name: string; tab?: string; tick: number }) {
+function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["browserAccounts"]; ctx: Ops; name: string; tab?: string; tick: number }) {
   const { accounts } = ctx;
   const legacy: Record<string, string> = { acct: "accounts", ct: "overview", strategy: "overview", review: "overview", cal: "plan", tpl: "automation", live: "attention" };
-  const requested=legacy[tab??""]??tab??"overview";
-  const valid=["overview","accounts","monitor","plan","automation","attention"].includes(requested);
-  const [t, setT] = useViewState("ops.tab",valid?requested:"overview");
+  const requested = legacy[tab ?? ""] ?? tab ?? "overview";
+  const valid = ["overview","accounts","content","monitor","plan","automation","attention"].includes(requested);
+  const [t, nav] = useViewState("ops.tab", valid ? requested : "overview");
   const [skills, setSkills] = useState<SkillCard[]>([]);
   const [allLive, setLive] = useState<LiveView[]>([]);
-  useEffect(() => { ctx.analytics.live().then(setLive).catch(e => ctx.toast(String(e), true)); }, [tick]);
-  useEffect(() => { ctx.skills.list().then(setSkills).catch(e => ctx.toast(String(e), true)); }, [tick]);
+  useEffect(() => {
+    let current = true;
+    const fail = (e: unknown) => { if (current) ctx.toast(String(e), true); };
+    ctx.analytics.live().then(rows => { if (current) setLive(rows); }).catch(fail);
+    ctx.skills.list().then(rows => { if (current) setSkills(rows); }).catch(fail);
+    return () => { current = false; };
+  }, [tick]);
   const live = allLive.filter(l => accounts.some(a => a.id === l.accountId));
-  const activeSkills = skills.filter(s => s.accounts.length);
-  const runs = skills.reduce((sum, s) => sum + s.runs30d, 0);
-  const ok = skills.reduce((sum, s) => sum + s.ok30d, 0);
-  const followers = accounts.some(a => a.followers != null) ? accounts.reduce((sum, a) => sum + (a.followers ?? 0), 0) : null;
-  const delta = accounts.some(a => a.delta != null) ? accounts.reduce((sum, a) => sum + (a.delta ?? 0), 0) : null;
-  const pending = live.reduce((sum, item) => sum + item.comments.filter(c => c.status === "pending").length, 0);
-  const risk = accounts.filter(a => a.status === "bad" || (a.delta != null && a.delta < 0));
-  const nav = (next: string) => setT(next);
+  const browser = [...accounts, ...extra].filter(a => a.browser?.samples.length);
+  const parent = t === "content" ? "accounts" : t === "accounts" || t === "plan" ? t : "overview";
   return (
     <div className="space-layout ops-space ops-redesign">
       <header className="space-header">
-        <div className="space-heading">
-          <h1>{name}</h1>
-          <p>{!valid&&"原页签已移除 · "}手机账号 · {new Set(accounts.map(a => a.personaName)).size} 个人设 · {accounts.length} 个账号</p>
-        </div>
+        <div className="space-heading"><h1>{name}</h1></div>
         <button className="btn pri" onClick={() => ctx.tasks.create(undefined, "pub")}><Icon name="upload" size={17}/> 发布内容</button>
         <nav className="space-nav ops-nav" aria-label="运营空间导航">
-          {[["overview", "总览"], ["accounts", "全部账号 · 横向对比"], ["monitor", "数据监测"], ["plan", "运营计划"], ["automation", "托管设置"], ["attention", "异常与机会"]].map(([key, label]) => (
-            <button key={key} aria-current={t === key ? "page" : undefined} onClick={() => nav(key)}>
-              {label}{key === "attention" && !!live.length && <span className="space-count">{live.length}</span>}
-            </button>
+          {[["overview", "总览"], ["accounts", "全部账号 · 横向对比"], ["plan", "运营计划"]].map(([key, label]) => (
+            <button key={key} aria-current={parent === key ? "page" : undefined} onClick={() => nav(key)}>{label}</button>
           ))}
         </nav>
       </header>
-      {t!=="accounts" && t!=="automation" && <div className="ops-metrics">
-        <Metric label="账号状态" value={`${accounts.length - risk.length} / ${accounts.length}`} note={risk.length ? `${risk.length} 个需要关注` : "全部稳定"} tone={risk.length ? "warn" : "ok"} />
-        <Metric label="粉丝总量" value={fans(followers)} note={`约 24h ${signed(delta)}`} />
-        <Metric label="Loop 正在托管" value={`${activeSkills.length} 个流程`} note={activeSkills.length ? "账号正在按计划执行" : "还没有日常托管流程"} />
-        <Metric label="近 30 天执行" value={runs ? `${Math.round((ok / runs) * 100)}%` : "—"} note={runs ? `${runs} 次运行 · ${ok} 次成功` : "还没有运行记录"} tone={runs && ok / runs < .8 ? "warn" : "ok"} />
-      </div>}
       <main className="ops-body" key={t}>
-        {t === "overview" && [...accounts,...extra].some(a=>a.browser?.samples.length) && <details className="card" style={{padding:16,marginBottom:14}}>
-          <summary style={{cursor:"pointer"}}>浏览器补充数据 · 按账号及统计周期查看</summary>
-          <p className="dim">包含定时采集和手动核对的网页指标。与手机采样分开展示，未标明周期的数据请到官网核对。</p>
-          {[...accounts,...extra].map(a=>a.browser?.samples.map((sample,i)=><div key={a.id+i} style={{marginTop:12}}>
-            <b>{a.platformName} · {a.handle} · {sample.scope}</b> <small>{sample.automatic?"自动采集":"手动核对"} · {new Date(sample.at).toLocaleString()}</small>
-            <div>{Object.entries(sample.metrics).map(([key,v])=>key+" "+v).join("　")}</div>
-          </div>))}
-        </details>}
-        {t === "overview" && <Dashboard ctx={ctx} accounts={accounts} skills={skills} pending={pending} risk={risk} onOpen={nav} />}
+        {t !== parent && parent === "overview" && <div className="ops-back">
+          <button className="ops-link" onClick={() => nav("overview")}><Icon name="arrowRight" size={15}/> 返回总览</button>
+          {t === "monitor" && <h2>数据监测</h2>}
+          {t === "attention" && <h2>互动动态</h2>}
+        </div>}
+        {t === "overview" && <>
+          <Dashboard ctx={ctx} skills={skills} live={live} tick={tick} onOpen={nav}/>
+          {!!browser.length && <details className="ops-more">
+            <summary>浏览器补充数据 · {browser.length} 个账号</summary>
+            {browser.map(a => a.browser?.samples.map((sample, i) => <div key={a.id + i}>
+              <b>{a.platformName} · {a.handle} · {sample.scope}</b> <small>{sample.automatic ? "自动采集" : "手动核对"} · {dateTimeLabel(sample.at)}</small>
+              <div>{Object.entries(sample.metrics).map(([key,v]) => key + " " + v).join("　")}</div>
+            </div>))}
+          </details>}
+        </>}
         {t === "monitor" && <Monitoring ctx={ctx} accounts={accounts} skills={skills} />}
-        {t === "accounts" && <AccountStrategies ctx={ctx} accounts={accounts} />}
-        {t === "plan" && <Plan ctx={ctx} accounts={accounts} tick={tick} />}
-        {t === "automation" && <>{ctx.tasks.routines}<details><summary>查看单项流程与历史成功率</summary><WorkflowView ctx={ctx} skills={skills} /></details></>}
-        {t === "attention" && <Live ctx={ctx} live={live} accounts={accounts} reload={() => ctx.analytics.live().then(setLive)} />}
+        {parent === "accounts" && <Comparison ctx={ctx} tick={tick} extra={extra} content={t === "content"} nav={nav}/>}
+        {t === "plan" && <Calendar ctx={ctx} accounts={accounts} tick={tick} />}
+        {t === "automation" && <>{ctx.tasks.routines}<details className="ops-more"><summary>单项流程与成功率</summary><WorkflowView ctx={ctx} skills={skills} /></details></>}
+        {t === "attention" && <Live ctx={ctx} live={live} accounts={accounts} reload={() => ctx.analytics.live().then(setLive).catch(e => ctx.toast(String(e), true))} />}
       </main>
     </div>
   );
 }
 
-function Metric({ label, value, note, tone }: { label: string; value: string; note: string; tone?: "ok" | "warn" }) {
-  return <div className={`ops-metric ${tone ?? ""}`}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>;
+function Identity({ a }: { a: AccountView }) {
+  return <span className="ops-identity">
+    <span className="ops-avatar">
+      {a.avatar ? <img src={a.avatar} alt=""/> : a.handle.replace(/^@/, "").slice(0, 1) || "号"}
+      {a.platformIcon && <img className="ops-platform" src={a.platformIcon} alt=""/>}
+    </span>
+    <span><b>{a.handle}</b><small>{a.platformName}{a.personaName && " · " + a.personaName}</small></span>
+  </span>;
 }
 
+function Status({ a }: { a: AccountView }) {
+  const warn = ["bad", "need"].includes(a.status);
+  return <span className={"ops-state " + (warn ? "warn" : a.status === "hot" ? "good" : "")}
+    title={a.statusNote}>{STATUS[a.status] ?? "—"}</span>;
+}
+
+function Dashboard({ ctx, skills, live, tick, onOpen }: {
+  ctx: Ops; skills: SkillCard[]; live: LiveView[]; tick: number; onOpen: (tab: string) => void;
+}) {
+  const { accounts } = ctx;
+  const [items, setItems] = useState<CalItem[] | null>();
+  const from = new Date().setHours(0, 0, 0, 0);
+  useEffect(() => {
+    let current = true;
+    ctx.calendar(from).then(rows => { if (current) setItems(rows); })
+      .catch(e => { if (current) { setItems(null); ctx.toast(String(e), true); } });
+    return () => { current = false; };
+  }, [from, tick]);
+  if (!accounts.length) return <div className="ops-empty">
+    <Icon name="spark" size={26}/>还没有手机账号
+    {ctx.addAccount && <button className="btn sm" onClick={ctx.addAccount}>添加账号</button>}
+  </div>;
+
+  const now = Date.now();
+  const planned = items?.filter(x => x.at >= now && x.at < from + 7 * 86400000
+    && !["done","published","failed","cancelled","canceled"].includes(x.status)
+    && accounts.some(a => a.id === x.accountId)).sort((a,b) => a.at - b.at).slice(0, 4);
+  const featured = live[0];
+  const pending = live.reduce((sum, l) => sum + l.comments.filter(c => c.status === "pending").length, 0);
+  const risk = accounts.filter(a => a.status === "bad" || a.status === "need" || (a.delta ?? 0) < 0);
+  const monitored = accounts.filter(a => ctx.monitor.plans.some(p => p.accountId === a.id && p.enabled && p.collect && p.goal === a.goal));
+  const runs = skills.reduce((sum, s) => sum + s.runs30d, 0);
+  const ok = skills.reduce((sum, s) => sum + s.ok30d, 0);
+  const sorted = [...accounts].sort((a, b) => (b.delta ?? -Infinity) - (a.delta ?? -Infinity));
+  return <div className="ops-dashboard">
+    <section className="ops-panel ops-performance">
+      <Audience accounts={accounts} compare={ctx.analytics.distributions ? () => onOpen("content") : undefined}/>
+      <div className="ops-roster">
+        <div className="ops-line ops-labels"><span>账号 · {accounts.length}</span><span>粉丝</span><span>近 24 小时</span><span>近 7 天</span><span>状态</span></div>
+        {sorted.slice(0, 6).map(a => <button key={a.id} className="ops-line" onClick={() => ctx.navigation.account(a.id)}>
+          <Identity a={a}/>
+          <b title={a.followers?.toLocaleString()}>{fans(a.followers)}</b>
+          <span className={tone(a.delta)}>{signed(a.delta)}</span>
+          <span><Spark data={a.trend}/></span>
+          <Status a={a}/>
+        </button>)}
+      </div>
+      {accounts.length > 6 && <button className="ops-link" onClick={() => onOpen("accounts")}>全部 {accounts.length} 个账号 <Icon name="arrowRight"/></button>}
+    </section>
+    <aside className="ops-side">
+      <section className="ops-panel">
+        <div className="ops-panel-head"><h3>需要关注</h3><button className="ops-link" onClick={() => onOpen("attention")}>互动动态 <Icon name="arrowRight"/></button></div>
+        {!!live.length && <button className="ops-event" onClick={() => onOpen("attention")}>
+          <span className="ops-icon"><Icon name="chat" size={18}/></span>
+          <span><b>{pending ? pending + " 条评论待确认" : live.length + " 个账号互动上升"}</b>
+            <small>{live.length > 1 ? live.length + " 个账号互动上升" : featured.handle + " · " + (featured.title || "互动上升")}</small></span><Icon name="arrowRight"/>
+        </button>}
+        {risk.map(a => <button key={a.id} className="ops-event" onClick={() => ctx.navigation.account(a.id)}>
+          <span className="ops-icon warn"><Icon name="alert" size={18}/></span>
+          <span><b>{a.handle}</b><small>{a.status === "bad" || a.status === "need" ? a.statusNote || STATUS[a.status] : "近 24 小时粉丝 " + signed(a.delta)}</small></span>
+          <Icon name="arrowRight"/>
+        </button>)}
+        {!risk.length && !live.length && <div className="ops-muted">暂无提醒</div>}
+      </section>
+      <section className="ops-panel">
+        <div className="ops-panel-head"><h3>接下来 7 天</h3><button className="ops-link" onClick={() => onOpen("plan")}>日历 <Icon name="arrowRight"/></button></div>
+        {planned?.length ? planned.map((item, i) => <button className="ops-event agenda" key={i} onClick={() => ctx.navigation.calendarItem(item)}>
+          <span className="ops-icon" style={{color: KIND_C[item.kind]}}><Icon name={ICON[item.kind] ?? "clock"} size={18}/></span>
+          <span><b>{item.title || TASK[item.kind] || "任务"}</b><small>{accounts.find(a => a.id === item.accountId)?.handle}</small></span>
+          <time>{dateTimeLabel(item.at)}</time>
+        </button>) : <div className="ops-muted">{items === null ? "安排读取失败" : items ? "暂无安排" : "正在读取安排…"}</div>}
+      </section>
+      <div className="ops-panel ops-tools">
+        <button onClick={() => onOpen("monitor")}><Icon name="database" size={19}/><span><span>数据监测</span><small>{monitored.length} / {accounts.length} 自动采集</small></span><Icon name="arrowRight"/></button>
+        <button onClick={() => onOpen("automation")}>
+          {runs ? <svg width="23" height="23" viewBox="0 0 24 24" fill="none" strokeWidth="3" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" stroke="var(--line)"/>
+            <circle cx="12" cy="12" r="10" pathLength="100" transform="rotate(-90 12 12)" stroke={ok/runs < .8 ? "var(--amber)" : "var(--mint)"} strokeDasharray={100*ok/runs+" 100"}/>
+          </svg> : <Icon name="clock" size={19}/>}
+          <span><span>日常托管</span><small title={ok + " / " + runs + " 次成功"}>{runs ? "30 天成功率 " + Math.round(100*ok/runs) + "%" : "近 30 天未运行"}</small></span><Icon name="arrowRight"/>
+        </button>
+      </div>
+    </aside>
+  </div>;
+}
+
+const focusLabels: Record<string, string> = { followers: "粉丝增长", engagement: "互动表现", comments: "评论反馈", saves: "收藏意愿" };
+const interval = (hours: number) => hours === 24 ? "每天" : hours === 168 ? "每周" : "每 " + hours + " 小时";
+
 function Monitoring({ ctx, accounts, skills }: { ctx: Ops; accounts: readonly AccountView[]; skills: SkillCard[] }) {
-  const [editing, setEditing] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [draft, setDraft] = useState<MonitorDraft>({ focus: "followers", hours: 24, collect: true, target: null });
-  const plans = ctx.monitor.plans;
-  const supported = (a: AccountView) => skills.some(s => s.id === `${a.platform}.read_stats`);
-  const monitored = accounts.filter(a => plans.some(p => p.accountId === a.id && p.enabled && p.collect));
-  const openEditor = (a: AccountView) => {
-    const p = plans.find(x => x.accountId === a.id);
-    setEditing(a.id);
-    setDraft({ focus: p?.focus || "followers", hours: p?.hours || 24, collect: p && p.goal !== a.goal ? false : p?.collect ?? true, target: p?.target ?? null });
-  };
-  const save = async (a: AccountView) => {
-    setBusy(a.id);
-    try {
-      await ctx.monitor.configure({ accountId: a.id, revision: plans.find(p => p.accountId === a.id)?.revision ?? 0, ...draft, goal: a.goal ?? "", enabled: true });
-      ctx.toast(`${a.handle} 已开启数据监测`);
-      setEditing(null);
-    } catch (e) { ctx.toast(String(e), true); }
-    finally { setBusy(null); }
-  };
-  const lastReview = (accountId: string) => ctx.monitor.reviews.filter(r => r.accountId === accountId).sort((a, b) => b.at - a.at)[0];
-  return <section className="ops-monitoring">
-    <div className="ops-section-intro"><div><h2>账号数据监测</h2><p>Loop 会按账号计划读取数据，形成快照，生成复盘，再把变化带回总览和今天。</p></div></div>
-    <div className="ops-monitor-flow"><span>账号</span><span>绑定手机</span><span>读数据流程</span><span>数据快照</span><span>复盘与建议</span></div>
-    <div className="ops-monitor-summary"><strong>{monitored.length} / {accounts.length}</strong><span>个账号已开启自动采集</span><button className="plain" onClick={() => accounts.find(a => !monitored.some(x => x.id === a.id)) && openEditor(accounts.find(a => !monitored.some(x => x.id === a.id))!)}>优先配置未开启账号</button></div>
-    <div className="ops-monitor-list">{accounts.map(a => {
-      const p = plans.find(x => x.accountId === a.id);
-      const canCollect = supported(a);
-      const review = lastReview(a.id);
+  const [editing, setEditing] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  return <section className="ops-monitoring ops-panel">
+    {accounts.map(a => {
+      const plan = ctx.monitor.plans.find(p => p.accountId === a.id);
+      const canCollect = skills.some(s => s.id === a.platform + ".read_stats");
+      const review = ctx.monitor.reviews.filter(r => r.accountId === a.id).sort((x,y) => y.at - x.at)[0];
       const freshAt = Math.max(a.followersAt ?? 0, review?.readAt ?? 0);
-      const active = !!p?.enabled && !!p?.collect;
-      return <article className={`ops-monitor-card ${active ? "active" : ""}`} key={a.id}>
-        <div className="ops-monitor-card-head"><div className="ops-account-top"><span className="ops-avatar">{a.handle.replace(/^@/, "").slice(0, 1) || "号"}</span><span><button className="account-link ops-account-link" onClick={() => ctx.navigation.account(a.id)}>{a.handle}</button><small>{a.personaName} · {a.platformName}</small></span></div><span className={`ops-state ${active ? "good" : canCollect ? "warn" : ""}`}>{active ? "持续采集中" : p?.enabled ? "仅已有快照" : p ? "已暂停" : canCollect ? "未开启" : "待接入"}</span></div>
-        <div className="ops-monitor-meta"><span>手机 <b>{ctx.devices.find(d => d.id === a.phoneId)?.name ?? "未关联"}</b></span><span>最近数据 <b>{freshAt ? ago(freshAt) : "暂无"}</b></span><span>频率 <b>{p?.hours ? `每 ${p.hours} 小时` : "未设置"}</b></span></div>
-        {!canCollect && <div className="ops-monitor-blocked">当前平台还没有可用的持续采集流程。账号仍可在账号页管理，人设和平台表现会在采集能力接入后进入这里。</div>}
-        {p?.reason && <div className="ops-monitor-blocked">{p.reason}</div>}
-        {review && <div className="ops-monitor-prompt">{review.strategy} {review.runId && ctx.monitor.trace && <button className="plain" onClick={()=>ctx.monitor.trace?.(review.runId!)}>查看采集记录</button>}</div>}
-        {canCollect && !active && !p?.reason && <div className="ops-monitor-prompt">开启后，Loop 才能持续记录粉丝、内容表现和变化趋势。</div>}
-        {editing === a.id && canCollect && <div className="ops-monitor-editor">
-          {!a.goal ? <div className="ops-monitor-check">
-            <button className="btn sm pri" onClick={() => ctx.navigation.account(a.id, "ov")}>去账号概况设置目标</button>
-            <button className="btn sm" onClick={() => setEditing(null)}>取消</button>
-          </div> : <>
-            {p && p.goal !== a.goal && <small className="ops-monitor-check">账号目标已改为「{a.goal}」，请重新确认采集授权。</small>}
-            <label>重点观察<select value={draft.focus} onChange={e => setDraft({ ...draft, focus: e.target.value })}><option value="followers">粉丝增长</option><option value="engagement">互动表现</option><option value="comments">评论反馈</option><option value="saves">收藏意愿</option></select></label>
-            <label>采集频率<select value={draft.hours} onChange={e => setDraft({ ...draft, hours: Number(e.target.value) })}>{[12, 24, 48, 72, 168].map(h => <option key={h} value={h}>{h === 168 ? "每周" : `每 ${h} 小时`}</option>)}</select></label>
-            <label className="ops-monitor-check"><input type="checkbox" checked={draft.collect} onChange={e => setDraft({ ...draft, collect: e.target.checked })} />允许每轮使用绑定手机读取数据</label>
-            <div className="row2 ops-monitor-check"><button className="btn sm pri" disabled={busy === a.id} onClick={() => save(a)}>{busy === a.id ? "保存中…" : "保存并开启"}</button><button className="btn sm" onClick={() => setEditing(null)}>取消</button></div>
-          </>}
-        </div>}
-        {editing !== a.id && <div className="row2"><button className="btn sm pri" disabled={!canCollect} onClick={() => openEditor(a)}>{active ? "调整监测" : "开启数据监测"}</button><button className="btn sm" onClick={() => ctx.navigation.account(a.id)}>查看账号</button><button className="btn sm gh" onClick={() => ctx.navigation.previewPhone(a.phoneId)}>看手机</button></div>}
+      const changed = !!plan && plan.goal !== a.goal;
+      const active = plan?.enabled && !changed;
+      const state = !canCollect ? "暂不支持" : changed ? "待确认" : !active ? plan ? "已暂停" : "未开启"
+        : interval(plan.hours) + (plan.collect ? "采集" : "复盘已有数据");
+      const phone = ctx.devices.find(d => d.id === a.phoneId)?.name;
+      return <article className="ops-monitor-card" key={a.id}>
+        <div className="ops-monitor-row">
+          <button className="ops-link" onClick={() => ctx.navigation.account(a.id)}><Identity a={a}/></button>
+          <button className="ops-link" disabled={!phone} onClick={() => ctx.navigation.previewPhone(a.phoneId)}>{phone || "未关联手机"}</button>
+          <span>{freshAt ? ago(freshAt) : "暂无数据"}</span>
+          <span className={active && canCollect ? "up" : "dim"}>{state}</span>
+          {canCollect && <button className="btn sm" disabled={busy} aria-expanded={editing === a.id}
+            onClick={() => setEditing(editing === a.id ? undefined : a.id)}>
+            {editing === a.id ? "收起" : active ? "调整监测" : "开启数据监测"}
+          </button>}
+        </div>
+        {plan?.reason && plan.enabled && !changed && <div className="ops-warn">{plan.reason}</div>}
+        {review && <details className="ops-result"><summary>最近复盘 · {ago(review.at)}</summary>
+          {review.strategy} {review.runId && ctx.monitor.trace && <button className="plain" onClick={() => ctx.monitor.trace?.(review.runId!)}>采集记录</button>}
+        </details>}
+        {editing === a.id && canCollect && <MonitorEditor key={JSON.stringify([a.goal, a.phoneId, plan?.revision])}
+          ctx={ctx} a={a} plan={plan} busy={busy} setBusy={setBusy} close={() => setEditing(undefined)}/>}
       </article>;
-    })}</div>
-    {accounts.length === 0 && <div className="ops-empty-callout"><div><b>还没有账号</b><small>先到账号页添加账号，运营空间才能接收数据。</small></div></div>}
+    })}
+    {!accounts.length && <div className="ops-muted">暂无账号</div>}
   </section>;
 }
 
-type MonitorDraft = { focus: string; hours: number; collect: boolean; target: number | null };
-
-function Dashboard({ ctx, accounts, skills, pending, risk, onOpen }: { ctx: Ops; accounts: readonly AccountView[]; skills: SkillCard[]; pending: number; risk: AccountView[]; onOpen: (tab: string) => void }) {
-  const [items, setItems] = useState<CalItem[]>([]);
-  useEffect(() => { ctx.calendar(new Date(new Date().setHours(0, 0, 0, 0)).getTime()).then(setItems).catch(() => setItems([])); }, [ctx, accounts.length]);
-  const monitored = accounts.filter(a => ctx.monitor.plans.some(p => p.accountId === a.id && p.enabled && p.collect));
-  const supported = accounts.filter(a => skills.some(s => s.id === `${a.platform}.read_stats`));
-  const attention = [
-    ...risk.map(a => ({ key: a.id, kind: "account", title: a.status === "bad" ? `${a.handle} 登录或账号状态异常` : `${a.handle} 近 24 小时表现下滑`, detail: a.statusNote || `粉丝 ${signed(a.delta)}`, action: () => ctx.navigation.account(a.id) })),
-    ...(pending ? [{ key: "comments", kind: "comment", title: `${pending} 条监测到的评论等待确认`, detail: "今天页会保留具体草稿和发送动作", action: () => ctx.insights.today() }] : []),
-  ];
-  const planned = items.filter(x => x.at >= Date.now()).slice(0, 5);
-  const managed = skills.filter(s => s.accounts.length).slice(0, 4);
-  return <div className="ops-dashboard">
-    <section className={`ops-monitor-callout ${monitored.length === accounts.length && accounts.length ? "ready" : ""}`}><div className="ops-monitor-callout-icon"><Icon name="database" size={18}/></div><div><h2>{monitored.length === accounts.length && accounts.length ? "数据监测已覆盖全部账号" : `还有 ${Math.max(0, accounts.length - monitored.length)} 个账号没有持续数据`}</h2><p>{supported.length ? `已接入采集流程的账号 ${supported.length} 个。开启后，数据会进入快照、复盘和下一步建议。` : "当前空间还没有可用的持续采集流程，先查看账号和手机绑定状态。"}</p></div><button className="btn pri" onClick={() => onOpen("monitor")}>{monitored.length ? "查看数据状态" : "开启数据监测"}</button></section>
-    <div className="ops-dashboard-grid">
-      <section className={`ops-panel ops-attention-panel ${attention.length ? "has-attention" : ""}`}>
-        <div className="ops-panel-head"><h2>{attention.length ? `${attention.length} 件需要关注` : "目前没有需要介入的事项"}</h2><button className="plain" onClick={() => ctx.insights.today()}>去今天</button></div>
-        {attention.length ? <div className="ops-attention-list">{attention.slice(0, 4).map(item => <button key={item.key} className="ops-attention-row" onClick={item.action}><span className={`ops-status-dot ${item.kind}`} /><span><b>{item.title}</b><small>{item.detail}</small></span><Icon name="arrowRight" size={15}/></button>)}</div> : <div className="ops-empty-callout"><span className="pd ok" /><div><b>Loop 正在照看账号</b><small>异常、待确认事项和失败任务会出现在“今天”。</small></div></div>}
-        {attention.length > 4 && <button className="btn sm" onClick={() => ctx.insights.today()}>查看全部 {attention.length} 件</button>}
-      </section>
-      <section className="ops-panel ops-plan-panel">
-        <div className="ops-panel-head"><h2>未来 7 天的运营计划</h2><button className="plain" onClick={() => onOpen("plan")}>查看计划</button></div>
-        <div className="ops-plan-list">{planned.length ? planned.map((item, i) => <button key={`${item.accountId}-${item.at}-${i}`} onClick={() => ctx.navigation.calendarItem(item)}><span className="ops-plan-date">{dateTimeLabel(item.at)}</span><span><b>{item.title || item.kind}</b><small>{accounts.find(a => a.id === item.accountId)?.handle ?? "账号"}</small></span></button>) : <div className="ops-empty"><b>还没有接下来 7 天的安排</b><small>可以从账号页的工作安排，或对话中交给 Loop。</small></div>}</div>
-      </section>
-    </div>
-    <section className="ops-panel">
-      <div className="ops-panel-head"><h2>账号动态</h2><button className="plain" onClick={() => onOpen("accounts")}>横向对比</button></div>
-      <div className="ops-account-grid">{accounts.map(a => <button key={a.id} className="ops-account-card" onClick={() => ctx.navigation.account(a.id)}><div className="ops-account-top"><span className="ops-avatar">{a.handle.replace(/^@/, "").slice(0, 1) || "号"}</span><span><b>{a.handle}</b><small>{a.personaName} · {a.platformName}</small></span><span className={`ops-state ${a.status === "bad" || (a.delta ?? 0) < 0 ? "warn" : a.status === "hot" ? "good" : ""}`}>{a.status === "bad" ? "需关注" : a.status === "hot" ? "增长中" : "稳定"}</span></div><div className="ops-account-numbers"><strong>{fans(a.followers)}</strong><span className={(a.delta ?? 0) < 0 ? "down" : "up"}>{signed(a.delta)}</span></div><small className="ops-account-note">{a.statusNote || a.goal || "查看账号目标和运行安排"}</small></button>)}</div>
-    </section>
-    <div className="ops-dashboard-grid bottom">
-      <section className="ops-panel"><div className="ops-panel-head"><h2>托管中的流程</h2><button className="plain" onClick={() => onOpen("automation")}>管理托管</button></div>{managed.length ? <div className="ops-managed-list">{managed.map(s => <div key={s.id}><span className="ic3"><Icon name={ICON[s.id.split(".").pop() ?? ""] ?? "spark"} size={16}/></span><span><b>{s.title}</b><small>{s.accounts.length} 个账号 · {s.runs30d ? `成功率 ${Math.round(s.ok30d / s.runs30d * 100)}%` : "还没运行"}</small></span><span className="ops-running">{s.schedule || "按需"}</span></div>)}</div> : <div className="ops-empty"><b>还没有自动托管</b><small>从“托管设置”选择一个流程交给 Loop。</small></div>}</section>
-      <section className="ops-panel ops-guidance"><h2>{risk.length ? "先恢复风险账号，再继续扩大执行" : "继续用数据安排下一轮"}</h2><p>{risk.length ? "账号状态或趋势出现异常时，先确认登录和设备，再判断是否需要调整内容策略。" : "运营空间用于做长期判断，今天页用于处理当前待确认事项。"}</p><div className="row2"><button className="btn sm pri" onClick={() => onOpen(risk.length ? "accounts" : "plan")}>{risk.length ? "查看风险账号" : "查看运营计划"}</button><button className="btn sm" onClick={() => accounts[0] && ctx.insights.discuss(accounts[0].id, "讨论运营方向", "来自运营空间总览的策略讨论")}>和 Loop 讨论</button></div></section>
-    </div>
+function MonitorEditor({ ctx, a, plan, busy, setBusy, close }: {
+  ctx: Ops; a: AccountView; plan?: MonitorPlan; busy: boolean; setBusy: (v: boolean) => void; close: () => void;
+}) {
+  const changed = !!plan && plan.goal !== a.goal;
+  const [focus, setFocus] = useState(plan?.focus || "followers");
+  const [hours, setHours] = useState(plan?.hours || 24);
+  const [collect, setCollect] = useState(changed ? false : plan?.collect ?? true);
+  const save = async () => {
+    if (!a.goal || busy) return;
+    setBusy(true);
+    try {
+      await ctx.monitor.configure({ accountId: a.id, revision: plan?.revision ?? 0, goal: a.goal,
+        enabled: true, focus, hours, collect, target: plan?.target ?? null });
+      ctx.toast(a.handle + (collect ? " 已开启自动采集" : " 仅复盘已有数据"));
+      close();
+    } catch (e) { ctx.toast(String(e), true); }
+    finally { setBusy(false); }
+  };
+  return <div className="ops-monitor-editor">
+    {!a.goal ? <button className="btn sm" onClick={() => ctx.navigation.account(a.id, "ov")}>去账号概况设置目标</button> : <>
+      {changed && <span className="ops-warn">目标已改为「{a.goal}」，请重新确认采集授权。</span>}
+      <details>
+        <summary>{interval(hours)} · {focusLabels[focus]}　调整</summary>
+        <div className="ops-options">
+          <label>观察指标<select disabled={busy} value={focus} onChange={e => setFocus(e.target.value)}>
+            {Object.entries(focusLabels).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
+          </select></label>
+          <label>频率<select disabled={busy} value={hours} onChange={e => setHours(Number(e.target.value))}>
+            {[12,24,48,72,168].map(h => <option key={h} value={h}>{interval(h)}</option>)}
+          </select></label>
+        </div>
+      </details>
+      <label><input type="checkbox" disabled={busy} checked={collect} onChange={e => setCollect(e.target.checked)}/>允许每轮用绑定手机读取数据，可能产生模型费用</label>
+      <button className="btn sm pri" disabled={busy} onClick={save}>{busy ? "保存中…" : collect ? "确认并开启采集" : "仅复盘已有数据"}</button>
+    </>}
+    <button className="btn sm gh" disabled={busy} onClick={close}>取消</button>
   </div>;
 }
 
 type CompareLens = "all" | "platform" | "persona" | "region" | "topic";
 
-function AccountStrategies({ ctx, accounts }: { ctx: Ops; accounts: readonly AccountView[] }) {
+function Comparison({ ctx, tick, extra, content, nav }: {
+  ctx: Ops; tick: number; extra: readonly AccountView[]; content: boolean; nav: (tab: string) => void;
+}) {
   const [lens, setLens] = useViewState<CompareLens>("ops.lens","all");
   const [selected, setSelected] = useViewState("ops.group","all");
+  const lenses = { all: "全部账号", content: "按内容", platform: "按平台", persona: "按人设", region: "按区域", topic: "按主题" };
+  const switchLens = (next: keyof typeof lenses) => {
+    if (next === "content") return nav("content");
+    setLens(next);
+    setSelected("all");
+    nav("accounts");
+  };
+  return <section className="ops-strategies">
+    <div className="ops-lens-tabs">
+      {(Object.keys(lenses) as (keyof typeof lenses)[]).map(k => {
+        const active = k === (content ? "content" : lens);
+        return <button key={k} className={active ? "on" : ""} aria-pressed={active} onClick={() => switchLens(k)}>{lenses[k]}</button>;
+      })}
+    </div>
+    {content ? <ContentComparison analytics={ctx.analytics} accounts={[...ctx.accounts, ...extra]} tick={tick}/>
+      : <AccountStrategies ctx={ctx} accounts={ctx.accounts} lens={lens} selected={selected} setSelected={setSelected}/>}
+  </section>;
+}
+
+function AccountStrategies({ ctx, accounts, lens, selected, setSelected }: {
+  ctx: Ops; accounts: readonly AccountView[]; lens: CompareLens; selected: string; setSelected: (v: string) => void;
+}) {
   const [posts, setPosts] = useState<PostRow[]>([]);
   useEffect(() => { let live=true; ctx.analytics.posts().then(rows=>{if(live)setPosts(rows)}).catch(()=>{});return ()=>{live=false}; }, [ctx.analytics.posts, accounts]);
-  const lensMeta: Record<CompareLens, { label: string; help: string }> = {
-    all: { label: "全部账号", help: "按近 24 小时粉丝净变化排序" },
-    platform: { label: "按平台", help: "看同一平台上不同人设账号的表现" },
-    persona: { label: "按人设", help: "看同一人设在不同平台的表现" },
-    region: { label: "按区域", help: "看国内和海外账号的整体差异" },
-    topic: { label: "按主题", help: "看同一题材在不同平台和区域的表现" },
-  };
   const labelOf = (a: AccountView) => lens === "all" ? "全部账号" : lens === "platform" ? a.platformName
     : lens === "persona" ? (a.personaName || "未设置人设")
     : lens === "region" ? (a.region === "cn" ? "国内" : "海外")
@@ -215,35 +306,55 @@ function AccountStrategies({ ctx, accounts }: { ctx: Ops; accounts: readonly Acc
     item.accounts.push(a); map.set(key, item); return map;
   }, new Map<string, { label: string; accounts: AccountView[] }>())];
   const shown = groups.some(([key])=>key===selected) ? groups.filter(([key])=>key===selected) : groups;
-  const switchLens = (next: CompareLens) => { setLens(next); setSelected("all"); };
-  const total = (xs: readonly AccountView[]) => xs.reduce((sum, a) => sum + (a.followers ?? 0), 0);
-  const delta = (xs: readonly AccountView[]) => xs.some(a => a.delta != null) ? xs.reduce((sum, a) => sum + (a.delta ?? 0), 0) : null;
   const latest = new Map<string,PostRow>();
   for(const row of posts) if((latest.get(row.accountId)?.readAt ?? -Infinity)<row.readAt) latest.set(row.accountId,row);
   const latestPost = (accountId:string)=>latest.get(accountId);
   const engagement = (post?: PostRow) => post && post.likes != null && post.saves != null && post.comments != null ? post.likes + post.saves + post.comments : null;
-  return <section className="ops-strategies">
-    <div className="ops-compare-guide"><div><b>比较维度</b><small>{lensMeta[lens].help}</small></div><div className="ops-lens-tabs">{(Object.keys(lensMeta) as CompareLens[]).map(k => <button key={k} className={lens === k ? "on" : ""} onClick={() => switchLens(k)}>{lensMeta[k].label}</button>)}</div></div>
+  return <>
     {lens!=="all" && <div className="ops-group-filter"><button className={selected === "all" ? "on" : ""} onClick={() => setSelected("all")}>全部 {accounts.length}</button>{groups.map(([key, group]) => <button key={key} className={selected === key ? "on" : ""} onClick={() => setSelected(key)}>{group.label} <b>{group.accounts.length}</b></button>)}</div>
     }
     {shown.map(([key, group]) => {
-      const groupDelta = delta(group.accounts);
-      return <section className="ops-persona ops-compare-group" key={key}>
-        <div className="ops-persona-head"><span className="ops-avatar large">{group.label.slice(0, 1)}</span><div><b>{group.label}</b><small>{group.accounts.length} 个账号 · 粉丝 {fans(total(group.accounts))} · 约 24h {signed(groupDelta)}</small></div><span className="sp" /><span className="ops-group-purpose">互动为最新采集作品的赞、评、藏合计</span></div>
-        <div className="ops-compare-table"><div className="ops-compare-head"><span>账号</span><span>平台 / 区域</span><span>手机</span><span>粉丝</span><span>约 24h</span><span>最新内容</span><span>目标 / 主题</span><span>状态</span></div>{[...group.accounts].sort((a,b)=>(b.delta??-Infinity)-(a.delta??-Infinity)).map(a => { const post = latestPost(a.id); const score = engagement(post); return <div className="ops-compare-row" key={a.id} tabIndex={-1} id={"compare-"+a.id} data-row={a.id}><button className="plain ops-account-name account-link" onClick={() => ctx.navigation.account(a.id)}><b>{a.handle}</b><small>{a.personaName}</small></button><span>{a.platformName} · {a.region === "cn" ? "国内" : "海外"}</span><button className="plain" onClick={() => ctx.navigation.previewPhone(a.phoneId)}>{ctx.devices.find(p => p.id === a.phoneId)?.name ?? "未关联"}</button><strong>{fans(a.followers)}</strong><span className={(a.delta ?? 0) < 0 ? "down" : "up"}>{signed(a.delta)}</span><span className="ops-compare-post">{score == null ? "暂无完整数据" : `互动 ${score.toLocaleString()}`}{post?.vsUsual != null && <small>平时 ×{post.vsUsual.toFixed(1)}</small>}</span><span className="ops-compare-goal">{a.goal || "未设置目标"}{lens === "topic" && a.topic ? <small>主题 · {a.topic}</small> : null}</span><span className={`ops-state ${a.status === "bad" || (a.delta ?? 0) < 0 ? "warn" : a.status === "hot" ? "good" : ""}`}>{a.status === "bad" ? "需要处理" : a.status === "hot" ? "增长中" : "稳定"}</span></div>; })}</div>
-        <div className="ops-compare-actions"><span>想调整这组账号的方向？</span><button className="btn sm" onClick={() => { if (group.accounts.length) ctx.insights.discuss(group.accounts.map(a=>a.id), `讨论${group.label}的运营方向`, group.accounts.map(a => `${a.handle} · ${a.platformName} · ${a.region === "cn" ? "国内" : "海外"} · 粉丝 ${fans(a.followers)} · 约24h ${signed(a.delta)} · 主题 ${a.topic || "未设置"}`).join("\n")); }}>带这组数据讨论</button></div>
+      const rows = [...group.accounts].sort((a,b) => (b.delta ?? -Infinity) - (a.delta ?? -Infinity));
+      const max = Math.max(1, ...rows.map(a => engagement(latestPost(a.id)) ?? 0));
+      return <section className="ops-panel ops-compare-group" key={key}>
+        <div className="ops-panel-head">
+          <h3>{group.label} · {rows.length}</h3>
+          <span className="dim">粉丝 {fans(total(rows.map(a => a.followers)))}　近 24 小时 {signed(total(rows.map(a => a.delta)))}</span>
+          <button className="btn sm" onClick={() => ctx.insights.discuss(rows.map(a => a.id), "讨论" + group.label + "的运营方向",
+            rows.map(a => [a.handle, a.platformName, a.region === "cn" ? "国内" : "海外", "粉丝 " + fans(a.followers), "近 24 小时 " + signed(a.delta), a.topic].filter(Boolean).join(" · ")).join("\n"))}>
+            <Icon name="chat"/> 带这组数据讨论
+          </button>
+        </div>
+        <div className="ops-compare-table">
+          <div className="ops-compare-row ops-labels">
+            <span>账号</span><span>粉丝</span><span>近 24 小时</span><span>近 7 天</span>
+            <span title="最近采集作品的点赞、评论和收藏合计">作品互动</span><span>手机 · 区域</span><span>状态</span>
+          </div>
+          {rows.map(a => {
+            const post = latestPost(a.id);
+            const score = engagement(post);
+            return <div className="ops-compare-row" key={a.id} tabIndex={-1} id={"compare-"+a.id} data-row={a.id}>
+              <button className="ops-link" title={a.goal} onClick={() => ctx.navigation.account(a.id)}><Identity a={a}/></button>
+              <b>{fans(a.followers)}</b>
+              <span className={tone(a.delta)}>{signed(a.delta)}</span>
+              <span><Spark data={a.trend}/></span>
+              <span className="ops-score" title={post?.title}>
+                {score == null ? "—" : <>{score.toLocaleString()} {post?.vsUsual != null && <small>平时 ×{post.vsUsual.toFixed(1)}</small>}
+                  <i><i style={{width: 100 * score / max + "%"}}/></i></>}
+              </span>
+              <button className="ops-link" onClick={() => ctx.navigation.previewPhone(a.phoneId)}>{a.phone} · {a.region === "cn" ? "国内" : "海外"}</button>
+              <Status a={a}/>
+            </div>;
+          })}
+        </div>
       </section>;
     })}
-    {!groups.length && <div className="ops-empty-callout"><b>还没有账号</b><small>先在手机页绑定账号，再回来选择比较维度。</small></div>}
-  </section>;
-}
-
-function Plan({ ctx, accounts, tick }: { ctx: Ops; accounts: readonly AccountView[]; tick: number }) {
-  return <section className="ops-plan"><div className="ops-section-intro"><div><h2>账号执行计划</h2><p>这里查看发布、读数据、回复和养号在账号上的执行节奏。具体执行结果仍可在账号和任务页追踪。</p></div><button className="btn pri" onClick={() => ctx.tasks.create(undefined, "pub")}><Icon name="upload" size={15}/> 安排发布</button></div><Calendar ctx={ctx} accounts={accounts} tick={tick} /></section>;
+    {!groups.length && <div className="ops-muted">暂无账号</div>}
+  </>;
 }
 
 function WorkflowView({ ctx, skills }: { ctx: Ops; skills: SkillCard[] }) {
-  return <section className="ops-workflows"><div className="ops-section-intro"><div><h2>日常托管流程</h2><p>流程是执行能力，账号策略决定什么时候使用它们。</p></div></div><div className="tpl">{skills.map(s => { const k = s.id.split(".").pop() ?? ""; const rate = s.runs30d ? Math.round(s.ok30d / s.runs30d * 100) : null; return <article className="tpc" key={s.id}><div className="h"><span className="ic3"><Icon name={ICON[k] ?? "spark"} size={16}/></span><b>{s.title}</b><span className="dim mono" style={{ marginLeft: "auto", fontSize: 11 }}>v{s.version}</span></div><p>{s.about}</p><div className="rr">{rate != null ? `近 30 天 ${s.runs30d} 次 · 成功率 ${rate}%` : "还没跑过"}</div><div className="dim" style={{ fontSize: 11.5 }}>{schedText(s.schedule)}</div><div className="f"><span className={`st ${s.accounts.length ? "ok" : "fx"}`}>{s.accounts.length ? `${s.accounts.length} 个号在用` : "已有流程"}</span><button className="btn sm" onClick={() => ctx.tasks.create(s.id, k === "publish" ? "pub" : "rep")}>交给 Loop</button></div></article>})}{skills.length === 0 && <div className="dim">这个空间还没有流程</div>}</div></section>;
+  return <section className="ops-workflows"><div className="tpl">{skills.map(s => { const k = s.id.split(".").pop() ?? ""; const rate = s.runs30d ? Math.round(s.ok30d / s.runs30d * 100) : null; return <article className="tpc" key={s.id}><div className="h"><span className="ic3"><Icon name={ICON[k] ?? "spark"} size={16}/></span><b>{s.title}</b><span className="dim mono" style={{ marginLeft: "auto", fontSize: 11 }}>v{s.version}</span></div><p>{s.about}</p><div className="rr">{rate != null ? `近 30 天 ${s.runs30d} 次 · 成功率 ${rate}%` : "还没跑过"}</div><div className="dim" style={{ fontSize: 11.5 }}>{schedText(s.schedule)}</div><div className="f"><span className={`st ${s.accounts.length ? "ok" : "fx"}`}>{s.accounts.length ? `${s.accounts.length} 个号在用` : "已有流程"}</span><button className="btn sm" onClick={() => ctx.tasks.create(s.id, k === "publish" ? "pub" : "rep")}>交给 Loop</button></div></article>})}{skills.length === 0 && <div className="dim">这个空间还没有流程</div>}</div></section>;
 }
 
 /** 实时提醒：展示增长异常账号和待确认评论。 */
@@ -269,7 +380,7 @@ function LiveOne({ ctx, l, reload }: { ctx: Ops; l: LiveView; reload: () => void
   const rank = (c:LiveView["comments"][number]) => c.status !== "pending" ? 2 : priority(c.text) ? 0 : 1;
   const ordered = [...l.comments].sort((a,b) => rank(a) - rank(b) || b.at - a.at);
   const send = async (c:{draftId:string}, text?:string) => { try { await ctx.comments.send(c.draftId, text); ctx.toast(text ? "已按修改稿排队，等待发送" : "已排队，等待发送"); reload(); ctx.refresh(); } catch(e) { ctx.toast(String(e), true); } };
-  return <div><div className="lvh"><span className="pd or" /><b>互动增长</b> · {l.title ? `「${l.title}」` : ""} · {l.handle}{l.publishedAt ? ` · 发布 ${ago(l.publishedAt)}` : ""}<span style={{ flex: 1 }} /><span className="dim">互动速度较高，回复按账号授权进行</span></div><div className="lvg"><div className="card lvm"><h4>互动速度对比</h4><div className="vel"><div><b>{pace ? `×${pace.toFixed(1)}` : "—"}</b><span>互动速度<br />对比平时</span></div>{l.series.length > 1 ? <svg width={W} height={H}>{l.median != null && <line x1={10} x2={W - 10} y1={Y(l.median)} y2={Y(l.median)} stroke="var(--fg3)" strokeDasharray="3 3" />}<path d={l.series.map((p,i) => `${i ? "L" : "M"}${X(p[0])} ${Y(p[1])}`).join("")} fill="none" stroke="var(--orange)" strokeWidth="2" /></svg> : <span className="dim" style={{ fontSize: 12 }}>读到第二次数据后画出走势</span>}</div><div className="kv"><span>赞评藏</span><b>{last ?? "—"}</b></div><div className="kv"><span>等你确认的评论</span><b style={{ color: pending ? "var(--orange)" : undefined }}>{pending} 条</b></div><div className="row2" style={{ marginTop: 10 }}><button className="btn sm" onClick={() => ctx.navigation.previewPhone(l.phoneId)}>看手机</button><button className="btn sm gh" onClick={() => ctx.navigation.account(l.accountId)}>账号详情</button></div></div><div className="card lvc"><h4>评论区 · 最新记录<span>{pending} 条待确认</span></h4>{ordered.map(c => <div key={c.draftId} className="lcm"><div className="q"><b>{c.user || "粉丝"}</b>{c.text}<span className="dim mono" style={{ marginLeft: "auto", fontSize: 10.5 }}>{hhmm(c.at)}</span></div>{c.status === "pending" ? <div className="hold">{edit[c.draftId] === undefined ? <div className="dr"><small>Loop 的草稿 · 等你确认</small>{c.reply}</div> : <div className="dr"><small>你的改法</small><input className="tin" style={{ padding: "6px 10px", fontSize: 13 }} value={edit[c.draftId]} onChange={e => setEdit({ ...edit, [c.draftId]: e.target.value })} /></div>}<div className="acts">{edit[c.draftId] === undefined ? <><button className="btn sm pri" onClick={() => send(c)}>通过</button><button className="btn sm" onClick={() => setEdit({ ...edit, [c.draftId]: c.reply })}>改一下</button><button className="btn sm gh" onClick={async () => { try { await ctx.comments.drop(c.draftId); reload(); ctx.refresh(); } catch(e) { ctx.toast(String(e), true); } }}>不回</button></> : <button className="btn sm pri" onClick={() => send(c, edit[c.draftId])}>发送并教它</button>}</div></div> : <div className="rp2"><small>Loop · {c.status === "dropped" ? "没有回" : c.status === "edited" ? "已确认修改稿" : "已确认回复"}</small>{c.status === "dropped" ? "—" : c.reply}</div>}</div>)}</div></div></div>;
+  return <div><div className="lvh"><span className="pd or" /><b>互动增长</b> · {l.title ? `「${l.title}」` : ""} · {l.handle}{l.publishedAt ? ` · 发布 ${ago(l.publishedAt)}` : ""}<span style={{ flex: 1 }} /><span className="dim">按账号授权回复</span></div><div className="lvg"><div className="card lvm"><h4>互动速度对比</h4><div className="vel"><div><b>{pace ? `×${pace.toFixed(1)}` : "—"}</b><span>互动速度<br />对比平时</span></div>{l.series.length > 1 ? <svg width={W} height={H} viewBox="0 0 300 90">{l.median != null && <line x1={10} x2={W - 10} y1={Y(l.median)} y2={Y(l.median)} stroke="var(--fg3)" strokeDasharray="3 3" />}<path d={l.series.map((p,i) => `${i ? "L" : "M"}${X(p[0])} ${Y(p[1])}`).join("")} fill="none" stroke="var(--orange)" strokeWidth="2" /></svg> : <span className="dim" style={{ fontSize: 12 }}>读到第二次数据后画出走势</span>}</div><div className="kv"><span>赞评藏</span><b>{last ?? "—"}</b></div><div className="kv"><span>等你确认的评论</span><b style={{ color: pending ? "var(--orange)" : undefined }}>{pending} 条</b></div><div className="row2" style={{ marginTop: 10 }}><button className="btn sm" onClick={() => ctx.navigation.previewPhone(l.phoneId)}>看手机</button><button className="btn sm gh" onClick={() => ctx.navigation.account(l.accountId)}>账号详情</button></div></div><div className="card lvc"><h4>评论区 · 最新记录<span>{pending} 条待确认</span></h4>{ordered.map(c => <div key={c.draftId} className="lcm"><div className="q"><b>{c.user || "粉丝"}</b>{c.text}<span className="dim mono" style={{ marginLeft: "auto", fontSize: 10.5 }}>{hhmm(c.at)}</span></div>{c.status === "pending" ? <div className="hold">{edit[c.draftId] === undefined ? <div className="dr"><small>Loop 的草稿 · 等你确认</small>{c.reply}</div> : <div className="dr"><small>你的改法</small><input className="tin" style={{ padding: "6px 10px", fontSize: 13 }} value={edit[c.draftId]} onChange={e => setEdit({ ...edit, [c.draftId]: e.target.value })} /></div>}<div className="acts">{edit[c.draftId] === undefined ? <><button className="btn sm pri" onClick={() => send(c)}>通过</button><button className="btn sm" onClick={() => setEdit({ ...edit, [c.draftId]: c.reply })}>改一下</button><button className="btn sm gh" onClick={async () => { try { await ctx.comments.drop(c.draftId); reload(); ctx.refresh(); } catch(e) { ctx.toast(String(e), true); } }}>不回</button></> : <button className="btn sm pri" onClick={() => send(c, edit[c.draftId])}>发送并教它</button>}</div></div> : <div className="rp2"><small>Loop · {c.status === "dropped" ? "没有回" : c.status === "edited" ? "已确认修改稿" : "已确认回复"}</small>{c.status === "dropped" ? "—" : c.reply}</div>}</div>)}</div></div></div>;
 }
 
 const KIND_C: Record<string, string> = { publish: "var(--orange)", reply_comments: "var(--blue)", read_stats: "var(--mint)", warmup: "var(--amber)", morning_check: "var(--violet)" };
@@ -280,14 +391,18 @@ function Calendar({ ctx, accounts, tick }: { ctx: Ops; accounts: readonly Accoun
   const [items, setItems] = useState<CalItem[]>([]);
   const day0 = new Date(); day0.setHours(0, 0, 0, 0);
   const from = day0.getTime() + off * 7 * 86_400_000 - ((day0.getDay() + 6) % 7) * 86_400_000;
-  useEffect(() => { ctx.calendar(from).then(setItems).catch((e) => ctx.toast(String(e), true)); }, [from, tick]);
+  useEffect(() => {
+    let current = true;
+    ctx.calendar(from).then(rows => { if (current) setItems(rows); })
+      .catch(e => { if (current) ctx.toast(String(e), true); });
+    return () => { current = false; };
+  }, [from, tick]);
   const days = Array.from({ length: 7 }, (_, i) => new Date(from + i * 86_400_000));
   const WD = ["日", "一", "二", "三", "四", "五", "六"];
   return (
     <div className="calg">
       <div className="calnote">
-        <span>同一部手机上的发布会自动错开 ≥ 20 分钟，夜间休息不跑</span>
-        {Object.entries({ publish: "发布", reply_comments: "回评论", read_stats: "读数据", warmup: "养号", morning_check: "晨检" }).map(([k, l]) => <span key={k}><i style={{ background: KIND_C[k] }} />{l}</span>)}
+        {Object.entries(TASK).map(([k, l]) => <span key={k}><i style={{ background: KIND_C[k] }} />{l}</span>)}
         <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
           <button className="btn sm gh" onClick={() => setOff(off - 1)}>‹ 上周</button>
           <button className="btn sm gh" onClick={() => setOff(0)}>本周</button>
@@ -305,29 +420,27 @@ function Calendar({ ctx, accounts, tick }: { ctx: Ops; accounts: readonly Accoun
 }
 
 function Row({ a, ctx, days, items }: { a: AccountView; ctx: Ops; days: Date[]; items: CalItem[] }) {
-  const p = ctx.devices.find((x) => x.id === a.phoneId);
-  return (
-    <>
-      <div className="c0" style={{ cursor: "pointer" }} onClick={() => ctx.navigation.account(a.id)}>
-        <span className="ava" style={{ width: 26, height: 26, fontSize: 11, borderRadius: "50%", background: "linear-gradient(135deg,#d9cbb0,#8c7b62)", color: "#1a160f", display: "grid", placeItems: "center" }}>{a.avatar?<img width="26" height="26" style={{borderRadius:"50%"}} src={a.avatar} alt=""/>:a.handle.replace(/^@/,"").slice(0,1)||"号"}</span>
-        <span style={{ minWidth: 0 }}><span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.handle}</span><span className="dim" style={{ fontSize: 11 }}>手机 {p?.name ?? ""}</span></span>
-      </div>
-      {days.map((d) => {
-        const end = d.getTime() + 86_400_000;
-        const list = items.filter((x) => x.at >= d.getTime() && x.at < end);
-        const groups=list.map(first=>({first,k:first.kind,n:1}));
-        return (
-          <div key={d.getTime()}>
-            {groups.map((g, i) => (
-              <button key={i} onClick={()=>ctx.navigation.calendarItem(g.first)} className={`cp2 ${g.first.status === "failed" ? "failed" : g.first.status === "done" || g.first.status === "published" ? "done" : ""}`} style={{ ["--c" as any]: KIND_C[g.k] ?? "var(--blue)" }}
-                title={`${g.first.title} · ${g.first.status}`}>
-                <small>{hhmm(g.first.at)}{g.n > 1 ? ` ×${g.n}` : ""}{g.first.status === "planned" ? " · 计划" : g.first.status === "scheduled" ? " · 已排期" : g.first.status === "draft" ? " · 待确认" : ""}</small>
-                {g.first.kind === "publish" ? g.first.title || "发布" : g.first.title}
-              </button>
-            ))}
-          </div>
-        );
-      })}
-    </>
-  );
+  const labels: Record<string, string> = { planned: "计划", scheduled: "已排期", draft: "待确认", failed: "失败", done: "已完成", published: "已发布" };
+  return <>
+    <div className="c0">
+      <button className="ops-link" title={"手机 " + a.phone} onClick={() => ctx.navigation.account(a.id)}><Identity a={a}/></button>
+    </div>
+    {days.map(d => {
+      const end = d.getTime() + 86_400_000;
+      const list = items.filter(x => x.at >= d.getTime() && x.at < end).sort((x,y) => x.at - y.at);
+      return <div key={d.getTime()}>
+        {list.map((item, i) => {
+          const done = item.status === "done" || item.status === "published";
+          const title = item.title || TASK[item.kind] || "任务";
+          const status = labels[item.status] ?? item.status;
+          const color = item.status === "failed" ? "var(--red)" : KIND_C[item.kind] ?? "var(--blue)";
+          return <button key={i} onClick={() => ctx.navigation.calendarItem(item)} className={done ? "cp2 done" : "cp2"}
+            style={{ "--c": color } as React.CSSProperties} title={title + " · " + status}>
+            <small>{hhmm(item.at)} {done ? "✓" : status}</small>
+            {title}
+          </button>;
+        })}
+      </div>;
+    })}
+  </>;
 }

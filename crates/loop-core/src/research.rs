@@ -170,6 +170,7 @@ fn source_row<'a>(facts: &'a Value, id: &str) -> Option<&'a Value> {
         "feedback",
         "messages",
         "phone",
+        "exports",
     ]
     .iter()
     .flat_map(|key| facts[key].as_array().into_iter().flatten())
@@ -268,6 +269,25 @@ pub fn save_chat(store: &Store, account: &str, thread: &str, args: &Value) -> Re
         );
     }
     observed["phone"] = json!(phone);
+    // A completed export is evidence about the artifact only. Require separate
+    // feedback or observations for any account lesson and never persist local paths.
+    let mut exports = Vec::new();
+    for id in finding.sources.iter().filter(|s| s.starts_with("computer_")) {
+        ensure!(args["_wake"].is_null() && finding.sources.iter().any(|s| !s.starts_with("computer_")),
+            "成片只能证明制作结果，复盘需另附用户反馈或业务样本");
+        let (at, width, height, seconds): (i64, i64, i64, f64) = tx.query_row(
+            "SELECT c.ended_at, json_extract(e.payload,'$.video.width'),
+                json_extract(e.payload,'$.video.height'),json_extract(e.payload,'$.video.seconds')
+             FROM computer_task c JOIN thread t ON t.id=c.thread_id
+             JOIN computer_task_event e ON e.task_id=c.id AND e.kind='finished'
+             WHERE c.id=?1 AND c.thread_id=?2 AND t.memory_account=?3 AND c.status='done'
+               AND json_extract(e.payload,'$.video.bytes')>0",
+            params![id,thread,account],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        ).context("缺少当前账号、当前话题已核验的成片回执")?;
+        exports.push(json!({"id":id,"at":at,"text":format!("成片核验 · {width}×{height} · {seconds} 秒")}));
+    }
+    observed["exports"] = json!(exports);
     let observed_at = observed_at(&finding, &observed, Some(&args["_urls"]), now)?;
     if let Some(epoch) = args["_epoch"].as_i64() {
         ensure!(

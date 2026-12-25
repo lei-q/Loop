@@ -57,20 +57,23 @@ function estimate(screen:ConversationScreen){
  return {stage:progress,temp};
 }
 export function liveContact(rows:Capture[],app:string,phone:string,now=Date.now()):[Contact,Customer]{
- const {screen,at}=rows[rows.length-1];
- const {title:name,lines}=screen;
- const msgs=lines.map((l,i)=>({id:"line-"+i,x:l.text, f:l.side==="me"?"me" as const:"o" as const}));
+ const {screen,at,context}=rows[rows.length-1];
+ const {title:name}=screen;
+ const lines=screen.lines.length&&context?.length?context:screen.lines;
+ const msgs=lines.map((l,i)=>({id:"line-"+i,x:l.text, f:l.side==="me"?"me" as const:l.side==="other"?"o" as const:"sys" as const}));
  const last=lines[lines.length-1]?.text??"暂无可读消息";
- const incomingMsg=[...msgs].reverse().find(m=>m.f==="o")??msgs[msgs.length-1];
+ const incomingMsg=[...msgs].reverse().find(m=>m.f==="o");
  const incomingText=incomingMsg?.x??'';
- const incoming=!!lines.length&&lines[lines.length-1].side!=="me";
+ const tail=lines[lines.length-1];
+ const incoming=tail?.side==="other";
  const all=lines.map(l=>l.text).join(" ");
  const hits=topics.filter(([,pattern])=>pattern.test(all));
  const focus=topics.find(([,pattern])=>pattern.test(incomingText))??hits[0];
- const complaint=topics[4][1].test(incomingText);
- const financial=payment.test(incomingText);
+ const turn=lines.slice(lines.map(l=>l.side).lastIndexOf("me")+1).filter(l=>l.side==="other");
+ const complaint=turn.some(l=>topics[4][1].test(l.text));
+ const financial=turn.some(l=>payment.test(l.text));
  const base:Draft={k:"起草",lv:financial?3:2,x:"",why:"结合双方最近的对话起草，发送前请核对内容。",cf:"请核对当前应用、收件人和正文，再确认发送。",lk:"涉及款项，请亲自在手机上确认并发送。"};
- const {stage,temp}=estimate(screen);
+ const {stage,temp}=estimate({...screen,lines});
  const series:(number|null)[]=Array(9).fill(null);
  const events:Contact["events"]=[];
  const ports:Contact["ports"]=[];
@@ -79,17 +82,19 @@ export function liveContact(rows:Capture[],app:string,phone:string,now=Date.now(
    const d=new Date(r.at);
    const idx=8-Math.round((Date.UTC(today.getFullYear(),today.getMonth(),today.getDate())-Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()))/86400000);
    if(idx<0||idx>8)continue;
-   const v=estimate(r.screen);series[idx]=v.temp;events.push([idx,STAGES[v.stage]]);
-    ports.push({d:idx,s:["当前会话已更新", !msgs.length?"暂无可读消息":r.at===at?["已用于生成本次回复",[msgs[msgs.length-1].id]]:"已用于历史会话"]});
+   const v=estimate({...r.screen,lines:r.screen.lines.length?r.context??r.screen.lines:[]});
+   series[idx]=v.temp;events.push([idx,STAGES[v.stage]]);
+   const latest=r.screen.lines[r.screen.lines.length-1];
+   ports.push({d:idx,s:[!latest?"暂无可读消息":r.at===at?["查看最近一条原文",[msgs[msgs.length-1].id]]:latest.text]});
  }
  const col=["#cfe3d8","#6f9c86"];
  const care:Contact["care"]=hits.map(([label,re])=>{const ids=msgs.filter(m=>re.test(m.x)).map(m=>m.id);return [label,Math.min(1,ids.length/3),ids]});
  const time=new Date(at).toLocaleString();
   const c:Contact={screen,name,org:app,full:"未提供",role:"未提及",kind:"未分类",type:"",stage,tie:phone,since:time,value:"未提及金额",col,
-   wait:incoming?"待你回复":undefined,follow:incoming?undefined:!lines.length?"新会话":"等对方回复",status:["bl",STAGES[stage]],last,
+   wait:incoming?"待你回复":undefined,follow:incoming?undefined:!tail?"暂无可读消息":tail.side==="unknown"?"来源待核对":"等对方回复",status:["bl",STAGES[stage]],last,
    temp:series,trust:Array(9).fill(null),events,msgs,ports:ports.length?ports:[{d:8,s:[last]}],
-    intent:!lines.length?{t:last,c:0,ev:[]}:{t:focus?"可见话题 · "+focus[0]:"最近会话已更新",c:0,ev:[incomingMsg.id]},
-   care,mines:financial?[["涉及款项","核实后亲自发送",[msgs[msgs.length-1].id]]]:[],
+    intent:!tail?{t:last,c:0,ev:[]}:{t:focus?"可见话题 · "+focus[0]:"查看最近消息",c:0,ev:focus?msgs.filter(m=>focus[1].test(m.x)).map(m=>m.id):[msgs[msgs.length-1].id]},
+   care,mines:financial?[["涉及款项","核实后亲自发送",msgs.filter((m,i)=>turn.includes(lines[i])&&payment.test(m.x??"")).map(m=>m.id)]]:[],
     play:base.why,gaps:[],facts:care.map(([label,,ids])=>[label,"已从当前会话识别",ids]),
    summary:phone+" · "+STAGES[stage]+"（按可见文字估计）",reminder:["核对投屏中的联系人与登录身份",[]],
    drafts:[base],

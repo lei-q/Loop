@@ -278,7 +278,10 @@ async fn download(c: &Config, r: Resource) -> Result<()> {
         .timeout(Duration::from_secs(300))
         .build()?;
     let auth: Value = client
-        .post("https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal")
+        .post(format!(
+            "{}/open-apis/auth/v3/tenant_access_token/internal",
+            c.brand.api()
+        ))
         .json(&json!({"app_id":c.app,"app_secret":c.secret}))
         .send()
         .await?
@@ -290,8 +293,10 @@ async fn download(c: &Config, r: Resource) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("缺少令牌"))?;
     let response = client
         .get(format!(
-            "https://open.feishu.cn/open-apis/im/v1/messages/{}/resources/{}",
-            r.message, r.key
+            "{}/open-apis/im/v1/messages/{}/resources/{}",
+            c.brand.api(),
+            r.message,
+            r.key
         ))
         .query(&[("type", r.kind)])
         .bearer_auth(token)

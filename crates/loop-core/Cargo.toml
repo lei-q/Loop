@@ -34,3 +34,7 @@ windows = { version = "0.62", features = ["Foundation", "Globalization", "Graphi
 
 [build-dependencies]
 cc = "1"
+
+[[test]]
+name = "business_navigation"
+harness = false

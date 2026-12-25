@@ -3,8 +3,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Ctx } from "../../LoopApp";
 import { invoke } from "../../transport";
 import { SectionHead } from "../../ui/kit";
+import "./Feishu.css";
 
 type Status = {
+  brand: "feishu" | "lark";
+  id: string;
+  label: string;
   app: string;
   history: boolean;
   connected: boolean;
@@ -16,34 +20,32 @@ type Status = {
   scan: { active: boolean; qr: string; error: string };
 };
 const request = (action: string, args: Record<string, unknown> = {}) =>
-  invoke<Status>("creative_feishu", { action, ...args });
+  invoke<Status[]>("creative_feishu", { action, ...args });
 const scope = "im:message.p2p_msg:readonly";
+const platform = (brand: Status["brand"]) => brand === "lark" ? "Lark" : "飞书";
+const botName = (s: Status) => s.label || "机器人 · " + s.app.slice(-6);
+const summary = (s: Status) => s.scan.active ? "等待扫码" : s.error ? "连接异常"
+  : !s.connected ? "正在连接" : s.bound ? "收录中" : s.authorized ? "等待首条消息" : "等待配对";
 
 export function Feishu({ ctx }: { ctx: Ctx }) {
-  const [status, setStatus] = useState<Status>();
-  const [app, setApp] = useState("");
-  const [secret, setSecret] = useState("");
-  const [history, setHistory] = useState(false);
+  const [bots, setBots] = useState<Status[]>([]);
+  const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const seq = useRef(0);
-  const current = useRef<Status | undefined>(undefined);
-  function apply(s: Status) {
-    const last = current.current;
-    if (!last || last.app !== s.app || (last.scan.active && !s.scan.active) || last.history !== s.history) {
-      setApp(s.app);
-      setHistory(s.history);
-      setSecret("");
-    }
-    current.current = s;
-    setStatus(s);
-  }
+  const saved = bots.filter(b => b.app);
+  const draft = bots.find(b => !b.app);
+  const status = bots.find(b => b.id === selected) ?? bots.find(b => b.scan.active) ?? bots[0];
   useEffect(() => {
+    if (busy) return;
     const read = async () => {
       const n = ++seq.current;
       try {
-        const s = await request("status");
-        if (n === seq.current) apply(s);
+        const rows = await request("status");
+        if (n === seq.current) {
+          setBots(rows);
+          setSelected(old => rows.some(b => b.id === old) ? old : (rows.find(b => b.scan.active) ?? rows[0])?.id ?? "");
+        }
       } catch (e) {
         if (n === seq.current) setError(String(e));
       }
@@ -54,40 +56,96 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
       ++seq.current;
       clearInterval(timer);
     };
-  }, []);
-  async function run(action: string) {
-    if (action === "disconnect" && !confirm("断开飞书并删除本机凭证？已收录的创意会保留。")) return;
+  }, [busy]);
+  function select(id: string) {
+    setError("");
+    setSelected(id);
+  }
+  async function execute(bot: Status, action: string, args: Record<string, unknown> = {}) {
+    if (action === "disconnect" &&
+        !confirm("断开「" + botName(bot) + "」并清除它的本机凭证？其他机器人和已收录的内容会保留。")) return;
     ++seq.current;
     setBusy(true);
-    setError("");
+    select(bot.id);
     try {
-      const s = await request(
-        action,
-        action === "connect" ? { app, secret, history } : action === "scan" ? { history } : {},
-      );
-      ++seq.current;
-      apply(s);
-      setSecret("");
+      const rows = await request(action, { bot: bot.id, ...args });
+      setBots(rows);
+      if (action === "disconnect") setSelected(rows[0]?.id ?? "");
     } catch (e) {
       setError(String(e));
     } finally {
       setBusy(false);
     }
   }
-  const id = status?.app;
-  const active = status?.scan.active;
-  const ready = status?.bound && status.connected;
+  return (
+    <>
+      <SectionHead title="飞书收录" sub="飞书和 Lark 可以同时连接。链接汇入同一个创意橱窗，照片、视频和文件存入「文件 → 收到」。">
+        <button className="btn" onClick={ctx.back && ctx.nav.tab==="feishu" ? ctx.back : ()=>ctx.go({page:"space",id:"creative"})}>
+          打开创意橱窗
+        </button>
+      </SectionHead>
+      {saved.length > 0 && draft && (
+        <section className="card set-card feishu-list" aria-label="飞书机器人">
+          <div className="row2">
+            <h3 className="h4" style={{ flex: 1, margin: 0 }}>我的机器人 · {saved.length}</h3>
+            <button className="btn pri sm" disabled={busy || status === draft} onClick={() => select(draft.id)}>
+              {draft.scan.active ? "继续扫码" : "＋ 添加机器人"}
+            </button>
+          </div>
+          {saved.map(b => (
+            <button key={b.id} className="feishu-bot" disabled={busy} aria-pressed={b === status}
+              onClick={() => select(b.id)}>
+              <span>{botName(b)}<small>{platform(b.brand)} · {b.app}</small></span>
+              <span className={b.error ? "failed" : b.bound && b.connected ? "receiving" : ""}>{summary(b)}</span>
+            </button>
+          ))}
+        </section>
+      )}
+      {error && <div role="alert" style={{ color: "var(--red)" }}>{error}</div>}
+      {status && <BotSettings key={status.id} ctx={ctx} status={status} busy={busy}
+        execute={(action, args) => execute(status, action, args)} />}
+    </>
+  );
+}
+
+function BotSettings({ ctx, status, busy, execute }: {
+  ctx: Ctx;
+  status: Status;
+  busy: boolean;
+  execute: (action: string, args?: Record<string, unknown>) => Promise<void>;
+}) {
+  const id = status.app;
+  const [manualBrand, setManualBrand] = useState<Status["brand"]>("feishu");
+  const brand = id ? status.brand : manualBrand;
+  const domain = brand === "lark" ? "larksuite.com" : "feishu.cn";
+  const scanApp = id ? platform(brand) : "飞书或 Lark";
+  const [app, setApp] = useState(id);
+  const [secret, setSecret] = useState("");
+  const [label, setLabel] = useState(status.label);
+  const [history, setHistory] = useState(status.history);
+  useEffect(() => {
+    setApp(id);
+    setHistory(status.history);
+    setSecret("");
+  }, [id, status.history]);
+  async function run(action: string) {
+    await execute(action === "connect" && brand === "lark" ? "connectLark" : action,
+      action === "connect" ? { app, secret, history } : action === "scan" ? { history } : {});
+    setSecret("");
+  }
+  const active = status.scan.active;
+  const ready = status.bound && status.connected;
   const open = (url: string) => openUrl(url).catch(() => ctx.toast("无法打开，请检查默认浏览器", true));
   const permission = (key: string) =>
     open(
-      "https://open.feishu.cn/app/" +
+      "https://open." + domain + "/app/" +
         encodeURIComponent(id!) +
         "/auth?q=" +
         encodeURIComponent(key) +
         "&op_from=openapi",
     );
   const connect = () => run("scan");
-  const problem = error || status?.scan.error || (!active && (status?.error || status?.warning));
+  const problem = status.scan.error || (!active && (status.error || status.warning));
   const copy = (value: string) =>
     navigator.clipboard
       .writeText(value)
@@ -95,32 +153,37 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
       .catch(() => ctx.toast("请选中文字复制", true));
   return (
     <>
-      <SectionHead title="飞书收录" sub="私聊机器人，链接收进创意橱窗，照片、视频和文件存入「文件 → 收到」。">
-        <button className="btn" onClick={ctx.back && ctx.nav.tab==="feishu" ? ctx.back : ()=>ctx.go({page:"space",id:"creative"})}>
-          打开创意橱窗
-        </button>
-      </SectionHead>
       <section className="card set-card" style={{ display: "grid", gap: 14, lineHeight: 1.65 }}>
         <div className="row2">
           <h3 className="h4" style={{ margin: 0, flex: 1 }}>
             {active
-              ? "用手机飞书扫一扫"
+              ? "用" + scanApp + "扫码"
               : ready
-                ? "飞书已连接"
+                ? botName(status)
                 : !id
-                  ? "连接飞书"
-                  : status?.authorized
-                    ? "发送第一条创意"
-                    : status?.bound
-                      ? "正在重新连接"
+                  ? "连接飞书或 Lark"
+                  : status.bound
+                    ? "正在重新连接"
+                    : status.authorized
+                      ? "发送第一条创意"
                       : "完成机器人配对"}
           </h3>
           {id && !active && (
             <span role="status" style={{ color: ready ? "var(--mint)" : "var(--fg3)" }}>
-              {ready ? "● 收录中" : status?.connected ? "等待第一条消息" : "正在连接…"}
+              {ready ? "● 收录中" : summary(status)}
             </span>
           )}
         </div>
+        {id && !active && (
+          <div className="row2">
+            <input aria-label="机器人备注名" placeholder="备注名，例如工作号、个人号" maxLength={32}
+              value={label} onChange={e => setLabel(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
+            <button className="btn sm" disabled={busy || label.trim() === status.label}
+              onClick={() => { setLabel(label.trim()); void execute("rename", { label: label.trim() }); }}>
+              保存备注
+            </button>
+          </div>
+        )}
         {active ? (
           <div style={{ display: "grid", justifyItems: "center", gap: 12, textAlign: "center" }}>
             {status.scan.qr ? (
@@ -128,14 +191,14 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
                 src={status.scan.qr}
                 width={268}
                 height={268}
-                alt="飞书授权二维码"
+                alt={scanApp + "授权二维码"}
                 style={{ background: "white", borderRadius: 12, maxWidth: "100%" }}
               />
             ) : (
-              <span role="status">正在向飞书获取二维码…</span>
+              <span role="status">正在获取二维码…</span>
             )}
             <div>
-              打开手机飞书 → 右上角「＋」→ 扫一扫
+              打开手机上的{scanApp}，使用「扫一扫」
               <br />
               <small>
                 {id ? "确认给现有机器人补充收录权限。" : "确认创建「Loop 创意助手」并允许接收你发给它的单聊消息。"}
@@ -151,12 +214,12 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
             {!id && (
               <>
                 <div>
-                  用手机飞书扫码确认，Loop 会帮你创建机器人并填好所需权限。
+                  在手机上切换到要连接的账号，再用飞书或 Lark 扫码。Loop 会自动识别平台，创建机器人并填好所需权限。
                   <small>无需填写密钥。部分企业需要管理员批准应用。</small>
                 </div>
                 <div>
                   <button className="btn pri" disabled={!status || busy} onClick={connect}>
-                    扫码连接飞书
+                    扫码连接飞书或 Lark
                   </button>
                 </div>
               </>
@@ -199,10 +262,10 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
                   <button
                     className={status.authorized || status.bound ? "btn pri" : "btn"}
                     onClick={() =>
-                      open("https://applink.feishu.cn/client/bot/open?appId=" + encodeURIComponent(id))
+                      open("https://applink." + domain + "/client/bot/open?appId=" + encodeURIComponent(id))
                     }
                   >
-                    打开飞书机器人 ↗
+                    打开{platform(brand)}机器人 ↗
                   </button>
                   <button className="btn gh" onClick={()=>permission("im:resource")}>开通文件接收权限</button>
                   {(status.authorized || status.bound) && (
@@ -244,7 +307,7 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
           >
             <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />
             <span>
-              补收电脑离线时的创意<small>需要飞书额外授权读取历史消息。Loop 只补收配对后的机器人单聊。</small>
+              补收电脑离线时的创意<small>需要额外授权读取历史消息。Loop 只补收配对后的机器人单聊。</small>
             </span>
           </label>
         )}
@@ -267,15 +330,28 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
         <details className="card set-card">
           <summary style={{ cursor: "pointer" }}>手动设置与排查</summary>
           <div style={{ display: "grid", gap: 12, lineHeight: 1.7, marginTop: 12 }}>
+            {!id && (
+              <label className="row2">
+                机器人所属平台
+                <select value={manualBrand} onChange={e => {
+                  setManualBrand(e.target.value === "lark" ? "lark" : "feishu");
+                  setApp("");
+                  setSecret("");
+                }}>
+                  <option value="feishu">飞书（中国大陆）</option>
+                  <option value="lark">Lark（海外版）</option>
+                </select>
+              </label>
+            )}
             <div>
-              1. 在飞书开放平台创建企业自建应用，添加机器人，复制「凭证与基础信息」里的两项内容。{" "}
-              <button className="btn sm" onClick={() => open("https://open.feishu.cn/app")}>
+              1. 在{platform(brand)}开放平台选中或创建自建应用，添加机器人，复制「凭证与基础信息」里的两项内容。{" "}
+              <button className="btn sm" onClick={() => open("https://open." + domain + "/app")}>
                 打开开放平台 ↗
               </button>
             </div>
             <label style={{ display: "grid", gap: 5 }}>
               App ID
-              <input autoComplete="off" placeholder="cli_…" value={app} onChange={(e) => setApp(e.target.value)} />
+              <input readOnly={!!id} autoComplete="off" placeholder="cli_…" value={app} onChange={(e) => setApp(e.target.value)} />
             </label>
             <label style={{ display: "grid", gap: 5 }}>
               App Secret
@@ -317,11 +393,11 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
           </div>
         </details>
       )}
-      <small className="dim">请使用中国大陆版飞书。应用密钥以明文保存在本机工作库旁，请勿共享配置文件。</small>
+      <small className="dim">应用密钥以明文保存在本机工作库旁，请勿共享配置文件。</small>
       {id && !active && (
         <div>
           <button className="btn gh" disabled={busy} onClick={() => run("disconnect")}>
-            断开并清除凭证
+            断开此机器人并清除凭证
           </button>
         </div>
       )}

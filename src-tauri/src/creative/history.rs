@@ -13,7 +13,7 @@ pub(super) async fn sync(inbox: &Inbox, client: &reqwest::Client, cancel: &Cance
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        checkpoint(inbox, client, &c, cancel, "https://open.feishu.cn").await;
+        checkpoint(inbox, client, &c, cancel, c.brand.api()).await;
         tokio::time::sleep(Duration::from_secs(300)).await;
     }
 }
@@ -38,7 +38,7 @@ async fn checkpoint(
     }
     let updated = Config {
         cursor: end,
-        ..c.clone()
+        ..s.config.clone()
     };
     if inbox.persist(&updated).is_ok() {
         s.config = updated;

@@ -6,10 +6,10 @@
  * A turn collects what it did: `steps` (short labels, shown under the answer) and `changes`
  * (what was written, each undoable from the chat).
  */
+import { inventory, videoRequest } from "../computer/capabilities";
 import { tool } from "ai";
 import { findingSchema, withMetrics } from "../operations/research";
 import { z } from "zod";
-import { specialistAgentIds } from "../planner/agent-profiles";
 import { callHost } from "../src/host";
 import { Decision, decisionGuide } from "../reflection/preference";
 import { asksWarmup, fits, flowApp, phoneTarget, ungroundedPlatform, xhsApp, type App, type Flow, type Target } from "../phone/phone-target";
@@ -115,7 +115,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
   // Errors go back to the model as text so it can fix the call (wrong name, empty field…).
   const authorize = ctx.approvePlan ?? (host === viaLoop ? approvePlan : undefined);
   let cancelled = false;
-  const run = async (name: string, args: unknown, label: string) => {
+  const invoke = async (name: string, args: unknown, label: string) => {
     // A goal-only proposal writes nothing. The user resolves it on the account card.
     const proposal = name === "update_persona" && typeof (args as {goal?:unknown}).goal === "string"
       && Object.keys(args as object).every(key => key === "account" || key === "goal");
@@ -148,6 +148,22 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     } catch (e) {
       return { error: (e as Error).message };
     }
+  };
+  // Same tool and same semantic input in one turn share a single registration,
+  // including concurrent calls or a lost receipt. Never share across turns/accounts.
+  const registrations = new Map<string, Promise<any>>();
+  const run = (name: string, args: unknown, label: string) => {
+    if (!["run_sma", "phone_task", "run_skill", "computer_task", "publish_post"].includes(name)) {
+      return invoke(name, args, label);
+    }
+    const key = JSON.stringify([name, args], (_, v) =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
+    const previous = registrations.get(key);
+    if (previous) return previous;
+    const receipt = invoke(name, args, label);
+    registrations.set(key, receipt);
+    return receipt;
   };
   return {
     list_accounts: tool({
@@ -275,18 +291,6 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         return result;
       },
     }),
-    delegate: tool({
-      description: "把一个专业工作交给内置 Agent。只能委派一层，子 Agent 返回结构化成果，LOOP 负责验收和汇总。简单任务自己完成，只有需要独立专业上下文时才委派。",
-      inputSchema: z.object({
-        agent: z.enum(specialistAgentIds()).describe("专业 Agent id"),
-        goal: z.string().describe("交付目标，写清需要产出的成果和验收标准"),
-        input: z.record(z.string(), z.any()).optional().describe("给专业 Agent 的结构化输入"),
-      }),
-      execute: async (args) => {
-        if (turn.tainted || !ctx.threadId) return { error: "不能从系统通知或外部内容启动 Agent 委派。" };
-        return run("delegate", { ...args, _thread: ctx.threadId }, `委派给 ${args.agent}：${args.goal.slice(0, 20)}`);
-      },
-    }),
     run_skill: tool({
       description:
         "仅当目标应用和要求都匹配时，才在手机上跑一次流程；不匹配就改用 phone_task。带上它的参数（「可用流程」里写着每条流程要哪些参数）。只是排上：跑完会在这个话题里自己说结果，你不用等，也别编结果。" +
@@ -328,14 +332,14 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     phone_task: tool({
       description:
         "把手机操作作为一个完整目标交给 Loop。只打开一个 App 也用 phone_task，goal 写「只打开某 App，不做其他操作」；打开后还要办事就合成一个任务，不要拆成点击、滑动等单步指令。登记不代表已完成：你的回复发出后才开始做，遇到只有用户能决定的事会在话题里问他，做完会把结果带回这个话题。" +
-        "手机上干活的那个助手看不到这段对话，只能看到 goal 和 brief，所以要写全。一部手机一次只做一件事。续办时写清已完成项和待核验项。",
+        "手机引擎看不到这段对话，只能看到 goal 和 brief，所以要写全。一部手机一次只做一件事。续办时写清已完成项和待核验项。",
       inputSchema: z.object({
         goal: z.string().describe("整件事，一两句中文，带上用户给的关键词、数量、原文"),
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
         account: z.string().optional().describe("具体平台账号名或 id；用户明确指定账号时必须填写，不能用手机上的全部账号代替"),
         app: z.string().optional().describe("用户指定的目标 App 包名，不确定就用 get_phone 查；当前软件或页面省略，不要套用历史包名"),
         brief: z.string().optional().describe("这件事的背景：对话里已经定下来的东西、用户的偏好、哪些地方不能碰。一两段，别抄整段对话"),
-        step: z.number().int().optional().describe("这件事是工作单的第几步：填了，手机上的助手会知道自己是第几步、前面几步办成了什么，任务结束时这一步自己标好"),
+        step: z.number().int().optional().describe("这件事是工作单的第几步：填了，手机引擎会知道自己是第几步、前面几步办成了什么，任务结束时这一步自己标好"),
         explore: z.boolean().optional().describe("摸索：只读地把这类事在 App 里怎么走摸一遍（不付款、不提交、不发送），返回现场观察。用户要实际执行时直接办。"),
         research: z.boolean().optional().describe("兼容旧参数。需要教程时在对话中先读取网页搜索技能，核对后把操作线索交给手机。"),
       }),
@@ -367,10 +371,30 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       inputSchema: z.object({ id: z.string() }),
       execute: (args) => run("phone_task_stop", { ...args, _thread: ctx.threadId ?? null }, "让手机任务停下"),
     }),
+    inspect_capabilities: tool({
+      description: "按需查能力。默认检查 Codex 配置、制作和验收工具版本。all 还返回已连接的手机、可选流程和 MCP 开放范围。仅探测，不安装、不运行任务。",
+      inputSchema: z.object({ scope: z.enum(["computer", "all"]).optional() }),
+      execute: async ({scope}) => {
+        const computer = await inventory(async () => host("computer_capabilities", {}));
+        if (scope !== "all") return computer;
+        const overview = await host("about_loop", {}).catch(() => null);
+        return {
+          ...computer, phones: overview?.phones ?? null,
+          flows: ctx.flows?.map(f => f.id) ?? [],
+          mcp: Array.isArray(overview?.mcp) ? overview.mcp.map((item: any) => ({
+            name: item.name, chat: item.usableInChat, phone: item.usableInPhoneTasks,
+          })) : null,
+        };
+      },
+    }),
     computer_task: tool({
-      description: "把电脑上的文件、脚本或资料处理交给本地 Codex。只写清最终目标，不要把电脑操作拆成一步步工具调用。任务会在后台运行，完成或失败会回到这个话题。默认只写入 Loop 的工作区；需要联网时明确填 network=true。",
-      inputSchema: z.object({ goal: z.string(), folder: z.string().optional(), readOnly: z.boolean().optional(), network: z.boolean().optional() }),
-      execute: (args) => run("computer_task", { ...args, _thread: ctx.threadId ?? null }, `交给 Codex 做：${args.goal.slice(0, 20)}`),
+      description: "实际制作视频或动画用本地 Codex，交付成片填 video=true。也可处理电脑文件、脚本或资料。只写清最终目标，不要把电脑操作拆成一步步工具调用。任务会在后台运行，完成或失败会回到这个话题。默认只写入 Loop 的工作区；需要联网时明确填 network=true。",
+      inputSchema: z.object({ goal: z.string(), folder: z.string().optional(), readOnly: z.boolean().optional(), network: z.boolean().optional(), video: z.boolean().optional().describe("需要交付 MP4 成片并核验，脚本、分析或只读任务不填") }),
+      execute: (args) => {
+        if (args.video && args.readOnly) return {error:"只读任务不能导出成片"};
+        const video = !args.readOnly && (args.video ?? videoRequest(args.goal));
+        return run("computer_task", { ...args, ...(video ? {video:true} : {}), _thread: ctx.threadId ?? null }, `交给 Codex 做：${args.goal.slice(0, 20)}`);
+      },
     }),
     computer_task_stop: tool({
       description: "停止后台电脑任务。",
@@ -438,7 +462,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: (args) => run("update_persona", args, args.goal!==undefined ? `提议目标 · ${name(args.account)}` : `修改 ${name(args.account)} 的人设`),
     }),
     add_memory: tool({
-      description: "给一个账号记下一条记忆（回评论、写文案时会用到）。kind：rule 规矩（要做/不要做的）、audience 观众（粉丝是谁、喜欢什么）、pattern 规律、lesson 教训。读过网页、屏幕或附件的那一轮，这条会先放进待确认（工具会告诉你），要如实告诉用户。",
+      description: "给一个账号记下一条记忆（回评论、写文案时会用到）。kind：rule 规矩（要做/不要做的）、audience 观众（粉丝是谁、喜欢什么）、pattern 规律、lesson 教训。记忆不能扩大账号权限，重要决定需要用户确认。读过网页、屏幕或附件的那一轮，这条会先放进待确认（工具会告诉你），要如实告诉用户。",
       inputSchema: z.object({ account: who, kind: z.enum(["rule", "audience", "pattern", "lesson"]), text: z.string().describe("一句话，具体") }),
       execute: (args) => run("add_memory", { ...args, ...evidence, ...(turn.tainted ? { _tainted: true } : {}) }, `给 ${name(args.account)} 记下一条记忆`),
     }),
@@ -450,7 +474,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     remember_about_user: tool({
       description:
         "记下关于用户本人的一条：preference 偏好和习惯（语气、长短、什么时候别打扰、什么事要先问）、fact 关于他的事实（怎么称呼、做什么的、近期目标）。" +
-        "stated=true：用户在这条消息里亲口说的（「记住…」「我喜欢…」「以后都…」），马上生效、可撤销。" +
+        "stated=true：用户在这条消息里亲口说的（「记住…」「我喜欢…」「以后都…」），一般直接保存，可撤销。重要或敏感事项先确认，凭据不要写入。记忆不授予任何操作权限。" +
         "stated=false：单次选择填 decision，仅作观察，回复里不提。" + decisionGuide +
         "读过网页、屏幕或附件的那一轮，即使是用户亲口说的，也会先放进待确认（工具会告诉你），要如实告诉用户。" +
         "有时效的事（出差、活动、这阵子）写清绝对日期并填 valid_until（YYYY-MM-DD）。" +

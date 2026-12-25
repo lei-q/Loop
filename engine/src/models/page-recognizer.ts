@@ -1,3 +1,5 @@
+import { PAGE_RECOGNITION_PROMPT } from "../prompts.ts";
+export { PAGE_RECOGNITION_PROMPT };
 import type { PageKind } from "../shared/page-kind.ts";
 import { firstJsonObject } from "./json.ts";
 import type { ModelRouter } from "./router.ts";
@@ -14,10 +16,6 @@ export interface PageGuess {
   kind: PageKind;
   confident: boolean;
 }
-
-export const PAGE_RECOGNITION_PROMPT = `你在看一个陌生的手机页面。给你包名、activity 和页面上的文字，判断这是哪个页面。
-只输出一个 JSON 对象：{"name":"页面名（不超过 10 字）","kind":"checkout|payment|compose|chat|search|none","confident":true|false}
-kind 只在页面明显属于这几类时填，否则 none；看不出是什么页面就给 confident:false。`;
 
 const KINDS = ["checkout", "payment", "compose", "chat", "search", "none"] as const;
 

@@ -1,3 +1,5 @@
+import { MERGE_SYSTEM_PROMPT } from "../prompts.ts";
+export { MERGE_SYSTEM_PROMPT };
 import type { ModelRequest, ModelResponse, ModelRole } from "../models/client.ts";
 import { firstJsonObject } from "../models/json.ts";
 import type { SkillManager, SkillView } from "./manager.ts";
@@ -31,17 +33,6 @@ export interface MergeReport {
   suggestions: MergeSuggestion[];
   error?: string;
 }
-
-export const MERGE_SYSTEM_PROMPT = `你是手机操作系统的「技能库整理」模块。下面是一份技能清单（系统自己积累的做事经验）。
-请找出重复或高度重叠的技能，以及描述或正文明显过时、写错的技能，给出合并与改写建议。
-
-规则：
-1. 只能引用清单里存在的技能 id；不要编造。
-2. merge：把重复的并入一个保留的技能（keep 排第一，其余是 absorbed）；只合并确实在做同一件事的技能。
-3. rewrite：只给新的 description（不超过 200 字）或 notes（正文，可精简/补充坑点）；没把握的字段不要填。
-4. 没有需要改的就返回空数组。
-5. 只输出一个 JSON 对象，不要输出其他文字：
-{"merges":[{"keep":"id","absorbed":["id"],"reason":"..."}],"rewrites":[{"id":"id","description":"...","notes":"...","reason":"..."}]}`;
 
 function eligible(s: SkillView): boolean {
   return !s.pinned && (s.createdBy === "agent" || s.createdBy === "curator");

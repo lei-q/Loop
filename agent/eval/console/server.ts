@@ -1,3 +1,5 @@
+import {publicAssets} from "./assets";
+import {summary} from "./reports";
 import { Database } from "bun:sqlite";
 import { join,resolve } from "node:path";
 import { mkdirSync } from "node:fs";
@@ -9,7 +11,7 @@ import { assessments } from "./life";
 
 const dir=import.meta.dir;
 const engine=new Bun.CryptoHasher("sha256").update(await Bun.file(join(dir,"../../operations/xhs-data.ts")).text()).digest("hex").slice(0,12);
-const folder=resolve(dir,"../../../output/loop-console");
+const folder=resolve(process.env.LOOP_CONSOLE_DIR||join(dir,"../../../output/loop-console"));
 mkdirSync(folder,{recursive:true});
 const db=new Database(join(folder,"local.sqlite"));
 db.exec("PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS workspace (name TEXT PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL)");
@@ -42,8 +44,10 @@ Bun.serve({port,hostname:"127.0.0.1",maxRequestBodySize:4*1024*1024,
     }
     if(path!=="/api" || req.method!=="POST" || req.headers.get("origin")!==origin || req.headers.get("content-type")!=="application/json")return reply({},403);
     try{
-      const {space,revision,action,exportName,poll,inventory:list}=await req.json();
+      const {space,revision,action,exportName,poll,inventory:list,report,assets}=await req.json();
       if(space!=="demo" && space!=="local")return reply({},400);
+      if(assets===true)return reply(publicAssets());
+      if(report===true)return space==="local"?reply(await summary()):reply({},400);
       if(list===true)return reply(inventory(space==="local"));
       const row=read.get(space)!;
       const state=JSON.parse(row.body) as Store;

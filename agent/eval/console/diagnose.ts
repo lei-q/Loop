@@ -8,7 +8,7 @@ const names:Record<string,string>={
   "social-operations":"运营方法","skill-coordination":"技能协作","get_account":"查询账号",
   "phone_task":"登记手机任务","get_phone":"查询设备","phone_screen":"查看屏幕","set_title":"设置标题",
   "load_capabilities":"补充工具和说明","review":"复盘","xhs-copy":"小红书文案","unknown":"未记录名称",
-  "delegate_agent":"委派任务","delegate_agents":"并行委派","web_search":"搜索网页",
+  "web_search":"搜索网页",
 };
 export function name(id:string){
   const route=keys.find(k=>"xhs.data."+k===id);
@@ -90,5 +90,29 @@ export function proposals(s:Store){
     return [{key:key as XhsRoute,suggestions,improved,counts,controls,masked,failed,checked:checks.length,
       reason:"将含「"+suggestions.join("、")+"」的相关数据查询优先交给「"+titles[key]+"」，依据 "+improved.length+" 条纠正。",
       entry:next[key],blocked:!!(controls.length||masked.length||counts.broken||failed.length||blocked.length)}];
+  });
+}
+
+// A correction can suggest a source for replay. Never mark it as reviewed or
+// eligible for training until the operator actually accepts this group.
+export function candidates(s:Store){
+  const derived=new Set<number>();
+  const guide=current(s);
+  const samples=s.samples.map((x):Sample=>{
+    if(!x.correction||!x.incoming||x.status!=="pending"||x.life||x.train||x.count!==1||
+        (x.platform&&x.platform!=="xhs")||x.flow?.partial||path(x).some(t=>t.status==="failed"))return x;
+    const hint=x.correction.replace(/^(?:不对|错了|我问的是|我说的是|我要的是|应该是)[，,。\s]*/,"");
+    if(hint.length<3||/不[是要]|别|不要|不用|而非|取消|停止|换个/.test(hint))return x;
+    const expected=replay({question:hint,previous:"",platform:"xhs"},guide).route;
+    if(expected==="skip"||expected==="public"||expected==="refresh"||expected===replay(x,guide).route)return x;
+    derived.add(x.id);
+    return {...x,issue:"入口选错",status:"accepted",expected,train:false};
+  });
+  const work={...s,samples};
+  return proposals(work).map(p=>{
+    const inferred=p.improved.filter(x=>derived.has(x.id));
+    const signature=[p.key,...p.suggestions,...p.improved.map(x=>x.id+"."+x.revision).sort()].join("|");
+    const dismissed=s.decisions?.filter(d=>d.key===signature).at(-1)?.action==="dismiss";
+    return {...p,inferred,signature,dismissed};
   });
 }

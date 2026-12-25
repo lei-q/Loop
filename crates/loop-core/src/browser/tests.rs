@@ -7,6 +7,7 @@ fn fixture() -> (Store, Post) {
     (
         s,
         Post {
+            distribution: None,
             account_ids: vec![id],
             browser_binding: Some(binding),
             title: "标题".into(),
@@ -65,6 +66,7 @@ fn independent_account_has_no_phone_or_phone_actions() -> Result<()> {
         &BTreeMap::from([("粉丝".into(), "111".into())]),
     )?;
     let mut post = Post {
+        distribution: Some(crate::social::Distribution { id: "web".into(), title: "原稿".into() }),
         account_ids: vec![id.clone()],
         browser_binding: None,
         title: "测试".into(),
@@ -90,6 +92,7 @@ fn independent_account_has_no_phone_or_phone_actions() -> Result<()> {
     claim(&s, "owner", task)?;
     resolve(&s, "owner", task, true)?;
     assert_eq!(results(&s, "owner")?[0].handle, "小蓝");
+    assert_eq!(results(&s, "owner")?[0].distribution.as_ref().unwrap().id, "web");
     unbind(&s, "owner", &id)?;
     assert!(inspect(&s, &post).is_err());
     Ok(())

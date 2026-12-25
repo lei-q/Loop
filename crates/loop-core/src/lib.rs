@@ -2,7 +2,6 @@
 //! (see doc/TECH_DESIGN.md §3).
 pub mod agent;
 pub mod appnotes;
-pub mod agent_profile;
 pub mod assistant;
 pub mod billing;
 pub mod business;

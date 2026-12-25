@@ -5,6 +5,8 @@ use crate::runlog::now_ms;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distribution: Option<crate::social::Distribution>,
     pub task: String,
     pub binding: String,
     pub platform: String,
@@ -18,7 +20,7 @@ pub struct ResultRow {
 pub fn results(s: &Store, owner: &str) -> Result<Vec<ResultRow>> {
     let c = s.conn();
     let mut stmt=c.prepare("SELECT p.task,p.binding,p.platform,p.handle,
- coalesce(nullif(json_extract(p.post,'$.title'),''),substr(json_extract(p.post,'$.body'),1,80)),e.ended_at,p.link,p.candidate,p.link_checked
+ coalesce(nullif(json_extract(p.post,'$.title'),''),substr(json_extract(p.post,'$.body'),1,80)),e.ended_at,p.link,p.candidate,p.link_checked,json_extract(p.post,'$.distribution')
  FROM browser_post p JOIN errand e ON p.task=e.id
  WHERE p.platform IS NOT NULL AND p.owner=?1 AND e.status='done' ORDER BY e.ended_at DESC")?;
     Ok(stmt
@@ -33,6 +35,7 @@ pub fn results(s: &Store, owner: &str) -> Result<Vec<ResultRow>> {
                 link: r.get(6)?,
                 candidate: r.get(7)?,
                 link_checked: r.get(8)?,
+                distribution: r.get::<_, Option<String>>(9)?.and_then(|d| serde_json::from_str(&d).ok()),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?)

@@ -32,5 +32,5 @@ export function inlineGuidance(req: {
   skillCatalog?: {id:string}[];
 }) {
   const available = [...(req.skillCatalog ?? []), ...(req.aiSkills ?? [])];
-  return available.some(k => k.id.startsWith("operations.")) ? "" : operatingContext(req.messages);
+  return req.skillCatalog != null || available.some(k => k.id.startsWith("operations.")) ? "" : operatingContext(req.messages);
 }

@@ -2,6 +2,7 @@ import { invoke } from "./transport";
 import type { Discussion } from "./operations";
 
 export interface Work {
+  distribution?: import("../../spaces/sdk").Distribution;
   id: string;
   accountId: string;
   phoneId: string;

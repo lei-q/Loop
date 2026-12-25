@@ -53,7 +53,20 @@ const learned:Record<string,{id:string;kind:string;source:string;text:string;cre
 const removedMemory=new Set<string>();
 const docs = new Map<string,import("./api").BusinessReference>();
 const originals = new Map<string,string>();
-const personal: import("./api").Mem[] = [];
+let memoryPolicy={preferences:true,experiments:true};
+const personal: import("./api").Mem[] = [
+  ["user","fact","负责餐饮品牌的内容运营，主要关注家常烹饪和轻食。"],
+  ["user","preference","汇报时先说结论，数据尽量用表格展示。"],
+  ["user","preference","每周五下午整理本周的内容表现。"],
+  ["user","preference","对外发布前务必先发草稿给我。"],
+  ["loop","lesson","整理读者问题时，先按食材、做法和用时归类。"],
+  ["app","lesson","进入创作中心后，先核对当前登录账号。"],
+  ["user","preference","周报时，默认用列表展示"],
+].map(([scope,kind,text],i)=>({
+  id:"sample-memory-"+i,scope:scope as import("./api").Mem["scope"],kind,text,source:i<4?"you":"loop",
+  status:i===6?"pending":"active",subject:i===5?"小红书":null,accountId:null,validUntil:null,usedAt:null,
+  createdAt:now-(i+1)*H,updatedAt:now-(i+1)*H,hits:i===6?0:i,meta:i===6?{via:"observation",decisions:3}:{},
+}));
 const corrected = new Map<string,string>();
 const research:Record<string,import("./evolution").ResearchEntry[]>={
   a2:[{ id:"finding1", topic:"finding1", at:now-H, observedAt:now-2*H, reviewAt:now+7*24*H,
@@ -418,6 +431,24 @@ const mockWork=(id:string,topic:string,evidence:string,accountId="a2"):Work=>{
   mode:"",instructions:"",verification:"",candidate:"",metrics:[],lesson:"",feedback:"",error:"",snoozeUntil:0,
   updatedAt:now,history:[{state:"idea",at:now-H,note:"来自作品对比"}]};
 };
+// Archived distribution receipts live in history, outside the active Today board.
+function mockDistributions(accountId: string): Work[] {
+  if (!["a2", "a4"].includes(accountId) || !accounts.some(a => a.id === accountId)) return [];
+  const xhs = accountId === "a2";
+  return [
+    { id: "brunch", title: "周末早午餐", hours: 26, variant: xhs ? "周末早午餐" : "十分钟做一桌早午餐",
+      stats: xhs ? [820, 96, 1490] : [1350, 164, 210] },
+    { id: "sauce", title: "一份酱汁，三种早餐", hours: 96, variant: xhs ? "早餐酱汁配方" : "早餐这样搭",
+      stats: xhs ? [280, 45, 390] : [980, 120, 90] },
+  ].map(({id, title, hours, variant, stats: [likes, comments, saves]}) => {
+    const taskId = id + "-" + accountId;
+    return {
+      ...mockWork(taskId, title, "", accountId), taskId, space: "broadcast", state: "reviewed",
+      distribution: {id, title}, title: variant, verification: "已核实", submittedAt: now - hours * H,
+      metrics: [{at: now - H, likes, comments, saves, source: "模拟数据"}],
+    };
+  });
+}
 const board:Board={plans:[],reviews:[],work:[
  ...(accounts.length ? [
    mockWork("w1","一份酱汁，搭配三种早餐","《周末早午餐》互动为平时的 4.2 倍，近期有读者询问酱汁配方。"),
@@ -535,7 +566,7 @@ const handlers: Record<string, (a: any) => any> = {
     done24h:today.recent.length, failed24h:accounts.length ? runs.filter(r=>r.status==="failed").length : 0,
     asks:[...today.asks,...board.work.filter(w=>["waiting","idea","verify","failed","alert","strategy","followup"].includes(w.state)&&w.snoozeUntil<=Date.now()).map(w=>({id:w.id,accountId:w.accountId,handle:w.handle,phoneId:w.phoneId,title:w.topic,kind:"suggest",payload:{cycleId:w.id},createdAt:w.updatedAt}))],
     drafts:[...today.drafts.filter(d=>d.kind!=="caption"),...board.work.filter(w=>["approved","review"].includes(w.state)).map(w=>({...sampleReview,id:w.draftId,accountId:w.accountId,text:w.body,handle:w.handle,context:{content_id:w.contentId}}))]}),
-  loop_cycle_history:({accountId})=>board.work.filter(w=>w.accountId===accountId),
+  loop_cycle_history:({accountId})=>[...board.work.filter(w=>w.accountId===accountId), ...mockDistributions(accountId)],
   loop_cycle_signal:({accountId,kind,title,evidence,key})=>{if(!board.work.some(w=>w.id===key))board.work.unshift({...mockWork(key,title,evidence,accountId),state:kind})},
   loop_cycle_act:({change:c})=>{
     const w=findWork(c.id,c.revision);
@@ -706,18 +737,22 @@ const handlers: Record<string, (a: any) => any> = {
   loop_reference_original:({id})=>originals.get(id),
   loop_reference_remove:({id})=>{docs.delete(id);originals.delete(id)},
   loop_reference_extract:()=>{throw Error("演示模式不调用模型，请导入文本文件")},
+  loop_memory_policy:({change})=>{if(change)memoryPolicy=change;return {...memoryPolicy}},
+  loop_memory_confirm:({id})=>{const m=personal.find(m=>m.id===id); if(m)m.status="active"},
+  loop_memory_reject:({id})=>{removedMemory.add(id)},
   loop_memories:({scopes,statuses})=>[...personal,...accounts.flatMap(a=>detail(a.id).memories.map(m=>({
     ...m,accountId:a.id,scope:"account",status:"active",updatedAt:m.createdAt
   })))].filter(m=>scopes.includes(m.scope)&&(!statuses.length||statuses.includes(m.status))&&!removedMemory.has(m.id))
-    .map(m=>({...m,text:corrected.get(m.id)??m.text})),
+    .map(m=>({...m,text:corrected.get(m.id)??m.text,...(corrected.has(m.id)?{meta:{corrected:true}}:{})})),
   loop_memory_add:({scope,kind,text})=>{
     const id=crypto.randomUUID();
     personal.unshift({scope,kind,text,id,source:"you",status:"active",updatedAt:Date.now(),createdAt:Date.now(),accountId:null,hits:0,meta:{},usedAt:null,validUntil:null,subject:null});
     return id;
   },
   loop_memory_update:({id,text})=>{corrected.set(id,text)},
-  loop_memory_history:()=>[],
+  loop_memory_history:({id})=>[{at:now-H,by:"you",op:"add",reason:"示例记忆"},...(corrected.has(id)?[{at:Date.now(),by:"you",op:"update",reason:"手动修改"}]:[])],
   loop_dream_latest:()=>null,
+  loop_dream_now:()=>({id:"mock",stats:{}}),
   loop_add_memory: ({accountId,kind,text})=>{
     const id=crypto.randomUUID();
     (learned[accountId]??=[]).unshift({id,text,kind,source:"you",createdAt:Date.now()});
@@ -759,6 +794,11 @@ const handlers: Record<string, (a: any) => any> = {
     const list=experiments[accountId]??=[], id=crypto.randomUUID();
     const previous=list.find(x=>x.id===entry.previous);
     list.push({...previous,note:"",...entry,id,trial:entry.trial??id,at:Date.now()});
+    if(previous&&memoryPolicy.experiments&&["keep","stop"].includes(entry.verdict)){
+      const keep=entry.verdict==="keep";
+      (learned[accountId]??=[]).unshift({id:"mem-"+id,createdAt:Date.now(),source:"data",kind:keep?"pattern":"lesson",
+        text:"【"+(keep?"保留":"停止")+"】"+previous.title+" · "+previous.hypothesis+"。观察结果："+entry.note});
+    }
     return id;
   },
   loop_guided_plan: ({accountId,skillId,schedule,projectId,detail})=>{

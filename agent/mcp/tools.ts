@@ -129,7 +129,7 @@ export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; thr
       }
       const m = metas.get(name);
       if (!m) return undefined;
-      if (o.readOnly && m.level !== "read") return { block: true, reason: "当前专业 Agent 只允许读取外部工具，不能执行写入或执行类调用。" };
+      if (o.readOnly && m.level !== "read") return { block: true, reason: "当前只允许读取外部工具，不能执行写入或执行类调用。" };
       let how: string = check({ server: m.server, tool: m.tool, level: m.level, threadId: o.threadId, always: o.always, tainted });
       if (how === "ask") {
         // A hook may want to know someone is waiting for the user (to ping a phone, say).

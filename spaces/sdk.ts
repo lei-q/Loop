@@ -27,6 +27,7 @@ export interface SpaceManifest {
 }
 
 export type BrowserResult = {
+  distribution?: Distribution;
   task:string; binding:string; platform:string; handle:string; title:string; submittedAt:number;
   link:string|null; candidate:string|null; linkChecked:number|null;
 };
@@ -54,6 +55,8 @@ export interface SpaceAccount {
   goal?:string;
   followersAt?:number|null;
   comparedAt?:number|null;
+  /** Last known follower count per day, oldest first. Null before the first sample. */
+  trend?: readonly (number | null)[];
   followers: number | null;
   delta: number | null;
   status: string;
@@ -80,6 +83,7 @@ export interface ScheduledPost {
   error: string | null;
 }
 export interface Post {
+  distribution?: Distribution;
   browserBinding?:string;
   accountIds: string[];
   title: string;
@@ -102,6 +106,18 @@ export interface PostReceipt {
   accountId: string;
   threadId: string;
   taskId: string;
+}
+
+export interface Distribution { id: string; title: string }
+export interface DistributionCopy {
+  original: Distribution;
+  taskId: string;
+  platform: string;
+  handle: string;
+  title: string;
+  submittedAt: number;
+  pendingVerification: boolean;
+  metrics?: { at: number; likes: number; comments: number; saves: number };
 }
 
 export interface SkillParam { name: string; title: string; example: string | null; default: string | null; required: boolean; type: "text" | "list" | "bool" | "number" }
@@ -164,7 +180,31 @@ export interface ConversationScreen {
   empty: boolean;
 }
 
+export interface IdeaBlock {
+  video?: string;
+  kind: string;
+  text: string;
+  image?: number;
+  styles?: { offset: number; length: number; style: string }[];
+}
+
+export interface IdeaArticle {
+  kind: string;
+  title: string;
+  author: string;
+  blocks: IdeaBlock[];
+  truncated: boolean;
+}
+
+export interface IdeaReading {
+  videoHint?: boolean;
+  content: IdeaArticle;
+  quote: IdeaArticle | null;
+  total: number;
+}
+
 export interface Idea {
+  info?: { title: string; skill: boolean; repository: string | null } | null;
   id: number;
   createdAt: number;
   links: string[];
@@ -178,6 +218,14 @@ export interface Idea {
 
 export interface SpaceProps {
   creative?: {
+    readerId?: number;
+    openReader?(id: number): Promise<boolean>;
+    closeReader?(): void;
+    fullscreen?(): void;
+    cite?(evidence: string, images: string[]): Promise<void>;
+    read?(id: number, index: number, refresh?: boolean): Promise<IdeaReading>;
+    photo?(id: number, index: number, slot: number): Promise<string>;
+    translate?(id: number, parts: string[]): Promise<string[]>;
     platformIcon?(id: string): string | undefined;
     items(action: "list" | "add" | "remove" | "note" | "favorite" | "cover" | "retry", id?: number, value?: string): Promise<Idea[]>;
     settings(): void;
@@ -208,7 +256,7 @@ export interface SpaceProps {
   refresh(): void;
   toast(message: string, error?: boolean): void;
   devices?: readonly SpaceDevice[];
-  analytics?: { live(): Promise<LiveView[]>; posts(): Promise<PostRow[]> };
+  analytics?: { live(): Promise<LiveView[]>; posts(): Promise<PostRow[]>; distributions?(): Promise<DistributionCopy[]> };
   calendar?: (from: number) => Promise<CalItem[]>;
   comments?: { send(id: string, text?: string): Promise<unknown>; drop(id: string): Promise<unknown> };
   skills?: {

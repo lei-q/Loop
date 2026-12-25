@@ -299,7 +299,10 @@ pub(crate) async fn evaluate_with_sites(
         .map(|p| std::fs::metadata(p).and_then(|m| Ok((m.len(), m.modified()?))))
         .collect::<std::io::Result<Vec<_>>>()
         .map_err(|_| "素材已变更，请重新选择")?;
-    let data = serde_json::to_vec(&(post, &targets, &rows, files)).map_err(|e| e.to_string())?;
+    // Identical outbound copies retain the same fingerprint across draft groups.
+    let mut outbound = post.clone();
+    outbound.distribution = None;
+    let data = serde_json::to_vec(&(&outbound, &targets, &rows, files)).map_err(|e| e.to_string())?;
     let fingerprint = format!("{:x}", Sha256::digest(data));
     Ok((Report { rows, fingerprint,use_sma }, targets))
 }

@@ -9,6 +9,7 @@
   "scripts": {
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "node ../engine/node_modules/typescript/bin/tsc --noEmit -p .",
-    "serve": "node scripts/serve.ts"
+    "serve": "node scripts/serve.ts",
+    "experience": "node scripts/experience.ts"
   }
 }

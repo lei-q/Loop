@@ -26,8 +26,12 @@ export type Round = {
   references:number[]; results:Score[]; engine:string; before?:XhsGuide[XhsRoute];
   evidence?: Pick<Sample,"id"|"revision"|"issue"|"reason"|"expected"|"reviewer">[];
 };
-export type Store = { samples:Sample[]; rounds:Round[]; next:number; base:XhsGuide; engine:string;
+export type Asset={id:string;kind:"系统提示词"|"Skill"|"平台知识";rev:string;body:string};
+export type Revision=Asset & {no:number;base:string;previous:string;before:string;reason:string;author:string;checks:string;at:string;rollback?:number};
+export type Store = { assets?:Revision[]; releases?:{no:number;release:string;author:string;at:string}[]; samples:Sample[]; rounds:Round[]; next:number; base:XhsGuide; engine:string;
   demoEvidence?:boolean; demoStrategies?:boolean;
+  decisions?:{key:string;action:"dismiss"|"restore";by:string;at:string}[];
+  versionLog?:{no:number;action:"pause"|"resume";by:string;at:string}[];
   feed?: {enabled:boolean; since:number; seq:number; checked:number; key:string; seen:number; links:Record<string,number>;traceThrough?:number};
   revoked?:string[]; exports?:{time:string;name:string;revision:number;ids:number[];withdrawn:number[]}[] };
 export const emptyLabel:Label = {status:"pending",expected:"manual",issue:"判断正确",reason:"",answer:"",reviewer:"",train:false};

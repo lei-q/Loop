@@ -371,7 +371,7 @@ function MemoryTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () 
         </div>
       </div>
       <div className="card mem account-memory-card">
-        <div className="row2"><h3>账号记忆</h3><span className="sp"/><button className="btn sm" onClick={()=>ctx.openMemory(a.id)}>业务资料</button></div>
+        <div className="row2"><h3>账号记忆</h3><span className="sp"/><button className="btn sm gh" onClick={()=>ctx.openMemory(a.id,undefined,true)}>管理记忆</button><button className="btn sm" onClick={()=>ctx.openMemory(a.id)}>业务资料</button></div>
         <p className="dim">仅用于 {a.handle}，不会随人设共享。</p>
         {d.memories.map((m) => (
           <div key={m.id} className="m">

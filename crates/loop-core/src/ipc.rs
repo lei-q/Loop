@@ -48,6 +48,7 @@ pub enum Command {
         id: i64,
         at: i64,
         cover: Option<String>,
+        info: Option<crate::creative::PreviewInfo>,
     },
     CheckBudget {
         account: Option<String>,
@@ -82,12 +83,6 @@ pub enum Command {
         kind: String,
         text: String,
         valid_until: Option<String>,
-    },
-    Delegate {
-        thread: String,
-        goal: String,
-        agent: String,
-        input: Value,
     },
     Drafts {
         revision: i64,
@@ -159,8 +154,8 @@ impl Command {
                 store.change_idea(id, &action, &value)?;
                 Ok(Value::Null)
             }
-            Self::CachePreview { id, at, cover } => {
-                Ok(json!(store.cache_idea_preview(id, at, cover.as_deref())?))
+            Self::CachePreview { id, at, cover, info } => {
+                Ok(json!(store.cache_idea_preview(id, at, cover.as_deref(), info.as_ref())?))
             }
             Self::CheckBudget { account } => {
                 billing::check(store, account.as_deref(), billing::BUDGET_TZ_MIN)?;
@@ -226,16 +221,6 @@ impl Command {
                     memory::set_status(store, &added.id, "active", "you", "你又写了一遍", None)?;
                 }
                 Ok(json!(added.id))
-            }
-            Self::Delegate {
-                thread,
-                goal,
-                agent,
-                input,
-            } => {
-                let (intent, run) =
-                    crate::agent_profile::delegate_from_chat(store, &thread, &goal, &agent, input)?;
-                Ok(json!({"ok":true,"intentId":intent,"agentRunId":run,"status":"queued"}))
             }
             Self::Drafts { revision } => Ok(json!(crate::broadcast_drafts::read(store, revision)?)),
             Self::SaveDrafts { revision, body } => Ok(json!(crate::broadcast_drafts::save(

@@ -1,11 +1,29 @@
+import {keys,titles} from "./domain";
 import {readdirSync,readFileSync,lstatSync,existsSync} from "node:fs";
 import {join,dirname,resolve} from "node:path";
 import {homedir} from "node:os";
-import {BUILTIN_AGENT_PROFILES,filterProfileSkills,SPECIALIST_READ_ONLY_TOOLS} from "../../planner/agent-profiles";
-import {keys,titles} from "./domain";
+import { promptInventory } from "../../prompts/assemble";
+import { focusedSystem } from "../../prompts/modes";
+import { loopTools } from "../../skills/loop-tools";
+import * as computer from "../../prompts/computer";
+import * as phone from "../../prompts/phone";
+import * as reflection from "../../prompts/reflection";
+import * as operations from "../../prompts/operations";
+import { reviewPolicy } from "../../prompts/review";
+import { decisionReply } from "../../prompts/decision";
+// Offline inventory only. The production model sidecar never imports the engine.
+import * as engine from "../../../engine/src/prompts";
+
+export const policies: Record<string,string> = {
+  ...promptInventory, ...computer, ...phone, ...reflection, reviewPolicy, decisionReply,
+  ...Object.fromEntries((["answer","account","writing","metrics"] as const).map(m=>["mode."+m,focusedSystem(m)])),
+  ...Object.fromEntries(Object.entries(operations).filter(([,v])=>typeof v==="string").map(([id,v])=>[id,String(v)])),
+  "business.reply": operations.businessReply(), "business.managed": operations.businessReply(true),
+  ...Object.fromEntries(Object.entries(engine).filter(([,v])=>typeof v==="string").map(([id,v])=>["engine."+id,String(v)])),
+};
 
 export type Capability={kind:"技能"|"规则"|"助手"|"手机流程"|"操作手册"|"工具"|"脚本";id:string;name:string;origin:string;
-  rev?:string;status:string;roles?:string[]};
+  rev?:string;status:string};
 const digest=(s:string)=>new Bun.CryptoHasher("sha256").update(s).digest("hex").slice(0,10);
 const clean=(v:unknown)=>typeof v==="string"?v.replace(/[\r\n\t]/g," ").slice(0,100):"";
 const slug=(s:string)=>Array.from(s.trim().replace(/[^\p{L}\p{N}_-]/gu,"-").replace(/^-+|-+$/g,"")).slice(0,48).join("")||"skill";
@@ -45,8 +63,7 @@ export function inventory(local:boolean,root=resolve(import.meta.dir,"../../..")
       const header=raw.slice(3,end);
       const title=header.match(book?/^title:\s*(.+)$/m:/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g,"");
       rows.push({kind:book?"操作手册":"技能",id,name:clean(title)||id,origin,rev:digest(raw.slice(end+4).trim()),
-        status:book||!local?"仓库定义":!on?"插件已关闭":disabled.has(id)?"已关闭":warnings.has("部分配置无法解析")?"待核对":"已启用",
-        roles:book?[]:BUILTIN_AGENT_PROFILES.filter(p=>filterProfileSkills([{id}],p).length).map(p=>p.name)});
+        status:book||!local?"仓库定义":!on?"插件已关闭":disabled.has(id)?"已关闭":warnings.has("部分配置无法解析")?"待核对":"已启用"});
     }
   }
   scan(join(repo,"ai"),"","内置");
@@ -73,16 +90,15 @@ export function inventory(local:boolean,root=resolve(import.meta.dir,"../../..")
       if(id)rows.push({kind:"手机流程",id,name:clean(raw.match(/^title:\s*(.+)$/m)?.[1])||id,origin:e.name,rev:digest(raw),status:"仓库定义"});
     }
   }
-  for(const p of BUILTIN_AGENT_PROFILES)rows.push({kind:"助手",id:p.id,name:p.name,origin:"内置",status:"仓库定义",rev:digest(JSON.stringify(p))});
-  for(const [id,name,rel] of [["decision-making","自主决策与收尾","shared/decision-making.ts"],["social-operations","运营方法","agent/operations/social-operations.ts"],
-      ["skill-coordination","技能协作","agent/skills/skill-coordination.ts"],["routing","任务分派","agent/planner/agent-profiles.ts"],
+  for (const [id, text] of Object.entries(policies)) rows.push({kind:"规则", id, name:id, origin:"内置", status:"仓库定义", rev:digest(text)});
+  for(const [id,name,rel] of [["social-operations","运营方法","agent/operations/social-operations.ts"],
       ["context","上下文与工具选择","agent/planner/chat-context.ts"],["chat","对话指令","agent/planner/chat.ts"]]){
     const raw=file(join(root,rel));
     if(raw)rows.push({kind:"规则",id,name,origin:"内置",status:"仓库定义",rev:digest(raw)});
   }
   const guide=json(join(root,"agent/operations/xhs-guidance.json"));
-  for(const k of keys)if(guide[k])rows.push({kind:"规则",id:"xhs.data."+k,name:"小红书 · "+titles[k],origin:"平台经验",status:"仓库定义",rev:digest(JSON.stringify(guide[k]))});
-  for(const id of new Set([...SPECIALIST_READ_ONLY_TOOLS,"use_skill","skill_file","delegate_agent","delegate_agents","load_capabilities","save_research","run_skill","run_sma","phone_screen","prepare_task","PureShowWidget","set_title"]))
+  for(const k of keys)if(guide[k])rows.push({kind:"规则",id:"xhs.data."+k,name:"小红书 · "+titles[k],origin:"平台经验",status:"仓库定义",rev:digest(guide[k].hint)});
+  for(const id of new Set([...Object.keys(loopTools({steps:[],changes:[]})),"use_skill","skill_file","load_capabilities","PureShowWidget","set_title","propose_action","goal_status","install_extension"]))
     rows.push({kind:"工具",id,name:id,origin:"内置",status:"按需提供"});
   return {rows,warnings:[...warnings]};
 }

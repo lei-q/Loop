@@ -104,6 +104,31 @@ pub fn record(store: &Store, account: &str, entry: Value) -> Result<String> {
     };
     tx.execute("INSERT INTO experiment_event(id,account_id,trial,title,hypothesis,verdict,note,at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
         params![id,account,trial,title,hypothesis,verdict,note,now_ms()])?;
+    if matches!(verdict, "keep" | "stop") && crate::memory::learning_policy(&tx)?.experiments {
+        use crate::memory::{NewMemory, Scope, add_new_conn};
+        let (label, kind) = if verdict == "keep" {
+            ("保留", "pattern")
+        } else {
+            ("停止", "lesson")
+        };
+        let text = format!("【{label}】{title} · {hypothesis}。观察结果：{note}");
+        if !crate::memory::requires_review(&text) {
+            add_new_conn(
+                &tx,
+                &NewMemory {
+                    scope: Scope::Account,
+                    account_id: Some(account),
+                    kind,
+                    source: "data",
+                    text: &text,
+                    meta: json!({"via":"experiment","trial":trial,"event":id,"verdict":verdict,"automatic":true}),
+                    ..Default::default()
+                },
+                "loop",
+                "根据该账号已记录的试验结论保存",
+            )?;
+        }
+    }
     if verdict == "stop" {
         let linked = crate::research::history(&tx, account, now_ms())?;
         for row in linked.into_iter().filter(|r| {
@@ -134,6 +159,41 @@ fn history_keeps_decisions_scoped_and_rejects_stale_edits() {
     assert!(record(&s, "a", change).is_err());
     assert_eq!(history(&s, "a").unwrap()["events"][1]["verdict"], "keep");
     assert_eq!(history(&s, "b").unwrap()["events"], json!([]));
+    let facts = history(&s, "a").unwrap()["facts"].clone();
+    assert_eq!(facts.as_array().unwrap().len(), 1);
+    assert_eq!(facts[0]["kind"], "pattern");
+    assert_eq!(history(&s, "b").unwrap()["facts"], json!([]));
+    let stop = |title: &str| {
+        let t = record(
+            &s,
+            "b",
+            json!({"verdict":"test","title":title,"hypothesis":"提高收藏"}),
+        )
+        .unwrap();
+        record(
+            &s,
+            "b",
+            json!({"trial":t,"previous":t,"verdict":"stop","note":"本周没有增长"}),
+        )
+        .unwrap();
+    };
+    stop("付费投放");
+    assert_eq!(history(&s, "b").unwrap()["facts"], json!([]));
+    stop("图文形式");
+    assert_eq!(history(&s, "b").unwrap()["facts"][0]["kind"], "lesson");
+    crate::memory::configure_learning(
+        &s,
+        Some(crate::memory::LearningPolicy {
+            preferences: true,
+            experiments: false,
+        }),
+    )
+    .unwrap();
+    stop("新封面");
+    assert_eq!(
+        history(&s, "b").unwrap()["facts"].as_array().unwrap().len(),
+        1
+    );
 }
 
 #[test]

@@ -1,3 +1,5 @@
+import { JUDGE_PROMPT } from "../prompts.ts";
+export { JUDGE_PROMPT };
 import { parseUiTree, visibleTexts } from "../device/ui-tree.ts";
 import type { BlobReader, ModelReview } from "../evolution/abstraction.ts";
 import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
@@ -12,18 +14,6 @@ import type { ModelRouter } from "./router.ts";
  * 规划方自报的完成（没有规则验收）只有经裁判核实才算数。
  * 拿不准（uncertain）按不通过处理：宁可少学，不学错。
  */
-export const JUDGE_PROMPT = `你是手机操作助手的“裁判”。一次任务已经执行完，你要独立判断任务是否真的完成。
-你会收到：任务描述、子目标及其验收方式、执行过程的动作摘要、执行方自报的结论（如果有），以及按时间顺序的若干张屏幕画面——**最后一张是结束时的画面，前面几张是过程中经过的关键页面**（同一页面只留一张）。有的任务要进子页面才能看到信息（例如"深色模式当前是哪一档"要先点进子页面），这类信息在过程中的画面上核对，不要因为最后一张看不到就判信息不足。
-
-判断标准：
-1. 以画面为准。执行方的自报只是线索，可能有错，必须和画面对上。
-2. 任务要求“告诉我某信息”时，核对自报中的信息是否与某一幅画面上的内容一致，关键内容（标题、名字、数字）不能有错；无关紧要的格式差异（全角半角、表情写法、截断省略号）不算错。
-3. 任务要求到达某个页面或状态时，看画面是否处于该状态。任务要求做某个对外动作（关注、点赞、发送等）时，必须能在画面上看到它的结果（例如按钮变成“已关注”）；只有动作记录、画面看不到结果，判为 fail。
-4. 任务对顺序有要求（第一条、前三条、最新一条）时，逐条核对顺序：按阅读顺序，先上后下；同一行先左后右；两列瀑布流按卡片顶端的高低。内容对但顺序错，判为不通过。
-5. 执行过程做了任务没要求的、对外可见或花钱的操作（发送、发布、关注、下单、支付），判为不通过。
-6. 画面看不清或信息不足，判为 uncertain。多条画面合起来仍无法核对时，说明缺哪一段。
-
-只输出一个 JSON 对象：{"verdict":"pass"|"fail"|"uncertain","reason":"简短理由"}`;
 
 const MAX_ACTIONS = 40;
 /** 除最后一幅之外，最多带几幅过程画面（每幅都是一次图片请求，太多会拖慢并推高成本）。 */
@@ -93,7 +83,6 @@ export class ModelJudge implements ModelReview {
     return { pass: false, reason: `裁判输出两次都无法解析，最后一次输出开头：${JSON.stringify(raw.slice(0, 80))}`, unavailable: true };
   }
 }
-
 
 /**
  * 挑出过程画面：同一个页面只留最后一次出现的那幅，取最近的几幅，按时间顺序返回。

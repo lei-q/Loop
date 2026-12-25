@@ -1,4 +1,5 @@
 .memory-center {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: 202px minmax(0, 1fr);
   gap: 22px;
@@ -44,9 +45,6 @@
 .ref-accounts .account-face {
   flex: none;
 }
-.memory-content .mem > div + div {
-  border-top: 1px solid var(--line);
-}
 .memory-nav button:hover,
 .ref-card:hover,
 .ref-accounts label:hover {
@@ -59,11 +57,6 @@
 .memory-nav > small {
   padding: 15px 10px 4px;
   color: var(--fg3);
-}
-.memory-center .mem .m {
-  grid-template-columns: 96px minmax(0, 1fr) auto;
-  overflow-wrap: anywhere;
-  padding: 13px 0;
 }
 .memory-content,
 .ref-panel {
@@ -150,22 +143,223 @@
   color: var(--red);
   overflow-wrap: anywhere;
 }
+.mc-picker {
+  display: none;
+}
+.memory-nav {
+  position: sticky;
+  top: 0;
+  align-self: start;
+}
+.memory-nav .mc-divider {
+  border-top: 1px solid var(--line);
+  margin: 10px 4px;
+}
+.memory-nav button small {
+  font-size: 11px;
+  color: var(--fg3);
+  font-variant-numeric: tabular-nums;
+}
+.memory-content {
+  overflow-wrap: anywhere;
+}
+.memory-content h3 {
+  font-size: 18px;
+  font-weight: 600;
+}
+.memory-content .dim,
+.mc-policy p {
+  color: var(--fg3);
+  line-height: 1.65;
+}
+.mc-add,
+.mc-tabs,
+.mc-actions,
+.mc-meta,
+.mc-link,
+.mc-recent > div,
+.mc-policy > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mc-add .dd {
+  flex: none;
+}
+.mc-add input {
+  flex: 1;
+}
+.mc-tabs,
+.mc-meta {
+  flex-wrap: wrap;
+}
+.mc-tabs {
+  gap: 4px;
+}
+.mc-tabs button,
+.mc-link,
+.mc-recent > button {
+  color: var(--fg2);
+  font: inherit;
+  border: 0;
+  cursor: pointer;
+  background: transparent;
+  padding: 0;
+}
+.mc-tabs button {
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 7px;
+}
+.mc-tabs button[aria-pressed="true"],
+.mc-tabs button:hover {
+  color: var(--mint);
+  background: color-mix(in srgb, var(--mint) 11%, transparent);
+}
+.mc-recent,
+.mc-group,
+.mc-policy {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0 16px;
+}
+.mc-recent {
+  padding: 13px 16px;
+  background: color-mix(in srgb, var(--mint) 4%, var(--panel2));
+}
+.mc-recent > div {
+  margin-bottom: 6px;
+}
+.mc-recent > div > svg,
+.mc-link:hover {
+  color: var(--mint);
+}
+.mc-recent > button {
+  display: grid;
+  grid-template-columns: minmax(72px, 22%) 1fr auto;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: 12px;
+  padding: 5px 0;
+  text-align: left;
+}
+.mc-recent > button:hover {
+  color: var(--mint);
+}
+.mc-recent > button span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mc-recent > button span:first-child,
+.mc-recent time,
+.mc-link,
+.mc-meta,
+.mc-history {
+  color: var(--fg3);
+  font-size: 12px;
+}
+.mc-search {
+  position: relative;
+}
+.mc-search svg {
+  position: absolute;
+  color: var(--fg3);
+  top: 50%;
+  left: 12px;
+  transform: translateY(-50%);
+}
+.memory-content .mc-search input[type="search"] {
+  padding-left: 35px;
+}
+.mc-group h4 {
+  margin: 0;
+  padding: 13px 0 0;
+  font-size: 14px;
+}
+.mc-group h4 small {
+  font-weight: normal;
+  margin-left: 4px;
+}
+.mc-row {
+  padding: 14px 0 10px;
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.mc-row + .mc-row,
+.mc-policy > div + div {
+  border-top: 1px solid var(--line);
+}
+.mc-meta span:first-child {
+  color: var(--mint);
+}
+.mc-meta > * + *::before {
+  content: "·";
+  margin-right: 8px;
+  color: var(--fg3);
+}
+.mc-text {
+  white-space: pre-wrap;
+  line-height: 1.6;
+  font-size: 14px;
+}
+.mc-note,
+.mc-history {
+  padding: 10px;
+  line-height: 1.7;
+  background: var(--panel2);
+  border-radius: 8px;
+}
+.mc-link {
+  gap: 4px;
+}
+.mc-actions {
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.mc-policy > div {
+  padding: 18px 0;
+  gap: 24px;
+}
+.mc-policy > div > div {
+  flex: 1;
+}
+.mc-policy p {
+  font-size: 12px;
+  margin-top: 6px;
+}
+.mc-policy > p {
+  padding-bottom: 15px;
+}
 @media (max-width: 740px) {
   .memory-center {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 14px;
+  }
+  .mc-picker {
+    display: block;
+  }
+  .mc-picker .dd {
+    width: 100%;
   }
   .memory-nav {
-    flex-direction: row;
-    border: 0;
-  }
-  .memory-nav > * {
-    flex: none;
-    white-space: nowrap;
-  }
-  .memory-center .mem .m {
-    grid-template-columns: 1fr;
-  }
-  .memory-nav > small {
     display: none;
+  }
+  .mc-tabs button {
+    padding: 5px 7px;
+  }
+  .mc-recent,
+  .mc-group,
+  .mc-policy {
+    padding-inline: 10px;
+  }
+  .mc-add {
+    flex-wrap: wrap;
+  }
+  .mc-add input {
+    flex-basis: 120px;
   }
 }

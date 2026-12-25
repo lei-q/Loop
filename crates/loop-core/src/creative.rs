@@ -2,7 +2,14 @@
 use crate::Store;
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub struct PreviewInfo {
+    pub title: String,
+    pub skill: bool,
+    pub repository: Option<String>,
+}
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +23,7 @@ pub struct Idea {
     pub cover: Option<String>,
     pub custom_cover: bool,
     pub pending_cover: bool,
+    pub info: Option<PreviewInfo>,
 }
 
 impl Store {
@@ -38,14 +46,29 @@ impl Store {
         Ok(changed > 0)
     }
 
+    pub fn idea_link(&self, id: i64, index: usize) -> Result<(String, bool)> {
+        let (links, preview): (String,bool) = self.conn().query_row(
+            "SELECT links, preview IS NOT NULL AND cover IS NULL FROM creative_items WHERE id=?1 AND removed=0",
+            [id], |r| Ok((r.get(0)?,r.get(1)?)))?;
+        let url = serde_json::from_str::<Vec<String>>(&links)?
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| anyhow::anyhow!("链接不存在"))?;
+        Ok((url, index == 0 && preview))
+    }
+
     pub fn ideas(&self) -> Result<Vec<Idea>> {
+        self.ideas_for(None)
+    }
+
+    pub fn ideas_for(&self, id: Option<i64>) -> Result<Vec<Idea>> {
         let c = self.conn();
         let mut q = c.prepare(
             "SELECT id,created_at,links,note,message_key IS NOT NULL,favorite,coalesce(cover,preview),
-                cover IS NOT NULL, links!='[]' AND cover IS NULL AND preview_at IS NULL
-            FROM creative_items WHERE removed=0 ORDER BY created_at DESC,id DESC",
+                cover IS NOT NULL, links!='[]' AND cover IS NULL AND preview_at IS NULL, preview_info
+            FROM creative_items WHERE removed=0 AND (?1 IS NULL OR id=?1) ORDER BY created_at DESC,id DESC",
         )?;
-        let mut rows = q.query([])?;
+        let mut rows = q.query([id])?;
         let mut ideas = vec![];
         while let Some(r) = rows.next()? {
             ideas.push(Idea {
@@ -58,6 +81,9 @@ impl Store {
                 cover: r.get(6)?,
                 custom_cover: r.get(7)?,
                 pending_cover: r.get(8)?,
+                info: r
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|s| serde_json::from_str(&s).ok()),
             });
         }
         Ok(ideas)
@@ -100,11 +126,18 @@ impl Store {
             .transpose()
     }
 
-    pub fn cache_idea_preview(&self, id: i64, at: i64, cover: Option<&str>) -> Result<bool> {
+    pub fn cache_idea_preview(
+        &self,
+        id: i64,
+        at: i64,
+        cover: Option<&str>,
+        info: Option<&PreviewInfo>,
+    ) -> Result<bool> {
+        let metadata = info.map(serde_json::to_string).transpose()?;
         Ok(self.conn().execute(
-            "UPDATE creative_items SET preview=coalesce(?2,preview), preview_at=?3
+            "UPDATE creative_items SET preview=coalesce(?2,preview), preview_at=?3, preview_info=coalesce(?4,preview_info)
             WHERE id=?1 AND removed=0 AND preview_at IS NULL",
-            params![id, cover, at],
+            params![id, cover, at, metadata],
         )? == 1)
     }
 
@@ -126,7 +159,7 @@ impl Store {
                 "UPDATE creative_items SET preview_at=NULL WHERE id=?1 AND ?2='' AND cover IS NULL AND links!='[]'"
             }
             "remove" => {
-                "UPDATE creative_items SET removed=1, note='', links='[]', cover=NULL, preview=NULL WHERE id=?1 AND ?2=''"
+                "UPDATE creative_items SET removed=1, note='', links='[]', cover=NULL, preview=NULL, preview_info=NULL WHERE id=?1 AND ?2=''"
             }
             _ => anyhow::bail!("未知操作"),
         };
@@ -153,7 +186,7 @@ fn creative_refreshes_social_previews_once() {
         db.save_idea(None, 1, &[format!("https://{host}/post")], host)
             .unwrap();
         let (id, _) = db.pending_idea().unwrap().unwrap();
-        db.cache_idea_preview(id, 2, cached).unwrap();
+        db.cache_idea_preview(id, 2, cached, None).unwrap();
         if host == "www.xiaohongshu.com" {
             db.change_idea(id, "cover", "data:image/jpeg;base64,dGVzdA==")
                 .unwrap();
@@ -169,7 +202,7 @@ fn creative_refreshes_social_previews_once() {
     assert_eq!(queued, ["b23.tv", "xhslink.com"]);
     assert_eq!(items.last().unwrap().cover.as_deref(), Some("banner"));
     while let Some((id, _)) = db.pending_idea().unwrap() {
-        db.cache_idea_preview(id, 3, Some("post")).unwrap();
+        db.cache_idea_preview(id, 3, Some("post"), None).unwrap();
     }
     db.refresh_social_previews_once().unwrap();
     assert!(db.pending_idea().unwrap().is_none());
@@ -181,20 +214,34 @@ fn creative_original_cover_and_override() {
     db.save_idea(None, 12, &["https://example.org/1".into()], "")
         .unwrap();
     let (id, links) = db.pending_idea().unwrap().unwrap();
+    assert_eq!(db.idea_link(id, 0).unwrap().0, links[0]);
+    assert_eq!(db.ideas_for(Some(id)).unwrap()[0].id, id);
+    assert!(db.ideas_for(Some(id+1)).unwrap().is_empty());
+    assert!(db.idea_link(id, 1).is_err());
     assert_eq!(links, ["https://example.org/1"]);
-    db.cache_idea_preview(id, 13, None).unwrap();
+    let info = PreviewInfo {
+        title: "Original".into(),
+        skill: true,
+        repository: Some("org/repo".into()),
+    };
+    db.cache_idea_preview(id, 13, None, Some(&info)).unwrap();
     assert!(db.pending_idea().unwrap().is_none());
     db.change_idea(id, "retry", "").unwrap();
     let manual = "data:image/jpeg;base64,dGVzdA==";
     db.change_idea(id, "cover", manual).unwrap();
-    db.cache_idea_preview(id, 14, Some("from-post")).unwrap();
+    db.cache_idea_preview(id, 14, Some("from-post"), None)
+        .unwrap();
     assert_eq!(db.ideas().unwrap()[0].cover.as_deref(), Some(manual));
     db.change_idea(id, "cover", "").unwrap();
     let item = &db.ideas().unwrap()[0];
     assert!(!item.pending_cover && !item.custom_cover);
     assert_eq!(item.cover.as_deref(), Some("from-post"));
+    assert_eq!(item.info.as_ref().unwrap().title, "Original");
+    assert!(item.note.is_empty());
     db.change_idea(id, "remove", "").unwrap();
-    assert!(!db.cache_idea_preview(id, 15, Some("late")).unwrap());
+    assert!(db.idea_link(id, 0).is_err());
+    assert!(db.ideas_for(Some(id)).unwrap().is_empty());
+    assert!(!db.cache_idea_preview(id, 15, Some("late"), None).unwrap());
 }
 
 #[test]

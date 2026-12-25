@@ -12,6 +12,11 @@ fn e(err: anyhow::Error) -> String {
     format!("{err:#}")
 }
 
+#[tauri::command]
+pub fn loop_memory_policy(state: State<'_, AppState>, change: Option<memory::LearningPolicy>) -> R<memory::LearningPolicy> {
+    memory::configure_learning(&state.engine.store, change).map_err(e)
+}
+
 /// Memories of some scopes (user / loop / phone / app) with some statuses; empty = all.
 #[tauri::command]
 pub async fn loop_memories(

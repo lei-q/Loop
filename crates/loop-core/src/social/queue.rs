@@ -38,7 +38,7 @@ pub struct Due {
 }
 
 pub(super) fn pending(c: &Connection, account: &str, post: &Post) -> Result<bool> {
-    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM broadcast_queue WHERE account_id=?1 AND json_remove(post,'$.browserBinding')=json_remove(?2,'$.browserBinding') AND error IS NULL)",
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM broadcast_queue WHERE account_id=?1 AND json_remove(post,'$.browserBinding','$.distribution')=json_remove(?2,'$.browserBinding','$.distribution') AND error IS NULL)",
         params![account, serde_json::to_string(post)?], |r| r.get(0))?)
 }
 
@@ -166,6 +166,7 @@ mod tests {
             planned_at: at,
             publish_zone: "Asia/Shanghai".into(),
             post: Post {
+                distribution: None,
                 browser_binding: None,
                 account_ids: vec![id.into()],
                 title: "标题".into(),

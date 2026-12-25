@@ -66,7 +66,10 @@ export function assessments(s:Store,day=today()){
   // Replay whole entries in order. A later edit based on invalidated text cannot
   // silently reintroduce those phrases, even if its own evidence is still fresh.
   const guide={...s.base},skipped:number[]=[],effective:number[]=[];
+  const paused=new Set<number>();
+  for(const e of s.versionLog??[])if(e.action==="pause")paused.add(e.no);else paused.delete(e.no);
   for(const r of s.rounds){
+    if(paused.has(r.no)){skipped.push(r.no);continue}
     const before=r.before??s.rounds[r.no-2]?.guide[r.key]??s.base[r.key];
     if(JSON.stringify(guide[r.key])!==JSON.stringify(before)||!r.references.every(id=>{
       const x=eligible.get(id),e=r.evidence?.find(v=>v.id===id)??r.results.find(v=>v.id===id);
@@ -75,7 +78,7 @@ export function assessments(s:Store,day=today()){
     guide[r.key]=r.guide[r.key];effective.push(r.no);
   }
   const state=(x:Sample):keyof typeof states=>conflicts.has(x.id)?"conflict":status(policy(x),day);
-  return {accepted,active,usable,evaluate,regression,guide,skipped,effective,conflicts,blocked,blockedTraining,state};
+  return {accepted,active,usable,evaluate,regression,guide,skipped,effective,paused,conflicts,blocked,blockedTraining,state};
 }
 export function reusable(x:Sample){
   // A reviewed occurrence must not absorb a later conversation under a different policy.

@@ -16,6 +16,97 @@ use serde_json::json;
 pub(crate) mod observations;
 pub use loop_memory::*;
 
+/// Local learning preferences only. These never grant authority to execute a task.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct LearningPolicy {
+    pub preferences: bool,
+    pub experiments: bool,
+}
+pub fn learning_policy(c: &rusqlite::Connection) -> Result<LearningPolicy> {
+    let value: Option<String> = c
+        .query_row(
+            "SELECT value FROM setting WHERE key='memory.learning.v1'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match value {
+        Some(raw) => Ok(serde_json::from_str(&raw)?),
+        None => Ok(LearningPolicy {
+            preferences: true,
+            experiments: true,
+        }),
+    }
+}
+pub fn configure_learning(store: &Store, change: Option<LearningPolicy>) -> Result<LearningPolicy> {
+    let c = store.conn();
+    if let Some(policy) = change {
+        c.execute(
+            "INSERT OR REPLACE INTO setting(key,value) VALUES ('memory.learning.v1',?1)",
+            [serde_json::to_string(&policy)?],
+        )?;
+    }
+    learning_policy(&c)
+}
+
+/// A high-impact instruction must never become an inferred default.
+pub(crate) fn requires_review(text: &str) -> bool {
+    let text = norm(text);
+    [
+        "授权",
+        "免审",
+        "无需确认",
+        "不用确认",
+        "不必确认",
+        "跳过确认",
+        "直接发",
+        "自动发",
+        "自动上传",
+        "免确认",
+        "无需审核",
+        "代我发布",
+        "都可以发布",
+        "自由发布",
+        "全权处理",
+        "直接操作",
+        "不用审核",
+        "允许发布",
+        "自动回复",
+        "自动执行",
+        "不用再问",
+        "无需再问",
+        "不再询问",
+        "代发",
+        "转账",
+        "付款",
+        "支付",
+        "下单",
+        "预算",
+        "投放",
+        "签约",
+        "合同",
+        "定价",
+        "改价",
+        "删除账号",
+        "注销",
+        "银行卡",
+        "身份证",
+        "密码",
+        "密钥",
+        "验证码",
+        "手机号",
+        "家庭住址",
+        "病历",
+        "token",
+        "apikey",
+        "password",
+        "withoutapproval",
+        "automaticallypublish",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
+}
+
 pub const PROMOTE_AFTER: i64 = 30;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

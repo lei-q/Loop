@@ -5,6 +5,7 @@ use loop_core::business::{
     phone::{Prepared, open_visible_conversation, prepare_reply, screen},
 };
 use loop_device::device::{Action, Device};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::State;
 use tokio::time::Duration;
 type R<T> = Result<T, String>;
@@ -75,21 +76,35 @@ impl Drop for WriteAccess<'_> {
     }
 }
 
+// Only navigation supersedes navigation. A later click never cancels a write
+// or acquires a second phone before the first temporary takeover is released.
+static OPEN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static OPEN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tauri::command]
 pub async fn loop_business_open(
     state: State<'_, AppState>,
     screen: Conversation,
 ) -> R<Conversation> {
-    let _guard = WRITE.try_lock().map_err(|_| "正在操作手机，请稍候")?;
     let dev = device(&state, &screen.phone_id)?;
-    let access = WriteAccess::acquire(&state, &screen.phone_id)?;
+    let seq = OPEN_SEQUENCE.fetch_add(1, Ordering::SeqCst) + 1;
+    let current = || {
+        if OPEN_SEQUENCE.load(Ordering::SeqCst) == seq {
+            Ok(())
+        } else {
+            Err("已切换到其他会话".to_string())
+        }
+    };
     tokio::time::timeout(Duration::from_secs(30), async {
-        let session = state
-            .mgr
-            .ensure(&dev.serial)
-            .await
-            .map_err(|e| e.to_string())?;
-        open_visible_conversation(&dev, &session, &screen, || access.check()).await
+        let _open = OPEN_LOCK.lock().await;
+        current()?;
+        let _guard = WRITE.try_lock().map_err(|_| "正在操作手机，请稍候")?;
+        let access = WriteAccess::acquire(&state, &screen.phone_id)?;
+        open_visible_conversation(&dev, &state.mgr, &screen, || {
+            current()?;
+            access.check()
+        })
+        .await
     })
     .await
     .map_err(|_| "切换会话超时，已停止操作。".to_string())?
@@ -210,8 +225,8 @@ pub async fn loop_business_host(
     limit: u8,
 ) -> R<String> {
     let _guard = WRITE.try_lock().map_err(|_| "正在操作手机，请稍候")?;
-    if !matches!(limit, 3 | 5 | 10) || !screen.empty {
-        return Err("请先确认轮数并处理手机草稿".into());
+    if !matches!(limit, 3 | 5 | 10) || !screen.can_host() {
+        return Err("请先确认轮数、最新消息的来源和手机草稿".into());
     }
     let dev = device(&state, &screen.phone_id)?;
     if state.engine.holders.holder(&screen.phone_id).is_some() {

@@ -200,6 +200,8 @@ jobs:
           # live.rs). Unset = the user types it in at 设置 → 手机 App. The relay token is NOT here: each
           # computer makes its own. LOOP_DEFAULT_TURN_SECRET can be read out of the installer by anyone:
           # it lets them use the TURN server, so leave it unset unless that is acceptable.
+          # Optional HTTPS origin. No collection when absent. No operator token here.
+          LOOP_EXPERIENCE_ORIGIN: ${{ vars.LOOP_EXPERIENCE_ORIGIN }}
           LOOP_DEFAULT_RELAY_URL: ${{ vars.LOOP_DEFAULT_RELAY_URL }}
           LOOP_DEFAULT_ICE_SERVERS: ${{ vars.LOOP_DEFAULT_ICE_SERVERS }}
           LOOP_DEFAULT_TURN_SECRET: ${{ secrets.LOOP_DEFAULT_TURN_SECRET }}

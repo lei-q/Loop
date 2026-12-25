@@ -27,6 +27,11 @@ function NotInTauri() {
 }
 
 async function start() {
+  if (isTauri() && /^reader-\d+$/.test(getCurrentWindow().label)) {
+    const { CreativeWindow } = await import("./loop/CreativeWindow");
+    ReactDOM.createRoot(document.getElementById("root")!).render(<CreativeWindow />);
+    return;
+  }
   if (isTauri() && getCurrentWindow().label.startsWith("canvas-")) {
     ReactDOM.createRoot(document.getElementById("root")!, { onUncaughtError: surfaceFailed }).render(<CanvasWindow />);
     return;

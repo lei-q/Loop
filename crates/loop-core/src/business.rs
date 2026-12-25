@@ -64,6 +64,15 @@ fn message_label(n: &Node) -> bool {
     !avatar(n) && !CLOCK.is_match(text) && !mojibake
 }
 
+fn chat_title(n: &Node) -> bool {
+    let text = n.text.trim();
+    !text.is_empty()
+        && text.chars().count() <= 80
+        && message_label(n)
+        && !(text.chars().all(|c| c.is_ascii_digit() || c == '+')
+            && (n.package == "com.tencent.mm" || text.len() <= 3 || text.contains('+')))
+}
+
 // Never include editable field contents in a returned snapshot.
 pub fn inspect<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a Node)> {
     let (chat, input) = inspect_editor(tree, id)?;
@@ -95,7 +104,11 @@ pub fn inspect_editor<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a No
     let input = inputs
         .next()
         .ok_or("请在手机上打开文字聊天，Loop 会自动同步")?;
-    if inputs.next().is_some() || input.bounds.center().1 < root.top + root.height() / 3 {
+    if inputs.next().is_some()
+        || input.bounds.center().1 < root.top + root.height() / 3
+        || input.short_id().to_ascii_lowercase().contains("search")
+        || matches!(input.desc.trim(), "搜索" | "Search" | "搜索框")
+    {
         return Err("无法确定唯一的聊天输入框，请接管操作".into());
     }
     let mut texts: Vec<_> = tree
@@ -127,17 +140,14 @@ pub fn inspect_editor<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a No
     let qq = matches!(package, "com.tencent.mobileqq" | "com.tencent.tim");
     let title = texts
         .iter()
-        .find(|n| {
-            n.bounds.top < root.top + root.height() / 5
-                && !n.text.trim().is_empty()
-                && !in_list(tree, n)
-                && !(n.bounds.right < root.left + root.width() / 5
-                    && label(n).chars().all(|c| c.is_ascii_digit() || c == '+'))
-                && !(package == "com.tencent.mm"
-                    && label(n).chars().all(|c| c.is_ascii_digit() || c == '+'))
-                && label(n).chars().count() <= 80
-        })
+        .find(|n| n.bounds.top < root.top + root.height() / 5 && chat_title(n) && !in_list(tree, n))
         .ok_or("读不到会话标题，请在投屏中核对")?;
+    if matches!(
+        label(title),
+        "聊天信息" | "聊天记录" | "聊天详情" | "通讯录" | "朋友圈" | "搜索结果"
+    ) {
+        return Err("请打开具体的聊天窗口，无法确认当前收件人。".into());
+    }
     if package == "com.tencent.mm" && wechat_inbox(label(title)) {
         return Err("当前是微信会话列表，请打开具体的聊天。".into());
     }
@@ -201,6 +211,14 @@ pub fn inspect_editor<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a No
 }
 
 impl Conversation {
+    pub fn can_host(&self) -> bool {
+        self.empty
+            && self
+                .lines
+                .last()
+                .is_some_and(|l| matches!(l.side.as_str(), "me" | "other"))
+    }
+
     // The following turn must still show the previous dispatch, even when the
     // keyboard has cropped away the message that prompted it.
     pub fn expect_reply(mut self, text: &str) -> Self {
@@ -221,8 +239,8 @@ pub fn new_incoming(before: &Conversation, after: &Conversation) -> bool {
     {
         return false;
     }
-    if before.lines.is_empty() {
-        return after.lines.iter().all(|l| l.side == "other");
+    if !before.can_host() {
+        return false;
     }
     let common = before.lines.len().min(after.lines.len());
     let overlap = (1..=common)
@@ -307,7 +325,7 @@ mod tests {
             assert!(!wechat_inbox(title));
         }
     }
-    fn chat() -> UiTree {
+    pub(super) fn chat() -> UiTree {
         UiTree::parse(r#"<hierarchy><node package="chat.app" bounds="[0,0][1000,2000]">
         <node package="chat.app" text="王总" bounds="[300,50][600,120]"/>
         <node package="chat.app" text="交期？" bounds="[30,300][300,400]"/>
@@ -315,6 +333,29 @@ mod tests {
         <node package="chat.app" text="发送" clickable="true" bounds="[810,1500][980,1600]"/>
         </node></hierarchy>"#).unwrap()
     }
+    #[test]
+    fn ignores_clock_and_rejects_search_fields_and_empty_hosting_baselines() {
+        let mut tree = chat();
+        let mut clock = tree.nodes[1].clone();
+        clock.text = "09:41".into();
+        clock.bounds.top = 0;
+        tree.nodes.push(clock);
+        let mut chat = inspect(&tree, "p").unwrap().0;
+        assert_eq!(chat.title, "王总");
+        chat.empty = true;
+        let mut baseline = chat.clone();
+        baseline.lines.clear();
+        assert!(!new_incoming(&baseline, &chat));
+        baseline = chat.clone();
+        baseline.lines[0].side = "unknown".into();
+        assert!(!baseline.can_host());
+        tree.nodes[1].text = "聊天记录".into();
+        assert!(inspect_editor(&tree, "p").is_err());
+        tree.nodes[1].text = "王总".into();
+        tree.nodes[3].id = "app:id/search_box".into();
+        assert!(inspect_editor(&tree, "p").is_err());
+    }
+
     #[test]
     fn hosting_needs_a_new_incoming_turn_after_the_last_confirmed_reply() {
         let mut before = inspect(&chat(), "p").unwrap().0;

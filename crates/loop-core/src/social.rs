@@ -76,9 +76,18 @@ pub(crate) fn check_skill_conn(c: &rusqlite::Connection, account: &str, skill: &
     Ok(())
 }
 
-#[derive(Deserialize, serde::Serialize)]
+/// Source identity shared by platform-specific copies, never part of the published caption.
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct Distribution {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Post {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distribution: Option<Distribution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_binding: Option<String>,
     pub account_ids: Vec<String>,
@@ -125,6 +134,9 @@ pub fn inspect(store: &Store, post: &Post) -> Result<Vec<Target>> {
 }
 
 fn validate(post: &Post) -> Result<()> {
+    if let Some(d) = &post.distribution {
+        ensure!(!d.id.trim().is_empty() && d.id.len() <= 512 && d.title.chars().count() <= 80, "分发原稿标识无效");
+    }
     ensure!(!post.body.trim().is_empty(), "请填写正文");
     ensure!(!post.account_ids.is_empty(), "请选择发布账号");
     ensure!(post.files.len() <= 9, "最多选择 9 张图片");
@@ -364,6 +376,7 @@ mod tests {
         let s = Store::memory().unwrap();
         let id = s.add_phone_account("P", "cn", "@第一").unwrap();
         let post = Post {
+            distribution: None,
             browser_binding: None,
             account_ids: vec![id.clone()],
             title: String::new(),
@@ -396,6 +409,7 @@ mod tests {
         let a = s.add_phone_account("P", "cn", "@a").unwrap();
         let b = s.add_platform_account("P", "cn", "@a", "douyin").unwrap();
         let mut post = Post {
+            distribution: Some(Distribution { id: "original".into(), title: "原稿".into() }),
             browser_binding: None,
             account_ids: vec![a.clone(), b.clone()],
             body: " ".into(),
@@ -422,6 +436,11 @@ mod tests {
             .unwrap();
         let jobs = prepare(&s, &post).unwrap();
         assert_eq!(jobs.len(), 2);
+        for receipt in &jobs {
+            let history = crate::cycle::history(&s, &receipt.account_id).unwrap();
+            assert_eq!(history[0]["distribution"]["id"], "original");
+            assert_eq!(history[0]["distribution"]["title"], "原稿");
+        }
         let xhs = crate::phone_task::get(&s, &jobs[0].task_id).unwrap();
         assert_eq!(xhs.mode, "sma");
         let spec: serde_json::Value = serde_json::from_str(xhs.brief.as_deref().unwrap()).unwrap();

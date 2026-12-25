@@ -115,7 +115,7 @@ pub(super) async fn connect(
     cancel: &CancellationToken,
 ) -> Result<()> {
     let endpoint: Value = client
-        .post("https://open.feishu.cn/callback/ws/endpoint")
+        .post(format!("{}/callback/ws/endpoint", c.brand.api()))
         .header("locale", "zh")
         .json(&json!({"AppID":c.app,"AppSecret":c.secret}))
         .send()

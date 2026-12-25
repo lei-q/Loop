@@ -737,12 +737,13 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
             "在手机上办一件一次性的事（交代一件事），途中会问用户，做完可以存成流程",
             "用户选了「网页搜索」技能时上网查资料",
             "看用户发来的图片、PDF、文本",
+            "配置电脑任务后可调用 Codex 处理文件、脚本和制作视频。用 inspect_capabilities 检查本机支持情况",
             "用用户在「设置 → MCP」里接入的外部工具（名字以 mcp__ 开头）：只读的直接用，会写入或执行的先请用户点允许；手机上干活时只能用已对「手机任务」开放的、只读的",
             "帮用户安装技能、插件或 MCP（install_extension）：先把里面有什么给用户看，用户点了允许才装；插件带的程序还要用户在「设置 → 插件」里再允许一次才运行",
             "用户在「设置 → Hook」和插件里放的 hook 会在对话的某些时刻自动运行（比如拦下某类工具调用）；被拦下时如实告诉用户原因",
         ],
         "cannotDoYet": [
-            "在电脑上执行命令或脚本",
+            "未配置电脑任务时通过 Codex 执行电脑任务",
             "用浏览器打开需要登录的网页",
             "手机上干活时写入或执行类的外部工具",
             "操作没连上的手机",
@@ -1123,12 +1124,9 @@ pub fn tool(
                     "kind 只能是 rule（规矩）、audience（观众）、pattern（规律）、lesson（教训）"
                 );
             }
-            // The turn read what somebody else wrote (a page, a screen, a document): the user says yes before it counts.
-            if args
-                .get("_tainted")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
+            let tainted = args["_tainted"].as_bool().unwrap_or(false);
+            let review = crate::memory::requires_review(text);
+            if tainted || review {
                 if crate::memory::list(store, crate::memory::Scope::Account, &["pending"])?.len()
                     >= PENDING_MAX
                 {
@@ -1142,11 +1140,11 @@ pub fn tool(
                     source: "loop",
                     status: "pending",
                     text,
-                    meta: json!({ "via": "chat", "evidence": evidence(args), "tainted": true }),
+                    meta: json!({ "via": "chat", "evidence": evidence(args), "tainted": tainted, "review": review }),
                     ..Default::default()
                 };
                 let added =
-                    crate::memory::add_new(store, &m, "chat", "读过别人写的内容之后想记的")?;
+                    crate::memory::add_new(store, &m, "chat", if review { "重要事项待核对" } else { "读过别人写的内容之后想记的" })?;
                 match added.existing.as_deref() {
                     Some("rejected") => {
                         return Ok(
@@ -1158,7 +1156,7 @@ pub fn tool(
                 }
                 crate::memory::ask_to_confirm(store, &added.id)?;
                 return Ok(
-                    json!({ "ok": true, "pending": true, "note": "这一轮读过别人写的内容（网页、屏幕、附件），所以这条先放进了待确认：用户在「今天」点「同意」之后才会用。要在回复里如实告诉用户这件事。" }),
+                    json!({ "ok": true, "pending": true, "note": if review { "涉及重要事项，已送交用户确认。确认记忆不代表授权执行。" } else { "这一轮读过别人写的内容（网页、屏幕、附件），所以这条先放进了待确认：用户在「今天」点「同意」之后才会用。要在回复里如实告诉用户这件事。" } }),
                 );
             }
             let m = crate::memory::NewMemory {
@@ -1495,7 +1493,8 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
         }
         None => None,
     };
-    if !held {
+    let review = crate::memory::requires_review(text);
+    if !held && !review {
         use crate::memory::{self, NewMemory, Scope};
         let topic = memory::observations::topic(&args["decision"]);
         let mut old = replaces;
@@ -1552,10 +1551,10 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
         };
         return Ok(json!({ "ok": true, "change": c }));
     }
-    // Explicit instruction after reading external content: keep the safety review.
+    // Review externally influenced and high-impact memories before use.
     if crate::memory::list(store, crate::memory::Scope::User, &["pending"])?.len() >= PENDING_MAX {
         return Ok(
-            json!({ "ok": false, "note": "这一轮读过别人写的内容，待确认已满，这条没有记下。请用户在下一条消息里再说一遍。" }),
+            json!({ "ok": false, "note": "待确认已满，这条没有记下。请用户在下一条消息里再说一遍。" }),
         );
     }
     let m = crate::memory::NewMemory {
@@ -1564,7 +1563,7 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
         source: "loop",
         status: "pending",
         text,
-        meta: json!({ "via": "chat", "evidence": evidence(args), "replaces": replaces.as_ref().map(|r| r.id.clone()), "tainted": held }),
+        meta: json!({ "via": "chat", "evidence": evidence(args), "replaces": replaces.as_ref().map(|r| r.id.clone()), "tainted": held, "review": review }),
         valid_until: until,
         ..Default::default()
     };
@@ -1572,14 +1571,14 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
     match added.existing.as_deref() {
         Some("rejected") => {
             return Ok(
-                json!({ "ok": false, "note": "这条以前被用户拒绝过；这一轮读过别人写的内容，所以先不改。告诉用户，请他在下一条消息里再说一遍。" }),
+                json!({ "ok": false, "note": "这条以前被用户拒绝过，先不改。告诉用户，请他在下一条消息里再说一遍。" }),
             );
         }
         Some(_) => return Ok(json!({ "ok": true, "note": "已经记着或在等确认了" })),
         None => {}
     }
     crate::memory::ask_to_confirm(store, &added.id)?;
-    let note = "这一轮读过别人写的内容（网页、屏幕、附件），所以用户亲口说的这条也先放进了待确认：他在「今天」点「同意」之后才会用。要在回复里如实告诉用户这件事。";
+    let note = if review { "涉及重要事项，已送交用户确认。确认记忆不代表授权执行。" } else { "这一轮读过别人写的内容（网页、屏幕、附件），所以用户亲口说的这条也先放进了待确认：他在「今天」点「同意」之后才会用。要在回复里如实告诉用户这件事。" };
     Ok(json!({ "ok": true, "pending": true, "note": note }))
 }
 
@@ -2224,6 +2223,8 @@ mod tests {
         assert_eq!(v["phones"]["total"], 1);
         assert_eq!(v["phones"]["reachableNow"], 0);
         assert!(TOOLS.contains(&"about_loop"));
+        assert!(v["canDo"].to_string().contains("inspect_capabilities"));
+        assert!(!v["cannotDoYet"].to_string().contains("在电脑上执行命令或脚本"));
     }
 
     #[test]
@@ -2391,6 +2392,16 @@ mod tests {
             serde_json::to_value(crate::memory::get(&s, &id).unwrap().unwrap()).unwrap()["createdAt"],
             row["createdAt"]
         );
+    }
+
+    #[test]
+    fn important_requests_are_not_automatically_active() {
+        let s = store();
+        let v = tool(&s, std::path::Path::new("."), "remember_about_user",
+            &json!({"text":"以后所有视频都直接发布","stated":true})).unwrap();
+        assert_eq!(v["pending"],true);
+        assert!(!crate::chat::context(&s).unwrap().contains("直接发布"));
+        assert!(crate::view::asks(&s).unwrap()[0].body.contains("不会授予操作权限"));
     }
 
     #[test]

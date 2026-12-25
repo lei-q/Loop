@@ -1,15 +1,13 @@
 import { createHash } from "node:crypto";
 import type { ChatRequest } from "./chat";
-import { inlineGuidance } from "../operations/social-operations";
-import { skillCoordination } from "../skills/skill-coordination";
-import { xhsDataAdvice } from "../operations/xhs-data";
 import type { Mode } from "./chat-context";
-import { decisionMaking } from "../../shared/decision-making";
+import type { assemble } from "../prompts/assemble";
 
 export type Step = {
   kind:"policy"|"selected"|"skill"|"file"|"flow"|"script"|"tool"|"delegate";
   id:string; rev?:string; status?:"failed"|"called"|"loaded"|"pending";
-  agent?:string;
+  agent?:string; // legacy trace reader only
+  chars?:number; phase?:"initial"|"expanded";
 };
 export type SkillTrace = {v:1; mode:string; steps:Step[]; partial?:boolean; catalog?:string[]; initialTools?:string[]};
 const version=(s:string)=>createHash("sha256").update(s).digest("hex").slice(0,10);
@@ -17,23 +15,20 @@ const identifier=(s:unknown)=>typeof s==="string" && /^[\p{L}\d_.:/-]{1,120}$/u.
 const obj=(o:unknown):Record<string,unknown>=>o&&typeof o==="object"?o as Record<string,unknown>:{};
 
 // Operational evidence only. Never retain prompts, arguments, results, file paths or reasoning.
-export function traceTurn(req:ChatRequest,mode:Mode,root:boolean) {
+export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof assemble>) {
   const steps:Step[]=[];
-  if(root)steps.push({kind:"policy",id:"decision-making",rev:version(decisionMaking)});
-  let full=false;
-  function fullContext(){
-    if(full)return;
-    full=true;
-    const ops=inlineGuidance(req),coord=skillCoordination(req);
-    if(ops)steps.push({kind:"policy",id:"social-operations",rev:version(ops)});
-    if(coord)steps.push({kind:"policy",id:"skill-coordination",rev:version(coord)});
-    for(const k of req.aiSkills??[])steps.push({kind:"selected",id:identifier(k.id)??"unknown",rev:version(k.instructions)});
+  let full=policy.withSkills;
+  function include(parts:typeof policy.parts, phase:"initial"|"expanded") {
+    for (const p of parts) {
+      // Never fingerprint or store the user's dynamic catalog text.
+      if (p.id==="catalog" && !p.selected) continue;
+      const body=p.selected ? req.aiSkills?.find(k=>k.id===p.id)?.instructions ?? p.text : p.text;
+      steps.push({kind:p.selected?"selected":"policy",id:identifier(p.id)??"unknown",
+        rev:version(body),chars:p.text.length,phase});
+    }
   }
-  if(!root||mode==="full"||mode==="writing")fullContext();
-  if(root && mode!=="writing"&&mode!=="metrics"){
-    const advice=xhsDataAdvice(req);
-    if(advice.route)steps.push({kind:"policy",id:"xhs.data."+advice.route,rev:version(advice.hint)});
-  }
+  include(policy.parts,"initial");
+  let expanded=false;
   function record(name:string,args:unknown,result:unknown,failed:boolean){
     const a=obj(args),r=obj(result);
     const bad=failed||!!r.error||r.ok===false||r.status==="failed"||r.status==="blocked";
@@ -53,16 +48,10 @@ export function traceTurn(req:ChatRequest,mode:Mode,root:boolean) {
     }else{
       steps.push({kind:"tool",id:tool,status});
     }
-    if(name==="load_capabilities"&&!bad)fullContext();
+    if(name==="load_capabilities"&&!bad&&!expanded){expanded=true; full=true; include(policy.pending,"expanded");}
   }
-  function finish(children:{agent:string;status:string;childTrace?:unknown}[],initialTools:string[],pi:boolean):SkillTrace{
-    const all=steps.slice();
-    for(const child of children){
-      const agent=identifier(child.agent)??"unknown";
-      all.push({kind:"delegate",id:agent,status:child.status==="failed"?"failed":"called"});
-      const nested=obj(obj(obj(child.childTrace).patches).flow).steps;
-      if(Array.isArray(nested))for(const step of nested)all.push({...step,agent});
-    }
+  function finish(initialTools:string[],pi:boolean):SkillTrace{
+    const all=steps;
     const ids=(names:string[])=>names.map(identifier).filter((s):s is string=>!!s).slice(0,250);
     const offered=full?(req.skillCatalog??[]).filter(k=>pi || /^(operations|learning|platforms|execution)[.]/.test(k.id)).map(k=>k.id):[];
     const catalog=ids(offered),initial=ids(initialTools);

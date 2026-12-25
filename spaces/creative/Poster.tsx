@@ -1,6 +1,10 @@
 import type { Idea } from "../sdk";
 
 const sites: Record<string, [label: string, platform?: string]> = {
+  "github.com": ["GitHub"],
+  "raw.githubusercontent.com": ["GitHub"],
+  "skills.sh": ["skills.sh"],
+  "clawhub.ai": ["ClawHub"],
   "x.com": ["X", "x"],
   "twitter.com": ["X", "x"],
   "t.co": ["X", "x"],
@@ -35,6 +39,21 @@ export function sourceInfo(item: Idea): [label: string, platform?: string] {
 
 export function source(item: Idea) {
   return sourceInfo(item)[0];
+}
+
+export function project(item: Idea) {
+  const link = item.links[0] ?? "";
+  const fallback = link.match(/^https?:\/\/(?:www\.)?github\.com\/(?!orgs\/|users\/|topics\/|features\/|marketplace\/|settings\/|sponsors\/|collections\/|login\/|search\/)([\w.-]+\/[\w.-]+)(?:[/?#]|$)/i);
+  const repo = item.info ? item.info.repository : fallback?.[1]?.replace(/\.git$/, "");
+  const skill = item.info?.skill || /\/SKILL\.md(?:[?#]|$)/i.test(link)
+    || /^https?:\/\/(?:www\.)?(?:skills\.sh|clawhub\.ai)\/[^/]+\/[^/?#]+/i.test(link)
+    || (repo && /\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*skills\//i.test(link));
+  return { repo, skill };
+}
+
+export function categories(item: Idea) {
+  const { repo, skill } = project(item);
+  return [source(item), ...(repo ? ["GitHub 项目"] : []), ...(skill ? ["Skills"] : [])];
 }
 
 export function Poster({ item }: { item: Idea }) {

@@ -84,7 +84,9 @@ function createGroupState(accounts: SpaceAccount[], old?: Partial<GroupState>): 
   const source = old?.source || emptyDraft();
   const drafts = { ...(old?.drafts || {}) };
   for (const account of accounts) if (!drafts[account.id]) drafts[account.id] = old?.adapted?adaptDraft(source,account.platform):{ ...source, files: [...source.files] };
-  return { sourceThread:old?.sourceThread,sourceContent:old?.sourceContent,origin:old?.origin, adapted:old?.adapted, source, drafts, customized: { ...(old?.customized || {}) }, selected: old?.selected || [], time: old?.time || "", timed: !!old?.timed, jobs: old?.jobs || [] };
+  const distributionId = old?.distributionId ?? (old?.origin ? "approved:" + old.origin
+    : old?.sourceContent ? "content:" + old.sourceContent : crypto.randomUUID());
+  return { distributionId, sourceThread:old?.sourceThread,sourceContent:old?.sourceContent,origin:old?.origin, adapted:old?.adapted, source, drafts, customized: { ...(old?.customized || {}) }, selected: old?.selected || [], time: old?.time || "", timed: !!old?.timed, jobs: old?.jobs || [] };
 }
 function RegionTag({ region }: { region: "cn" | "gl" }) { return <span className={`bc-region ${region}`}>{region === "gl" ? "海外" : "国内"}</span>; }
 function PlatformMark({account:a}:{account:SpaceAccount}) {
@@ -348,7 +350,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     if (!activeAccounts.length || (!workspace && (incoming||requested))) return;
     setGroupStates(prev => {
       const saved = prev[key];
-      if (saved && (entered || !entryId || workspace) && activeAccounts.every(a=>saved.drafts[a.id])) return prev;
+      if (saved?.distributionId && (entered || !entryId || workspace) && activeAccounts.every(a=>saved.drafts[a.id])) return prev;
       const defaults = !workspace && entryAccount && !entryAccount.blocked ? [entryAccount.id] : [];
       return { ...prev, [key]: createGroupState(activeAccounts, saved && (entered || !entryId || workspace) ? saved : {...saved,selected:defaults}) };
     });
@@ -425,7 +427,8 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const saveSource = (patch: Partial<Draft>) => {
     const source = { ...state.source, ...patch, files: patch.files ? [...patch.files] : [...state.source.files] };
     const drafts=Object.fromEntries(activeAccounts.map(a=>[a.id,state.customized[a.id]?draftFor(state,a.id):state.adapted?adaptDraft(source,a.platform):{...source,files:[...source.files]}]));
-    updateState({ source, drafts }); setReviewAck({}); setChecks({});
+    // Editing the original starts a new version. Adapting one platform does not.
+    updateState({ source, drafts, distributionId: crypto.randomUUID() }); setReviewAck({}); setChecks({});
   };
   const initialImport=useRef(false);
   useEffect(()=>{
@@ -475,7 +478,16 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
       setChecks({}); setError("");
     } catch (e) { setError(String(e)); }
   };
-  const makePost = (account: SpaceAccount): Post => { const draft = draftFor(state, account.id); const files = postFiles(draft); return { browserBinding:account.browser?.standalone?account.browser.id:routes[account.id]||undefined, accountIds: [account.id], title: draft.title.trim(), body: [draft.body.trim(), draft.tags.trim()].filter(Boolean).join("\n\n"), files }; };
+  const makePost = (account: SpaceAccount): Post => {
+    const draft = draftFor(state, account.id);
+    const title = Array.from(source.title.trim() || source.body.trim()).slice(0, 80).join("");
+    return {
+      distribution: state.distributionId ? { id: state.distributionId, title } : undefined,
+      browserBinding: account.browser?.standalone ? account.browser.id : routes[account.id] || undefined,
+      accountIds: [account.id], title: draft.title.trim(),
+      body: [draft.body.trim(), draft.tags.trim()].filter(Boolean).join("\n\n"), files: postFiles(draft),
+    };
+  };
   const scopeKey=(ids:string[])=>JSON.stringify([state.timed,state.time,ids.map(id=>{
     const a=activeAccounts.find(item=>item.id===id);
     return a && [id,a.handle,a.platform,a.publishZone,a.browser?.id,makePost(a)];

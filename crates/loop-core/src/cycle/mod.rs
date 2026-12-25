@@ -14,7 +14,7 @@ mod monitor;
 mod planner;
 pub(crate) mod review;
 pub use monitor::{submit_signal, sync_drafts, tick};
-pub(crate) use planner::{configure_research, on_remove, plan, set_routine_review};
+pub(crate) use planner::{configure_research, on_remove, operating_state, plan, set_routine_review};
 pub use planner::{Plan, configure};
 #[cfg(test)]
 mod tests;
@@ -46,6 +46,8 @@ pub struct Work {
     // Keep the approved revision and original media for later time zones in this batch.
     #[serde(skip_serializing_if = "Option::is_none")]
     broadcast_source: Option<(i64, Vec<String>)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distribution: Option<crate::social::Distribution>,
     pub title: String,
     pub body: String,
     pub tags: String,
@@ -908,6 +910,7 @@ pub(crate) fn register_receipt(
         w
     };
     w.space = "broadcast".into();
+    w.distribution = post.distribution.clone();
     w.title = post.title.clone();
     if w.topic.is_empty() {
         w.topic = post.body.chars().take(30).collect();

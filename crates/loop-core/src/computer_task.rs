@@ -1,6 +1,6 @@
 use crate::Store;
 use anyhow::{Result, bail};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -80,6 +80,30 @@ pub fn get(store: &Store, id: &str) -> Result<ComputerTask> {
         )
         .map_err(Into::into)
 }
+/// Only include task metadata and verified structured file receipts. Free-form
+/// assistant output is not an artifact and cannot declare an earlier export valid.
+pub fn latest_receipt(store: &Store, thread: &str) -> Result<Option<Value>> {
+    let conn = store.conn();
+    let latest = conn.query_row(
+        "SELECT t.id,t.status,t.created_at,substr(t.goal,1,120),
+         (SELECT json_extract(e.payload,'$.video') FROM computer_task_event e
+          WHERE e.task_id=t.id AND e.kind='finished' ORDER BY e.seq DESC LIMIT 1)
+         FROM computer_task t WHERE t.thread_id=?1 ORDER BY t.created_at DESC,t.rowid DESC LIMIT 1",
+        [thread],
+        |r| {
+            let status: String = r.get(1)?;
+            let video = if status == "done" {
+                r.get::<_, Option<String>>(4)?.and_then(|v| serde_json::from_str::<Value>(&v).ok())
+            } else { None };
+            Ok(serde_json::json!({
+                "id":r.get::<_,String>(0)?, "status":status, "at":r.get::<_,i64>(2)?,
+                "goal":r.get::<_,String>(3)?, "video":video
+            }))
+        },
+    ).optional()?;
+    Ok(latest)
+}
+
 pub fn in_thread(store: &Store, thread: &str) -> Result<Vec<ComputerTask>> {
     let conn = store.conn();
     let mut s = conn.prepare(&format!(
@@ -220,6 +244,24 @@ pub fn stop(store: &Store, id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn latest_export_is_scoped_and_a_new_task_supersedes_it() -> Result<()> {
+        let s = Store::memory()?;
+        let t = crate::chat::new_thread(&s, "视频", &[])?;
+        let other = crate::chat::new_thread(&s, "其他", &[])?;
+        let start = || create(&s, &t, "做动画", "", "workspace-write", false, None);
+        let id = start()?;
+        let receipt = serde_json::json!({"status":"done","video":{"path":"clip/output.mp4","seconds":3}});
+        append_event(&s, &id, "finished", &receipt)?;
+        assert_eq!(latest_receipt(&s, &t)?.unwrap()["video"]["seconds"], 3);
+        assert!(latest_receipt(&s, &other)?.is_none());
+        let next = start()?;
+        assert_eq!(latest_receipt(&s, &t)?.unwrap()["status"], "queued");
+        stop(&s, &next)?;
+        assert!(!append_event(&s, &next, "finished", &receipt)?);
+        assert!(latest_receipt(&s, &t)?.unwrap()["video"].is_null());
+        Ok(())
+    }
     #[test]
     fn computer_task_updates_its_intent() {
         let s = Store::memory().unwrap();

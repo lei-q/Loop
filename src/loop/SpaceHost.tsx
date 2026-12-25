@@ -4,7 +4,7 @@ import { browser } from "./browser";
 import { planTime, publishLabel } from "./publishTime";
 import React, { lazy, Suspense } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { SpaceAccount, SpaceManifest, SpaceProps } from "../../spaces/sdk";
+import type { DistributionCopy, SpaceAccount, SpaceManifest, SpaceProps } from "../../spaces/sdk";
 import type { Ctx } from "./LoopApp";
 import { loop, snapshots, type AccountView } from "./api";
 import { avatarSrc, platformSrc, platformName } from "./ui/Platform";
@@ -12,7 +12,7 @@ import { cycle, phase } from "./cycle";
 import { select } from "./pages/chatStore";
 import { invoke } from "./transport";
 import { conversationBridge } from "./conversationBridge";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { readerApi, openReader, cite } from "./creativeBridge";
 
 const entries = import.meta.glob<{ default: React.ComponentType<SpaceProps> }>("../../spaces/*/index.tsx");
 const manifests = import.meta.glob<SpaceManifest>("../../spaces/*/space.json", { eager: true, import: "default" });
@@ -79,17 +79,19 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   const props: SpaceProps = { manifest, tab, revision: tick, toast: ctx.toast, refresh: ctx.refresh };
   props.badge = count => ctx.spaceBadge?.(id, count);
   if (id === "creative" && capabilities.includes("creative")) props.creative = {
+    ...readerApi(ctx.toast),
+    openReader,
+    cite: (text,images) => cite(ctx.openChat,text,images),
     platformIcon: platformSrc,
-    items: (action, id, value) => invoke("creative_items", {action, id, value}),
     settings: () => ctx.go({page:"settings",tab:"feishu"}),
-    open(url) {
-      if (/^https?:\/\//i.test(url)) openUrl(url).catch(() => ctx.toast("无法打开链接", true));
-    },
     discuss(items) {
       ctx.openChat({
         key: "creative." + items.map(i=>i.id).join("."),
         title: "创意橱窗 · " + items.length + " 条灵感",
-        evidence: items.map((i,n)=>[String(n+1)+". "+(i.note || "仅收录链接"), ...i.links].join("\n")).join("\n\n"),
+        evidence: items.map((i,n)=>[String(n+1)+". "+(i.note || "仅收录链接"),
+          ...(i.info?.title ? ["网页摘录 " + JSON.stringify(i.info.title)] : []),
+          ...(i.info?.repository ? [(i.info.skill ? "Skill · " : "") + "GitHub " + i.info.repository] : []),
+          ...i.links].join("\n")).join("\n\n"),
         prompt: "参考这些灵感，提出三个不同的原创选题。请说明借鉴了什么，未读取的链接不要推测正文。",
       });
     },
@@ -135,7 +137,40 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
     }
   }
   if (capabilities.includes("devices")) props.devices = ctx.phones.map(({ id, name, region, running, next }) => ({ id, name, region, running, next }));
-  if (capabilities.includes("analytics")) props.analytics = { live: loop.live, posts: () => snapshots.posts(ctx.today) };
+  if (capabilities.includes("analytics")) props.analytics = {
+    live: loop.live,
+    posts: () => snapshots.posts(ctx.today),
+    async distributions() {
+      // The Today board omits older reviews. Read full histories only on demand.
+      const histories = await Promise.all(accounts.map(a => cycle.history(a.id)));
+      const work = histories.flat().filter(w => w.space === "broadcast" && w.taskId && w.submittedAt != null);
+      const byId = new Map(work.map(w => [w.id, w]));
+      const copies = new Map<string, DistributionCopy>();
+      for (const w of work) {
+        // Older approved drafts have a parent relationship but no distribution id.
+        const root = byId.get(w.parent || w.id);
+        const original = w.distribution ?? {
+          id: "legacy:" + (w.parent || w.id), title: root?.title || root?.topic || w.title || w.topic,
+        };
+        const latest = w.metrics.reduce<(typeof w.metrics)[number] | undefined>(
+          (last, m) => !last || m.at > last.at ? m : last, undefined);
+        copies.set(w.taskId!, {
+          original, taskId: w.taskId!, platform: w.platform, handle: w.handle, title: w.title,
+          submittedAt: w.submittedAt!, pendingVerification: w.state === "verify", metrics: latest,
+        });
+      }
+      // Standalone web receipts have no cycle work. Account-level samples cannot be
+      // attributed to individual posts, so leave their engagement unknown.
+      for (const r of web?.results ?? []) {
+        if (!r.distribution || copies.has(r.task) || !web?.bindings.some(b => b.standalone && b.id === r.binding)) continue;
+        copies.set(r.task, {
+          original: r.distribution, taskId: r.task, platform: r.platform, handle: r.handle, title: r.title,
+          submittedAt: r.submittedAt, pendingVerification: !r.link,
+        });
+      }
+      return [...copies.values()];
+    },
+  };
   if (capabilities.includes("calendar")) props.calendar = from => snapshots.calendar(ctx.today, from);
   if (capabilities.includes("comments")) props.comments = { send: loop.sendDraft, drop: loop.dropDraft };
   if (capabilities.includes("skills")) props.skills = { list: () => loop.skills(id), run: loop.runSkillNow };
@@ -151,7 +186,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
       country: a.country, publishZone: a.publishZone || ctx.phones.find(p => p.id === a.phoneId)?.timezone,
       followersAt:a.followersAt,comparedAt:a.comparedAt,goal:a.goal,topic:a.topic ?? "",
       phoneId: a.phoneId, personaId: a.personaId, personaName: a.personaName, followers: a.followers, delta: a.delta,
-      status: a.status, statusNote: a.statusNote, replyTrust: a.replyTrust,
+      status: a.status, statusNote: a.statusNote, replyTrust: a.replyTrust, trend: a.trend,
       id: a.id, handle: a.handle, platform: a.platform, platformName: platformName(a.platform), platformIcon: platformSrc(a.platform), avatar:avatarSrc(a.id),
       phone: ctx.phones.find(p => p.id === a.phoneId)?.name ?? a.phoneId,
       region: a.country ? (a.country === "CN" ? "cn" : "gl") : ctx.phones.find(p => p.id === a.phoneId)?.region ?? "cn",

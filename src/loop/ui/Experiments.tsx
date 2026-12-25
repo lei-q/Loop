@@ -145,7 +145,7 @@ export function Experiments({ctx,d,title="",reload}:{ctx:Ctx;d:AccountDetail;tit
     try{
       const id=await record(a.id,verdict==="test"?{title:name,hypothesis:idea,verdict}:{trial:active?.trial,previous:active?.id,note,verdict});
       if(verdict==="test"){choose(id);write("");rename("");create(false)}
-      annotate("");refresh();ctx.toast("已记录，现有任务安排保持不变");
+      annotate("");refresh();reload();ctx.refresh();ctx.toast("已记录，现有任务安排保持不变");
     }catch(e){ctx.toast(String(e),true);refresh()}finally{wait(false)}
   }
   async function remember(){

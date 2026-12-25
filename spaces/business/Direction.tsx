@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { STAGES } from "./data";
 import type { ReplyDirection } from "../sdk";
+import type { ReplyMode } from "./replyMode";
 
-export type Preferences = { stage?: number; personal?: boolean; goals?: Record<number, string> };
+export type Preferences = { stage?: number; personal?: boolean; goals?: Record<number, string>; followUp?: string; mode?:ReplyMode };
 export const preferenceKey = "loop.business.directions.v1";
 export function loadPreferences():Record<string, Preferences>{
   try { return JSON.parse(localStorage.getItem(preferenceKey) || "{}") ?? {}; }
@@ -13,8 +14,8 @@ export function direction(prefs:Preferences, estimated:number):ReplyDirection{
   return { stage: STAGES[stage], goal: prefs.goals?.[stage] || "", personal: !!prefs.personal };
 }
 
-export function Direction({prefs, estimated, disabled, onApply}:{
-  prefs:Preferences; estimated:number; disabled:boolean; onApply:(next:Preferences)=>void;
+export function Direction({prefs, estimated, disabled, onApply, willDraft}:{
+  prefs:Preferences; estimated:number; disabled:boolean; onApply:(next:Preferences)=>void; willDraft:boolean;
 }) {
   const [editing, edit] = useState(false);
   const [draft, set] = useState<Preferences>({});
@@ -46,7 +47,7 @@ export function Direction({prefs, estimated, disabled, onApply}:{
       <button className="btn pri sm" disabled={disabled} onClick={()=>{
         const goals=Object.fromEntries(Object.entries(draft.goals??{}).map(([k,v])=>[k,v.trim()]).filter(([,v])=>v));
         onApply({...draft, stage, goals});edit(false);
-      }}>保存并起草</button>
+      }}>{willDraft?"保存并起草":"保存"}</button>
       <button className="btn gh sm" onClick={()=>edit(false)}>取消</button>
     </div>
   </div>;

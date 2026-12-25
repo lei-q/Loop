@@ -1,7 +1,8 @@
 import { useViewState } from "../sdk";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Idea, SpaceProps } from "../sdk";
-import { Poster, source, sourceInfo } from "./Poster";
+import { Poster, source, sourceInfo, project, categories } from "./Poster";
+import { Reader, type ReadingCache } from "./Reader";
 import "./style.css";
 
 const paths = {
@@ -27,6 +28,19 @@ function Icon({ name, fill = false }: { name: keyof typeof paths; fill?: boolean
       aria-hidden
     >
       <path d={paths[name]} />
+    </svg>
+  );
+}
+
+// Simple Icons, CC0 (@iconify-json/simple-icons 1.2.107).
+function GitHubMark() {
+  return (
+    <svg viewBox="0 0 24 24" role="img" aria-label="GitHub" width="18" height="18">
+      <title>GitHub</title>
+      <path
+        fill="currentColor"
+        d="M12 .297c-6.63 0-12 5.373-12 12c0 5.303 3.438 9.8 8.205 11.385c.6.113.82-.258.82-.577c0-.285-.01-1.04-.015-2.04c-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729c1.205.084 1.838 1.236 1.838 1.236c1.07 1.835 2.809 1.305 3.495.998c.108-.776.417-1.305.76-1.605c-2.665-.3-5.466-1.332-5.466-5.93c0-1.31.465-2.38 1.235-3.22c-.135-.303-.54-1.523.105-3.176c0 0 1.005-.322 3.3 1.23c.96-.267 1.98-.399 3-.405c1.02.006 2.04.138 3 .405c2.28-1.552 3.285-1.23 3.285-1.23c.645 1.653.24 2.873.12 3.176c.765.84 1.23 1.91 1.23 3.22c0 4.61-2.805 5.625-5.475 5.92c.42.36.81 1.096.81 2.22c0 1.606-.015 2.896-.015 3.286c0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"
+      />
     </svg>
   );
 }
@@ -57,16 +71,39 @@ function Pin({
   }, []);
   const [label, platform] = sourceInfo(item);
   const logo = platform && platformIcon?.(platform);
+  const { repo, skill } = project(item);
+  const title = item.info?.title || repo;
   return (
-    <article data-row={item.id} tabIndex={-1} ref={ref} className={"idea-card" + (item.cover ? "" : " text-only") + (selected ? " chosen" : "")}>
+    <article
+      data-row={item.id}
+      tabIndex={-1}
+      ref={ref}
+      className={"idea-card" + (item.cover ? "" : " text-only") + (selected ? " chosen" : "")}
+    >
       <button className="idea-detail" onClick={detail}>
         <Poster item={item} />
         <span className="idea-copy">
-          <strong>{item.note || item.links[0]}</strong>
-          {!item.cover && item.note && item.links.length > 0 && <small>{item.links[0]}</small>}
+          {(repo || skill) && (
+            <span className="idea-tags">
+              {skill && <span>Skill</span>}
+              {repo && <span>GitHub 项目</span>}
+            </span>
+          )}
+          <strong>{item.note || title || item.links[0]}</strong>
+          {repo && repo !== (item.note || title) ? (
+            <small>{repo}</small>
+          ) : (
+            item.note && (title || !item.cover) && item.links.length > 0 && <small>{title || item.links[0]}</small>
+          )}
           {item.pendingCover && <small>正在读取原帖封面…</small>}
           <span className="idea-meta">
-            {logo ? <img src={logo} alt={label} title={label} /> : <b>{label}</b>}
+            {label === "GitHub" ? (
+              <GitHubMark />
+            ) : logo ? (
+              <img src={logo} alt={label} title={label} />
+            ) : (
+              <b>{label}</b>
+            )}
             {new Date(item.createdAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}
             {item.feishu && <span>飞书</span>}
           </span>
@@ -104,34 +141,47 @@ export default function Creative({ creative: api, revision, toast }: SpaceProps)
   if (!api) throw Error("当前宿主不支持创意收录");
   const [items, setItems] = useState<Idea[]>([]);
   const [ready, setReady] = useState(false);
-  const [query, setQuery] = useViewState("query","");
-  const [sourceFilter, setSource] = useViewState("platform","");
-  const [favorite, setFavorite] = useViewState("favorite",false);
-  const [selected, setSelected] = useViewState<number[]>("picked",[]);
+  const [query, setQuery] = useViewState("query", "");
+  const [sourceFilter, setSource] = useViewState("platform", "");
+  const [favorite, setFavorite] = useViewState("favorite", false);
+  const [selected, setSelected] = useViewState<number[]>("picked", []);
   const [edit, setEdit] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
+  const [notes, setNotes] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
+  const cache = useRef<ReadingCache>(new Map());
   const editing = items.find((i) => i.id === edit);
-  const chosen = selected.flatMap(id=>items.filter(i=>i.id===id));
-  const sources = Array.from(new Set(items.map(source)));
+  const chosen = selected.flatMap((id) => items.filter((i) => i.id === id));
+  const sources = Array.from(new Set(items.flatMap(categories)));
   const show = items.filter(
     (i) =>
       (!favorite || i.favorite) &&
-      (!sourceFilter || sourceFilter === source(i)) &&
-      [source(i), i.note, ...i.links].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
+      (!sourceFilter || categories(i).includes(sourceFilter)) &&
+      [...categories(i), i.info?.title, i.info?.repository, i.note, ...i.links]
+        .join(" ")
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()),
   );
   const request = useRef(0);
   useEffect(() => {
     const n = ++request.current;
     api
-      .items("list")
+      .items("list", api.readerId)
       .then((rows) => {
         if (n === request.current) {
           setItems(rows);
-          setSelected(ids=>ids.filter(id=>rows.some(row=>row.id===id)));
+          setSelected((ids) => ids.filter((id) => rows.some((row) => row.id === id)));
           setReady(true);
+          if (api.readerId) {
+            const item = rows.find((i) => i.id === api.readerId);
+            if (!item) {
+              setError("这条创意已移除");
+              return;
+            }
+            open(item);
+          }
           setError("");
         }
       })
@@ -147,10 +197,13 @@ export default function Creative({ creative: api, revision, toast }: SpaceProps)
     setFavorite(false);
     setSource("");
   };
-  const open = (item?: Idea) => {
+  const open = async (item?: Idea) => {
+    if (!api.readerId && item?.links.length && (await api.openReader?.(item.id))) return;
+    setNotes(false);
     setDraft(item?.note ?? "");
     setEdit(item?.id ?? 0);
     dialog.current?.showModal();
+    if (dialog.current) dialog.current.scrollTop = 0;
   };
   async function act(
     action: Parameters<NonNullable<SpaceProps["creative"]>["items"]>[0],
@@ -161,6 +214,9 @@ export default function Creative({ creative: api, revision, toast }: SpaceProps)
     setBusy(true);
     try {
       const rows = await api!.items(action, id, value);
+      if (id && ["cover", "retry", "remove"].includes(action)) {
+        for (const key of cache.current.keys()) if (key.startsWith(id + "|")) cache.current.delete(key);
+      }
       ++request.current;
       setItems(rows);
       setError("");
@@ -168,9 +224,10 @@ export default function Creative({ creative: api, revision, toast }: SpaceProps)
       if (action === "add") reset();
       if (action === "remove") {
         setSelected((old) => old.filter((n) => n !== id));
-        if (!rows.some((i) => source(i) === sourceFilter)) setSource("");
+        if (!rows.some((i) => categories(i).includes(sourceFilter))) setSource("");
       }
-      if (!["cover", "favorite", "retry"].includes(action)) dialog.current?.close();
+      if (action === "note" && editing?.links.length) setNotes(false);
+      else if (!["cover", "favorite", "retry"].includes(action)) dialog.current?.close();
     } catch (e) {
       setError(String(e));
       toast(String(e), true);
@@ -178,203 +235,248 @@ export default function Creative({ creative: api, revision, toast }: SpaceProps)
       setBusy(false);
     }
   }
+  const reading = !!editing?.links.length;
+  const close = () => dialog.current?.close();
   return (
     <div className="page ideas">
-      <header>
-        <h1 className="h1">创意橱窗</h1>
-        <button className="btn" onClick={api.settings}>
-          <Icon name="link" />
-          飞书收录
-        </button>
-        <button className="btn pri" onClick={() => open()}>
-          <Icon name="plus" />
-          收录创意
-        </button>
-      </header>
-      <div className="idea-tools">
-        <div className="seg">
-          <button className={!favorite ? "on" : ""} onClick={() => setFavorite(false)}>
-            全部 {items.length}
-          </button>
-          <button className={favorite ? "on" : ""} onClick={() => setFavorite(true)}>
-            精选 {items.filter((i) => i.favorite).length}
-          </button>
-        </div>
-        <div style={{ flex: 1 }} />
-        <select aria-label="来源平台" value={sourceFilter} onChange={(e) => setSource(e.target.value)}>
-          <option value="">全部平台</option>
-          {sources.map((s) => (
-            <option key={s}>{s}</option>
-          ))}
-        </select>
-        <label>
-          <Icon name="search" />
-          <input
-            type="search"
-            placeholder="搜索想法或链接"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
-      </div>
-      {error && <p role="alert">{error}</p>}
-      {ready && !items.length ? (
-        <section className="idea-empty">
-          <h2>把喜欢的帖子收进来</h2>
-          <p>
-            给飞书机器人发送链接，顺手写下打动你的地方。
-            <br />
-            也可以在这里粘贴链接或记下想法。
-          </p>
-          <button className="btn pri" onClick={api.settings}>
-            配置飞书收录
-          </button>
-          <button className="btn gh" onClick={() => open()}>
-            手动收录
-          </button>
-        </section>
-      ) : ready && !show.length ? (
-        <p>
-          没有匹配的创意。{" "}
-          <button className="btn sm" onClick={reset}>
-            清除筛选
-          </button>
-        </p>
+      {api.readerId ? (
+        <p>{error || "正在打开创意…"}</p>
       ) : (
-        <div className="idea-wall">
-          {show.map((i) => (
-            <Pin
-              key={i.id}
-              item={i}
-              platformIcon={api.platformIcon}
-              selected={selected.includes(i.id)}
-              select={() =>
-                setSelected((old) => (old.includes(i.id) ? old.filter((n) => n !== i.id) : [...old, i.id]))
-              }
-              detail={() => open(i)}
-              like={() => act("favorite", i.id, String(!i.favorite))}
-            />
-          ))}
-        </div>
-      )}
-      {!!chosen.length && (
-        <div className="idea-selection">
-          <button className="btn gh" onClick={() => setSelected([])}>
-            <Icon name="close" />
-            已选 {chosen.length} 条
-          </button>
-          <button className="btn pri" onClick={() => api.discuss(chosen)}>
-            <Icon name="chat" />
-            加入对话
-          </button>
-        </div>
-      )}
-      <dialog ref={dialog} onClose={() => setEdit(null)} aria-label={editing ? "创意详情" : "收录创意"}>
-        <header>
-          <h2>{editing ? source(editing) : "收录创意"}</h2>
-          <button className="btn gh" aria-label="关闭" onClick={() => dialog.current?.close()}>
-            <Icon name="close" />
-          </button>
-        </header>
-        {editing && (
-          <>
-            {editing.cover ? (
-              <div className="idea-preview">
-                <Poster item={editing} />
-              </div>
-            ) : (
-              editing.links.length > 0 && (
-                <p className="idea-no-cover">
-                  {editing.pendingCover
-                    ? "正在读取原帖封面…"
-                    : "暂时没读到公开封面。可以重新获取，或上传原帖截图。"}
-                </p>
-              )
-            )}
-            <div className="idea-actions">
-              <label className="btn sm">
-                {editing.cover ? "更换封面" : "上传封面"}
-                <input
-                  hidden
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = "";
-                    if (f)
-                      try {
-                        await act("cover", editing.id, await cover(f));
-                      } catch {
-                        setError("无法读取图片");
-                      }
-                  }}
-                />
-              </label>
-              {editing.customCover ? (
-                <button className="btn sm gh" onClick={() => act("cover", editing.id, "")}>
-                  移除自选封面
-                </button>
-              ) : (
-                editing.links.length > 0 && (
-                  <button
-                    className="btn sm gh"
-                    disabled={busy || editing.pendingCover}
-                    onClick={() => act("retry", editing.id, "")}
-                  >
-                    {editing.pendingCover ? "读取中…" : "重新获取封面"}
-                  </button>
-                )
-              )}
-              <small>
-                {editing.feishu ? "飞书收录" : "本机收录"} · {new Date(editing.createdAt).toLocaleDateString()}
-              </small>
-            </div>
-            {editing.links.map((url) => (
-              <button key={url} className="idea-url" onClick={() => api.open(url)}>
-                {url} ↗
+        <>
+          <header>
+            <h1 className="h1">创意橱窗</h1>
+            <button className="btn" onClick={api.settings}>
+              <Icon name="link" />
+              飞书收录
+            </button>
+            <button className="btn pri" onClick={() => open()}>
+              <Icon name="plus" />
+              收录创意
+            </button>
+          </header>
+          <div className="idea-tools">
+            <div className="seg">
+              <button className={!favorite ? "on" : ""} onClick={() => setFavorite(false)}>
+                全部 {items.length}
               </button>
-            ))}
-          </>
+              <button className={favorite ? "on" : ""} onClick={() => setFavorite(true)}>
+                精选 {items.filter((i) => i.favorite).length}
+              </button>
+            </div>
+            <div style={{ flex: 1 }} />
+            <select aria-label="来源平台" value={sourceFilter} onChange={(e) => setSource(e.target.value)}>
+              <option value="">全部平台</option>
+              {sources.map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+            <label>
+              <Icon name="search" />
+              <input
+                type="search"
+                placeholder="搜索标题、项目或想法"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+          </div>
+          {error && <p role="alert">{error}</p>}
+          {ready && !items.length ? (
+            <section className="idea-empty">
+              <h2>把喜欢的帖子收进来</h2>
+              <p>
+                给飞书机器人发送链接，顺手写下打动你的地方。
+                <br />
+                也可以在这里粘贴链接或记下想法。
+              </p>
+              <button className="btn pri" onClick={api.settings}>
+                配置飞书收录
+              </button>
+              <button className="btn gh" onClick={() => open()}>
+                手动收录
+              </button>
+            </section>
+          ) : ready && !show.length ? (
+            <p>
+              没有匹配的创意。{" "}
+              <button className="btn sm" onClick={reset}>
+                清除筛选
+              </button>
+            </p>
+          ) : (
+            <div className="idea-wall">
+              {show.map((i) => (
+                <Pin
+                  key={i.id}
+                  item={i}
+                  platformIcon={api.platformIcon}
+                  selected={selected.includes(i.id)}
+                  select={() =>
+                    setSelected((old) => (old.includes(i.id) ? old.filter((n) => n !== i.id) : [...old, i.id]))
+                  }
+                  detail={() => open(i)}
+                  like={() => act("favorite", i.id, String(!i.favorite))}
+                />
+              ))}
+            </div>
+          )}
+          {!!chosen.length && (
+            <div className="idea-selection">
+              <button className="btn gh" onClick={() => setSelected([])}>
+                <Icon name="close" />
+                已选 {chosen.length} 条
+              </button>
+              <button className="btn pri" onClick={() => api.discuss(chosen)}>
+                <Icon name="chat" />
+                加入对话
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      <dialog
+        ref={dialog}
+        className={reading ? "idea-reading" : ""}
+        onCancel={(e) => {
+          if (e.target === e.currentTarget && notes) {
+            e.preventDefault();
+            setNotes(false);
+          }
+        }}
+        onClose={(e) => {
+          if (e.target === e.currentTarget) {
+            setEdit(null);
+            api.closeReader?.();
+          }
+        }}
+        aria-label={editing ? "创意详情" : "收录创意"}
+      >
+        {reading ? (
+          <Reader key={editing.id} item={editing} api={api} cache={cache.current} note={draft} close={close}>
+            <button className="btn sm gh" aria-expanded={notes} onClick={() => setNotes(!notes)}>
+              想法与封面
+            </button>
+            {api.fullscreen && (
+              <button className="btn sm gh" onClick={api.fullscreen} title="切换全屏">
+                全屏
+              </button>
+            )}
+            <button className="btn gh" aria-label="关闭" onClick={close}>
+              <Icon name="close" />
+            </button>
+          </Reader>
+        ) : (
+          <header>
+            <h2>{editing ? source(editing) : "收录创意"}</h2>
+            <button className="btn gh" aria-label="关闭" onClick={() => dialog.current?.close()}>
+              <Icon name="close" />
+            </button>
+          </header>
         )}
-        <textarea
-          aria-label="链接和描述"
-          placeholder="粘贴帖子链接，写下你觉得有趣的地方…"
-          rows={5}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-        />
-        {error && <p role="alert">{error}</p>}
-        <div className="idea-actions">
-          {editing && (
-            <button
-              className="btn gh"
-              disabled={busy}
-              onClick={() => {
-                if (confirm("从创意橱窗中移除这条内容？")) act("remove", editing.id, "");
-              }}
-            >
-              移除
-            </button>
+        <div className={reading ? "reading-notes" : ""} hidden={reading && !notes}>
+          {reading && (
+            <header>
+              <h2>我的想法</h2>
+              <button className="btn sm gh" onClick={() => setNotes(false)}>
+                收起
+              </button>
+            </header>
           )}
-          <div style={{ flex: 1 }} />
           {editing && (
-            <button
-              className="btn"
-              onClick={() => {
-                dialog.current?.close();
-                api.discuss([{ ...editing, note: draft }]);
-              }}
-            >
-              加入对话
-            </button>
+            <>
+              {!reading && editing.cover ? (
+                <div className="idea-preview">
+                  <Poster item={editing} />
+                </div>
+              ) : null}
+              <div className="idea-actions">
+                <label className="btn sm">
+                  {editing.cover ? "更换封面" : "上传封面"}
+                  <input
+                    hidden
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f)
+                        try {
+                          await act("cover", editing.id, await cover(f));
+                        } catch {
+                          setError("无法读取图片");
+                        }
+                    }}
+                  />
+                </label>
+                {editing.customCover ? (
+                  <button className="btn sm gh" onClick={() => act("cover", editing.id, "")}>
+                    移除自选封面
+                  </button>
+                ) : (
+                  editing.links.length > 0 && (
+                    <button
+                      className="btn sm gh"
+                      disabled={busy || editing.pendingCover}
+                      onClick={() => act("retry", editing.id, "")}
+                    >
+                      {editing.pendingCover ? "读取中…" : "重新获取封面"}
+                    </button>
+                  )
+                )}
+                <small>
+                  {editing.feishu ? "飞书收录" : "本机收录"} · {new Date(editing.createdAt).toLocaleDateString()}
+                </small>
+              </div>
+              {editing.info?.repository && source(editing) !== "GitHub" && (
+                <button
+                  className="idea-url"
+                  onClick={() => api.open("https://github.com/" + editing.info!.repository)}
+                >
+                  GitHub · {editing.info.repository} ↗
+                </button>
+              )}
+            </>
           )}
-          <button
-            className="btn pri"
-            disabled={busy || (!draft.trim() && !editing?.links.length)}
-            onClick={() => act(editing ? "note" : "add", editing?.id, draft)}
-          >
-            {editing ? "保存想法" : "确认收录"}
-          </button>
+          <textarea
+            aria-label={editing ? "我的想法" : "链接和描述"}
+            placeholder={editing ? "写下你觉得有趣的地方…" : "粘贴帖子链接，写下你觉得有趣的地方…"}
+            rows={editing ? 2 : 5}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          {error && <p role="alert">{error}</p>}
+          <div className="idea-actions">
+            {editing && (
+              <button
+                className="btn gh"
+                disabled={busy}
+                onClick={() => {
+                  if (confirm("从创意橱窗中移除这条内容？")) act("remove", editing.id, "");
+                }}
+              >
+                移除
+              </button>
+            )}
+            <div style={{ flex: 1 }} />
+            {editing && !reading && (
+              <button
+                className="btn"
+                onClick={() => {
+                  dialog.current?.close();
+                  api.discuss([{ ...editing, note: draft }]);
+                }}
+              >
+                加入对话
+              </button>
+            )}
+            <button
+              className="btn pri"
+              disabled={busy || (!draft.trim() && !editing?.links.length)}
+              onClick={() => act(editing ? "note" : "add", editing?.id, draft)}
+            >
+              {editing ? "保存想法" : "确认收录"}
+            </button>
+          </div>
         </div>
       </dialog>
     </div>

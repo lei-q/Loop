@@ -40,6 +40,32 @@ pub(crate) fn plan(c: &Connection, account: &str) -> Result<Option<Plan>> {
         .optional()?;
     data.map(|row| Ok(serde_json::from_str(&row)?)).transpose()
 }
+/// A single read-only projection for the conversation and scheduled reviews.
+/// A plan describes previous decisions. Only the scheduler can start a cycle.
+pub(crate) fn operating_state(c: &Connection, account: &str) -> Result<Option<Value>> {
+    let Some(p) = plan(c, account)? else { return Ok(None) };
+    let current: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1 AND removed_at IS NULL
+         AND phone_id=?2 AND handle=?3 AND goal=?4 AND status NOT IN ('paused','bad'))",
+        params![account, p.phone_id, p.handle, p.goal],
+        |r| r.get(0),
+    )?;
+    let enabled = p.enabled && current && crate::spaces::has(c, "ops", "monitor")?;
+    let last: Option<String> = c.query_row(
+        "SELECT status FROM run WHERE account_id=?1 AND id=?2",
+        params![account, p.last_run],
+        |r| r.get(0),
+    ).optional()?;
+    Ok(Some(json!({
+        "revision": p.revision, "enabled": enabled,
+        "goal": p.goal, "focus": p.focus, "target": p.target, "baseline": p.baseline,
+        "hours": p.hours, "nextAt": (enabled && p.next_at > 0).then_some(p.next_at),
+        "awaitingData": p.awaiting_data, "lastCollection": last,
+        "collect": enabled && p.collect,
+        "research": enabled && p.research && crate::spaces::has(c, "ops", "insights")?,
+        "strategy": p.strategy.chars().take(240).collect::<String>()
+    })))
+}
 pub(super) fn save(c: &Connection, p: &Plan) -> Result<()> {
     c.execute("INSERT INTO cycle_plan(account_id,data) VALUES(?1,?2) ON CONFLICT(account_id) DO UPDATE SET data=excluded.data",params![p.account_id,serde_json::to_string(p)?])?;
     Ok(())

@@ -1,5 +1,7 @@
+import {checkChange,localHead} from "./asset-review";
+import {digest,publicAssets} from "./assets";
 import { z } from "zod";
-import {proposals} from "./diagnose";
+import {proposals,candidates} from "./diagnose";
 import {assessments,policy,classes,reusable,sameScope,scoped,status,today,type Life} from "./life";
 import { current, emptyLabel, group, issues, keys, mask, score, split, stats, titles, trainable, xhsGuide,
   type Input, type Route, type Sample, type Store, type XhsRoute } from "./domain";
@@ -24,6 +26,10 @@ const life=z.object({
   evaluate:z.boolean(),training:z.boolean(),replaces:z.array(id).max(500),
 }).strict();
 const actions=z.discriminatedUnion("type",[
+  z.object({type:z.literal("asset"),id:z.string().min(1).max(220),parent:z.string().regex(/^[0-9a-f]{16}$/),author:required(50),reason:required(600),checks:required(800),body:z.string().max(60000),rollback:id.optional()}),
+  z.object({type:z.literal("release"),no:id,author:required(50),release:z.string().regex(/^v?\d+\.\d+\.\d+$/)}),
+  z.object({type:z.literal("candidate"),signature:z.string().min(1).max(10000),decision:z.enum(["approve","dismiss","restore"]),parent:z.number().int().nonnegative(),author:required(50)}),
+  z.object({type:z.literal("version"),no:id,decision:z.enum(["pause","resume"]),author:required(50)}),
   z.object({type:z.literal("successor"),id,revision:id,from:day,until:day,why:required(500),author:required(50),
     expected:z.enum(Object.keys(titles) as [Route,...Route[]]),answer:field(6000)}),
   z.object({type:z.literal("life"),id,revision:id,life,author:required(50),why:required(500),
@@ -50,6 +56,54 @@ export function update(s:Store, action:unknown, engine:string) {
   const now=new Date().toISOString();
   function invalidate(id:number){
     for(const e of s.exports??[])if(e.ids.includes(id)&&!e.withdrawn.includes(id))e.withdrawn.push(id);
+  }
+  if(a.type==="release"){
+    if(!s.assets?.some(v=>v.no===a.no))throw Error("找不到本地版本");
+    if(s.releases?.some(r=>r.no===a.no&&r.release===a.release))throw Error("已经记录该发布");
+    (s.releases??=[]).push({no:a.no,author:a.author,release:a.release,at:now});
+    return;
+  }
+  if(a.type==="asset"){
+    const base=publicAssets().find(x=>x.id===a.id);
+    if(!base)throw Error("找不到内置组件");
+    const head=localHead(s,base);
+    if(head.rev!==a.parent)throw Error("基线已变动，先重新核对");
+    const rollback=s.assets?.find(x=>x.id===a.id&&x.no===a.rollback&&x.base===base.rev);
+    if(a.rollback&&!rollback)throw Error("请选择同一基线的历史版本");
+    const body=rollback?.before??a.body;
+    const issues=checkChange(head.body,body);
+    if(issues.length)throw Error(issues.join("、"));
+    const list=s.assets??=[];
+    list.push({...base,base:base.rev,no:list.length+1,rev:digest(body),previous:head.rev,before:head.body,body,
+      author:a.author,reason:a.reason,checks:a.checks,at:now,rollback:a.rollback});
+    return;
+  }
+  if(a.type==="version"){
+    const view=assessments(s);
+    if(!s.rounds.some(r=>r.no===a.no) || (a.decision==="pause"?!view.effective.includes(a.no):!view.paused.has(a.no)))throw Error("版本状态已变化");
+    const log=[...(s.versionLog??[]),{no:a.no,action:a.decision,by:a.author,at:now}];
+    const next=assessments({...s,versionLog:log});
+    if(a.decision==="resume"&&(!next.effective.includes(a.no)||next.blocked.length||stats(score(s,next.guide)).broken))
+      throw Error("恢复会导致退步或依赖的依据已失效");
+    s.versionLog=log;
+    return;
+  }
+  if(a.type==="candidate"){
+    const p=candidates(s).find(c=>c.signature===a.signature);
+    if(!p||a.parent!==s.rounds.length)throw Error("建议依据已更新，请刷新");
+    if(a.decision!=="approve"){
+      (s.decisions??=[]).push({key:p.signature,action:a.decision,by:a.author,at:now});
+      return;
+    }
+    if(p.blocked||p.dismissed)throw Error("该候选已搁置或回放未通过");
+    const draft=structuredClone(s);
+    for(const x of p.inferred)update(draft,{type:"label",id:x.id,revision:x.revision,label:{...emptyLabel,
+      status:"accepted",expected:p.key,reviewer:a.author,issue:"入口选错",reason:"按用户纠正批量复核，仅用于本地回归"}},engine);
+    const validated=proposals(draft).find(v=>v.key===p.key);
+    if(!validated||validated.blocked||JSON.stringify(validated.entry)!==JSON.stringify(p.entry))throw Error("重新验证未通过");
+    update(draft,{type:"adopt",parent:a.parent,key:p.key,author:a.author},engine);
+    Object.assign(s,draft);
+    return;
   }
   if(a.type==="adopt"){
     const suggestion=proposals(s).find(p=>p.key===a.key);

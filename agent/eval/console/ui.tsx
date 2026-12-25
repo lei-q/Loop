@@ -5,6 +5,8 @@ import {current,issues,keys,parseInput,replay,score,split,stats,titles,trainable
 import platforms from "../../../src/loop/platforms.json";
 import {Diagnostics,Path} from "./paths";
 import {recorded} from "./diagnose";
+import {Performance,Findings,useReports} from "./quality-view";
+import {Assets} from "./asset-view";
 import {Atlas} from "./atlas";
 import {Strategies} from "./strategies";
 import {assessments,policy,states,allowsTraining,today} from "./life";
@@ -17,7 +19,8 @@ const paths={
   check:"M4 12l5 5L20 6",close:"M6 6l12 12M18 6 6 18",next:"M5 12h14m-6-6 6 6-6 6",clock:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
 };
 function Icon({n}:{n:keyof typeof paths}){return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={paths[n]}/></svg>}
-const tabs=["待审核","经验改进","训练数据","调用与诊断","能力全景","策略管理"];
+const tabs=["案例抽查","版本与回滚","训练数据","问题诊断","能力全景","策略管理","智能表现","自主进化"];
+const subtitles=["按需查看本机问答和纠正记录。","查看每轮修改的依据、回放结果和生效范围。","仅可导出单独授权并审核通过的样本。","先查看重复问题，再沿调用记录定位环节。","查看能力来源、启用情况和参与过的回答。","仅在经验冲突或适用范围变化时介入。","按版本观察执行质量与用户反馈。","自动提取改进建议并回放验证。公共改动仍需审核。"];
 const statusNames={pending:"待审核",accepted:"已审核",excluded:"已跳过"};
 const platformName=(id:string)=>platforms.find(p=>p.id===id)?.name||id||"未指定";
 const date=(s:string)=>new Date(s).toLocaleString("zh-CN",{hour12:false});
@@ -34,7 +37,8 @@ function App(){
   const [feedError,setFeedError]=useState("");
   const busy=useRef(false);
   const [data,setData]=useState<Payload>(),[error,setError]=useState(""),[notice,setNotice]=useState("");
-  const [tab,setTab]=useState(0),[modal,setModal]=useState(false),[target,setTarget]=useState(0);
+  const [library,setLibrary]=useState(false);
+  const [tab,setTab]=useState(6),[modal,setModal]=useState(false),[target,setTarget]=useState(0);
   useEffect(()=>{let live=true;request({space}).then(d=>{if(live)setData(d)}).catch(e=>setError(e.message));return()=>{live=false}},[space]);
   useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(""),3200);return()=>clearTimeout(t)}},[notice]);
   useEffect(()=>{
@@ -75,33 +79,39 @@ function App(){
   const demo=space==="demo";
   function switchSpace(value:string){
     if(busy.current||value===space)return;
-    setData(undefined);setSpace(value);localStorage.setItem("loop-console-space",value);go(0);setError("");setFeedError("");
+    setData(undefined);setSpace(value);localStorage.setItem("loop-console-space",value);go(6);setError("");setFeedError("");
   }
-  function go(i:number,id=0){setTarget(id);setTab(i)}
+  function go(i:number,id=0){if(i===1)setLibrary(false);setTarget(id);setTab(i)}
   const [,changeDay]=useState(today);
   useEffect(()=>{const t=setInterval(()=>changeDay(today()),30000);return ()=>clearInterval(t)},[]);
   const s=data?.state;
   const view=s&&assessments(s);
+  const reports=useReports(demo);
   const props=s && {s,save,demo,download};
   return <>
     <header><div className="brand"><svg width="33" height="24" viewBox="0 0 34 24"><path d="M17 12C10-2 2 2 2 12s8 14 15 0S32-1 32 12 24 26 17 12Z" stroke="currentColor" fill="none" strokeWidth="3.5"/></svg>LOOP <span>调试台</span></div>
-      <nav>{[0,3,4,5,1,2].map(i=><button key={i} aria-current={i===tab} onClick={()=>go(i)}>{i<4&&<Icon n={i===0?"inbox":i===1?"rounds":i===3?"search":"data"}/>}{tabs[i]}</button>)}</nav>
+      <nav>{[6,4,3,7,1].map(i=><button key={i} aria-current={i===tab} onClick={()=>go(i)}>{tabs[i]}</button>)}</nav>
+      <select aria-label="高级功能" value={[0,5,2].includes(tab)?tab:""} onChange={e=>go(e.target.value===""?6:Number(e.target.value))}>
+        <option value="">高级功能</option>{[0,5,2].map(i=><option key={i} value={i}>{tabs[i]}</option>)}
+      </select>
       <select aria-label="工作区" value={space} onChange={e=>switchSpace(e.target.value)}>
         <option value="demo">示例工作区</option><option value="local">本地工作区</option>
       </select></header>
     {error&&<button className="toast bad" role="alert" onClick={()=>setError("")}>{error}<Icon n="close"/></button>}
     {notice&&<div role="status" className="toast"><Icon n="check"/>{notice}</div>}
     {s && props && <main>
-      <div className="heading"><div><h1>{tab===0?"审核回答":tabs[tab]}</h1>
-        <small>{tab===4?"查看能力来源、启用情况和参与过的回答。":tab===5?"管理已审核经验。生效日当天开始使用，失效日当天停止。":tab===0?"先看用户问了什么，再判断 LOOP 答得对不对。":tab===3?(demo?"演示数据 · 查看技能、工具和多条纠正共同指向的问题。":"按实际参与的技能和工具汇总，优先看多次出现的偏差。"):tab===1?"查看每次修改的依据、前后差异和验证结果。":"只有单独授权并审核通过的理想回答才能用于训练。"}</small></div>
+      <div className="heading"><div><h1>{tabs[tab]}</h1>
+        <small>{subtitles[tab]}</small></div>
         <div className="actions">
         {tab===0 && <button onClick={()=>setModal(true)}><Icon n="add"/>手动补充</button>}
-        {tab===1 && <button onClick={()=>download("guide")}><Icon n="down"/>导出当前 Skill</button>}
+        {tab===1&&!library && <button onClick={()=>download("guide")}><Icon n="down"/>导出当前 Skill</button>}
         </div></div>
       {tab===0&&<Source {...props} available={data.available} open={()=>switchSpace("local")} problem={feedError}/>}
-      {tab!==5&&!!view?.conflicts.size&&<button className="link warn" onClick={()=>go(5)}>{view.conflicts.size} 条策略待裁决，查看冲突 →</button>}
-      {tab===4?<Atlas s={s} demo={demo} go={go}/>:tab===5?<Strategies {...props} target={target} go={go}/>:tab===0?<Queue {...props} target={target} go={go} key={space+target}/>:tab===1?<Versions {...props} target={target} go={go} key={space+target}/>:tab===3?<Diagnostics {...props} go={go}/>:<Training {...props}/>}
-      <footer><span>本地存储 · {demo?"示例":"内部"}工作区</span><span>生效改动　{view?.effective.map(i=>"R"+i).join("、")||"R0"}　·　引擎 {data.engine}</span></footer>
+      {[0,1,2,7].includes(tab)&&!!view?.conflicts.size&&<button className="link warn" onClick={()=>go(5)}>{view.conflicts.size} 条策略待裁决，查看冲突 →</button>}
+      {tab===1&&<div className="filters"><button aria-pressed={!library} onClick={()=>setLibrary(false)}>小红书入口规则</button><button aria-pressed={library} onClick={()=>setLibrary(true)}>提示词与技能版本</button></div>}
+      {tab===3&&<Findings {...props} go={go} {...reports}/>}
+      {tab===6?<Performance {...props} go={go} {...reports} key={space}/>:tab===7?<><Diagnostics {...props} go={go} evolve/><Findings {...props} go={go} {...reports} review/></>:tab===4?<Atlas s={s} demo={demo} go={go}/>:tab===5?<Strategies {...props} target={target} go={go}/>:tab===0?<Queue {...props} target={target} go={go} key={space+target}/>:tab===1&&library?<Assets {...props}/>:tab===1?<Versions {...props} target={target} go={go} key={space+target}/>:tab===3?<Diagnostics {...props} go={go}/>:<Training {...props}/>}
+      <footer><span>案例与候选版本仅保存在本机 · {demo?"示例":"内部"}工作区</span><span>生效改动　{view?.effective.map(i=>"R"+i).join("、")||"R0"}　·　引擎 {data.engine}</span></footer>
       {JSON.stringify(s.base)!==JSON.stringify(xhsGuide)&&<p className="warn">仓库 Skill 已变化。本工作区保留原来的基线，导出前请核对差异。</p>}
       {modal&&<ImportBox {...props} close={()=>setModal(false)} done={()=>{setModal(false);go(0,-Date.now())}}/>}
     </main>}
@@ -254,6 +264,13 @@ function Versions({s,save,demo,target,go}:Props&Navigation){
   </aside>
   <section>
     <div className="row"><Badge tone="mint">{round?(view.skipped.includes(round.no)?"历史快照 · 已停用":"已保存"):"草稿"}</Badge><code>R{round?round.no-1:s.rounds.length} → R{round?.no??s.rounds.length+1}</code><small>仅本地 · 未发布</small></div>
+    {round&&<div className="row actions">
+      {(view.paused.has(round.no)||view.effective.includes(round.no))&&<button onClick={async()=>{
+        const resume=view.paused.has(round.no);
+        if(!confirm(resume?"恢复并重新检查这轮和依赖它的本地改动？":"回滚这轮本地改动？依赖它的后续版本会暂停。不会改变已发布的客户端。"))return;
+        await save({type:"version",no:round.no,decision:resume?"resume":"pause",author:author||"本机审核员"},resume?"已恢复本地版本":"已回滚本地版本");
+      }}>{view.paused.has(round.no)?"恢复并验证":"回滚本轮"}</button>}
+      <small>{s.versionLog?.filter(e=>e.no===round.no).map(e=>(e.action==="pause"?"回滚":"恢复")+" · "+e.by+" · "+date(e.at)).join(" / ")}</small></div>}
     {round?<><h2>{titles[round.key]} <small>　{round.author}　·　{date(round.time)}</small></h2><p>{round.reason}</p></>:<>
       <h2>校准小红书经验</h2>
       <div className="fields"><label>修改场景<select value={key} onChange={e=>setSkill(e.target.value as XhsRoute)}>{keys.map(k=><option key={k} value={k}>{titles[k]}</option>)}</select></label>

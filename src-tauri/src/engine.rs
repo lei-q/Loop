@@ -1,5 +1,5 @@
 //! Desktop executor and interactive Agent bridge. The tray keeps device sessions alive.
-//! The supervised Core process owns scheduling and background delegation.
+//! The supervised Core process owns scheduling and account reviews.
 
 use loop_core::Store;
 use loop_core::agent::{Agent, LocateRequest, LocateResult, NoAgent, sidecar::Sidecar};
@@ -10,7 +10,6 @@ use loop_device::scrcpy::SessionManager;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use serde_json::Value;
 
 /// Model process that can be (re)started after the user edits settings. Every model call
 /// goes through here, so the budgets (账单与用量) are checked here.
@@ -865,6 +864,9 @@ impl Engine {
                     if crate::phone_tools::TOOLS.contains(&name.as_str()) {
                         return crate::phone_tools::call(&phone_host, &name, &args).await;
                     }
+                    if name == "computer_capabilities" {
+                        return crate::computer_task_cmds::readiness(&computer_settings);
+                    }
                     if name == "computer_task" {
                         return crate::computer_task_cmds::create_and_start(
                             computer_agent.clone(),
@@ -875,6 +877,7 @@ impl Engine {
                             args["folder"].as_str(),
                             args["readOnly"].as_bool().unwrap_or(false),
                             args["network"].as_bool().unwrap_or(false),
+                            args["video"].as_bool().unwrap_or(false),
                             computer_bus.clone(),
                         );
                     }
@@ -887,16 +890,6 @@ impl Engine {
                         )
                         .await
                         .map(|_| serde_json::json!({"ok":true}));
-                    }
-                    if name == "delegate" {
-                        let thread = args["_thread"].as_str().unwrap_or_default();
-                        let agent_id = args["agent"].as_str().unwrap_or_default();
-                        let goal = args["goal"].as_str().unwrap_or_default();
-                        return core.as_ref().ok_or_else(||anyhow::anyhow!("核心进程尚未启动"))?
-                            .call(loop_core::ipc::Command::Delegate {
-                                thread: thread.into(), goal: goal.into(), agent: agent_id.into(),
-                                input: args.get("input").cloned().unwrap_or(Value::Null),
-                            }).await.map_err(anyhow::Error::msg);
                     }
                     core.as_ref().ok_or_else(||anyhow::anyhow!("核心进程尚未启动"))?
                         .call(loop_core::ipc::Command::Assistant { name, args })

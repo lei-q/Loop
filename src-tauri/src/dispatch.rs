@@ -294,6 +294,9 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              }| ext_cmds::ext_approve_impl(&h, a.id, a.decision)
         ),
         // ---- memory_cmds ----
+        cmd!("loop_memory_policy", Allow, |h, a { change: Option<loop_core::memory::LearningPolicy> }| {
+            loop_core::memory::configure_learning(&h.engine.store, a.change).map_err(|e| e.to_string())
+        }),
         cmd!("loop_memories", Allow, |h, a { scopes: Vec<String>, statuses: Vec<String> }| memory_cmds::memories_impl(&h, a.scopes, a.statuses).await),
         cmd!("loop_memory_add", Allow, |h, a { scope: String, kind: String, text: String, valid_until: Option<String> }| memory_cmds::memory_add_impl(&h, a.scope, a.kind, a.text, a.valid_until).await),
         cmd!(

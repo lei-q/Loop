@@ -235,6 +235,7 @@ fn queued_sibling_can_dispatch_after_source_account_in_an_earlier_zone() {
     let key = format!("{}:{}", w.id, w.revision);
     let copy = |id: &str, zone: &str, delay| queue::CopyRequest {
         post: Post {
+            distribution: Some(Distribution { id: "scheduled".into(), title: "我的标题".into() }),
             browser_binding: None, account_ids: vec![id.into()], title: "标题".into(), body: "正文".into(), files: vec![file.clone()],
         },
         fingerprint: "test".into(),
@@ -242,12 +243,17 @@ fn queued_sibling_can_dispatch_after_source_account_in_an_earlier_zone() {
         publish_zone: zone.into(),
     };
     queue::schedule(&s, &[copy("a", "Asia/Shanghai", 60_000_i64), copy("b", "America/New_York", 43_260_000)], Some(&key)).unwrap();
+    let mut duplicate = copy("a", "Asia/Shanghai", 60_000_i64).post;
+    duplicate.distribution = None;
+    assert!(inspect(&s, &duplicate).is_ok());
+    assert!(prepare_checked(&s, &duplicate, &inspect(&s, &duplicate).unwrap()).is_err());
     for id in ["a", "b"] {
         s.conn().execute("UPDATE broadcast_queue SET planned_at=0 WHERE account_id=?1", [id]).unwrap();
         let due = queue::next(&s).unwrap().unwrap();
         let targets = inspect(&s, &due.post).unwrap();
         let jobs = queue::dispatch(&s, &due, &targets).unwrap();
         assert_eq!(jobs[0].account_id, id);
+        assert_eq!(history(&s, id).unwrap()[0]["distribution"]["id"], "scheduled");
         assert!(queue::next(&s).unwrap().is_none());
         assert!(checked_source(&s.conn(), Some(&key), "b", false).is_err());
     }
@@ -276,6 +282,7 @@ fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
     let w = approve(&s, &w);
     let key = format!("{}:{}", w.id, w.revision);
     let p = Post {
+        distribution: None,
         browser_binding: None, account_ids: vec!["a".into()],
         title: "花园".into(),
         body: "花园正文".into(),
@@ -765,6 +772,35 @@ fn research_coalesces_in_flight_changes_and_preserves_prior_reviews() -> Result<
 }
 
 #[test]
+fn verified_export_requires_matching_thread_and_independent_feedback() -> Result<()> {
+    let s = setup();
+    let t = crate::chat::new_thread(&s, "制作", &["a".into()])?;
+    let other = crate::chat::new_thread(&s, "其他", &["a".into()])?;
+    let id = crate::computer_task::create(&s, &t, "做视频", "", "workspace-write", false, None)?;
+    for topic in [&t, &other] {
+        crate::chat::add_message(&s, topic, "user", "字幕太快，下一版多停一秒", &json!([]))?;
+    }
+    let save = |thread: &str, sources: Value| crate::assistant::chat_tool(
+        &s, Path::new("skills"), "save_research",
+        &json!({"_thread":thread,"question":"字幕时长","finding":"用户反馈字幕偏快",
+            "scope":"这版演示","counter":"尚无观看数据","next":"复核新版本",
+            "sources":sources,"reviewDays":7}),
+    );
+    assert!(save(&t, json!([id, "message"])).is_err());
+    crate::computer_task::append_event(&s, &id, "finished", &json!({
+        "status":"done","video":{"width":1920,"height":1080,"seconds":3,"bytes":9000,
+            "path":"private-export-directory/output.mp4"}
+    }))?;
+    assert!(save(&other, json!([id,"message"])).is_err());
+    assert!(save(&t, json!([id])).is_err());
+    assert!(save(&t, json!([id,"message"]))?["id"].is_string());
+    let history = crate::evolution::history(&s, "a")?["research"].to_string();
+    assert!(!history.contains("private-export-directory"));
+    assert!(history.contains("成片核验"));
+    Ok(())
+}
+
+#[test]
 fn only_completed_phone_evidence_in_own_account_topic_can_start_research() -> Result<()> {
     let s = setup();
     let t = crate::chat::new_thread(&s, "同行研究", &["a".into()])?;
@@ -801,5 +837,28 @@ fn only_completed_phone_evidence_in_own_account_topic_can_start_research() -> Re
     )?;
     assert!(save(&other).is_err());
     assert!(save(&t)?["id"].is_string());
+    Ok(())
+}
+
+
+#[test]
+fn operating_context_is_scoped_and_a_pause_removes_the_next_review() -> Result<()> {
+    let s = setup();
+    assert!(operating_state(&s.conn(), "a")?.is_none());
+    let p = configure(&s, "a", 0, "跟踪本地预约", "followers", 24, true, true, None)?;
+    tick(&s, now_ms())?;
+    let state = operating_state(&s.conn(), "a")?.unwrap();
+    assert_eq!(state["enabled"], true);
+    assert_eq!(state["lastCollection"], "queued");
+    assert!(state["nextAt"].is_number());
+    let chat = crate::chat::turn_context(&s, Some("a"), "这周怎么做")?;
+    assert!(chat.contains("operatingPlan"));
+    assert!(!crate::chat::turn_context(&s, None, "这周怎么做")?.contains("operatingPlan"));
+    assert!(operating_state(&s.conn(), "different")?.is_none());
+    configure(&s, "a", p.revision, "跟踪本地预约", "followers", 24, false, false, None)?;
+    let paused = operating_state(&s.conn(), "a")?.unwrap();
+    assert_eq!(paused["enabled"], false);
+    assert_eq!(paused["collect"], false);
+    assert!(paused["nextAt"].is_null());
     Ok(())
 }

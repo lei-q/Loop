@@ -5,7 +5,7 @@ import type { SkillTrace, Step } from "../../planner/skill-trace";
 const id=z.string().regex(/^[\p{L}\d_.:/-]{1,120}$/u).refine(s=>!/\d{8}|:\/\//.test(s));
 const step=z.object({
   kind:z.enum(["policy","selected","skill","file","flow","script","tool","delegate"]),
-  id,rev:z.string().regex(/^[a-f0-9]{10}$/).optional(),agent:id.optional(),
+  id,rev:z.string().regex(/^[a-f0-9]{10}$/).optional(),agent:id.optional(), chars:z.number().int().nonnegative().optional(), phase:z.enum(["initial","expanded"]).optional(),
   status:z.enum(["called","loaded","pending","failed"]).optional()
 });
 const flow=z.object({v:z.literal(1),mode:id,steps:z.array(step).max(120),partial:z.boolean().optional(),

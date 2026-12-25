@@ -1,64 +1,78 @@
-# LOOP 内置 Agent Profile
+# LOOP 单主 Agent 与提示词维护
 
-## 目标
+LOOP 在一段对话中只使用一个决策主体。主对话理解用户的决定，选择技能和工具，核实回执并交付。研究、内容、视觉、运营、数据和分发共享这段上下文。手机引擎、用户配置的电脑执行工具、账号复盘和调度器继续各自工作。它们不负责替主对话推断新的委托。
 
-LOOP 仍然是唯一面向用户的主 Agent。内置专业角色只在运行时被 LOOP 调用，用户不需要选择角色，也不需要知道某个结果由哪个角色完成。
+## 改动入口
 
-这一层建立在现有 Skills、MCP、手机流程和 Codex 电脑任务之上。它把已有能力组织成不同的上下文、权限和交付标准。
-
-## 当前实现
-
-Profile 定义在 `agent/src/agent-profiles.ts`，目前包含以下角色。
-
-| Profile | 用途 | 当前权限 |
+| 改什么 | 权威来源 | 验证方式 |
 | --- | --- | --- |
-| `loop` | 理解目标、调度和验收 | 现有 LOOP 权限 |
-| `content` | 选题、文案、改写 | 只读账号和记忆 |
-| `operations` | 运营诊断和计划 | 只读账号、手机和任务 |
-| `analytics` | 数据分析和复盘 | 只读数据和任务 |
-| `design` | 视觉方向和素材 brief | 只读账号和记忆 |
+| 常驻身份、权限与目标模式 | [core.ts](../agent/prompts/core.ts) | 单主 Agent 测试中的两种对话入口 |
+| 通用决策、手机执行终点 | [decision-making.ts](../shared/decision-making.ts) | 对话、手机和引擎测试 |
+| 模式、初始工具 | [chat-context.ts](../agent/planner/chat-context.ts)、[modes.ts](../agent/prompts/modes.ts) | 对照 load_capabilities 前后的工具集合 |
+| 业务规则、回执、帖子格式及输出协议 | [modules.ts](../agent/prompts/modules.ts)、[assemble.ts](../agent/prompts/assemble.ts) | 查看每轮实际装配清单 |
+| 技能协作与创作确认 | [coordination.ts](../agent/prompts/coordination.ts)、[选择条件](../agent/skills/skill-coordination.ts) | 手选、多轮确认、禁用技能 |
+| 电脑任务环境、视频路由 | [capabilities.ts](../agent/computer/capabilities.ts)、[宿主探测](../src-tauri/src/computer_task_cmds.rs) | 配置缺失、工具版本与只读任务 |
+| Codex 指令、渲染和回执 | [computer.ts](../agent/prompts/computer.ts)、[motion.ts](../agent/computer/codex/motion.ts)、[task.ts](../agent/computer/codex/task.ts) | 本机视频离线回放 |
+| 手机动作与核验、用户答复分类 | [phone.ts](../agent/prompts/phone.ts)、[decision.ts](../agent/prompts/decision.ts) | 手机操作与暂停恢复回放 |
+| 账号复盘、内容和业务写作 | [review.ts](../agent/prompts/review.ts)、[operations.ts](../agent/prompts/operations.ts) | 只读复盘、目标变更与来源校验 |
+| 摘要、记忆整理 | [reflection.ts](../agent/prompts/reflection.ts) | 用户、账号和项目作用域 |
+| 独立手机引擎中的规划、验收、复盘与整理 | [引擎提示词](../engine/src/prompts.ts) | engine 包测试和握手 |
+| 方法、平台规则、操作手册及流程 | [技能目录](../skills/) | 内置技能解析、运行回放及版本追踪 |
 
-当前内置 Skill 的绑定使用仓库中的实际 ID。内容角色可使用 `xhs-copy`、`review`、`write-doc`，运营角色可使用 `web-search` 和 `review`，数据角色可使用 `review`，视觉角色可使用 `dynamic-ui`。
+## 如何添加能力
 
-LOOP 通过 `delegate_agent` 调用一个专业角色，也可以通过 `delegate_agents` 并行处理互相独立的任务。专业角色收到本次任务、必要的共享上下文、匹配的 Skills 和允许的 MCP。它必须返回固定字段的结构化成果，LOOP 再决定是否采纳、补充或执行。格式不合规时结果会带校验警告，不会静默当成可信结论。
+1. 通用行为放在核心规则，一类工作的专业方法放在对应的 SKILL.md。描述写清使用场景、主要产出和容易混淆的例外。命令参数与限制由工具定义和宿主校验维护，避免在主提示里复制参数表。
+2. 内置方法沿用 operations、platforms、execution、learning 等目录，其 ID 为分组名加文件夹名。通用与旧版 ai 技能保留原 ID。用户手选的正文仅加载一次，其他技能先提供目录，再用 use_skill 和 skill_file 读取。手机 YAML 流程仍由 run_skill 运行，开放目标使用 phone_task。
+3. 模式和组件只影响初始说明与工具，不改变授权。pi 使用纯文本与工具，AI SDK 使用 JSON。两个入口通过 assemble 装配，按需补载缺失的模块。CHAT_SYSTEM 和 CHAT_SYSTEM_PI 是完整参考快照，不能代表每轮真实输入。
+4. [离线调试台](../agent/eval/console/inventory.ts) 汇总各入口的模板与技能摘要。对话轨迹记录实际装配的模块 ID、内容版本、初始或补载阶段、字符数和技能调用状态。不能把技能出现、工具调用或任务登记当成业务完成证据。
+5. 新能力应附正常使用、误触发、权限受限和失败恢复用例。改共用执行规则后重新构建两个独立程序。改手机 JSON-RPC 协议时同步宿主和引擎并补两侧测试。
 
-单 Agent 和多 Agent 是按回合动态选择的。简单问题由 LOOP 直接回答，需要垂直判断时委派一个角色，需要多个独立判断时并行委派多个角色，最后仍由 LOOP 汇总。路由提示由代码按用户最新请求做确定性匹配，再交给 LOOP 判断是否真的需要委派。用户不需要选择模式，也不需要看到角色切换。
+## 状态与持续经营
 
-本轮返回的 `trace.delegations` 含角色、父子运行 ID、状态、耗时和已返回的费用。桌面端的 `chat_trace` 表只保存回合级指标、工具记录和修正项，无法从 `loopd chat-stats` 还原各个子任务。
+- 当前用户、账号、项目和手机操作经验分开保存。任务回执留在原话题，包含任务编号、对象、状态、时间和截短的证据。只把有依据的长期偏好和事实写入对应记忆。账号研究记录假设、反例、适用条件与下次复核时间。
+- 首次咨询长期方案只交付方案。明确委托或有效计划到期时，按需使用 [持续经营](../skills/operations/ongoing-operations/SKILL.md)。主对话和后台复盘共用 operatingPlan 投影，读取目标、版本、基线、节奏、上次采集和下次检查。计划暂停、账号变化或目标不符时不沿旧计划继续。
+- 复盘由现有的计划和研究队列触发。可用工具限于方法、参考资料和获准的研究能力。到期前检查计划，保存前复核版本和证据。读取经营技能不创建日程，不代表已获发布许可。
+- 多次验证的操作路径沿用引擎候选技能、试用、版本和回滚机制。运营方法的改进先保留在本账号的待验证研究中。单条反馈不改写通用技能。
+- 同一轮同一工具和相同参数的登记复用原回执。其他回合、不同目标或换一种工具时仍要核对原始状态。最后一次自动唤醒不再开放启动工作的工具或安排动作。
 
-Profile manifest 还声明了模型能力、最大委派数、委派预算、超时和输出 token 上限。默认配置为每回合 3 个任务，已返回的委派费用达到 2 元后停止新增委派。主对话费用另计，正在执行的任务可能使总额超出该值。PDF 或视频触发的备用 ai-sdk 链路也支持委派，子任务走 pi，需要主对话把文件要点写入任务背景。
+## 平台规则和方法改进
 
-## 如何验证效果
+平台技能只维护平台差异。小红书、抖音、快手、微博和 B 站的 references 统一使用 content-format.md、distribution.md、metrics.md、platform-rules.md 和 publishing.md。涉及当期政策或数值时查官方来源和适用日期，平台文件只列查证项。账号特有的假设留在该账号的研究中。
 
-在 `agent` 目录运行 `bun eval/agents.ts`，用预设的模型响应检查 6 组对照的工具注册和委派流程。离线结果不衡量内容质量。
+用户纠正或反馈重复出现时，按需读 [方法改进](../skills/learning/skill-improvement/SKILL.md)。主对话只带入同话题最近一次电脑任务的在途信息或已核验的成片元数据，新任务会取代旧记录。复盘成片时 save_research 可引用本话题的 computer_ 编号和其他独立样本。宿主核对账号、话题、状态、终态视频回执和附加来源，仅生成规格标签。记录不自动升级为公共规则。自动唤醒只凭视频完成通知不能写入研究或启动试验。
 
-运行 `bun eval/agents.ts --live 1` 会使用已配置的对话模型并产生费用。每轮有 6 对回答，工具调用和子任务会增加模型请求。把 1 改为 3 可重复三轮。评测使用默认 pi 链路、虚构账号、固定数据和仓库中的两个技能，模拟宿主拒绝执行操作。两组提示词和技能相同，单独组关闭委派工具，自动组由 LOOP 自行决定。每题随机交换 A、B 的显示顺序。
+## 电脑能力和交付视频
 
-结果目录由命令打印。先看 `review.md`，逐题判断事实正确性、约束遵守情况和还需要多少修改。再打开 `metrics.tsv` 揭晓分组，核对实际委派、失败、耗时和费用。价格未知时比较输入和输出 token。`key.json` 保留回答及工具明细。
+- about_loop 说明产品能力。inspect_capabilities 核对本机的 Codex 安装、电脑模型配置和媒体工具版本，scope=all 还汇总手机、流程和 MCP 开放范围。设定就绪不证明凭据有效，版本探测不证明任务能完成。扩展媒体工具时维护固定的检测命令、用途和调用入口，不运行技能提交的自定义探测命令。
+- [视频制作](../skills/execution/video-production/SKILL.md) 指导主对话通过 computer_task 提交 video=true。只要脚本或分镜就停在文字交付。电脑任务沿用 LOOP 托管的 Codex 和独立 CODEX_HOME。只读任务、普通任务都不提供渲染工具。
+- 在系统 PATH 提供 MotionHarness CLI、FFmpeg 和 FFprobe。Windows 支持 npm 全局安装的 CLI 和配套媒体程序。检测到这些工具后，可写视频任务可按页用 motion_guide 读取 mh skill。render_motion 在宿主独立临时目录用固定场景模板渲染结构化文字分镜。模型只能传有限的分镜数据，不接受外部脚本、路径或任意命令。导出到任务目录下的新工程，保留 mh.json、src/scene.js、package.json 和 output.mp4。
+- 直接渲染支持横竖或方形无声文字动效，24 帧每秒，至多 16 幕、总计 120 秒。素材剪辑和自定义画面由 Codex 按原沙箱权限另行制作，交付到任务目录根部的 output.mp4。验收检查本轮新文件、尺寸、时长与完整解码。画面内容、素材使用范围和实际业务效果需另外核实。
+- 在 agent 目录执行 `bun eval/video-smoke.ts <托管的 Codex 可执行文件路径>`。需要本机 127.0.0.1 的 8080 端口空闲。脚本使用隔离的临时 Codex 配置和模拟模型响应，运行真实 app-server、读取指南、渲染和验收，再检查无新文件的失败分支。样片和工程保存在 agent/dist/video-smoke-* 中。
 
-简单题看多余委派和耗时，综合题看能直接使用的比例，缺数据与禁止执行题检查编造和越权。自动组没有委派的样本也要保留，用于评估路由决策。若复杂题从未发生委派，就没有测到协作本身的效果。上线前再用真实业务的脱敏题目复测。
+## 旧版兼容
 
-## 权限原则
+保留历史表和旧轨迹读取，移除内置专业角色、委派工具及后台委派 RPC。首次启动新 Core 时，在一个事务内停止旧版未完成的分析子记录，将仍在执行的对应意图转为等待，并在原话题提示。已完成的记录和普通手机任务不变。旧版角色请求不能作为主对话运行。
 
-- 子 Agent 默认不能再次委派。
-- 每个对话回合最多委派 3 个专业任务。
-- 子 Agent 默认不能使用手机操作、电脑任务、发布、发送、付款、记忆写入或任务调度工具。
-- 子 Agent 不能通过 `use_skill` 绕过自己的 Skill 范围。
-- 子 Agent 不继承用户的 MCP 服务器，除非 Profile 显式声明。
-- 子 Agent 通过 Profile 声明的 MCP 也只允许读取类工具，写入和执行类调用会被运行时拦截。
-- Skill 动态声明的本地工具和网页工具会再次经过 Profile 过滤。
-- 发布和其他不可逆动作仍然由 LOOP、宿主审批和手机网关共同控制。
+## 离线验证
 
-## 添加一个内置角色
+在 agent 目录执行下列命令。
 
-1. 在 `AgentProfileId` 中加入稳定 ID。
-2. 在 `BUILTIN_AGENT_PROFILES` 中声明目标、Skills 前缀、插件、只读工具和输出类型。
-3. 如果角色需要新的能力，先把能力做成 Skill 或插件，再把 Skill 前缀、`pluginIds` 或 `mcpServers` 绑定到 Profile。绑定 `pluginIds` 会同时开放该插件的 `plugin:<插件>:<skill>` Skill 和 `<插件>_<server>` MCP 服务。
-4. 增加 Profile 过滤和权限测试。
-5. 用真实任务比较直接执行和委派执行的质量、耗时、成本和人工修改次数。
+```sh
+bun run typecheck
+bun x tsc -p eval/console --noEmit
+bun test src/single-loop.test.ts src/capabilities.test.ts src/chat-context.test.ts src/phone-chat.test.ts eval/console
+bun eval/agents.ts
+bun eval/agents.ts --research
+```
 
-## 仍需增强
+第一组对照比较同一主 Agent 使用或不使用运营方法，第二组比较账号历史有无。离线预设工具调用，只验证接线。显式添加 --live 1 会调用已配置的模型并产生费用。真实效果应先看 review.md 盲评，核对误操作、证据和返工，再看 metrics.tsv 的调用、耗时和费用。结果写入 agent/dist 下独立目录。
 
-- Profile 当前以内置 manifest 管理，插件安装仍由用户明确触发，安装后需要在这里绑定允许的 Skill 前缀、插件 ID 和 MCP 服务。
-- 目前没有持久的专业 Agent 记忆。账号、人设和项目记忆继续保持独立，避免不同角色互相污染。
-- Codex 继续作为电脑任务执行器，未来可以实现同一套 `AgentBackend` 接口。
+在仓库根目录验证宿主和引擎。
+
+```sh
+cargo test -p loop-core --lib -- --test-threads=3
+cargo test -p echo-hand --lib --test core_ipc -- --test-threads=3
+cd engine
+pnpm run typecheck
+pnpm test
+```

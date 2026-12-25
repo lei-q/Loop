@@ -1,5 +1,12 @@
 //! Desktop-only Feishu inbox. The mobile RPC dispatcher never receives app credentials.
+mod cache;
+mod attachments;
+pub use attachments::*;
 mod history;
+mod translate;
+use cache::Cache;
+mod inboxes;
+pub use inboxes::Inboxes;
 mod messages;
 mod preview;
 mod registration;
@@ -18,8 +25,29 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Brand {
+    #[default]
+    Feishu,
+    Lark,
+}
+
+impl Brand {
+    fn api(self) -> &'static str {
+        match self {
+            Self::Feishu => "https://open.feishu.cn",
+            Self::Lark => "https://open.larksuite.com",
+        }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Config {
+    #[serde(default)]
+    brand: Brand,
+    #[serde(default)]
+    label: String,
     app: String,
     secret: String,
     #[serde(default)]
@@ -56,7 +84,7 @@ impl State {
         self.expires = now() + 600_000;
     }
     fn status(&self) -> Value {
-        json!({"app":self.config.app, "history":self.config.history, "connected":self.connected,
+        json!({"app":self.config.app, "brand":self.config.brand, "label":self.config.label, "history":self.config.history, "connected":self.connected,
             "bound":!self.config.chat.is_empty(), "error":self.error,"warning":self.warning,
             "authorized":!self.config.owner.is_empty(), "scan":self.scan,
             "code":if self.expires>now() && self.config.chat.is_empty() && self.config.owner.is_empty(){&self.code}else{""}})
@@ -73,54 +101,9 @@ pub struct Inbox {
 }
 
 impl Inbox {
-    pub fn start(path: PathBuf, core: Gateway, store: Arc<Store>, bus: EventBus) -> Self {
-        let inbox = Self {
-            path,
-            core,
-            store,
-            bus,
-            state: Default::default(),
-        };
-        {
-            let mut s = inbox.lock();
-            if inbox.path.exists() {
-                match std::fs::read(&inbox.path)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Config>(&b).ok())
-                {
-                    Some(c) => inbox.activate(&mut s, c),
-                    None => s.error = "无法读取飞书配置，请重新连接".into(),
-                }
-            }
-        }
-        tauri::async_runtime::spawn(preview::worker(
-            inbox.store.clone(),
-            inbox.bus.clone(),
-            inbox.core.clone(),
-        ));
-        inbox
-    }
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
-    fn persist(&self, c: &Config) -> Result<()> {
-        use std::io::Write;
-        let tmp = self.path.with_added_extension("tmp");
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).truncate(true).create(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp)?;
-        file.write_all(&serde_json::to_vec(c)?)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(tmp, &self.path)?;
-        Ok(())
-    }
-
     fn activate(&self, s: &mut State, config: Config) {
         s.cancel.cancel();
         s.scan.cancel.cancel();
@@ -190,28 +173,38 @@ impl Inbox {
                 s.scan.cancel.cancel();
                 s.scan = registration::Scan::default();
             }
-            "connect" => {
+            "connect" | "connectLark" => {
                 let app = app.trim();
                 ensure!(
                     app.starts_with("cli_")
                         && app.len() > 4
                         && app.len() < 128
                         && app.bytes().all(|x| x.is_ascii_alphanumeric() || x == b'_'),
-                    "请填写飞书自建应用的 App ID"
+                    "请填写自建应用的 App ID"
                 );
-                let mut c = if app == s.config.app {
-                    s.config.clone()
+                ensure!(
+                    s.config.app.is_empty() || s.config.app == app,
+                    "更换机器人请使用「添加机器人」"
+                );
+                let mut c = s.config.clone();
+                let brand = if action == "connectLark" {
+                    Brand::Lark
                 } else {
-                    Config::default()
+                    Brand::Feishu
                 };
+                ensure!(
+                    c.app.is_empty() || c.brand == brand,
+                    "当前机器人所属平台不匹配，请重新选择"
+                );
+                c.brand = brand;
                 c.app = app.into();
                 if !secret.trim().is_empty() {
                     c.secret = secret.trim().into()
                 }
                 ensure!(!c.secret.is_empty(), "请填写 App Secret");
                 c.history = history;
-                self.persist(&c)
-                    .map_err(|_| anyhow::anyhow!("无法保存飞书配置"))?;
+                self.save_config(&c, s.config.app.is_empty())
+                    .map_err(anyhow::Error::msg)?;
                 self.activate(&mut s, c);
             }
             "offer" => {
@@ -222,9 +215,7 @@ impl Inbox {
                 s.offer()
             }
             "disconnect" => {
-                if self.path.exists() {
-                    std::fs::remove_file(&self.path)?
-                }
+                self.remove_config(&s.config.app)?;
                 s.cancel.cancel();
                 s.scan.cancel.cancel();
                 *s = State::default();
@@ -237,33 +228,89 @@ impl Inbox {
 
 #[tauri::command]
 pub fn creative_feishu(
-    inbox: tauri::State<'_, Inbox>,
+    inbox: tauri::State<'_, Inboxes>,
     action: String,
+    bot: Option<String>,
     app: Option<String>,
     secret: Option<String>,
     history: Option<bool>,
+    label: Option<String>,
 ) -> Result<Value, String> {
     inbox
         .configure(
             &action,
-            &app.unwrap_or_default(),
-            &secret.unwrap_or_default(),
+            bot.as_deref(),
+            app.as_deref().unwrap_or_default(),
+            secret.as_deref().unwrap_or_default(),
             history.unwrap_or_default(),
+            label.as_deref().unwrap_or_default(),
         )
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn creative_read(
+    inbox: tauri::State<'_, Inboxes>,
+    id: i64,
+    index: usize,
+    refresh: Option<bool>,
+) -> Result<Value, String> {
+    let (url, _) = inbox
+        .shared
+        .store
+        .idea_link(id, index)
+        .map_err(|_| "找不到这条创意的链接")?;
+    preview::read(&inbox.cache, id, &url, refresh.unwrap_or(false))
+        .await
+        .ok_or_else(|| "暂时无法读取公开正文".into())
+}
+
+#[tauri::command]
+pub async fn creative_photo(
+    inbox: tauri::State<'_, Inboxes>,
+    id: i64,
+    index: usize,
+    slot: usize,
+) -> Result<String, String> {
+    let (url, _) = inbox
+        .shared
+        .store
+        .idea_link(id, index)
+        .map_err(|_| "找不到这条创意的链接")?;
+    preview::picture(&inbox.cache, id, &url, slot)
+        .await
+        .ok_or_else(|| "图片暂时无法加载".into())
+}
+
+#[tauri::command]
+pub async fn creative_translate(
+    inbox: tauri::State<'_, Inboxes>,
+    state: tauri::State<'_, crate::commands::AppState>,
+    id: i64,
+    parts: Vec<String>,
+) -> Result<Vec<String>, String> {
+    inbox
+        .shared
+        .store
+        .idea_link(id, 0)
+        .map_err(|_| "找不到这条创意")?;
+    translate::run(&state, &inbox.cache, id, parts)
+        .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn creative_items(
-    inbox: tauri::State<'_, Inbox>,
+    inbox: tauri::State<'_, Inboxes>,
     action: String,
     id: Option<i64>,
     value: Option<String>,
 ) -> Result<Vec<Idea>, String> {
     let value = value.unwrap_or_default();
+    let cache = &inbox.cache;
+    let inbox = &inbox.shared;
     let store = &inbox.store;
     match action.as_str() {
-        "list" => {}
+        "list" => return store.ideas_for(id).map_err(|e| e.to_string()),
         "add" => {
             let (urls, note) = messages::split(&value);
             inbox
@@ -277,6 +324,7 @@ pub async fn creative_items(
                 .await?;
         }
         _ => {
+            let remove = action == "remove";
             inbox
                 .core
                 .call::<()>(Command::ChangeIdea {
@@ -284,7 +332,10 @@ pub async fn creative_items(
                     action,
                     value: value.trim().to_owned(),
                 })
-                .await?
+                .await?;
+            if remove {
+                cache.remove(id.unwrap());
+            }
         }
     }
     store.ideas().map_err(|e| e.to_string())

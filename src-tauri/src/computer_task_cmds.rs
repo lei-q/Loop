@@ -8,6 +8,18 @@ use std::{
 
 type R<T> = Result<T, String>;
 
+/// Tell chat whether the managed program and route exist, without disclosing
+/// settings, file paths or credentials. No model is called by this check.
+pub fn readiness(path: &Path) -> anyhow::Result<Value> {
+    let st = loop_core::settings::load(path)?;
+    let configured = st.configured("computer") && st.route("computer").is_some_and(|route| {
+        route.protocol == "openai" && (route.provider == loop_core::settings::LOCAL_MODEL_ID
+            || st.providers.get(&route.provider).is_some_and(|p| p.base_url.starts_with("https://")))
+    });
+    let runtime = crate::codex_setup::current();
+    Ok(json!({"installed": runtime.path.is_some() && runtime.phase == "ready", "configured":configured}))
+}
+
 pub fn create_and_start(
     agent: Arc<AgentSlot>,
     store: Arc<loop_core::Store>,
@@ -17,6 +29,7 @@ pub fn create_and_start(
     workdir: Option<&str>,
     read_only: bool,
     network: bool,
+    video: bool,
     bus: crate::bus::EventBus,
 ) -> anyhow::Result<Value> {
     let st = loop_core::settings::load(&settings_path)?;
@@ -91,7 +104,7 @@ pub fn create_and_start(
     let task_store = store.clone();
     let task_bus = bus.clone();
     tauri::async_runtime::spawn(async move {
-        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"localLlama":local,"contextWindow":ctx,"readOnly":read_only,"network":network,"webResearch":web_research});
+        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"localLlama":local,"contextWindow":ctx,"video":video && !read_only,"readOnly":read_only,"network":network,"webResearch":web_research});
         if let Err(err) = agent.call("computer_task_start", params).await {
             let _ = computer_task::set_status(
                 &task_store,

@@ -2,6 +2,7 @@ import {useViewState} from "../../../spaces/sdk";
 import { useEffect, useState } from "react";
 import type { Ctx, Nav } from "../LoopApp";
 import { Billing } from "./Billing";
+import { ExperienceCard } from "./settings/ExperienceCard";
 import { General } from "./settings/General";
 import { CodexRuntime } from "../ui/CodexRuntime";
 import { Skills } from "./settings/Skills";
@@ -75,6 +76,7 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
         {cur === "home" && <>
           <SectionHead title="常用设置" />
           <CodexRuntime />
+          <ExperienceCard />
           {idleCount > 0 && <div className="sk-reminder">
             <Icon name="skills" size={17} />
             <span>{idleCount} 个已开启的技能连续 30 天未调用</span>

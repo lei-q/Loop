@@ -4,6 +4,7 @@ import "./journeys.css";
 import { MemorySheet } from "./ui/MemorySheet";
 import { cycle } from "./cycle";
 import { SpaceHost, spaceCatalog } from "./SpaceHost";
+import { useCreativeReader } from "./creativeBridge";
 import React, { useCallback, useEffect, useState } from "react";
 import "./loop.css";
 import "./operations.css";
@@ -49,7 +50,7 @@ export interface FilesOptions {
   mode?: "recent"|"inbox"|"album"|"history"|"qr"|"send"|"favorites";
   paths?: string[];
 }
-type SheetState = { kind:"memory"; accountId?:string; seed?:string } | { kind: "sma" } | {kind:"quick"|"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string; browserPlatform?:string } | { kind: "spaces"; resume?:Nav } | null;
+type SheetState = { kind:"memory"; accountId?:string; seed?:string; accountView?:boolean } | { kind: "sma" } | {kind:"quick"|"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string; browserPlatform?:string } | { kind: "spaces"; resume?:Nav } | null;
 
 export interface Ctx {
   spaceBadge?: (id: string, count: number) => void;
@@ -82,7 +83,7 @@ export interface Ctx {
   sma: ReturnType<typeof useSmaEnv>;
   openSma: () => void;
   /** 从当前工作区召回 Loop 对话，可带账号上下文 */
-  openMemory: (accountId?:string,seed?:string)=>void;
+  openMemory: (accountId?:string,seed?:string,accountView?:boolean)=>void;
   openChat: (context?: Discussion, mode?:"drawer"|"full") => void;
   theme: "dark" | "light";
   setTheme: (theme: "dark" | "light") => void;
@@ -294,6 +295,7 @@ export default function LoopApp() {
     else if(nav.page!=="chat")setChatOpen(true);
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("[data-loop-composer]")?.focus());
   };
+  useCreativeReader(openChatDrawer, refresh);
   const back=routes.back ? ()=>navigate(routes.back!.nav,"back") : undefined;
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -339,7 +341,7 @@ export default function LoopApp() {
       ...(web.data?.bindings??[]).filter(b=>b.standalone).map(({id,handle,platform,valid})=>({id,handle,platform,valid,standalone:true})),
     ],
     openLoopAccount: () => setLoginOpen(true),
-    openMemory: (accountId,seed)=>setSheet({kind:"memory",accountId,seed}),
+    openMemory: (accountId,seed,accountView)=>setSheet({kind:"memory",accountId,seed,accountView}),
     spaceBadge: (id, count) => setBadges(prev => prev[id] === count ? prev : {...prev, [id]: count}),
     scheduled,
     installed:spaces.installed,store:()=>setSheet({kind:'spaces'}),
@@ -536,7 +538,7 @@ export default function LoopApp() {
           <Trace ctx={ctx} runId={trace} onClose={() => setTrace(null)} />
         </>
       )}
-      {sheet?.kind==="memory" && <MemorySheet accounts={today?.accounts??[]} start={sheet.seed || sheet.accountId ? "refs":"user"} accountId={sheet.accountId} seed={sheet.seed} toast={ctx.toast} onClose={()=>{setSheet(null);refresh();}}/>}
+      {sheet?.kind==="memory" && <MemorySheet accounts={today?.accounts??[]} asks={today?.asks} start={sheet.accountView ? "account" : sheet.seed || sheet.accountId ? "refs":"user"} accountId={sheet.accountId} seed={sheet.seed} toast={ctx.toast} onClose={()=>{setSheet(null);refresh();}}/>}
       {sheet?.kind === "new" && <NewTask ctx={ctx} kind={sheet.newKind} skill={sheet.skill} onClose={() => setSheet(null)} />}
       {sheet?.kind === "sma" && <SmaEnvSheet ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "adb" && <AdbSheet onClose={() => setSheet(null)} onToast={(msg, err) => setToast({ msg, err })} />}

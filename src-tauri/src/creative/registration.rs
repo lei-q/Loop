@@ -9,7 +9,8 @@ use flate2::{Compression, write::GzEncoder};
 use std::io::Write;
 
 const ENDPOINT: &str = "https://accounts.feishu.cn/oauth/v1/app/registration";
-const FAILED: &str = "暂时无法连接飞书，请检查网络后重试。也可展开手动设置。";
+const LARK_ENDPOINT: &str = "https://accounts.larksuite.com/oauth/v1/app/registration";
+const FAILED: &str = "暂时无法连接飞书或 Lark，请检查网络后重试。也可展开手动设置。";
 const EXPIRED: &str = "二维码已过期，请重新生成。";
 
 #[derive(Default, Serialize)]
@@ -27,7 +28,12 @@ fn confirmation(uri: &str, app: &str, history: bool) -> Result<reqwest::Url> {
         url.scheme() == "https"
             && url
                 .host_str()
-                .is_some_and(|h| h == "feishu.cn" || h.ends_with(".feishu.cn")),
+                .is_some_and(|h| ["feishu.cn", "larksuite.com"]
+                    .iter()
+                    .any(|root| h == *root || h.ends_with(&format!(".{root}"))))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none(),
         "unexpected host"
     );
     let mut scopes = vec!["im:message.p2p_msg:readonly", "im:resource"];
@@ -70,7 +76,7 @@ impl Inbox {
         tauri::async_runtime::spawn(async move {
             tokio::select! {
                 _=cancel.cancelled()=>{},
-                result=inbox.register(&app,history,&cancel,ENDPOINT)=>{
+                result=inbox.register(&app,history,&cancel)=>{
                     if let Err(msg)=result {
                         let mut s=inbox.lock();
                         if !cancel.is_cancelled(){
@@ -87,7 +93,6 @@ impl Inbox {
         app: &str,
         history: bool,
         cancel: &CancellationToken,
-        endpoint: &str,
     ) -> Result<(), &'static str> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
@@ -96,7 +101,7 @@ impl Inbox {
             .build()
             .map_err(|_| FAILED)?;
         let begin: Value = client
-            .post(endpoint)
+            .post(ENDPOINT)
             .form(&[
                 ("action", "begin"),
                 ("archetype", "PersonalAgent"),
@@ -124,73 +129,101 @@ impl Inbox {
             }
             s.scan.qr = format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg));
         }
-        let mut delay = begin["interval"].as_u64().unwrap_or(5).max(1);
+        let delay = begin["interval"].as_u64().unwrap_or(5).max(1);
         let ttl = Duration::from_secs(begin["expires_in"].as_u64().unwrap_or(600).min(3600));
-        tokio::time::timeout(ttl, async {
-            loop {
-                tokio::time::sleep(Duration::from_secs(delay.min(600))).await;
-                let result: Value = client
-                    .post(endpoint)
-                    .form(&[("action", "poll"), ("device_code", device)])
-                    .send()
-                    .await
-                    .map_err(|_| FAILED)?
-                    .json()
-                    .await
-                    .map_err(|_| FAILED)?;
-                match result["error"].as_str() {
-                    Some("authorization_pending") => continue,
-                    Some("slow_down") => {
-                        delay = delay.saturating_add(5);
-                        continue;
-                    }
-                    Some("access_denied") => {
-                        return Err("飞书未批准授权。请确认你有创建应用的权限，或联系企业管理员。");
-                    }
-                    Some("expired_token") => return Err(EXPIRED),
-                    Some(_) => return Err(FAILED),
-                    None => {}
-                }
-                if result["user_info"]["tenant_brand"] == "lark" {
-                    return Err("请使用中国大陆版飞书扫码。");
-                }
-                let id = result["client_id"]
-                    .as_str()
-                    .filter(|i| i.starts_with("cli_"))
-                    .ok_or(FAILED)?;
-                let secret = result["client_secret"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or(FAILED)?;
-                let owner = result["user_info"]["open_id"].as_str().unwrap_or_default();
-                let mut s = self.lock();
-                if cancel.is_cancelled() {
-                    return Ok(());
-                }
-                if !app.is_empty() && app != id {
-                    return Err("扫码选择的应用和当前机器人不同，原配置已保留。");
-                }
-                let mut config = s.config.clone();
-                config.app = id.into();
-                config.secret = secret.into();
-                config.history = history;
-                if config.chat.is_empty() {
-                    config.owner = owner.into()
-                }
-                self.persist(&config)
-                    .map_err(|_| "无法保存配置，请检查工作库目录权限。")?;
-                self.activate(&mut s, config);
-                return Ok(());
-            }
-        })
-        .await
-        .map_err(|_| EXPIRED)?
+        let (brand, result) =
+            tokio::time::timeout(ttl, poll(&client, device, delay, ENDPOINT, LARK_ENDPOINT))
+                .await
+                .map_err(|_| EXPIRED)??;
+        let id = result["client_id"]
+            .as_str()
+            .filter(|i| i.starts_with("cli_"))
+            .ok_or(FAILED)?;
+        let secret = result["client_secret"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(FAILED)?;
+        let owner = result["user_info"]["open_id"].as_str().unwrap_or_default();
+        let mut s = self.lock();
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        if !app.is_empty() && (app != id || s.config.brand != brand) {
+            return Err("扫码选择的应用和当前机器人不同，原配置已保留。");
+        }
+        let mut config = s.config.clone();
+        config.brand = brand;
+        config.app = id.into();
+        config.secret = secret.into();
+        config.history = history;
+        if config.chat.is_empty() {
+            config.owner = owner.into()
+        }
+        self.save_config(&config, app.is_empty())?;
+        self.activate(&mut s, config);
+        Ok(())
     }
 }
 
+async fn poll(
+    client: &reqwest::Client,
+    device: &str,
+    mut delay: u64,
+    endpoint: &str,
+    lark_endpoint: &str,
+) -> Result<(Brand, Value), &'static str> {
+    let mut brand = Brand::Feishu;
+    let mut immediate = false;
+    loop {
+        if !immediate {
+            tokio::time::sleep(Duration::from_secs(delay.min(600))).await;
+        }
+        immediate = false;
+        let result: Value = client
+            .post(if brand == Brand::Lark {
+                lark_endpoint
+            } else {
+                endpoint
+            })
+            .form(&[("action", "poll"), ("device_code", device)])
+            .send()
+            .await
+            .map_err(|_| FAILED)?
+            .json()
+            .await
+            .map_err(|_| FAILED)?;
+        // The initial poll can report a Lark tenant while authorization is
+        // still pending. Continue the same scan once on Lark's fixed host.
+        if brand == Brand::Feishu && result["user_info"]["tenant_brand"] == "lark" {
+            brand = Brand::Lark;
+            immediate = true;
+            continue;
+        }
+        match result["error"].as_str() {
+            Some("authorization_pending") => continue,
+            Some("slow_down") => {
+                delay = delay.saturating_add(5);
+                continue;
+            }
+            Some("access_denied") => {
+                return Err("授权未通过。请确认你有创建应用的权限，或联系企业管理员。");
+            }
+            Some("expired_token") => return Err(EXPIRED),
+            Some(_) => return Err(FAILED),
+            None => {}
+        }
+        if result["client_id"].is_null() && result["client_secret"].is_null() {
+            continue;
+        }
+
+        return Ok((brand, result));
+    }
+}
 #[test]
 fn creative_registration_scope() {
     use std::io::Read;
+    assert!(confirmation("https://accounts.larksuite.com/authorize", "", false).is_ok());
+    assert!(confirmation("https://larksuite.com.example.org/authorize", "", false).is_err());
     let url = confirmation(
         "https://accounts.feishu.cn/authorize?demo=yes",
         "cli_demo",
@@ -239,6 +272,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn creative_lark_scan_switches_once_before_pending() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            for (path, reply) in [
+                (
+                    "feishu",
+                    json!({"error":"authorization_pending","user_info":{"tenant_brand":"lark"}}),
+                ),
+                (
+                    "lark",
+                    json!({"error":"authorization_pending","user_info":{"tenant_brand":"lark"}}),
+                ),
+                (
+                    "lark",
+                    json!({"client_id":"cli_demo","client_secret":"test","user_info":{"open_id":"ou_demo"}}),
+                ),
+            ] {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut request = String::new();
+                while !request.contains("device_code=demo") {
+                    let mut buf = [0; 1024];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    request.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+                }
+                assert!(request.starts_with(&format!("POST /{path} ")));
+                let body = reply.to_string();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (brand, result) = tokio::time::timeout(
+            Duration::from_secs(3),
+            poll(
+                &client,
+                "demo",
+                0,
+                &format!("{base}/feishu"),
+                &format!("{base}/lark"),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        task.await.unwrap();
+        assert_eq!(brand, Brand::Lark);
+        assert_eq!(result["client_id"], "cli_demo");
+    }
+
+    #[tokio::test]
     async fn creative_owner_first_message() {
         let inbox = inbox();
         inbox.lock().config = Config {
@@ -280,7 +369,7 @@ mod tests {
             }
         };
         tokio::select! {
-            result=inbox.register("",false,&cancel,ENDPOINT)=>panic!("no QR: {result:?}"),
+            result=inbox.register("",false,&cancel)=>panic!("no QR: {result:?}"),
             _=check=>{},
         }
         assert!(!inbox.path.exists());

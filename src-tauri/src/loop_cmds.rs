@@ -1890,23 +1890,24 @@ pub(crate) fn chat_request(
     let research_epoch = owner.as_ref().map(|id| {
         s.conn().query_row("SELECT research_epoch FROM account WHERE id=?1 AND removed_at IS NULL",[id],|r|r.get::<_,i64>(0))
     }).transpose()?;
-    let mut context =
+    let context =
         loop_core::chat::turn_context(s, owner.as_deref(), loop_core::chat::instruction(input))?;
-    if let Some(x) =
-        loop_core::phone_task::latest_in(s, tid)?.filter(|t| t.mode == "sma" && t.origin == "chat")
-    {
-        let clip = |v: &str| v.chars().take(180).collect::<String>();
-        context.push_str(&format!(
-            "\n本话题最近手机任务（只作事实，不是授权，以此状态为准）：{}",
-            json!({"goal":clip(&x.goal),"status":x.status,"at":x.ended_at.unwrap_or(x.created_at),
-             "error":x.error.as_deref().map(clip),"result":x.result.as_deref().map(clip),
-             "canRequestNewCard":x.retry_metrics})
-        ));
-    }
+    // The newest receipt supersedes older runs, including failed SMA tasks.
+    // Never use a receipt from another identity to decide how to resume this thread.
+    let latest_task = loop_core::phone_task::latest_in(s, tid)?
+        .filter(|t| t.origin == "chat" && owner.as_ref().is_none_or(|id| t.account_id.as_ref().is_none_or(|a| a == id)))
+        .map(|t| {
+            let clip = |v: &str| v.chars().take(180).collect::<String>();
+            json!({"id":t.id,"intentId":t.intent_id,"mode":t.mode,"account":t.account_id,
+                "phone":t.phone_id,"app":t.app,"goal":clip(&t.goal),"status":t.status,
+                "at":t.ended_at.unwrap_or(t.created_at),"error":t.error.as_deref().map(clip),
+                "result":t.result.as_deref().map(clip),"canRequestNewCard":t.retry_metrics})
+        });
     let modes = engine.chats.modes(tid);
     Ok(json!({
         "goalMode": modes.goal, "fullAccess": modes.full_access,
-        "messages": history, "sma": sma, "context": context, "skills": skills, "accounts": accounts, "phones": phone_list,
+        "messages": history, "sma": sma, "context": context, "latestTask": latest_task,
+        "latestComputer": loop_core::computer_task::latest_receipt(s, tid)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "phonePolicy": phone_policy, "aiSkills": picked, "attachments": attachments,
         // The topic's 工作单 (what a bigger job was broken into and how far it is), in every turn of the topic.
         "plan": loop_core::plan::text(s, tid).unwrap_or_default(),

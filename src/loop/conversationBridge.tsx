@@ -11,6 +11,7 @@ import platforms from "./platforms.json";
 
 function Mirror({ctx, phone}: {ctx: Ctx; phone: PhoneView}) {
   const [mine, setMine] = useState(false);
+  const [offline, setOffline] = useState<boolean>();
   const held = ctx.taken.includes(phone.id);
   useEffect(() => {
     let active = true;
@@ -31,11 +32,11 @@ function Mirror({ctx, phone}: {ctx: Ctx; phone: PhoneView}) {
   return <>
     <div className="phone-fit">
       <div className="phone"><div className="scr">
-        <Screen serial={phone.serial} cloud={phone.cloud} quality={phone.quality} interactive={interactive}/>
+        <Screen serial={phone.serial} cloud={phone.cloud} quality={phone.quality} interactive={interactive} onOffline={setOffline}/>
       </div></div>
     </div>
     {interactive && <TakeoverControls serial={phone.serial} cloud={phone.cloud} autoType={false} />}
-    <div className="pbot"><span className="pd"/>{interactive ? "你在操作 · Loop 已暂停" : held ? "手机使用中" : "实时投屏"}
+    <div className="pbot"><span className={offline===false?"pd":"pd or"}/>{offline===undefined?"投屏连接中":offline?"投屏离线":interactive ? "你在操作 · Loop 已暂停" : held ? "手机使用中" : "实时投屏"}
       <button className="btn sm" onClick={toggle}>{interactive ? "交还给 Loop" : "接管"}</button>
     </div>
   </>;
@@ -46,7 +47,7 @@ export function conversationBridge(ctx: Ctx): NonNullable<SpaceProps["conversati
     preview: import.meta.env.DEV && "__mockEmit" in window,
     addPhone: ctx.addPhone,
     defaultAvatarStyle,
-    appName: pkg => pkg === "com.tencent.mm" ? "微信" : platforms.find(p => p.package === pkg)?.name ?? "其他应用",
+    appName: pkg => pkg === "com.tencent.mm" ? "微信" : pkg==="com.tencent.tim"?"TIM":platforms.find(p => p.package === pkg)?.name ?? pkg,
     mirror(id) {
       const phone = ctx.phones.find(p => p.id === id);
       return phone ? <Mirror key={id} ctx={ctx} phone={phone}/> : null;

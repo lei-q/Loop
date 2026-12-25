@@ -134,6 +134,7 @@ export function RoutineTable({ ctx }: { ctx: Ctx }) {
   const [selected, select] = useState<string[]>([]);
   const [platform, filter] = useState("");
   const [group, groupBy] = useState("");
+  const [showAll, setShowAll] = useState(false);
   const [query, search] = useState("");
   const [draft, open] = useState<Draft>();
   const [, redraw] = useState(0);
@@ -148,7 +149,9 @@ export function RoutineTable({ ctx }: { ctx: Ctx }) {
   );
   const eligible = visible.filter((r) => capabilities(r.platform).length);
   const ids = eligible.filter((r) => selected.includes(r.id)).map((r) => r.id);
-  const columns = keys.filter((k) => rows.some((r) => capabilities(r.platform).includes(k)));
+  const available = keys.filter((k) => rows.some((r) => capabilities(r.platform).includes(k)));
+  const configured = available.filter((k) => rows.some((r) => current(r, k)));
+  const columns = showAll ? available : configured;
   const platforms = [...new Set(board.rows.map((r) => r.platform))];
   return (
     <section className="rt rt-table">
@@ -158,15 +161,11 @@ export function RoutineTable({ ctx }: { ctx: Ctx }) {
           {board.rows.filter((r) => rowStatus(r) === "运行中").length} / {board.rows.length} 个账号运行中
         </small>
         <span className="sp" />
-        <button className="btn sm" onClick={() => open({ ids: [], newTemplate: true, title: "新建模板" })}>
-          新建模板
-        </button>
-        <button
-          className="btn sm"
-          onClick={() => open({ ids: [], saveDefault: platform || "xhs", title: "新账号的默认方案" })}
-        >
-          接入默认方案
-        </button>
+        {available.length > configured.length && (
+          <button className="btn sm" aria-pressed={showAll} onClick={() => setShowAll(!showAll)}>
+            {showAll ? "只看已有安排" : "显示全部流程"}
+          </button>
+        )}
       </div>
       <div className="rt-line">
         <select
@@ -213,34 +212,35 @@ export function RoutineTable({ ctx }: { ctx: Ctx }) {
           }}
         />
         <span className="sp" />
-        <small>已选 {ids.length}</small>
-        <button className="btn sm pri" disabled={!ids.length} onClick={() => open({ ids, title: "批量调整" })}>
-          批量调整
-        </button>
-        <button
-          className="btn sm"
-          disabled={!ids.length}
-          onClick={() =>
-            ctx.openChat({
-              key: "ops.routines:" + ids.join(","),
-              routineAccounts: ids,
-              title: "调整日常托管",
-              evidence: eligible
-                .filter((r) => ids.includes(r.id))
-                .map((r) => r.handle)
-                .join("、"),
-              prompt: "这些账号的日常托管，",
-            })
-          }
-        >
-          和 Loop 调整
-        </button>
-        <button className="btn sm" disabled={!ids.length} onClick={() => open({ ids, mode: "pause" })}>
-          暂停
-        </button>
-        <button className="btn sm" disabled={!ids.length} onClick={() => open({ ids, mode: "resume" })}>
-          恢复
-        </button>
+        {ids.length > 0 && <>
+          <small>已选 {ids.length}</small>
+          <button className="btn sm pri" onClick={() => open({ ids, title: "批量调整" })}>
+            批量调整
+          </button>
+          <button
+            className="btn sm"
+            onClick={() =>
+              ctx.openChat({
+                key: "ops.routines:" + ids.join(","),
+                routineAccounts: ids,
+                title: "调整日常托管",
+                evidence: eligible
+                  .filter((r) => ids.includes(r.id))
+                  .map((r) => r.handle)
+                  .join("、"),
+                prompt: "这些账号的日常托管，",
+              })
+            }
+          >
+            和 Loop 调整
+          </button>
+          <button className="btn sm" onClick={() => open({ ids, mode: "pause" })}>
+            暂停
+          </button>
+          <button className="btn sm" onClick={() => open({ ids, mode: "resume" })}>
+            恢复
+          </button>
+        </>}
       </div>
       <div className="rt-scroll">
         <table>
@@ -297,7 +297,7 @@ export function RoutineTable({ ctx }: { ctx: Ctx }) {
                       <button
                         className={"plain " + (active(r, k) ? "" : "rt-muted")}
                         aria-label={r.handle + " " + titles[k]}
-                        title={summary(r, k)}
+                        title={current(r, k) ? summary(r, k) : "添加" + titles[k]}
                         onClick={() => open(openCell(r, k))}
                       >
                         {active(r, k)
@@ -320,45 +320,53 @@ export function RoutineTable({ ctx }: { ctx: Ctx }) {
         </table>
       </div>
       {!visible.length && <p>当前筛选下没有账号。</p>}
-      <small>点击单元格调整频率。横线表示该平台暂无此流程。评论授权和话题跟随各自账号。</small>
-      {(prefs.templates.length > 0 || Object.keys(prefs.defaults).length > 0) && (
-        <details>
-          <summary>我的模板与接入默认方案</summary>
-          {prefs.templates.map((t) => (
-            <div className="rt-line" key={t.name}>
-              <b>{t.name}</b>
-              <button className="btn sm" onClick={() => open({ ids, template: t, patch: asPatch(t) })}>
-                应用
-              </button>
-              <button
-                className="btn sm gh"
-                onClick={() => {
-                  prefs.templates = prefs.templates.filter((x) => x !== t);
-                  save(prefs);
-                  redraw((n) => n + 1);
-                }}
-              >
-                移除模板
-              </button>
-            </div>
-          ))}
-          {Object.entries(prefs.defaults).map(([p, t]) => (
-            <div key={p} className="rt-line">
-              {platformName(p)} · {t.name}
-              <button
-                className="btn sm gh"
-                onClick={() => {
-                  delete prefs.defaults[p];
-                  save(prefs);
-                  redraw((n) => n + 1);
-                }}
-              >
-                恢复初始设置
-              </button>
-            </div>
-          ))}
-        </details>
-      )}
+      <details>
+        <summary>模板与新账号默认方案</summary>
+        <div className="rt-line">
+          <button className="btn sm" onClick={() => open({ ids: [], newTemplate: true, title: "新建模板" })}>
+            新建模板
+          </button>
+          <button
+            className="btn sm"
+            onClick={() => open({ ids: [], saveDefault: platform || "xhs", title: "新账号的默认方案" })}
+          >
+            接入默认方案
+          </button>
+        </div>
+        {prefs.templates.map((t) => (
+          <div className="rt-line" key={t.name}>
+            <b>{t.name}</b>
+            <button className="btn sm" onClick={() => open({ ids, template: t, patch: asPatch(t) })}>
+              应用
+            </button>
+            <button
+              className="btn sm gh"
+              onClick={() => {
+                prefs.templates = prefs.templates.filter((x) => x !== t);
+                save(prefs);
+                redraw((n) => n + 1);
+              }}
+            >
+              移除模板
+            </button>
+          </div>
+        ))}
+        {Object.entries(prefs.defaults).map(([p, t]) => (
+          <div key={p} className="rt-line">
+            {platformName(p)} · {t.name}
+            <button
+              className="btn sm gh"
+              onClick={() => {
+                delete prefs.defaults[p];
+                save(prefs);
+                redraw((n) => n + 1);
+              }}
+            >
+              恢复初始设置
+            </button>
+          </div>
+        ))}
+      </details>
       {draft && (
         <Editor
           ctx={ctx}

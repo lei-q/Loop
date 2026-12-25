@@ -1,5 +1,5 @@
 //! Headless Rust process. The host owns the lifetime pipe and restarts failed workers.
-use crate::{Store, agent::sidecar::Sidecar, agent_profile as jobs, cycle::review, runlog::now_ms};
+use crate::{Store, agent::sidecar::Sidecar, cycle::review, runlog::now_ms};
 use anyhow::{Context, Result};
 use loop_protocol::core::{Request, Response};
 use std::{
@@ -35,8 +35,7 @@ async fn serve(db: &Path, program: PathBuf, args: Vec<String>) -> Result<()> {
         .open(db.with_added_extension("worker.lock"))?;
     lock.try_lock().context("本机任务队列已由另一个进程接管")?;
     let store = Arc::new(Store::open(db)?);
-    jobs::install_builtin(&store)?;
-    jobs::recover(&store)?;
+    retire_legacy_runs(&store)?;
     store.refresh_social_previews_once()?;
     let skills = std::env::var_os("LOOP_SKILLS_DIR")
         .map(PathBuf::from)
@@ -47,9 +46,7 @@ async fn serve(db: &Path, program: PathBuf, args: Vec<String>) -> Result<()> {
     let mut reviews = tokio::time::interval(Duration::from_secs(60));
     let mut schedule = tokio::time::interval(Duration::from_secs(2));
     let mut input = BufReader::new(tokio::io::stdin()).lines();
-    let mut tick = tokio::time::interval(Duration::from_millis(500));
-    let mut running = JoinSet::new();
-    let mut model: Option<Arc<Sidecar>> = None;
+    let mut running = JoinSet::<Result<()>>::new();
     println!("ready");
     loop {
         tokio::select! {
@@ -109,71 +106,12 @@ async fn serve(db: &Path, program: PathBuf, args: Vec<String>) -> Result<()> {
                 let events = crate::orchestrator::schedule_due(&store,&skills,crate::runlog::now_ms())?;
                 if !events.is_empty() { println!("changed"); }
             }
-            _ = tick.tick(), if running.len() < 3 => {
-                for (run_id,_,_) in jobs::queued(&store)?.into_iter().take(3-running.len()) {
-                    if !jobs::claim(&store, &run_id)? { continue; }
-                    if model.as_ref().is_none_or(|agent| agent.is_dead()) {
-                        match Sidecar::spawn(program.clone(), args.clone(), vec![]).await {
-                            Ok(sidecar) => model = Some(sidecar),
-                            Err(error) => {
-                                jobs::finish(&store, &run_id, &failure(error))?;
-                                println!("changed");
-                                continue;
-                            }
-                        }
-                    }
-                    let agent = model.as_ref().unwrap().clone();
-                    let store = store.clone();
-                    running.spawn(async move {
-                        match dispatch(&store, &run_id, &agent).await {
-                            Ok((response, charge)) => jobs::finish_billed(&store, &run_id, &response, charge),
-                            Err(error) => jobs::finish(&store, &run_id, &failure(error)),
-                        }
-                    });
-                }
-                if running.is_empty() { model = None; }
-            }
         }
     }
     while let Some(result) = running.join_next().await {
         result??;
     }
     Ok(())
-}
-
-fn failure(error: anyhow::Error) -> jobs::ResultEnvelope {
-    jobs::ResultEnvelope {
-        status: "failed".into(),
-        summary: error.to_string(),
-        artifacts: vec![],
-        evidence: vec![],
-        warnings: vec![],
-        recommendations: vec![],
-    }
-}
-
-async fn dispatch(
-    store: &Store,
-    run: &str,
-    agent: &Sidecar,
-) -> Result<(jobs::ResultEnvelope, Option<jobs::Charge>)> {
-    let request = jobs::request(store, run)?;
-    let goal = crate::task_intent::goal(store, &request.intent_id)?;
-    let mut params = serde_json::to_value(request)?;
-    params["goal"] = goal.into();
-    crate::billing::check(store, None, crate::billing::BUDGET_TZ_MIN)?;
-    let start = std::time::Instant::now();
-    let response = agent.call("agent_delegate", params).await?;
-    let charge = match response.get("usage") {
-        Some(usage) => Some(jobs::Charge {
-            model: response["model"].as_str().unwrap_or_default().to_owned(),
-            usage: serde_json::from_value(usage.clone())?,
-            cost_cny: response["costCny"].as_f64().unwrap_or_default(),
-            ms: start.elapsed().as_millis() as i64,
-        }),
-        None => None,
-    };
-    Ok((serde_json::from_value(response)?, charge))
 }
 
 async fn analyze(
@@ -218,4 +156,65 @@ async fn analyze(
         )?;
     }
     Ok(())
+}
+
+// Pre-single-agent installations may have unfinished read-only analyses.
+// Keep all input/output and the intent, but never replay the old worker after upgrade.
+fn retire_legacy_runs(store: &Store) -> Result<()> {
+    use rusqlite::params;
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let ids = {
+        let mut query = tx.prepare(
+            "SELECT DISTINCT i.id FROM task_intent i JOIN agent_run a ON a.intent_id=i.id
+             WHERE a.status IN ('queued','running') AND i.status IN ('queued','planning','running')",
+        )?;
+        query.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let note = "升级前的后台分析尚未完成，已暂停。可在此话题让 LOOP 继续分析。";
+    tx.execute(
+        "UPDATE agent_run SET status='cancelled',error=?1,updated_at=?2 WHERE status IN ('queued','running')",
+        params![note, now_ms()],
+    )?;
+    for id in ids {
+        crate::task_intent::set_result_conn(&tx, &id, "waiting", Some(note), None)?;
+        tx.execute(
+            "INSERT INTO message(id, thread_id, role, text, refs, at)
+             SELECT ?1,thread_id,'loop',?2 || char(10) || goal,'null',?3 FROM task_intent WHERE id=?4",
+            params![crate::runlog::new_id("msg"), note, now_ms(), id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrade_preserves_history_and_pauses_only_unfinished_analyses_once() -> Result<()> {
+        let store = Store::memory()?;
+        let thread = crate::chat::new_thread(&store, "分析", &[])?;
+        let intent = crate::task_intent::create(&store, &thread, "看表现", None, None, None)?;
+        store.conn().execute_batch(
+            "INSERT INTO agent_profile(id,name,role,backend,created_at,updated_at)
+             VALUES('old','old','test','loop',1,1);"
+        )?;
+        for status in ["completed", "running", "queued"] {
+            store.conn().execute(
+                "INSERT INTO agent_run(id,intent_id,agent_id,input,status,created_at,updated_at)
+                 VALUES(?1,?2,'old','{}',?1,1,1)", rusqlite::params![status,intent],
+            )?;
+        }
+        retire_legacy_runs(&store)?;
+        retire_legacy_runs(&store)?;
+        let c = store.conn();
+        let count = |sql| c.query_row(sql, [], |r| r.get::<_,i64>(0));
+        assert_eq!(count("SELECT count(*) FROM agent_run WHERE status='completed'")?, 1);
+        assert_eq!(count("SELECT count(*) FROM agent_run WHERE status='cancelled'")?, 2);
+        assert_eq!(count("SELECT count(*) FROM task_intent WHERE status='waiting'")?, 1);
+        assert_eq!(count("SELECT count(*) FROM message WHERE text LIKE '%看表现%'")?, 1);
+        Ok(())
+    }
 }

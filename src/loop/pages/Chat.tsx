@@ -315,7 +315,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <h2>{sel === TODAY ? "今日简报" : cur?.title ?? st.context?.title ?? "新话题"}</h2>
             <span className="sp"/>
-            {cur?.memoryAccount && <button className="btn sm gh" title="查看本账号可用资料，@ 其他账号会另开话题" onClick={()=>ctx.openMemory(cur.memoryAccount??undefined)}>{data?.accounts.find(a=>a.id===cur.memoryAccount)?.handle ?? "账号已移除"} · 独立记忆</button>}
+            {cur?.memoryAccount && <button className="btn sm gh" title="查看本账号的独立记忆和业务资料" onClick={()=>ctx.openMemory(cur.memoryAccount??undefined,undefined,true)}>{data?.accounts.find(a=>a.id===cur.memoryAccount)?.handle ?? "账号已移除"} · 独立记忆</button>}
             {cur && <select className="project-inline" value={cur.projectId ?? ""} onChange={async (e) => { const next = e.target.value || null; try { await loop.threadProject(cur.id, next); loadThreads(); ctx.toast(next ? "已归入项目" : "已移出项目"); } catch (err) { ctx.toast(String(err), true); } }} aria-label="所属项目"><option value="">未归入项目</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
             {cur && <button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={() => setDelThread(cur)}>删除话题</button>}
             <button className="ibtn ws-toggle" aria-label={sidebar ? "收起侧栏" : "展开侧栏 · 话题工作区、记忆与账号动态"}
@@ -1204,7 +1204,7 @@ function Remembers({ ctx, tick }: { ctx: Ctx; tick: unknown }) {
       ))}
       {mine.length === 0 && <div className="dim" style={{ fontSize: 12 }}>还没有。跟它说「记住…」就行</div>}
       {pending > 0 && <div className="nx" style={{ cursor: "pointer" }} onClick={() => setOpen("pending")}><span className="pd or" /><span>{pending} 条等你确认</span></div>}
-      {open && <MemorySheet accounts={ctx.today?.accounts??[]} start={open} toast={ctx.toast} onClose={() => { setOpen(null); load(); }} />}
+      {open && <MemorySheet asks={ctx.today?.asks} accounts={ctx.today?.accounts??[]} start={open} toast={ctx.toast} onClose={() => { setOpen(null); load(); }} />}
     </div>
   );
 }

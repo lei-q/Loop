@@ -19,6 +19,7 @@ mod engine;
 mod ext_cmds;
 mod idle;
 mod idle_feedback;
+mod experience;
 mod keep_awake;
 mod live;
 mod loop_cmds;
@@ -130,12 +131,13 @@ pub fn run() {
                 store.clone(), mgr.clone(), paths, db.clone(),
             ))?;
             exchange::init(db.with_added_extension("exchange"))?;
-            app.manage(creative::Inbox::start(
+            app.manage(creative::Inboxes::start(
                 db.with_added_extension("feishu.json"),
                 engine.core.clone().context("核心进程未启动")?,
                 store.clone(),
                 engine.bus.clone(),
             ));
+            app.manage(experience::start(store.clone()));
             idle::start(engine.clone());
             // Loop 官方 routes follow what the platform charges (its discounts change over time).
             {
@@ -271,7 +273,10 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             // A floating surface can close without stopping shared services.
-            if window.label().starts_with("phone-pip-") || window.label().starts_with("canvas-") {
+            if window.label().starts_with("phone-pip-")
+                || window.label().starts_with("canvas-")
+                || window.label().starts_with("reader-")
+            {
                 return;
             }
             // Closing the window keeps Loop working in the tray; 退出 is in the tray menu.
@@ -298,6 +303,10 @@ pub fn run() {
             desktop_voice::desktop_stop_listening,
             dispatch::loop_rpc,
             creative::creative_items,
+            creative::creative_read,
+            creative::creative_photo,
+            creative::creative_stage,
+            creative::creative_translate,
             creative::creative_feishu,
             loop_cmds::loop_chat_inflight,
             loop_cmds::loop_takeover_steal,
@@ -421,6 +430,7 @@ pub fn run() {
             memory_cmds::loop_reference_original,
             memory_cmds::loop_reference_remove,
             memory_cmds::loop_reference_extract,
+            memory_cmds::loop_memory_policy,
             memory_cmds::loop_memories,
             memory_cmds::loop_memory_add,
             memory_cmds::loop_memory_update,
@@ -492,6 +502,7 @@ pub fn run() {
             loop_cmds::loop_phone_files,
             loop_cmds::loop_phone_file_preview,
             loop_cmds::loop_files_from_phone,
+            experience::loop_experience,
             settings_cmds::loop_cloud_status,
             settings_cmds::loop_set_cloud_keys,
             settings_cmds::loop_settings,

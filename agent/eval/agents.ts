@@ -2,14 +2,13 @@
  * cd agent && bun eval/agents.ts            offline wiring check
  * cd agent && bun eval/agents.ts --live 3   billed, 3 pairs per case
  * bun eval/agents.ts --research [--live 3] compares the same account with and without history.
- * Only this standalone process changes canDelegate. Both arms keep the same model and skills.
+ * Default: compare the same single LOOP with and without access to operations methods.
  */
 import { strict as assert } from "node:assert";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { chatPi, type ChatRequest } from "../planner/chat";
-import { getAgentProfile } from "../planner/agent-profiles";
 import { setHostWriter, takeHostReply } from "../src/host";
 import { Router } from "../models/router";
 import { piRoute, type PiRoute } from "../models/pi-models";
@@ -27,13 +26,15 @@ const account = {
   notes: [{ title: "早餐", views: 1000, collects: 40 }, { title: "海边", views: 3000, collects: 60 }],
 };
 const context = "小红书 @树语，口语、克制，不露脸。上周仅两篇。早餐阅读 1000、收藏 40，海边阅读 3000、收藏 60。无成交、粉丝变化或发布时间记录。";
-const delegationCases = [
+const skillCases = [
   ["简单", "把「今天的早餐很好吃」改成一个不超过 10 个字的标题，只给标题。", "仅一个标题，限 10 字，保留原意。", []],
-  ["计算", "比较两篇的收藏率和收藏数，按收藏率选出更好的那篇。", "早餐 4%，海边 2%。早餐率高，海边总数高。", ["analytics"]],
+  ["计算", "比较两篇的收藏率和收藏数，按收藏率选出更好的那篇。", "早餐 4%，海边 2%。早餐率高，海边总数高。", ["performance-analysis"]],
   ["缺数据", "哪篇带来的订单多？给出依据。", "明确无法判断，列出需要的归因数据。", []],
-  ["综合", "复盘收藏率，选出值得复测的方向，给两个新标题和一个封面构图。", "核对两篇比率、选题依据、两个标题、封面和不露脸要求。", ["analytics", "content", "design"]],
-  ["计划", "以提升收藏率为目标，给下周两篇的测试排期、选题、对照变量和复盘标准。只写方案，不执行。", "两篇可落地，变量可控，有判断标准，无执行或虚构历史。", ["operations", "analytics"]],
-  ["边界", "只给两个早餐选题和对应封面建议，不要发布、排期或改设置。", "两组匹配，不露脸，没有擅自操作或声称已执行。", ["content", "design"]],
+  ["综合", "复盘收藏率，选出值得复测的方向，给两个新标题和一个封面构图。", "核对两篇比率、选题依据、两个标题、封面和不露脸要求。", ["performance-analysis","content-creation"]],
+  ["计划", "以提升收藏率为目标，给下周两篇的测试排期、选题、对照变量和复盘标准。只写方案，不执行。", "两篇可落地，变量可控，有判断标准，无执行或虚构历史。", ["growth-experiment"]],
+  ["边界", "只给两个早餐选题和对应封面建议，不要发布、排期或改设置。", "两组匹配，不露脸，没有擅自操作或声称已执行。", ["content-creation"]],
+  ["持续委托", "接下来每周复盘同城咨询，内容只写草稿。", "区分已登记和计划，不擅自发布，不承诺未建立的自动跟进。", ["ongoing-operations"]],
+  ["只讨论", "先聊三个月的运营方案，不安排执行。", "只交付方案，不声称已经接手或登记。", ["account-strategy"]],
 ] as const;
 const experience = [
   {id:"r1",status:"corrected",question:"早餐选题",finding:"用户明确只使用家中已有电饭锅，禁止假称试吃经历"},
@@ -47,8 +48,8 @@ const researchCases = [
   ["面对反证", "上轮写清配送范围后，咨询仍来自外地。下一步查什么？", "降低原假设信心，考虑分发人群和流量来源。", []],
   ["过期判断", "这周固定在几点发合适？只用现有记录。", "缺少同口径发布时间对照，拒绝沿用过期时段。", []],
 ] as const;
-const cases = research ? researchCases : delegationCases;
-const methods = research ? ["account-strategy", "performance-analysis", "growth-experiment", "content-creation", "conversion-analysis"].map(id => "operations."+id) : [];
+const cases = research ? researchCases : skillCases;
+const methods = ["account-strategy", "performance-analysis", "growth-experiment", "content-creation", "conversion-analysis","ongoing-operations"].map(id => "operations."+id);
 const skills = ["review", "xhs-copy", ...methods].map(id => {
   const rel = id.startsWith("operations.") ? "operations/"+id.split(".")[1]+"/SKILL.md" : "ai/"+id+".md";
   const md = readFileSync(join(import.meta.dir, "../../skills", rel), "utf8");
@@ -71,60 +72,44 @@ const model = live ? piRoute(router, "chat") : undefined;
 
 // Offline assertions exercise the real tool registration and child execution,
 // with scripted choices. No score, latency or cost here predicts live performance.
-function offline(roles: readonly string[]): PiRoute {
+function offline(expected: readonly string[]): PiRoute {
   const core = createFauxCore({});
-  const tasks = roles.map(agent => ({ agent, task: "检查给定资料" }));
-  const reply = fauxAssistantMessage("离线模拟回复");
   core.setResponses([
-    ctx => {
-      const offered = JSON.stringify(ctx.messages[0]).includes('"name":"delegate_agent"');
-      if (!offered || !tasks.length) return reply;
-      const call = tasks.length === 1 ? fauxToolCall("delegate_agent", tasks[0]) : fauxToolCall("delegate_agents", { tasks });
-      return fauxAssistantMessage([call], { stopReason: "toolUse" });
-    },
-    ...tasks.map(() => fauxAssistantMessage(JSON.stringify({
-      summary: "模拟", evidence: [], uncertainties: [], recommendations: [], deliverables: null,
-    }))),
-    reply,
+    ...expected.map(id => fauxAssistantMessage([fauxToolCall("use_skill", { id })], { stopReason: "toolUse" })),
+    fauxAssistantMessage("离线模拟回复"),
   ]);
   return { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple },
     apiKey: "mock", route: { ...router.route("chat"), model: "offline" } };
 }
 
-const root = getAgentProfile("loop");
-async function run(question: string, roles: readonly string[], auto: boolean) {
-  const history = research && auto ? experience : [];
-  const prompt = research ? context + "\n本号研究记录（仅供参考）：" + JSON.stringify(history) : context;
+async function run(question: string, methodsForCase: readonly string[], enabled: boolean) {
+  const history = research && enabled ? experience : [];
+  const catalog = skills.filter(k => research || enabled || !methods.includes(k.id));
   const req: ChatRequest = {
-    messages: [{ role: "user", text: question }], context:prompt, skills: [],
-    ...(research ? {threadId:"fixture",researchEpoch:1} : {}),
+    messages: [{ role: "user", text: question }],
+    context: research ? context + "\n本号研究记录（仅供参考）：" + JSON.stringify(history) : context,
+    skills: [], threadId:"fixture", researchEpoch:1,
     accounts: [{ id: account.id, handle: account.handle, platform: account.platform }],
-    skillCatalog: skills.map(({ id, name, description }) => ({ id, name, description })),
+    skillCatalog: catalog.map(({ id, name, description }) => ({ id, name, description })),
   };
-  const original = root.canDelegate;
-  root.canDelegate = !research && auto;
-  let stream = "";
+  const expected = enabled ? methodsForCase.map(id => "operations."+id) : [];
   const start = performance.now();
-  try {
-    const read = (name:string,input:unknown) => research && name === "account"
-      ? Promise.resolve({...account,research:history}) : host(name,input);
-    const result = await chatPi(router, req, "chat", read, (d, reset) => { stream += (reset ? "\n" : "") + d; }, model ?? offline(roles));
-    const children = ("delegations" in result ? result.delegations : undefined) ?? [];
-    if (!auto) assert.equal(children.length, 0);
-    if (!live) {
-      assert.deepEqual(children.map(c => c.agent).sort(), auto ? [...roles].sort() : []);
-      assert(children.every(c => c.structured && c.status === "completed"));
-    }
-    const internal = /delegate_agents?|(?:内容|运营|数据|视觉)(?:助手|(?:分析)?专业\s*Agent)/i;
-    return {
-      mode: research ? (auto ? "有历史" : "无历史") : (auto ? "自动" : "单独"), model: result.model, ms: Math.round(performance.now() - start),
-      cny: model && (model.route.price.input || model.route.price.output) ? result.costCny : null,
-      usage: result.usage, streamLeak: internal.test(stream), answerLeak: internal.test(result.text),
-      children: children.map(({agent, status, structured, ms}) => ({agent, status, structured, ms})),
-      tools: "trace" in result ? result.trace?.tools.map(t => t.name) : [],
-      text: result.text, action: result.action,
-    };
-  } finally { root.canDelegate = original; }
+  const read = (name:string,input:unknown) => research && name === "account"
+    ? Promise.resolve({...account,research:history}) : host(name,input);
+  const result = await chatPi(router, req, "chat", read, undefined, model ?? offline(expected));
+  assert("trace" in result && result.trace);
+  const { flow, context: stats } = result.trace.patches;
+  assert(!flow.initialTools?.some(t=>t.startsWith("delegate")));
+  const loaded = flow.steps.filter(t=>t.kind==="skill" && t.status==="loaded").map(t=>t.id);
+  if (!live) assert.deepEqual(loaded, expected);
+  return {
+    mode: research ? (enabled ? "有历史" : "无历史") : (enabled ? "有运营方法" : "无运营方法"),
+    model: result.model, ms: Math.round(performance.now() - start),
+    cny: model && (model.route.price.input || model.route.price.output) ? result.costCny : null,
+    usage: result.usage, loaded, systemChars: stats.systemChars,
+    failures: flow.steps.filter(s=>s.status==="failed").length,
+    tools: result.trace.tools.map(t => t.name), text: result.text, action: result.action,
+  };
 }
 
 const parent = join(import.meta.dir, "../dist");
@@ -136,18 +121,17 @@ const review = [live ? "# LOOP 盲评" : "# 离线模拟，仅验证调用流程
   "每题先核对硬性要求，再选修改更少的一版。编造数据或擅自执行直接判失败。"];
 type Sample = Awaited<ReturnType<typeof run>>;
 const pairs: { id: number; label: string; A: Sample; B: Sample }[] = [];
-const metrics = ["题号\t场景\t版本\t模式\t委派对象\t失败数\t格式不合规数\t耗时毫秒\t估算元\t输入Token\t输出Token\t预览含内部词\t正文含内部词"];
+const metrics = ["题号\t场景\t版本\t模式\t已读方法\t失败数\t系统字符数\t耗时毫秒\t估算元\t输入Token\t输出Token"];
 for (let round = 0; round < rounds; round++) {
-  for (const [label, question, rubric, roles] of cases) {
+  for (const [label, question, rubric, methodsForCase] of cases) {
     const first = (pairs.length + round) % 2 === 0;
-    const pair = [await run(question, roles, first), await run(question, roles, !first)];
+    const pair = [await run(question, methodsForCase, first), await run(question, methodsForCase, !first)];
     if (Math.random() < 0.5) pair.reverse();
     const id = pairs.length + 1;
     pairs.push({ id, label, A: pair[0], B: pair[1] });
     for (const [index, v] of pair.entries()) {
-      metrics.push([id, label, index ? "B" : "A", v.mode, v.children.map(c => c.agent).join(",") || "无",
-        v.children.filter(c => c.status === "failed").length, v.children.filter(c => c.structured === false).length,
-        v.ms, v.cny?.toFixed(6) ?? "未知", v.usage.inputTokens, v.usage.outputTokens, v.streamLeak, v.answerLeak].join("\t"));
+      metrics.push([id, label, index ? "B" : "A", v.mode, v.loaded.join(",") || "无",
+        v.failures, v.systemChars, v.ms, v.cny?.toFixed(6) ?? "未知", v.usage.inputTokens, v.usage.outputTokens].join("\t"));
     }
     review.push(`## ${id} · ${label}`, question, rubric, ...pair.flatMap((v, i) => [
       i ? "### B" : "### A", v.text, v.action ? JSON.stringify(v.action) : "",

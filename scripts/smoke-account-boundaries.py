@@ -15,6 +15,7 @@ def run(page, url):
     goal = account.locator(".account-goal")
     card = account.locator(".rt-card")
     review = card.locator(".rt-task").filter(has_text="运营复盘")
+    collection = review.get_by_role("checkbox", name="允许每轮用绑定手机")
     sheet = page.locator(".sheet2")
 
     def click(scope, name):
@@ -72,7 +73,7 @@ def run(page, url):
     click(tabs, "执行")
     review.locator(".rt-item").click()
     expect(review.locator('input:not([type="number"],[type="checkbox"])')).to_have_count(0)
-    expect(review.get_by_role("checkbox")).not_to_be_checked()
+    expect(collection).not_to_be_checked()
     click(review, "开启持续复盘")
     expect(review.get_by_text("暂停计划", exact=True)).to_be_visible()
     click(tabs, "概况")
@@ -83,7 +84,7 @@ def run(page, url):
     click(tabs, "执行")
     expect(review.locator(".rt-item")).to_contain_text("待确认")
     review.locator(".rt-item").click()
-    expect(review.get_by_role("checkbox")).not_to_be_checked()
+    expect(collection).not_to_be_checked()
     expect(review).not_to_contain_text(first)
     click(tabs, "概况")
     save_goal("")

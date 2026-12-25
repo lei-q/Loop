@@ -43,6 +43,9 @@ export function References({ accounts, accountId, seed, toast, editing }: Props)
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("全部");
+  const categoryOf = (doc: BusinessReference) =>
+    doc.source ? "文件与资料" : /品牌|产品|商品|报价|价目/.test(doc.title) ? "品牌与产品" : "业务知识";
   const pick = useRef<HTMLInputElement>(null);
   const load = () =>
     loop
@@ -73,6 +76,7 @@ export function References({ accounts, accountId, seed, toast, editing }: Props)
   const items = docs.filter(
     (d) =>
       (!accountId || d.accountIds.includes(accountId)) &&
+      (category === "全部" || categoryOf(d) === category) &&
       [d.title, d.body, d.source, ...d.accountIds.map(label)]
         .join(" ")
         .toLowerCase()
@@ -110,15 +114,19 @@ export function References({ accounts, accountId, seed, toast, editing }: Props)
             onChange={(e) => setQuery(e.target.value)}
           />
         )}
+        {!!docs.length && <div className="mc-tabs">
+          {["全部","品牌与产品","业务知识","文件与资料"].map(name =>
+            <button key={name} aria-pressed={category===name} onClick={()=>setCategory(name)}>{name}</button>)}
+        </div>}
         {!items.length && !error && (
           <div className="ref-empty">
-            {query ? "没有匹配的资料" : "还没有资料。可以添加价目表、产品说明或常见问题。"}
+            {query || category!=="全部" ? "没有匹配的资料" : "还没有资料。可以添加价目表、产品说明或常见问题。"}
           </div>
         )}
         {items.map((doc) => (
           <button className="ref-card" key={doc.id} onClick={() => open(doc)}>
             <b>{doc.title}</b>
-            <small>{ago(doc.updatedAt)}</small>
+            <small>{categoryOf(doc)} · {ago(doc.updatedAt)}</small>
             <span>{doc.body}</span>
             <small>
               {doc.accountIds.length ? doc.accountIds.map(label).join(" · ") : "未关联账号"}
@@ -280,6 +288,7 @@ export function References({ accounts, accountId, seed, toast, editing }: Props)
               await loop.referenceSave({ ...draft, accountIds }, file);
               open(null);
               setQuery("");
+              setCategory("全部");
               await load();
               toast("已保存 · " + accountIds.map(label).join("、"));
             })

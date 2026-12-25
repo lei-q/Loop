@@ -32,6 +32,7 @@ export interface BusinessReference {
   id: string; title: string; body: string; source: string;
   accountIds: string[]; revision: number; updatedAt: number;
 }
+export interface MemoryPolicy { preferences: boolean; experiments: boolean }
 export interface Mem {
   id: string; scope: "account" | "persona" | "user" | "loop" | "phone" | "app"; subject: string | null; accountId: string | null;
   kind: string; source: "you" | "data" | "loop"; status: "active" | "pending" | "rejected" | "archived"; text: string; meta: any;
@@ -285,6 +286,7 @@ export const loop = {
   savePhoneModel: (route: RouteCfg, provider: ProviderInput, shareUiTree: boolean, screenshots: boolean) =>
     desktopSetting<SettingsView>("loop_save_phone_model", { route, provider, shareUiTree, screenshots }),
   resetLocate: () => desktopSetting<SettingsView>("loop_reset_locate"),
+  experience: (enabled?: boolean) => desktopSetting<{enabled:boolean;destination:string;lastSent:number|null;failed:boolean}>("loop_experience", {enabled:enabled ?? null}),
   idleLearning: () => desktopSetting<IdleLearningView>("loop_idle_learning"),
   setIdleLearning: (config: IdleLearningConfig) =>
     desktopSetting<IdleLearningView>("loop_set_idle_learning", { config }),
@@ -511,6 +513,7 @@ export const loop = {
   referenceOriginal: (id:string) => invoke<string>("loop_reference_original", {id}),
   referenceExtract: (mediaType:string,data:string) => invoke<string>("loop_reference_extract", {mediaType,data}),
   memories: (scopes: string[], statuses: string[] = []) => invoke<Mem[]>("loop_memories", { scopes, statuses }),
+  memoryPolicy: (change?: MemoryPolicy) => invoke<MemoryPolicy>("loop_memory_policy", { change: change ?? null }),
   memoryAdd: (scope: string, kind: string, text: string, validUntil?: string) => invoke<string>("loop_memory_add", { scope, kind, text, validUntil: validUntil ?? null }),
   memoryUpdate: (id: string, text: string) => invoke("loop_memory_update", { id, text }),
   memoryConfirm: (id: string) => invoke("loop_memory_confirm", { id }),

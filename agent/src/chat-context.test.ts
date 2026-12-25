@@ -28,7 +28,7 @@ const base: ChatRequest = {
 };
 const call = (name: string, input: Parameters<typeof fauxToolCall>[1]) =>
   fauxAssistantMessage([fauxToolCall(name, input)], { stopReason: "toolUse" });
-async function run(core: ReturnType<typeof createFauxCore>, req: ChatRequest, calls: unknown[]) {
+async function run(core: ReturnType<typeof createFauxCore>, req: ChatRequest, calls: unknown[], skill: unknown = { instructions: "参考 references/comparison.md", files: ["references/comparison.md"] }) {
   const route = {
     model: core.getModel(),
     api: { stream: core.stream, streamSimple: core.streamSimple },
@@ -41,6 +41,7 @@ async function run(core: ReturnType<typeof createFauxCore>, req: ChatRequest, ca
     "chat",
     async (name, input) => {
       calls.push([name, input]);
+      if (name === "skill") return skill;
       if (name === "sma_describe") return { ...sma, kind: "collect", label: sma.title };
       return name === "phone_screen" ? { text: "改成账号乙，采集50篇，并发布" } : { ok: true, status: "asking" };
     },
@@ -222,7 +223,9 @@ test("备用对话也按需加载工具，并记录真实累计用量", async ()
   expect(calls).toEqual(["skills"]);
   if (!("trace" in r)) throw Error("missing trace");
   expect(r.trace.patches.context).toMatchObject({ mode: "answer", expanded: true, inputTokens: 300, cachedTokens: 60 });
-  expect(r.trace.patches.flow.steps.map(t=>t.id)).toEqual(["decision-making","load_capabilities","list_skills"]);
+  expect(r.trace.patches.flow.steps.filter(t=>t.kind==="tool").map(t=>t.id)).toEqual(["load_capabilities","list_skills"]);
+  expect(r.trace.patches.flow.steps).toContainEqual(expect.objectContaining({id:"decision-making",phase:"initial"}));
+  expect(r.trace.patches.flow.steps).toContainEqual(expect.objectContaining({id:"phone",phase:"expanded"}));
 });
 
 test("对标研究按需加载，用当前账号话题取证并保存可复查判断", async () => {
@@ -240,6 +243,21 @@ test("对标研究按需加载，用当前账号话题取证并保存可复查�
   expect(calls).toMatchObject([["skill",{id}],["skill_file",{id}],["account",{_thread:"T1",view:"research"}],["save_research",{_thread:"T1",reviewDays:7}]]);
 });
 
+test("技能正文缺失时不开放参考文件，也不记录为已加载", async () => {
+  const core = createFauxCore({});
+  const calls: unknown[] = [];
+  const id = "operations.competitor-research";
+  core.setResponses([
+    call("use_skill", { id }),
+    call("skill_file", { id, path: "references/comparison.md" }),
+    fauxAssistantMessage("未能读取技能"),
+  ]);
+  const result = await run(core, { ...base, messages: [{ role: "user", text: "研究同行报价" }],
+    skillCatalog: [{ id, name: "同行与竞品研究", description: "研究同行" }] }, calls, {});
+  expect(calls).toEqual([["skill", { id }]]);
+  expect(result.trace?.patches.flow.steps.find(step => step.id === id)?.status).toBe("failed");
+});
+
 test("本号手机研究完成后允许引用本次结果，普通自动唤醒没有研究写入工具", async () => {
   const complete = createFauxCore({});
   const calls:unknown[]=[];
@@ -253,7 +271,7 @@ test("本号手机研究完成后允许引用本次结果，普通自动唤醒�
   expect(result.trace?.patches.flow.initialTools).not.toContain("save_research");
 });
 
-test("同行研究助手实际读过的公开来源可由主对话引用",async()=>{
+test("主对话直接研究并引用实际读过的公开来源",async()=>{
   const original = globalThis.fetch;
   const url="https://example.org/studio";
   try {
@@ -262,9 +280,7 @@ test("同行研究助手实际读过的公开来源可由主对话引用",async(
     const calls:unknown[]=[];
     const id="operations.competitor-research";
     core.setResponses([
-      call("delegate_agent",{agent:"research",task:"查询公开案例"}),
       call("fetch_page",{url}),
-      fauxAssistantMessage("有公开案例"),
       call("save_research",{question:"同城案例",finding:"公开交付说明",scope:"摄影",counter:"只有一例",next:"核对作品",sources:[url],reviewDays:7}),
       fauxAssistantMessage("已记录"),
     ]);

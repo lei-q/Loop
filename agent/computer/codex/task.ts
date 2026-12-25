@@ -1,10 +1,14 @@
+import { CODEX_DEVELOPER_INSTRUCTIONS, VIDEO_INSTRUCTIONS, MOTION_INSTRUCTIONS } from "../../prompts/computer";
+export { CODEX_DEVELOPER_INSTRUCTIONS } from "../../prompts/computer";
+import { exportStamp, checkExport, renderMotion, motionTool, motionGuide, motionGuideTool, type VerifiedVideo } from "./motion";
+import { mediaTools } from "../capabilities";
 import { callHost } from "../../src/host";
 import { fetchPage, webSearch } from "../../research/web";
 import { CodexAppServer, codexProviderConfig, type AppServerRequest } from "./app-server";
 
 export type ComputerTaskRequest = {
   taskId: string; goal: string; workdir: string; executable: string; model: string; baseUrl: string; apiKey: string;
-  localLlama?: boolean;
+  localLlama?: boolean; video?: boolean;
   contextWindow?: number; readOnly?: boolean; network?: boolean; resumeThreadId?: string; webResearch?: boolean;
 };
 export type ComputerEvent = { taskId: string; kind: string; text?: string; payload?: unknown };
@@ -66,9 +70,6 @@ export const CODEX_WEB_TOOLS = [
   },
 ] as const;
 
-export const CODEX_DEVELOPER_INSTRUCTIONS =
-  "需要上网查资料时，用 Loop 提供的 web_search 和 fetch_page 工具，不要用 osascript 或其他方式驱动本机浏览器；只有用户明确要求操作本机界面时才驱动浏览器。只在工作目录内改动文件，结束时用中文汇报做了什么、产物在哪里。";
-
 export type DynamicToolResponse = { contentItems: { type: "inputText"; text: string }[]; success: boolean };
 
 /** Answer an `item/tool/call` from Codex (currently only Loop's read-only web tools). */
@@ -114,16 +115,18 @@ export function codexThreadConfig(cfg: ReturnType<typeof codexProviderConfig>, n
   };
 }
 
-export function codexThreadStartParams(req: Pick<ComputerTaskRequest, "model" | "workdir" | "readOnly" | "network" | "webResearch">, cfg: ReturnType<typeof codexProviderConfig>) {
+export function codexThreadStartParams(req: Pick<ComputerTaskRequest, "model" | "workdir" | "readOnly" | "network" | "webResearch" | "video">, cfg: ReturnType<typeof codexProviderConfig>, motion = false) {
   const web = req.webResearch !== false;
+  const video = req.video && !req.readOnly;
+  const dynamicTools = [...(web ? CODEX_WEB_TOOLS : []), ...(video && motion ? [motionTool, motionGuideTool] : [])];
   return {
     model: req.model,
     cwd: req.workdir,
     sandbox: req.readOnly ? "read-only" : "workspace-write",
     approvalPolicy: "on-request",
     config: codexThreadConfig(cfg, !!req.network),
-    developerInstructions: CODEX_DEVELOPER_INSTRUCTIONS,
-    ...(web ? { dynamicTools: CODEX_WEB_TOOLS } : {}),
+    developerInstructions: CODEX_DEVELOPER_INSTRUCTIONS + (video ? VIDEO_INSTRUCTIONS + (motion ? MOTION_INSTRUCTIONS : "") : ""),
+    ...(dynamicTools.length ? { dynamicTools } : {}),
   };
 }
 
@@ -142,6 +145,11 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
     event(req.taskId, "finished", { status: "failed", error: String(error) }, emit);
     return;
   }
+  const video = req.video && !req.readOnly;
+  const media = video ? mediaTools() : {};
+  const motion = !!(media.mh && media.ffmpeg && media.ffprobe);
+  let rendered: VerifiedVideo | undefined;
+  let rendering = false;
   // Once Codex reads a web page, later calls may be steered by that untrusted text: ask each time.
   let tainted = false;
   const onRequest = async (r: AppServerRequest) => {
@@ -153,6 +161,29 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
     if (r.method === "item/tool/call") {
       const p = r.params ?? {};
       const name = typeof p.tool === "string" ? p.tool : "";
+      if (name === "motion_guide" && motion && !wasStopped()) {
+        try {
+          const page = await motionGuide(p.arguments, media, abort.signal);
+          return {success:true,contentItems:[{type:"inputText",text:JSON.stringify(page)}]};
+        } catch {
+          return {success:false,contentItems:[{type:"inputText",text:"无法读取该页，请检查主题、页码和本机版本。"}]};
+        }
+      }
+      if (name === "render_motion" && motion && !wasStopped()) {
+        const reply = (success: boolean, text: string) => ({ success, contentItems: [{ type: "inputText", text }] });
+        if (rendering) return reply(false, "正在导出，请等待回执");
+        rendering = true;
+        rendered = undefined;
+        try {
+          event(req.taskId, "step", {text:"MotionHarness 正在渲染分镜"}, emit);
+          rendered = await renderMotion(p.arguments, media, req.workdir, abort.signal);
+          event(req.taskId, "step", {text:"已解码核验成片", video: rendered}, emit);
+          return reply(true, JSON.stringify(rendered));
+        } catch (e) {
+          const message = e instanceof Error ? e.message : "";
+          return reply(false, message.startsWith("Command failed") ? "渲染或核验失败，检查本地 MotionHarness 和 FFmpeg" : message.slice(0,400));
+        } finally { rendering = false; }
+      }
       if (name === "web_search" || name === "fetch_page") {
         tainted = true;
         event(req.taskId, "dynamicTool", { text: name, tool: name, arguments: p.arguments }, emit);
@@ -179,16 +210,21 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
         const delta = typeof p?.delta === "string" ? p.delta : typeof p?.text === "string" ? p.text : "";
         answer += delta;
       }
-      if (message.method === "turn/completed") { completion = message.params; finish?.(true); }
+      if (message.method === "turn/completed") {
+        completion = message.params;
+        const status = p?.turn?.status;
+        finish?.(!status || status === "completed", p?.turn?.error?.message ?? "Codex 未完成本轮任务");
+      }
       if (message.method === "turn/failed" || message.method === "turn/aborted") {
         finish?.(false, p?.error?.message ?? p?.turn?.error?.message ?? "Codex 回合被中断");
       }
     }
   }, (error) => finish?.(false, error.message));
   try {
+    const before = video ? await exportStamp(req.workdir) : "";
     const info = await server.start();
     if (wasStopped()) throw new Error("用户停止了任务");
-    const threadId = req.resumeThreadId || await server.startThread(codexThreadStartParams(req, cfg));
+    const threadId = req.resumeThreadId || await server.startThread(codexThreadStartParams(req, cfg, motion));
     if (wasStopped()) throw new Error("用户停止了任务");
     const turnId = await server.startTurn(threadId, `${req.goal}\n\n只在工作目录内工作：${req.workdir}。用中文汇报进度和结果。`);
     if (wasStopped()) throw new Error("用户停止了任务");
@@ -198,10 +234,23 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
     // while the process itself remains alive until turn/completed or turn/failed.
     await done;
     const summary = completion?.summary ?? completion?.message ?? completion?.turn?.summary ?? completion?.turn?.result ?? (answer.trim() || undefined);
-    event(req.taskId, "finished", { status: "done", ...(typeof summary === "string" ? { summary } : {}) }, emit);
+    if (wasStopped()) throw Error("用户停止了任务");
+    if (video) {
+      const custom = await exportStamp(req.workdir);
+      const receipt = custom !== before || !rendered
+        ? await checkExport(req.workdir, before, media, abort.signal)
+        : { ...await checkExport(rendered.project!, "", media, abort.signal), project: rendered.project };
+      if (wasStopped()) throw Error("用户停止了任务");
+      event(req.taskId, "finished", {status:"done", video:receipt,
+        summary: "已核验本次 MP4 文件和视频流，内容是否达标需另核对。" + JSON.stringify(receipt) +
+          (typeof summary === "string" ? "\n制作说明：" + summary : "")}, emit);
+    } else {
+      event(req.taskId, "finished", { status: "done", ...(typeof summary === "string" ? { summary } : {}) }, emit);
+    }
   } catch (e) {
     event(req.taskId, "finished", { status: wasStopped() ? "stopped" : "failed", error: e instanceof Error ? e.message : String(e) }, emit);
   } finally {
+    abort.abort();
     active.delete(req.taskId);
     starting.delete(req.taskId);
     stopping.delete(req.taskId);

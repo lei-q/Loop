@@ -271,7 +271,13 @@ pub fn update_text(
     anyhow::ensure!(!text.is_empty(), "记忆不能是空的");
     let until = valid_until.unwrap_or(before.valid_until);
     // The aliases were written for the old text: they are asked for again (the tidy-up does).
-    store.conn().execute("UPDATE memory SET text=?2, valid_until=?3, updated_at=?4, meta=json_remove(meta, '$.aliases') WHERE id=?1", params![id, text, until, now_ms()])?;
+    store.conn().execute("UPDATE memory SET text=?2, valid_until=?3, updated_at=?4,
+        source=CASE WHEN ?5='you' THEN 'you' ELSE source END,
+        meta=CASE WHEN ?5='you' THEN json_set(json_remove(meta,'$.aliases'),'$.corrected',json('true'))
+            ELSE json_remove(meta, '$.aliases') END WHERE id=?1", params![id, text, until, now_ms(),by])?;
+    if by == "you" {
+        close_asks_about(store, id, "dismissed")?;
+    }
     version(
         store,
         id,
@@ -357,6 +363,15 @@ pub fn set_status(
 /// Delete for good (kept in its versions, so it can be put back with [`restore`]).
 pub fn delete_logged(store: &Store, id: &str, by: &str, reason: &str) -> Result<()> {
     let before = get(store, id)?;
+    if matches!(by, "you" | "chat") {
+        close_asks_about(store, id, "dismissed")?;
+        // Both the UI and a conversational "forget" must suppress a learned default,
+        // even if the summary sees all its original evidence again.
+        if before.as_ref().is_some_and(|m| m.meta["via"] == "observation") {
+            set_status(store, id, "rejected", by, "不再使用这个偏好", None)?;
+            return Ok(());
+        }
+    }
     store
         .conn()
         .execute("DELETE FROM memory WHERE id=?1", params![id])?;
@@ -591,6 +606,9 @@ pub fn ask_to_confirm(store: &Store, memory_id: &str) -> Result<String> {
             None => "同意后，Loop 会在相关对话中参考这条要求。".to_string(),
         },
     };
+    let body = if m.meta["review"] == true {
+        "请核对这条重要信息。确认仅允许在对应范围参考这条记忆，不会授予操作权限。".to_owned()
+    } else { body };
     // Written after reading a page, a screen or a document: say so, so the user decides with that in mind.
     let body = if m
         .meta

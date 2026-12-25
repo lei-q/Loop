@@ -498,6 +498,16 @@ impl Device {
     }
 
     pub async fn act(&self, action: &Action) -> Result<ActResult> {
+        self.act_inner(action, true).await
+    }
+
+    /// Continue a short sequence after an explicit wake and foreground check.
+    /// Repeating the wake before each tap adds an Android input process per step.
+    pub async fn act_awake(&self, action: &Action) -> Result<ActResult> {
+        self.act_inner(action, false).await
+    }
+
+    async fn act_inner(&self, action: &Action, wake_first: bool) -> Result<ActResult> {
         let start = Instant::now();
         let mut via = None;
         let wake = match action {
@@ -506,7 +516,7 @@ impl Device {
             Action::Stop { .. } => false,
             _ => true,
         };
-        if wake {
+        if wake_first && wake {
             // A phone may sleep normally. Any real device action wakes it first.
             let _ = self.shell("input keyevent 224").await;
         }

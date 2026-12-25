@@ -37,12 +37,11 @@ export function Atlas({s,demo,go}:{s:Store;demo:boolean;go:(tab:number,id?:numbe
       <h2>{b.name}</h2><small>{b.origin} · {b.status} {b.rev&&" · 文件摘要 "+b.rev}</small>
       <div className="stats"><div>{b.kind==="工具"?"初始提供":"目录或手选"}<b>{b.offered||"—"}</b></div><div>参与回答<b>{b.cases.length||"—"}</b></div>
         <div>关联纠正<b>{b.cases.filter(x=>x.status==="accepted"&&x.issue!=="判断正确").length}</b></div><div>调用报错<b>{b.failed}</b></div></div>
-      <small>按去重后的样本统计。目录或手选只计主对话，参与含委派和失败尝试。横线表示没有对应证据。</small>
-      {!!b.roles?.length&&<p className="subtle">角色配置允许接收该技能　{b.roles.join("、")}</p>}
+      <small>按去重后的样本统计。参与统计包含失败尝试。横线表示没有对应证据。</small>
       {!!b.revs.size&&<p className="subtle">历史加载摘要　{[...b.revs].join("、")}</p>}
       <h3>关联回答</h3>
       {b.cases.map(x=><button className="ref" key={x.id} onClick={()=>go(0,x.id)}>#{x.id}　{x.question}</button>)}
-      {!b.cases.length&&<p className="subtle">{b.offered?"已提供给模型，未发现参与记录。":"没有可匹配的参与记录，可检查是否启用、角色是否允许，以及记录是否完整。"}</p>}
+      {!b.cases.length&&<p className="subtle">{b.offered?"已提供给模型，未发现参与记录。":"没有可匹配的参与记录，可检查是否启用以及记录是否完整。"}</p>}
     </section>:<section className="empty">{data?"没有匹配的能力":"正在读取目录…"}</section>}</div>
   </>;
 }
