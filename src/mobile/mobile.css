@@ -31,7 +31,7 @@ body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -web
 .m-btn { min-height: 44px; padding: 0 18px; border-radius: 12px; border: 1px solid var(--line2); background: var(--panel2); color: var(--fg); font: inherit; font-weight: 500; cursor: pointer; }
 .m-btn:active:not(:disabled) { background: var(--panel3); }
 .m-btn:disabled { opacity: .45; }
-.m-btn.pri { background: var(--orange); border-color: var(--orange); color: #fff; }
+.m-btn.pri { background: var(--orange-fill); border-color: var(--orange-fill); color: var(--on-orange); }
 .m-btn.danger { color: var(--red); width: 100%; margin-top: 8px; }
 .m-link { background: none; border: 0; color: var(--blue); font: inherit; padding: 8px 0; cursor: pointer; margin-left: 10px; }
 

@@ -150,7 +150,7 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
         {members.map(a=><div className="op-line" key={a.id}>
           <button className="plain account-link" onClick={()=>open("acct",a.id)}>{a.handle} </button>
           <button className="plain" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>{ctx.phones.find(p=>p.id===a.phoneId)?.name ?? a.phoneId} </button>
-          <span className="dim">{a.statusNote || STATUS[a.status] || a.status}</span>
+          {a.status!=="new" && a.status!=="ok" && <span className="dim">{a.statusNote || STATUS[a.status]}</span>}
           <span className="sp"/><button className="btn sm" onClick={()=>ctx.pip(a.phoneId)}>核实登录身份</button>
         </div>)}
         <h3>安装状态与可用流程</h3>

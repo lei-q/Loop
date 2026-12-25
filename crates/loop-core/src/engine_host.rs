@@ -305,7 +305,7 @@ impl<P: Phone> ShadowDevice<P> {
                     }
                     Some(Action::Text { .. }) => match self.gateway.observe(ObserveMode::Both).await
                     {
-                        Ok(now) if text_ready(&now) => action,
+                        Ok(now) if frame.as_ref().is_some_and(|old| same_editor(old, &now)) => action,
                         Err(GateError::TakenOver) => {
                             return self.complete(
                                 id,
@@ -372,6 +372,10 @@ impl<P: Phone> ShadowDevice<P> {
                             "blocked",
                             Some("commit_denied"),
                         ),
+                        Err(GateError::Device(_)) if matches!(action, Action::Text { .. }) => (
+                            json!({"ok":false,"error":"输入结果未确认，已停止重复输入，请核对手机上的文字","outcomeUnknown":true}),
+                            "unknown", Some("input_unconfirmed"),
+                        ),
                         Err(GateError::Device(_)) => (
                             json!({"ok": false, "error": "设备动作结果未知，宿主停止本轮", "outcomeUnknown": true}),
                             "unknown",
@@ -424,7 +428,7 @@ impl<P: Phone> ShadowDevice<P> {
                 Some("no_frame_evidence"),
             );
         };
-        let Some(count) = clear_count(&frame) else {
+        let Some(field) = focused_editable(&frame) else {
             return self.complete(
                 id,
                 raw,
@@ -434,8 +438,14 @@ impl<P: Phone> ShadowDevice<P> {
                 Some("no_focused_field"),
             );
         };
+        let count = field.text.chars().count();
+        if count > CLEAR_MAX {
+            return self.complete(id, raw, sequence,
+                json!({"ok":false,"error":"输入框内容太长，未执行清空"}),
+                "rejected", Some("field_too_long"));
+        }
         match self.gateway.observe(ObserveMode::Both).await {
-            Ok(now) if text_ready(&now) => {}
+            Ok(now) if same_editor(&frame, &now) => {}
             Err(GateError::TakenOver) => {
                 return self.complete(
                     id,
@@ -468,15 +478,31 @@ impl<P: Phone> ShadowDevice<P> {
             }
         }
         let mut ms = 0;
-        let keys = std::iter::once(KEY_MOVE_END).chain(std::iter::repeat_n(KEY_DEL, count));
-        for code in keys {
-            match self.gateway.act(&Action::Key { code }).await {
+        let mut pending = count;
+        let keys = std::iter::once(Action::Key { code: KEY_MOVE_END }).chain(std::iter::from_fn(|| {
+            if pending == 0 { return None; }
+            let n = if pending > 4 { pending.min(32) } else { 1 };
+            pending -= n;
+            Some(if n == 1 { Action::Key { code: KEY_DEL } } else { Action::DeleteCharacters { count: n } })
+        }));
+        for key in keys {
+            match self.gateway.act(&key).await {
                 Ok(result) => ms += result.ms,
                 Err(GateError::TakenOver) => return self.complete(id, raw, sequence, blocked("takeover"), "blocked", Some("takeover")),
                 Err(GateError::HumanOnly(_)) => return self.complete(id, raw, sequence, blocked("human_only"), "blocked", Some("human_only")),
                 Err(GateError::CommitDenied { .. }) => return self.complete(id, raw, sequence, blocked("commit_denied"), "blocked", Some("commit_denied")),
                 Err(GateError::Device(_)) => return self.complete(id, raw, sequence, json!({"ok":false,"error":"清空时设备动作结果未知，宿主停止本轮","outcomeUnknown":true}), "unknown", Some("device_error")),
             }
+        }
+        let previously_written = self.actions.values().any(|(action, result)| {
+            result["ok"] == true && action["kind"] == "text" && action["text"] == field.text
+        });
+        let cleared = self.gateway.observe(ObserveMode::Tree).await
+            .is_ok_and(|now| clear_confirmed(&frame, &now, previously_written));
+        if !cleared {
+            return self.complete(id, raw, sequence,
+                json!({"ok":false,"error":"未能确认输入框已清空，已停止输入，请核对手机","outcomeUnknown":true}),
+                "unknown", Some("clear_unconfirmed"));
         }
         let result = json!({"ok": true, "ms": ms, "notes": [format!("清空输入框：逐字删除 {count} 个字符")]});
         self.complete(id, raw, sequence, result, "succeeded", None)
@@ -485,7 +511,7 @@ impl<P: Phone> ShadowDevice<P> {
 
 const KEY_MOVE_END: i32 = 123;
 const KEY_DEL: i32 = 67;
-const CLEAR_MAX: usize = 120;
+const CLEAR_MAX: usize = 2048;
 
 fn focused_editable(frame: &Observation) -> Option<&loop_device::uitree::Node> {
     let tree = frame.tree.as_ref()?;
@@ -508,12 +534,34 @@ pub(crate) fn xhs_search_input(frame: &Observation) -> bool {
         && focused_editable(frame).is_some()
 }
 
+fn same_editor(before: &Observation, now: &Observation) -> bool {
+    before.foreground == now.foreground && text_ready(now)
+        && focused_editable(before).zip(focused_editable(now)).is_some_and(|(a,b)|
+            a.id == b.id && a.class == b.class && a.text == b.text)
+}
+
 fn text_ready(frame: &Observation) -> bool {
     frame.foreground.is_some() && focused_editable(frame).is_some()
 }
 
-fn clear_count(frame: &Observation) -> Option<usize> {
-    Some(focused_editable(frame)?.text.chars().count().min(CLEAR_MAX))
+fn clear_confirmed(before: &Observation, now: &Observation, previously_written: bool) -> bool {
+    let Some((old, field)) = focused_editable(before).zip(focused_editable(now)) else {
+        return false;
+    };
+    if before.foreground != now.foreground || old.id != field.id || old.class != field.class {
+        return false;
+    }
+    if field.text.is_empty() {
+        return true;
+    }
+    // 小红书搜索框会显示轮换的推荐词。不能把残留前缀、清除按钮还在的
+    // 搜索词，或本轮写入却没删掉的文字当作占位提示。
+    xhs_search_input(now)
+        && !field.text.contains("://")
+        && (if old.text == field.text { !previously_written } else { !old.text.starts_with(&field.text) })
+        && !now.tree.as_ref().is_some_and(|tree| tree.nodes.iter().any(|n| {
+            n.package == field.package && (n.desc == "全部删除" || n.text == "全部删除")
+        }))
 }
 
 /// 点击前核对：前台一致，且点击点下的节点（文字、描述、类名、边界）与上次观察一致。
@@ -636,6 +684,7 @@ pub fn action_summary(payload: &Value) -> Option<String> {
                 .unwrap_or_else(|| "输入".into()),
         ),
         "act.clear_input" => Some("清空输入框".into()),
+        "act.deeplink" => Some("请求小红书打开目标笔记".into()),
         "act.swipe" => Some("滑动".into()),
         "act.back" => Some("返回".into()),
         "act.home" => Some("回桌面".into()),
@@ -911,6 +960,11 @@ fn shadow_action(
             let text = raw["text"].as_str()?;
             // 宿主设备层没有「清空输入框」原语，空文本输入在设备上会报错并被记成结果未知。
             // 影子批次明确拒绝清空（从复位后的干净起点开始，输入框本来就是空的），不向设备发空输入。
+            if xhs_search_input(frame) && (text == focused.text ||
+                text.to_ascii_lowercase().contains("xiaohongshu.com/") ||
+                text.to_ascii_lowercase().contains("xhslink.com/")) {
+                return None;
+            }
             if raw["clear"] == true || text.is_empty() {
                 return None;
             }
@@ -2133,9 +2187,13 @@ mod tests {
                 } else {
                     0
                 };
+                let deleted = self.actions.lock().unwrap().iter().any(|a| {
+                    matches!(a, Action::Key { code: KEY_DEL } | Action::DeleteCharacters { .. })
+                });
+                let editor = if deleted { "" } else { "旧词" };
                 Observation {
                     foreground: Some(format!("com.example/{activity}")),
-                    tree: Some(UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,{h}]"><node text="{label}" package="com.example" clickable="true" bounds="[10,10][100,100]"/><node text="{page}" package="com.example" clickable="true" bounds="[{},{}][{},{}]"/><node text="旧词" class="android.widget.EditText" package="com.example" focused="true" clickable="true" bounds="[0,2100][1080,2200]"/></node></hierarchy>"#, 110 + sx, 10 + sx, 200 + sx, 100 + sx)).unwrap()),
+                    tree: Some(UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,{h}]"><node text="{label}" package="com.example" clickable="true" bounds="[10,10][100,100]"/><node text="{page}" package="com.example" clickable="true" bounds="[{},{}][{},{}]"/><node text="{editor}" class="android.widget.EditText" package="com.example" focused="true" clickable="true" bounds="[0,2100][1080,2200]"/></node></hierarchy>"#, 110 + sx, 10 + sx, 200 + sx, 100 + sx)).unwrap()),
                     screenshot: Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x09\x60".to_vec()),
                     ..Default::default()
                 }
@@ -3433,6 +3491,23 @@ exec sleep 15
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn search_clear_never_learns_a_partial_link_or_written_word_as_a_hint() {
+        let frame = |text: &str| Observation {
+            foreground: Some("com.xingin.xhs/.GlobalSearchActivity".into()),
+            tree: Some(UiTree::parse(&format!(r#"<hierarchy><node text="{text}" class="android.widget.EditText" package="com.xingin.xhs" focused="true" enabled="true" bounds="[0,10][300,110]"/></hierarchy>"#)).unwrap()),
+            ..Default::default()
+        };
+        let link = frame(&"a".repeat(178));
+        assert!(!clear_confirmed(&link, &frame(&"a".repeat(58)), false));
+        let word = frame("标题🎀");
+        assert!(same_editor(&word, &word));
+        assert!(!same_editor(&word, &link));
+        assert!(!clear_confirmed(&word, &word, true));
+        assert!(clear_confirmed(&word, &frame(""), true));
+        assert!(clear_confirmed(&word, &frame("推荐词"), true));
     }
 
     #[tokio::test]

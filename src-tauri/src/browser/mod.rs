@@ -311,6 +311,7 @@ pub enum Action {
         account: String,
         identity: String,
     },
+    Associate { id: String, account: String },
     Separate {
         id: String,
         handle: String,
@@ -636,7 +637,7 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         | Add { platform, .. }
         | Probe { platform, .. }
         | Bind { platform, .. } => platform,
-        Analytics { id } | Read { id } | Save { id, .. } => &binding(id)?.platform,
+        Associate { id, .. } | Analytics { id } | Read { id } | Save { id, .. } => &binding(id)?.platform,
         Prepare { .. } | Fill { .. } | Resolve { .. } => &job.as_ref().unwrap().platform,
         _ => unreachable!(),
     };
@@ -661,7 +662,7 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
             ensure!(*profile <= next, "登录环境已变化，请重新选择");
             *profile
         }
-        Analytics { id } | Read { id } | Save { id, .. } => binding(id)?.profile,
+        Associate { id, .. } | Analytics { id } | Read { id } | Save { id, .. } => binding(id)?.profile,
         Prepare { .. } | Fill { .. } | Resolve { .. } => {
             let id = job
                 .as_ref()
@@ -732,6 +733,15 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                 require_online(&data)?;
             }
             return Ok(data);
+        }
+        Associate { id, account } => {
+            let bound = binding(&id)?;
+            ensure!(bound.standalone, "账号已关联，请刷新");
+            let data = inspect_login(b, site, &bound.identity).await?;
+            require_online(&data)?;
+            verify(state, &user, bound, &data)?;
+            ensure!(owner(state) == user, "当前 LOOP 用户已变更");
+            db::associate(store, &user, &id, &account, &bound.identity)?;
         }
         Bind { .. } | Add { .. } => {
             let (platform, identity, account, handle) = match action {
@@ -884,6 +894,7 @@ pub async fn loop_browser(
             | Action::SetProxy { .. }
             | Action::Add { .. }
             | Action::Bind { .. }
+            | Action::Associate { .. }
             | Action::Separate { .. }
             | Action::Unbind { .. }
             | Action::Save { .. }

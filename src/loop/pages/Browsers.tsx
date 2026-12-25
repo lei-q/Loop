@@ -168,7 +168,9 @@ function BrowserCard({site,binding:b,multiple,needsProxy,open}:{
 }
 
 function SiteDetail({site,ctx,binding:b,enabled,run,initial,profile,onSaved}:{profile:number;onSaved:()=>void;site:Site;initial?:string;binding?:Binding;enabled:boolean;ctx:Ctx;run:Run}){
-  const [mode,setMode]=useState<"monitor"|"login"|"data"|"remove"|"separate"|"">("");
+  const [mode,setMode]=useState<"monitor"|"login"|"data"|"remove"|"associate"|"separate"|"">("");
+  const [phoneId,setPhoneId]=useState("");
+  const available=(ctx.today?.accounts??[]).filter(a=>a.platform===site.id && !ctx.browser.data?.bindings.some(b=>b.accountId===a.id));
   const [separateName,setSeparateName]=useState("");
   const [metrics,setMetrics]=useState<Record<string,string>>({});
   const [scope,setScope]=useState("");
@@ -182,6 +184,7 @@ function SiteDetail({site,ctx,binding:b,enabled,run,initial,profile,onSaved}:{pr
       <span><b>{b.standalone?b.handle:b.identity}</b><br/>{b.standalone?"独立浏览器账号 · "+b.identity:"关联的手机账号 · "+b.handle}</span>
       {b.valid&&<button className="btn sm" disabled={!enabled} onClick={()=>run(async()=>{await browser({op:"analytics",id:b.id});setMetrics({});setMode("data")})}>读数据</button>}
       <button className="btn sm" disabled={!enabled} onClick={()=>run(async()=>{await browser({op:"open",platform,profile});setMode("login")})}>打开后台</button>
+      {b.standalone&&available.length>0&&<button className="btn sm" disabled={!enabled} onClick={()=>{setPhoneId("");setMode("associate")}}>关联手机账号</button>}
       {!b.standalone&&<button className="btn sm" onClick={()=>{setSeparateName("");setMode("separate")}}>分为两个账号</button>}
       <button className="btn sm gh" onClick={()=>setMode("remove")}>{b.standalone?"移除":"解绑"}</button>
     </div>
@@ -215,6 +218,19 @@ function SiteDetail({site,ctx,binding:b,enabled,run,initial,profile,onSaved}:{pr
         {b.sampleNote && <p>{b.sampleNote}{b.lastSample?" · 最近成功 "+new Date(b.lastSample).toLocaleString():""}</p>}
       </>}
       {mode==="login"&&<LoginPanel {...{site,ctx,initial,enabled,run,profile,onSaved}} binding={b}/>}
+      {mode==="associate"&&b.standalone&&<>
+        <p>浏览器登录的是 {name} · {b.identity}。确认手机上也是这个账号后再关联，两个来源的采集记录都会保留。</p>
+        <label>手机账号<select value={phoneId} onChange={e=>setPhoneId(e.target.value)}>
+          <option value="">选择同一个账号</option>
+          {available.map(a=><option key={a.id} value={a.id} disabled={["bad","paused"].includes(a.status)}>{a.handle} · {ctx.phones.find(p=>p.id===a.phoneId)?.name??a.phoneId}{["bad","paused"].includes(a.status)?" · 暂不可用":""}</option>)}
+        </select></label>
+        <button className="btn pri" disabled={!available.some(a=>a.id===phoneId&&!["bad","paused"].includes(a.status))} onClick={()=>run(async()=>{
+          await browser({op:"associate",id:b.id,account:phoneId});
+          onSaved();setMode("");ctx.toast("已关联手机账号，保留原有采集记录");
+          if(ctx.nav.page==="acct")ctx.go({page:"acct",id:phoneId});
+          return "已关联手机账号";
+        })}>身份一致，确认关联</button>
+      </>}
       {mode==="separate"&&!b.standalone&&<>
         <p>浏览器账号 {b.identity} 将独立显示，保留网页采集记录和检查设置。手机账号 {b.handle} 保持不变。请先处理已有的浏览器排期和待确认任务。</p>
         <label>浏览器账号备注（可选）<input maxLength={60} value={separateName} placeholder={b.identity} onChange={e=>setSeparateName(e.target.value)}/></label>

@@ -45,6 +45,8 @@ steps:
         "id: t.broken\napp: com.x\nversion: 1\nsteps:\n  - fail: { reason: boom }\n",
     )
     .unwrap();
+    std::fs::write(dir.join("t/restricted.yaml"),
+        "id: t.restricted\napp: com.x\nversion: 1\nsteps:\n  - fail: { reason: 账号已被限制 }\n").unwrap();
     dir
 }
 
@@ -260,10 +262,28 @@ async fn manual_run_ignores_quiet_hours_and_replaces_the_deferred_one() {
 }
 
 #[tokio::test]
+async fn automation_failures_never_pause_the_account() {
+    for error in ["技能未完成：授权参数未提供 topics", "未能确认 SMA 会话已释放",
+                  "读屏失败", "未发现账号异常", "账号异常检测未完成"] {
+        assert!(!account_failure(error));
+    }
+    let e = env(("00:00", "00:00"));
+    e.orch.enqueue(None, "a1", "B", "t.broken", PRIO_READ, 0).unwrap();
+    for _ in 0..3 {
+        e.orch.tick(now_ms()).unwrap();
+        wait_idle(&e.orch).await;
+        e.store.conn().execute("UPDATE run SET planned_at=0 WHERE status='queued'", []).unwrap();
+    }
+    let c = e.store.conn();
+    assert_eq!(c.query_row("SELECT count(*) FROM run WHERE status='failed'", [], |r| r.get::<_,i64>(0)).unwrap(), 3);
+    assert!(!c.query_row("SELECT status='paused' FROM account WHERE id='a1'", [], |r| r.get::<_,bool>(0)).unwrap());
+}
+
+#[tokio::test]
 async fn failures_retry_then_pause_the_account() {
     let e = env(("00:00", "00:00"));
     e.orch
-        .enqueue(None, "a1", "B", "t.broken", PRIO_READ, 0)
+        .enqueue(None, "a1", "B", "t.restricted", PRIO_READ, 0)
         .unwrap();
     for _ in 0..3 {
         e.orch.tick(now_ms()).unwrap();
@@ -284,7 +304,7 @@ async fn failures_retry_then_pause_the_account() {
         )
         .unwrap();
     assert_eq!(st, "paused");
-    assert!(note.contains("boom"));
+    assert!(note.contains("账号已被限制"));
     let failed: i64 = e
         .store
         .conn()

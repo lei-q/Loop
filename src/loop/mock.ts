@@ -55,6 +55,8 @@ const removedMemory=new Set<string>();
 const docs = new Map<string,import("./api").BusinessReference>();
 const originals = new Map<string,string>();
 let memoryPolicy={preferences:true,experiments:true};
+let diagnosticGrant:Record<string,unknown>|null=null;
+const diagnosticHistory:{at:number;note:string}[]=[];
 const personal: import("./api").Mem[] = [
   ["user","fact","负责餐饮品牌的内容运营，主要关注家常烹饪和轻食。"],
   ["user","preference","汇报时先说结论，数据尽量用表格展示。"],
@@ -410,7 +412,6 @@ const mockT3 = () => smaMode === "setup" ? [
     action: { kind: "do", goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去", phoneId: "A", app: "com.xingin.xhs", label: "让 Loop 去做" } },
 ];
 
-let teach: any = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
 let phoneEngineSettings: PhoneEngineSettingsView = { enabled: false, source: "settings", screenshots: false, routesPath: null, error: null };
 let confirmedBaseUrl: string | null = null;
 const modelCap = (id: CapView["id"]) => settingsView.caps.find((c) => c.id === id)!;
@@ -485,7 +486,32 @@ function mockSave(w:Work,state:string){
 }
 let scheduledPosts: import("../../spaces/sdk").ScheduledPost[] = [];
 const mockModes = new Map<string, import("./api").ChatModes>();
+const cleanupFolders = [
+  { folder: "workspace", path: "~/.loop/workspace", files: [
+    ["computer_a32/本周运营复盘.mp4", 2_700_000_000], ["computer_a32/封面.png", 7_820_000],
+    ["reports/手机状态报告.docx", 64_300], ["computer_b07/数据汇总.csv", 18_200, true],
+  ] },
+  { folder: "runs", path: "~/Library/Application Support/com.loop.desktop/runs", files: [
+    ["engine-r1/attempt_12/001.png", 5_610_000], ["r2/002.png", 4_480_000], ["r2/001.png", 3_010_000],
+  ] },
+  { folder: "logs", path: "~/.loop/logs", files: [["loop.1.log", 5_250_000], ["loop.log", 136_000, true]] },
+].map(group => ({ ...group, incomplete: false, volume: "local", capacity: 512e9, available: 124e9,
+  files: group.files.map(([path, bytes, locked], i) => ({
+    path: String(path), id: String(path), bytes: Number(bytes), locked: !!locked, modified: now - (i+1)*H,
+  })),
+}));
+
 const handlers: Record<string, (a: any) => any> = {
+  loop_cleanup_scan: () => structuredClone(cleanupFolders),
+  loop_cleanup_open: () => undefined,
+  loop_cleanup_delete: ({folder, ids}) => {
+    const group = cleanupFolders.find(g => g.folder === folder)!;
+    const removed = group.files.filter(f => !f.locked && ids.includes(f.id));
+    group.files = group.files.filter(f => !removed.includes(f));
+    const bytes = removed.reduce((n, f) => n + f.bytes, 0);
+    cleanupFolders.forEach(g => g.available += bytes);
+    return { count: removed.length, bytes, failed: ids.length - removed.length };
+  },
   loop_chat_runs: () => [],
   loop_chat_inflight: () => null,
   loop_chat_modes: ({threadId, modes}) => {
@@ -711,8 +737,14 @@ const handlers: Record<string, (a: any) => any> = {
   loop_errand_start: (a: any) => { const id = `err${mockErrands.length + 1}`; mockErrands.push({ ...mockErrands[0], id, messageId: a.messageId, status: "running", steps: ["打开小红书"], question: null, costCny: 0.01, goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去" }); return id; },
   loop_errand_answer: (a: any) => {
     mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "running", question: null, steps: [...e.steps, "点「杭州」"] } : e)); return null; },
-  loop_errand_stop: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "stopped" } : e)); return null; },
-  loop_errand_continue: () => null,
+  loop_errand_stop: (a: any) => {
+    mockErrands = mockErrands.map((e) => e.id === a.id ? { ...e, status:"stopped", question:null, error:"你已停止这项手机任务", endedAt:Date.now() } : e);
+    return null;
+  },
+  loop_errand_continue: (a:any) => {
+    mockErrands = mockErrands.map((e) => e.id === a.id ? { ...e, status:"running", error:null, endedAt:null, question:null } : e);
+    return null;
+  },
   loop_errand_save_skill: async (a: any) => {
     const e = mockErrands.find((x) => x.id === a.id);
     if (e) e.saving = true;
@@ -894,6 +926,16 @@ const handlers: Record<string, (a: any) => any> = {
     c.kind=accept?"goal_confirmed":"goal_declined";
   },
   loop_chat_undo: (a: any) => { mockChanges = mockChanges.map((c, i) => (i === a.index ? { ...c, undone: true } : c)); return mockChanges[a.index].label; },
+  loop_merge_threads: ({source,target}:{source:string;target:string})=>{
+    const src=mockThreads.find(t=>t.id===source),dst=mockThreads.find(t=>t.id===target);
+    if(!src||!dst||src===dst||src.memoryAccount!==dst.memoryAccount)throw Error("请选择同一记忆范围的其他话题");
+    const tasks=[...mockErrands,...mockComputerTasks];
+    if(tasks.some(t=>[source,target].includes(t.threadId)&&!["stopped","done","failed"].includes(t.status)))throw Error("话题中还有未完成的任务，请结束后再合并");
+    mockExtraMsgs[target]=[...(mockExtraMsgs[target]??[]),...handlers.loop_messages({threadId:source})];
+    tasks.filter(t=>t.threadId===source).forEach(t=>t.threadId=target);
+    dst.refs=[...new Set([...dst.refs,...src.refs])];
+    mockThreads=mockThreads.filter(t=>t.id!==source);
+  },
   loop_delete_thread: (a: any) => { mockThreads = mockThreads.filter((t) => t.id !== a.threadId); return null; },
   // 思考: ?think=no / ?think=always / ?think=unknown try the other cases.
   loop_chat_thinking: () => {
@@ -1182,25 +1224,6 @@ const handlers: Record<string, (a: any) => any> = {
   loop_recharge_close: () => null,
   loop_recharge_orders: () => [],
 
-  // 示范: labels the gesture like the real recorder would (no phone to read here).
-  loop_teach_start: (a: any) => { mockTaken.add(a.phoneId); teach = { phoneId: a.phoneId, serial: phones.find((p) => p.id === a.phoneId)?.serial ?? null, startPackage: "com.xingin.xhs", steps: [], ready: true }; return teach; },
-  loop_teach_event: (a: any) => {
-    if (!teach.phoneId) throw "没有在示范";
-    const e = a.event, last = teach.steps[teach.steps.length - 1];
-    const NAMES = ["首页", "发现", "消息", "我", "搜索", "关注", "发布"];
-    if (e.t === "text" && last?.kind === "input") { last.text += e.text; last.label = `输入「${last.text}」`; }
-    else if (e.t === "key" && e.key === "backspace") { if (last?.kind === "input") { last.text = last.text.slice(0, -1); last.label = `输入「${last.text}」`; } }
-    else if (e.t === "text") teach.steps.push({ kind: "input", label: `输入「${e.text}」`, intent: "正在输入的输入框", text: e.text, sure: true });
-    else if (e.t === "key") teach.steps.push({ kind: e.key === "back" || e.key === "home" ? e.key : "note", label: { back: "返回", home: "回到桌面" }[e.key as string] ?? `按了「${e.key}」（脚本暂不支持，运行时会跳过）`, intent: "", sure: e.key === "back" || e.key === "home" });
-    else if (e.t === "swipe") teach.steps.push({ kind: "swipe", label: e.y2 < e.y1 ? "往上滑（看更多）" : "往下滑", intent: "", sure: true });
-    else { const n = NAMES[Math.floor(e.x * 7) % 7]; const sure = e.y > 0.1; teach.steps.push({ kind: e.long ? "long" : "tap", label: sure ? `${e.long ? "长按" : "点"}「${n}」` : "点屏幕右上方的位置", intent: `「${n}」`, sure }); }
-    return teach;
-  },
-  loop_teach_undo: () => { teach.steps.pop(); return teach; },
-  loop_teach_state: () => teach,
-  loop_teach_finish: (a: any) => `# ${a.title || "我示范的流程"}：你示范的，${teach.steps.length} 步。\nid: mine.tdemo\ntitle: ${a.title || "我示范的流程"}\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - launch: { fresh: true }\n${teach.steps.map((s: any) => s.kind === "input" ? `  - input: { text: ${JSON.stringify(s.text)} }` : s.kind === "swipe" ? "  - swipe: { dir: up, ratio: 0.5 }" : s.kind === "back" ? "  - back" : `  - tap: { sel: { text: ${s.intent.slice(1, -1)} }, intent: ${s.intent}, timeout: 10s }${s.sure ? "" : "  # 不确定：运行时可能要靠视觉兜底"}`).join("\n")}\n  - finish: {}\n`,
-  loop_teach_save: () => { teach = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false }; return "mine.tdemo"; },
-  loop_teach_cancel: () => { teach = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false }; return null; },
   loop_audio: (a: any) => { (window as any).__audio = a.serial; return null; },
   loop_audio_state: () => ({ serial: (window as any).__audio ?? null, error: null }),
   loop_routines: () => ({
@@ -1257,6 +1280,18 @@ const handlers: Record<string, (a: any) => any> = {
   loop_set_job_schedule: (a: any) => { if (!/^(manual|every \d+[mh]|at [\d:,]+)( jitter \d+m)?$/.test(a.schedule)) throw "节奏写得不对"; mockJobs = mockJobs.map((j) => (j.id === a.jobId ? { ...j, schedule: a.schedule } : j)); return null; },
   loop_delete_job: (a: any) => { mockJobs = mockJobs.filter((j) => j.id !== a.jobId); return null; },
   loop_resume_account: (a: any) => { mockPaused = mockPaused.filter((p) => p.id !== a.accountId); mockRuns = mockRuns.map((r) => (r.accountId === a.accountId && r.blocked?.startsWith("账号已暂停") ? { ...r, blocked: null } : r)); return null; },
+  loop_diagnostic: ({input})=>{
+    const {op,data}=input;
+    if(op==="discover")return [{address:"192.168.1.100:17323",pin:"sample"}];
+    if(op==="pair"){
+      if(data.invite!=="LD1.sample.demo")throw Error("示例配对码无效");
+      diagnosticGrant={address:data.address,alias:data.alias,policy:data.policy,expires:Date.now()+data.days*86400000,since:Date.now()-data.history*60000};
+      diagnosticHistory.unshift({at:Date.now(),note:"示例设备已授权"});
+    }
+    if(op==="revoke"){diagnosticGrant=null;diagnosticHistory.unshift({at:Date.now(),note:"已解除授权"})}
+    if(op==="export")return {cancelled:true};
+    return {grant:diagnosticGrant,message:diagnosticGrant?"已连接（示例）":"",last:diagnosticGrant?Date.now():0,live:0,audit:diagnosticHistory};
+  },
   loop_open_logs: () => "~/.loop/logs/loop.log",
   loop_transfers: () => mockTransfers,
   loop_transfer_clear: (a: any) => { const gone = (t: any) => t.status !== "running" && t.status !== "queued" && (!a.phoneId || t.phoneId === a.phoneId); const n = mockTransfers.filter(gone).length; mockTransfers = mockTransfers.filter((t) => !gone(t)); return n; },
@@ -1395,7 +1430,7 @@ const completedActions = new Set<string>();
 const baseMessages = handlers.loop_messages;
 handlers.loop_messages = (a: any) => [
   ...(a.threadId.startsWith("preview-") ? [] : baseMessages(a)), ...(mockExtraMsgs[a.threadId] ?? [])
-].map(m=>cancelledPlans.has(m.id) ? {...m,action:{...m.action,cancelled:true}} : completedActions.has(m.id) ? {...m,action:{...m.action,done:true}} : m);
+].sort((a,b)=>a.at-b.at).map(m=>cancelledPlans.has(m.id) ? {...m,action:{...m.action,cancelled:true}} : completedActions.has(m.id) ? {...m,action:{...m.action,done:true}} : m);
 if (location.pathname.includes("mobile")) {
   handlers.loop_chat_inflight = (a: any) => (mockInflight && mockInflight.threadId === a.threadId ? { ...mockInflight } : null);
   handlers.loop_chat = async (a: any) => {

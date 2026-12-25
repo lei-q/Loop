@@ -4,6 +4,7 @@
 use crate::Store;
 use crate::runlog::now_ms;
 use anyhow::Result;
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
@@ -259,14 +260,20 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
         )?;
         let snaps: Vec<(i64, Option<i64>)> = {
             let mut st = c.prepare(
-                "SELECT at, followers FROM snapshot WHERE account_id = ?1 AND at >= ?2 ORDER BY at",
+                "SELECT at, followers FROM snapshot WHERE account_id = ?1 AND at BETWEEN ?2 AND ?3 ORDER BY at",
             )?;
-            st.query_map(params![id, now - 16 * 86_400_000], |r| {
+            st.query_map(params![id, now - 16 * 86_400_000, now], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<Result<_, _>>()?
         };
-        let latest = snaps.iter().rev().find(|(_, f)| f.is_some()).copied();
+        let latest = match snaps.iter().rev().find(|(_, f)| f.is_some()).copied() {
+            Some(sample) => Some(sample),
+            None => c.query_row(
+                "SELECT at,followers FROM snapshot WHERE account_id=?1 AND followers IS NOT NULL AND at<=?2 ORDER BY at DESC LIMIT 1",
+                params![id,now], |r| Ok((r.get(0)?,r.get(1)?)),
+            ).optional()?,
+        };
         // Compare actual samples roughly a day apart. An old sample must not
         // count as both endpoints or stand in for today's measurement.
         let hour = 3_600_000;
@@ -290,13 +297,12 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
                 .and_then(|(_, f)| *f)
         };
         let mut trend = vec![];
-        let mut last = None;
         for d in (0..7).rev() {
             let end = now - d * 86_400_000;
-            if let Some((_, f)) = snaps.iter().rev().find(|(at, f)| f.is_some() && *at <= end) {
-                last = *f;
-            }
-            trend.push(last);
+            // Never copy an old reading into a day without a measurement.
+            trend.push(snaps.iter().rev()
+                .find(|(at, f)| f.is_some() && *at <= end && *at > end - 86_400_000)
+                .and_then(|(_, f)| *f));
         }
         let needs: i64 = c.query_row(
             "SELECT (SELECT count(*) FROM ask WHERE account_id=?1 AND status='open') + (SELECT count(*) FROM draft WHERE account_id=?1 AND status='pending')",
@@ -645,7 +651,7 @@ mod tests {
             (a1.followers, a1.delta, a1.needs_you),
             (Some(11), Some(3), 2)
         );
-        assert_eq!(a1.trend.len(), 7);
+        assert_eq!(a1.trend, [None, None, None, None, None, Some(8), Some(11)]);
         assert_eq!(a1.week_delta, None);
         s.conn().execute(
             "INSERT INTO snapshot(account_id, at, followers) VALUES ('a1', ?1, 6), ('a1', ?2, 4)",
@@ -686,6 +692,11 @@ mod tests {
         assert_eq!(a.needs_you, 3);
         assert_eq!(a.goal, "达到 100 粉");
         assert_eq!(a.delta, None, "an old snapshot cannot compare to itself");
+        s.conn().execute("UPDATE snapshot SET at=at-20*86400000 WHERE account_id='a1'", []).unwrap();
+        let old = accounts(&s).unwrap().into_iter().find(|a| a.id == "a1").unwrap();
+        assert_eq!(old.followers, Some(8));
+        assert_eq!(old.delta, None);
+        assert_eq!(old.trend, [None; 7]);
     }
 
     #[test]

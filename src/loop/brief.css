@@ -57,27 +57,27 @@
 .daily .inbox-item .op-actions {justify-content:start;max-width:none;gap:7px}
 .daily .inbox-item:before {display:none}
 .daily .inbox-item h3 {font-size:15px;line-height:1.5}
-.daily .copy {line-height:1.55;font-size:13px}
+.daily .copy {line-height:1.55;font-size:var(--text-body)}
 .daily .inbox-item[data-risk=true] {display:flex;align-items:flex-start;flex-wrap:wrap}
 .daily .inbox-item[data-risk=true]>div:first-of-type {flex:1;min-width:160px}
-.daily .account-work:has([data-risk=true]) {background:color-mix(in srgb,var(--orange) 7%,var(--panel));border-color:color-mix(in srgb,var(--orange) 35%,transparent)}
+.daily .account-work:has([data-risk=true]) {background:var(--orange-soft);border-color:color-mix(in srgb,var(--orange) 40%,transparent)}
 .daily .account-work:has([data-risk=true]) .work-account b,.daily .inbox-item[data-risk=true] small {color:var(--orange)}
 .daily .shot-thumb {border:0;background:transparent;padding:0;cursor:zoom-in}
 .daily .shot-thumb img {display:block;object-fit:contain;max-width:72px;height:100px;border-radius:5px}
 .daily .account-work .cy-card {padding:12px 16px}
 .daily .account-work .cy-card h3 {font-size:15px}
 .daily .reply-flow .inbox-item {grid-template-columns:minmax(0,1fr) auto}
-.daily .reply-flow textarea {padding:6px 9px;font-size:13px;color:var(--fg);border:1px solid var(--line);background:var(--bg);border-radius:7px}
+.daily .reply-flow textarea {padding:6px 9px;font-size:var(--text-body);color:var(--fg);border:1px solid var(--line);background:var(--bg);border-radius:7px}
 .daily .reply-flow .op-actions {max-width:128px}
-.daily .reply-flow h3 {font-size:13px;color:var(--fg2)}
+.daily .reply-flow h3 {font-size:var(--text-body);color:var(--fg2)}
 .daily .brief-tally {display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;color:var(--fg3);font-size:12px;padding:10px 2px}
-.daily .brief-tally .plain {font-size:12px}
+.daily .brief-tally .plain {font-size:var(--text-control)}
 .daily .roster {padding:var(--space-4); container:roster / inline-size}
 .daily .roster h2, .daily #progress h2, .daily .ops-review h2 {font-size:var(--card-title-size); font-weight:var(--card-title-weight); line-height:22px; margin:0}
 .roster[data-trend=true] {--trend-column:64px}
 .roster :is(.roster-labels,.roster-row) {
   display:grid;
-  grid-template-columns:28px minmax(0,1.25fr) minmax(0,1fr) 80px var(--trend-column,) 86px;
+  grid-template-columns:28px minmax(0,1.25fr) minmax(0,1fr) 88px var(--trend-column,) 86px;
   gap:var(--section-head-gap);
   text-align:left;
   align-items:center;
@@ -87,7 +87,7 @@
 .roster-labels span:first-child {grid-column:span 2}
 .roster-labels span:last-child,.roster-trend {text-align:center}
 .roster-value {text-align:right; font-variant-numeric:tabular-nums}
-.roster .roster-row {background:transparent; border:0; color:var(--fg); width:100%;border-radius:var(--radius-control-sm);cursor:pointer;font-size:13px}
+.roster .roster-row {background:transparent; border:0; color:var(--fg); width:100%;border-radius:var(--radius-control-sm);cursor:pointer;font-size:var(--text-body)}
 .roster .roster-row:hover {background:var(--panel2)}
 .roster-who {display:contents}
 .roster-row b,.roster-row small,.roster-row em {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -108,13 +108,13 @@
  @keyframes appear-work {from {opacity:.2}}
 }
 @container roster (max-width:570px) {
-  .roster :is(.roster-labels,.roster-row) {grid-template-columns:28px minmax(0,1fr) 76px var(--trend-column,) 86px; gap:var(--space-2)}
+  .roster :is(.roster-labels,.roster-row) {grid-template-columns:28px minmax(0,1fr) 88px var(--trend-column,) 86px; gap:var(--space-2)}
   .roster-device {display:none}
   .roster-who {display:grid;gap:2px}
-  .roster-who small {font-size:var(--text-xs); color:var(--fg3)}
+  .roster-who small {font-size:var(--text-xs)}
 }
 @container roster (max-width:420px) {
-  .roster :is(.roster-labels,.roster-row) {grid-template-columns:28px minmax(0,1fr) 76px 86px}
+  .roster :is(.roster-labels,.roster-row) {grid-template-columns:28px minmax(0,1fr) 88px 86px}
   .roster-row>svg,.roster-trend {display:none}
 }
 @container today (max-width:860px) {
@@ -136,11 +136,11 @@
 .work-event:hover,.day-event:hover {background:var(--panel2)}
 .work-event b {font-weight:500}
 .work-event small {color:var(--fg3)}
-.work-event .run-way {border-radius:5px;padding:3px 6px;background:color-mix(in srgb,var(--mint) 11%,transparent);color:var(--mint);font-size:11px;text-align:center}
+.work-event .run-way {border-radius:5px;padding:3px 6px;background:color-mix(in srgb,var(--mint) 11%,transparent);color:var(--mint);font-size:var(--text-xs);text-align:center}
 .insight {background:var(--gradient-warning);border:1px solid color-mix(in srgb,var(--amber) 23%,transparent);padding:13px 16px;border-radius:13px;line-height:1.65}
 .insight b {color:var(--amber)}
 .insight p {margin:5px 0}
-.insight .plain {font-size:12px;color:var(--fg2)}
+.insight .plain {font-size:var(--text-control);color:var(--fg2)}
 
 
 .returns {margin-top:18px}
@@ -156,16 +156,16 @@
 
 .comment-source { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:9px }
 .comment-source>div:first-child { flex:1 1 210px; min-width:0; overflow-wrap:anywhere }
-.comment-account { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; font-size:13px; font-weight:600 }
+.comment-account { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; font-size:var(--text-body); font-weight:600 }
 .comment-account small { font-weight:400 }
-.comment-post,.comment-quote { margin:4px 0; font-size:13px; color:var(--fg2) }
+.comment-post,.comment-quote { margin:4px 0; font-size:var(--text-body); color:var(--fg2) }
 .comment-quote { padding-left:8px; border-left:2px solid var(--line) }
 .loop .comment-source h3 { margin:5px 0; font-size:15px; color:var(--fg); font-weight:400 }
 .loop .comment-source .comment-reason { color:var(--orange) }
 .comment-shot { display:grid; justify-items:center; width:min(218px,100%); padding:0; border:1px solid var(--line); border-radius:9px; background:var(--bg); cursor:zoom-in; overflow:hidden }
 .comment-shot img,.comment-original { display:block; width:100%; max-height:65vh; object-fit:contain }
-.comment-shot span { font-size:11px; padding:3px; color:var(--fg2) }
-.reply-rules { display:grid; gap:14px; font-size:13px; line-height:1.6 }
+.comment-shot span { font-size:var(--text-xs); padding:3px; color:var(--fg2) }
+.reply-rules { display:grid; gap:14px; font-size:var(--text-body); line-height:1.6 }
 .reply-rules p { margin:0; color:var(--fg2) }
 .reply-rules fieldset { min-width:0; display:grid; gap:10px; border-radius:10px; border:1px solid var(--line); padding:12px }
 .reply-rules textarea { display:block; box-sizing:border-box; width:100%; resize:vertical; padding:8px; margin-top:4px; font:inherit; background:var(--bg); color:var(--fg); border-radius:8px; border:1px solid var(--line) }
@@ -174,3 +174,11 @@
 .comment-shot.has-cover { width:80px }
 .comment-cover { position:relative; overflow:hidden; width:100%; aspect-ratio:1 }
 .comment-cover img { position:absolute; max-width:none; max-height:none; height:auto }
+
+.roster-guide { font-size:var(--text-sm); color:var(--fg2); margin:8px 0; line-height:1.6 }
+.roster-update { text-align:center }
+.roster-value { min-width:0; overflow:hidden; text-overflow:ellipsis }
+.roster[data-measured=false] :is(.roster-row,.roster-labels) {grid-template-columns:28px minmax(0,1.25fr) minmax(0,1fr) 86px}
+@container roster (max-width:570px) {
+  .roster[data-measured=false] :is(.roster-row,.roster-labels) {grid-template-columns:28px minmax(0,1fr) 86px}
+}

@@ -20,7 +20,7 @@
 .loop-welcome { width:min(440px, 100%); padding:30px 34px; box-shadow:0 18px 54px #0001; }
 .welcome-brand { display:flex; align-items:center; gap:8px; font-size:20px; font-weight:600; margin-bottom:22px; }
 .setup .loop-welcome h1 { font-size:23px; margin-bottom:10px; }
-.setup .loop-welcome > p, .loop-welcome .acct-p { font-size:13px; line-height:1.65; margin-bottom:20px; }
+.setup .loop-welcome > p, .loop-welcome .acct-p { font-size:var(--text-body); line-height:1.65; margin-bottom:20px; }
 .loop-welcome h1 + .form { margin-top:20px; }
 .loop-welcome .acct-p p { margin-top:10px; }
 .loop-welcome .form { gap:14px; }

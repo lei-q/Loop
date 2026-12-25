@@ -45,8 +45,7 @@ pub(crate) async fn browse_with_agent(
     };
     job.validate()?;
     let interrupt = || {
-        run.takeover.is_held()
-            || run.interrupted.load(Ordering::SeqCst)
+        run.interrupted.load(Ordering::SeqCst)
             || shutdown.load(Ordering::SeqCst)
     };
     let a = account(&store, &job)?;
@@ -59,20 +58,21 @@ pub(crate) async fn browse_with_agent(
             && p.serial == run.serial,
         "账号或手机绑定已变化，未启动 SMA"
     );
-    ensure!(!interrupt(), "手机已被接管或任务已取消");
+    ensure!(!run.takeover.is_held() && !interrupt(), "手机已被接管或任务已取消");
     let token = CancellationToken::new();
     let work = runner::execute_with_agent(
         &run.id,
         &job,
         &run.serial,
         token.clone(),
+        &run.takeover,
         true,
         agent,
         || {
             let bound = account(&store, &job)?;
             let phone = loop_core::assistant::resolve_phone(&store, &run.phone)?;
             ensure!(
-                !interrupt()
+                !interrupt() && !run.takeover.is_held()
                     && bound.handle == job.expected_handle
                     && bound.id == run.account
                     && bound.phone_id == run.phone
@@ -100,7 +100,12 @@ pub(crate) async fn browse_with_agent(
             }
             Ok(())
         },
-        |text| log::info!("SMA scheduled {}: {text}", run.id),
+        |event| {
+            if let runner::Progress::Step(text) = event {
+                log::info!("SMA scheduled {}: {text}", run.id);
+            }
+            Ok(())
+        },
     );
     tokio::pin!(work);
     let watch = async {

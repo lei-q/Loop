@@ -338,8 +338,15 @@ pub fn tick(s: &Store, now: i64) -> Result<bool> {
         for (id, goal, status, note) in accounts {
             let now_ok = !matches!(status.as_str(), "paused" | "bad");
             if !now_ok {
-                let alert:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM ask WHERE account_id=?1 AND status='open' AND kind IN ('verify','login','face','pay'))",[&id],|r|r.get(0))?;
-                if !alert {
+                let alert:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM ask WHERE account_id=?1 AND status='open' AND (kind IN ('verify','login','face','pay') OR (kind='decide' AND title='这个号连续失败，已暂停')))",[&id],|r|r.get(0))?;
+                if alert {
+                    // Retire older duplicate cycle cards without closing the original ask.
+                    let duplicates = tx.prepare("SELECT data FROM cycle_work WHERE account_id=?1 AND state='alert' AND source LIKE 'account:%'")?
+                        .query_map([&id], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                    for data in duplicates {
+                        decode(data)?.save(&tx, "closed", "已合并至账号提醒", now)?;
+                    }
+                } else {
                     signal(
                         &tx,
                         "ops",

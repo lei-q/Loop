@@ -4,6 +4,7 @@ mod adb_setup;
 mod browser;
 mod bus;
 mod business;
+mod cleanup;
 mod codex_setup;
 mod commands;
 mod computer_task_cmds;
@@ -20,6 +21,7 @@ mod ext_cmds;
 mod idle;
 mod idle_feedback;
 mod experience;
+mod support;
 mod keep_awake;
 mod live;
 mod loop_cmds;
@@ -38,7 +40,6 @@ mod settings_cmds;
 mod sma;
 mod sma_setup;
 mod takeover;
-mod teach_cmds;
 mod transfer;
 mod exchange;
 mod tray;
@@ -106,7 +107,7 @@ pub fn run() {
 
             // Settings first: they may say where adb is.
             let data_dir = app.path().app_data_dir()?;
-            // 示范的流程 are the user's: kept with their data, never in the app bundle.
+            // Saved workflows are the user's: kept with their data, never in the app bundle.
             loop_core::teach::set_user_dir(data_dir.join("skills"));
             let paths = engine::Paths::resolve(app.path().resource_dir().ok(), data_dir);
 
@@ -139,6 +140,7 @@ pub fn run() {
                 engine.bus.clone(),
             ));
             app.manage(experience::start(store.clone()));
+            app.manage(support::start(store.clone(), &db.with_added_extension("diagnostic")));
             idle::start(engine.clone());
             // Loop 官方 routes follow what the platform charges (its discounts change over time).
             {
@@ -487,6 +489,7 @@ pub fn run() {
             loop_cmds::loop_resolve_goal,
             loop_cmds::loop_messages,
             loop_cmds::loop_new_thread,
+            loop_cmds::loop_merge_threads,
             loop_cmds::loop_delete_thread,
             loop_cmds::loop_evolution,
             loop_cmds::loop_experiment,
@@ -505,6 +508,10 @@ pub fn run() {
             loop_cmds::loop_phone_file_preview,
             loop_cmds::loop_files_from_phone,
             experience::loop_experience,
+            support::loop_diagnostic,
+            cleanup::loop_cleanup_scan,
+            cleanup::loop_cleanup_open,
+            cleanup::loop_cleanup_delete,
             settings_cmds::loop_cloud_status,
             settings_cmds::loop_set_cloud_keys,
             settings_cmds::loop_settings,
@@ -564,13 +571,6 @@ pub fn run() {
             business::loop_business_host,
             business::loop_business_stop_hosting,
             business::loop_business_write,
-            teach_cmds::loop_teach_start,
-            teach_cmds::loop_teach_event,
-            teach_cmds::loop_teach_undo,
-            teach_cmds::loop_teach_state,
-            teach_cmds::loop_teach_finish,
-            teach_cmds::loop_teach_save,
-            teach_cmds::loop_teach_cancel,
             loop_cmds::loop_billing,
             loop_cmds::loop_set_budget,
             account_cmds::loop_me,

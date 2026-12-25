@@ -24,11 +24,11 @@ export function Phone({c,sent,time,marks,input,typing,manual,edit,send,toggle}:{
    const prev=c.msgs[i-1],me=m.f==="me";
    return <Fragment key={m.id}>{(!prev||prev.d!==m.d||prev.old!==m.old)&&<div className="tsep">{m.old??((m.d===8?"":DAYS[m.d??8]+" "+WK[m.d??8]+" ")+(m.t??""))}</div>}
    {m.f==="sys"?<div className="tsep">{m.x}</div>:<div data-mid={m.id} className={"m"+(me?" me":"")+(marks.includes(m.id)?" hl":"")}>
-    <span className="a" style={{background:me?"#6b5a43":"linear-gradient(135deg,"+c.col.join(",")+")"}}>{me?"王":c.name[0]}</span>
+    <span className="a" style={{background:me?undefined:"linear-gradient(135deg,"+c.col.join(",")+")"}}>{me?"王":c.name[0]}</span>
     {m.file?<div className="b file"><i>PDF</i><div>{m.file}<br/>2.4 MB</div></div>:m.img?<div className="b"><div className="picture">[图片] {m.img}</div></div>:<div className="b">{m.x}</div>}
    </div>}</Fragment>
  })}
- {sent&&<><div className="tsep">{sent.t}</div><div className="m me new"><span className="a" style={{background:"#6b5a43"}}>王</span><div className="b">{sent.x}</div></div></>}
+ {sent&&<><div className="tsep">{sent.t}</div><div className="m me new"><span className="a">王</span><div className="b">{sent.x}</div></div></>}
  </div>
  <div className="ip"><span className="ic"/><textarea key={String(manual)} ref={box} autoFocus={manual} aria-label="手机输入框" rows={1} className="bx" value={input} readOnly={!manual} onChange={e=>edit(e.target.value)}/><button className={"sd"+(input?" on":"")} disabled={!input.trim()||typing||!!sent} onClick={send}>发送</button></div>
  </div></div>

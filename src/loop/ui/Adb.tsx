@@ -164,7 +164,7 @@ export function AdbCard({ onOpen }: { onOpen: () => void }) {
       <h4 className="h4">环境检查 · adb<span className="dim" style={{ fontSize: 12, fontWeight: 400, marginLeft: 8 }}>Loop 启动时自动检查、自动安装</span></h4>
       <div className="row2">
         {s?.phase === "found" ? (
-          <span><span className="up">已就绪</span> · {SRC[s.source ?? "system"]} adb {s.version}<div className="dim mono" style={{ fontSize: 11 }}>{s.path}</div></span>
+          <span><span className="up">已就绪</span> · {SRC[s.source ?? "system"]} adb {s.version}<div className="dim mono" style={{ fontSize: "var(--text-xs)" }}>{s.path}</div></span>
         ) : busy(s) ? (
           <span className="dim">正在安装…</span>
         ) : s?.phase === "checking" ? (

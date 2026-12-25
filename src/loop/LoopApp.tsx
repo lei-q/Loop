@@ -17,7 +17,6 @@ import { Management } from "./pages/Management";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { loop, onChanged, PhoneView, setSkillNames, setSmaSpecs, SpaceDef, TodayView } from "./api";
 import { Pip } from "./ui/PhoneWindow";
-import { TeachPanel, TeachSheet, useTeach } from "./ui/Teach";
 import { Trace } from "./ui/Trace";
 import { Today } from "./pages/Today";
 
@@ -49,7 +48,7 @@ export interface FilesOptions {
   mode?: "recent"|"inbox"|"album"|"history"|"qr"|"send"|"favorites";
   paths?: string[];
 }
-type SheetState = { kind:"memory"; accountId?:string; seed?:string; accountView?:boolean } | { kind: "sma" } | {kind:"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string; browserPlatform?:string } | { kind: "spaces"; resume?:Nav } | null;
+type SheetState = { kind:"memory"; accountId?:string; seed?:string; accountView?:boolean } | { kind: "sma" } | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string; browserPlatform?:string } | { kind: "spaces"; resume?:Nav } | null;
 
 export interface Ctx {
   spaceBadge?: (id: string, count: number) => void;
@@ -59,7 +58,6 @@ export interface Ctx {
   go: (n: Nav) => void;
   nav: Nav;
   back?: () => void;
-  teach: () => void;
   browser: ReturnType<typeof useBrowser>;
   identities: {id:string; handle:string; platform:string; standalone?:boolean; valid:boolean}[];
   businessCount?:number;
@@ -127,7 +125,6 @@ export default function LoopApp() {
   const request = React.useRef(0);
   const [phones, setPhones] = useState<PhoneView[]>([]);
   const [scheduled,setScheduled] = useState<Ctx["scheduled"]>([]);
-  const teaching=useTeach().phoneId;
   const [remoteControl,setRemoteControl]=useState<Record<string,string>>({});
   const [taken, setTaken] = useState<string[]>([]);
   const [today, setToday] = useState<TodayView | null>(null);
@@ -331,7 +328,7 @@ export default function LoopApp() {
     return ()=>{active=false};
   },[devices,nav.page,spaces.installed]);
   const ctx: Ctx = {
-    nav,back,browser:web,teach:()=>setSheet({kind:"teach"}),businessCount:badges.business,
+    nav,back,browser:web,businessCount:badges.business,
     identities:[
       ...(today?.accounts??[]).map(({id,handle,platform,status})=>({id,handle,platform,valid:!["bad","paused"].includes(status)})),
       ...(web.data?.bindings??[]).filter(b=>b.standalone).map(({id,handle,platform,valid})=>({id,handle,platform,valid,standalone:true})),
@@ -424,11 +421,10 @@ export default function LoopApp() {
           <button className="tbb" title="问 Loop" onClick={() => openChatDrawer()}>
             问 Loop <span className="kbd">{navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}K</span>
           </button>
-          <button className="tbb teach-entry" title="示范给它看" onClick={()=>setSheet({kind:"teach"})}><Icon name="play" size={14}/><span className="tb-label">示范给它看</span></button>
         </div>
         <TopCommandBar ctx={ctx} stale={!!loadError} />
         <div className="tb-tools">
-          {taken.filter(id=>id!==teaching).map(id=>remoteControl[id]?
+          {taken.map(id=>remoteControl[id]?
             <button key={id} className="tbb" onClick={()=>ctx.pip(id)}>{phones.find(p=>p.id===id)?.name??id} · {remoteControl[id]}</button>:
             <button key={id} className="tbb warn" title={"交还 "+(phones.find(p=>p.id===id)?.name??id)} onClick={async()=>{
             try{await loop.takeover(id,false);refresh()}catch(e){setToast({msg:String(e),err:true})}
@@ -526,7 +522,6 @@ export default function LoopApp() {
       </div>
       </>}
       {!setup && pip && !embeddedPhone && <Pip ctx={ctx} phoneId={pip} reveal={pipReveal} onClose={closePip} />}
-      <TeachPanel ctx={ctx} />
       {trace && (
         <>
           <div className="veil" onClick={() => setTrace(null)} />
@@ -539,7 +534,6 @@ export default function LoopApp() {
       {sheet?.kind === "adb" && <AdbSheet onClose={() => setSheet(null)} onToast={(msg, err) => setToast({ msg, err })} />}
       <FileBridge ctx={ctx}/>
       {sheet?.kind === "files" && <FilesSheet key={sheet.phoneId+sheet.options?.mode} ctx={ctx} phoneId={sheet.phoneId} options={sheet.options} onClose={() => setSheet(null)} />}
-      {sheet?.kind==="teach" && <TeachSheet ctx={ctx} close={()=>setSheet(null)} />}
       {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} browserPlatform={sheet.browserPlatform} onClose={() => setSheet(null)} />}
       {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} resume={sheet.resume} catalog={spaces.catalog} installed={spaces.installed}

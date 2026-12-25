@@ -1,11 +1,9 @@
-.ideas {
+.loop .ideas {
   position: relative;
-  max-width: 1920px;
-  margin: auto;
-  container-type: inline-size;
+  padding-top: 0;
+  padding-inline: var(--space-inset);
 }
-.ideas header,
-.idea-tools,
+.ideas dialog header,
 .idea-actions,
 .idea-selection {
   display: flex;
@@ -24,8 +22,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.idea-tools {
-  margin: 22px 0 20px;
+.loop .ideas .space-header {
+  margin: 0 0 var(--space-body-gap);
 }
 .idea-tools select {
   max-width: 160px;
@@ -43,13 +41,14 @@
 }
 .idea-tools input {
   padding-left: 35px;
-  width: clamp(160px, 22cqw, 300px);
+  width: clamp(176px, 20cqw, 280px);
 }
 .idea-tools input,
 .idea-tools select {
   background: var(--panel);
-  font-size: 13px;
-  height: 36px;
+  font-size: var(--text-control);
+  height: var(--control-height);
+  padding-block: 0;
   border: 1px solid var(--line2);
 }
 .idea-wall {
@@ -108,7 +107,7 @@
 }
 .idea-tags span {
   color: var(--fg2);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   border: 1px solid var(--line2);
   border-radius: 6px;
@@ -185,8 +184,8 @@
   background: white;
 }
 .idea-card button.idea-pick[aria-pressed="true"] {
-  color: white;
-  background: var(--orange);
+  color: var(--on-orange);
+  background: var(--orange-fill);
 }
 @media (hover: none) {
   .idea-card button.idea-pick,
@@ -268,7 +267,35 @@
 }
 
 .idea-card.text-only .idea-copy {
-  padding-top: 51px;
+  display:flex;
+  flex-direction:column;
+  padding-top:var(--space-3);
+}
+.idea-card.text-only .idea-meta {
+  order:-1;
+  margin:0 60px var(--space-2) 0;
+  min-height:24px;
+  flex-wrap:wrap;
+}
+.idea-card.text-only :is(.idea-pick,.idea-like) {
+  top:var(--space-3);
+  width:24px;
+  height:24px;
+}
+.idea-card.text-only .idea-pick {
+  left:auto;
+  right:42px;
+  border-radius:var(--radius-control-sm);
+}
+.idea-card.text-only :is(.idea-pick,.idea-like)[aria-pressed="false"] {
+  color:var(--fg2);
+  background:var(--panel2);
+  outline:1px solid var(--line2);
+}
+.idea-card.text-only .idea-like[aria-pressed="true"] {
+  color:var(--red);
+  background:transparent;
+  box-shadow:none;
 }
 .idea-copy small {
   display: block;
@@ -680,14 +707,15 @@
     display: none;
   }
 }
+@container workspace (max-width:850px) {
+  .idea-tools .space-extras { order:1; flex-basis:100%; }
+  .idea-tools label { flex:1; min-width:152px; }
+  .idea-tools input { width:100%; }
+}
 @container (max-width:600px) {
   .idea-wall {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     column-gap: 12px;
-  }
-  .idea-tools label,
-  .idea-tools input {
-    width: 100%;
   }
   .idea-copy {
     padding: 10px;

@@ -21,7 +21,7 @@ import { WaitBack } from "../ui/WaitBack";
 import { ComputerTaskCard } from "../ui/ComputerTaskCard";
 import { TaskPlan } from "../ui/TaskPlan";
 import { MEM_KIND, MemorySheet } from "../ui/MemorySheet";
-import { ask, decide, changeModes, defaultModes, stopChat, forgetThread, AskOpts, clearError, Pending, pendingIn, reload, select, setChatVisible, setDraft, setThinkPref, thinkPref, ThinkPref, TODAY, useChat } from "./chatStore";
+import { ask, decide, changeModes, defaultModes, stopChat, moveThreadState, forgetThread, AskOpts, clearError, Pending, pendingIn, reload, select, setChatVisible, setDraft, setThinkPref, thinkPref, ThinkPref, TODAY, useChat } from "./chatStore";
 
 /**
  * 对话 (prototype `#v-chat`): threads on the left (projects and topics), the
@@ -37,7 +37,7 @@ import { catalog, readBoard } from "../routines/store";
 import type { Draft as RoutineDraft, Row as RoutineRow } from "../routines/model";
 import { ATTACH_EXT, attachFiles, changeDraft, useFileDraft } from "../ui/fileDraft";
 import { dragFiles } from "../ui/fileDrag";
-import { Workspace, WorkspacePreview, useExports, rememberExport, exportKey } from "../ui/Workspace";
+import { Workspace, WorkspacePreview, useExports, rememberExport, moveExports, exportKey } from "../ui/Workspace";
 import { docFileName, workspace, workForThread, type Item } from "../workspace";
 import { userFacingError } from "../ui/userFacing";
 import { Icon } from "../ui/icons";
@@ -53,11 +53,21 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   const reuse=useRef<((path:string)=>void)|null>(null);
   const [threads, setThreads] = useState<ThreadView[]>([]);
   const [projects, setProjects] = useState<ProjectView[]>([]);
-  const [projectId, setProjectId] = useState<string | null>(() => sessionStorage.getItem("loop.chat.project"));
+  const [newProject,setNewProject]=useState("");
+  const [order,setOrder]=useState<string[]>(()=>{
+    try{const saved=JSON.parse(localStorage.getItem("loop.project.order")??"[]");return Array.isArray(saved)?saved:[]}catch{return []}
+  });
+  const [sorting,setSorting]=useState(false);
+  const [folded,fold]=useState<string[]>([]);
+  const [merging,setMerging]=useState(false);
+  const [destination,setDestination]=useState("");
+  const [moving,setMoving]=useState(false);
+  const [mergeError,setMergeError]=useState("");
   const [projectSheet, setProjectSheet] = useState(false);
   const [threadQuery, setThreadQuery] = useState("");
   const st = useChat();
   const sel = st.sel;
+  useEffect(()=>{setMerging(false);if(sel)setNewProject("")},[sel]);
   const text = st.draft;
   const msgs = sel === TODAY || sel === "" ? [] : st.msgs[sel] ?? [];
   const waiting = pendingIn(sel);
@@ -68,7 +78,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   const input = useRef<HTMLTextAreaElement>(null);
   const [delThread, setDelThread] = useState<ThreadView | null>(null);
 
-  const loadThreads = () => Promise.all([loop.threads(), loop.projects()]).then(([ts, ps]) => { setThreads(ts); setProjects(ps); }).catch(() => {});
+  const loadThreads = () => Promise.all([loop.threads(), loop.projects()]).then(([ts, ps]) => { setThreads([...ts]); setProjects(ps); }).catch(() => {});
   useEffect(() => { loadThreads(); }, [tick]);
   // 交代的事 in this thread: their progress shows on the task cards, live.
   const [errands, setErrands] = useState<PhoneTask[]>([]);
@@ -190,14 +200,33 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
     }
   };
 
-  const changeProject = (id: string | null) => {
-    setProjectId(id);
-    if (id) sessionStorage.setItem("loop.chat.project", id);
-    else sessionStorage.removeItem("loop.chat.project");
-    if (sel !== TODAY && sel && id && !threads.some((t) => t.id === sel && t.projectId === id)) select("");
+  const folders=[...projects].sort((a,b)=>{
+    const rank=(id:string)=>order.includes(id)?order.indexOf(id):Number.MAX_SAFE_INTEGER;
+    return rank(a.id)-rank(b.id);
+  });
+  const reorder=(from:number,to:number)=>{
+    const ids=folders.map(p=>p.id);
+    if(from<0||to<0||to>=ids.length||from===to)return;
+    ids.splice(to,0,ids.splice(from,1)[0]);
+    setOrder(ids);
+    localStorage.setItem("loop.project.order",JSON.stringify(ids));
   };
-
-  const selectedProject = projects.find((p) => p.id === projectId) ?? null;
+  const reveal=(id:string)=>{
+    fold(xs=>xs.filter(x=>x!==id));setThreadQuery("");
+  };
+  const startTopic=(id="")=>{
+    setNewProject(id);reveal(id);select("");input.current?.focus();
+  };
+  const moveProject=async(t:ThreadView,id:string)=>{
+    if(moving)return;
+    setMoving(true);
+    try{
+      await loop.threadProject(t.id,id||null);
+      setThreads(ts=>ts.map(x=>x.id===t.id?{...x,projectId:id||null}:x));
+      reveal(id);ctx.toast(id?"已移至「"+projects.find(p=>p.id===id)?.name+"」":"已移出项目");
+    }catch(e){ctx.toast(String(e),true)}
+    finally{setMoving(false)}
+  };
 
   const act = async (m: MessageView) => {
     const a = m.action;
@@ -222,14 +251,35 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   };
 
   const cur = threads.find((t) => t.id === sel);
-  const projectThreads = projectId ? threads.filter((t) => t.projectId === projectId) : threads;
-  const visibleThreads = projectThreads.filter((t) => [t.title, t.sub, ...t.refs].join(" ").toLowerCase().includes(threadQuery.trim().toLowerCase()));
-  const now = Date.now();
-  const threadGroups = [
-    { label: "最近", items: visibleThreads.filter((t) => now - t.lastAt < 3 * 86400000) },
-    { label: "近两周", items: visibleThreads.filter((t) => now - t.lastAt >= 3 * 86400000 && now - t.lastAt < 14 * 86400000) },
-    { label: "更早", items: visibleThreads.filter((t) => now - t.lastAt >= 14 * 86400000) },
-  ];
+  const query=threadQuery.trim().toLowerCase();
+  const grouped=new Map<string,ThreadView[]>();
+  const ids=new Set(folders.map(p=>p.id));
+  for(const t of threads){
+    const id=t.projectId&&ids.has(t.projectId)?t.projectId:"";
+    if(!grouped.has(id))grouped.set(id,[]);
+    grouped.get(id)!.push(t);
+  }
+  const groups=[...folders,{id:"",name:"未归入项目",description:""}].map(folder=>{
+    const members=grouped.get(folder.id)??[];
+    const items=members.filter(t=>[folder.name,t.title,t.sub,...t.refs].join(" ").toLowerCase().includes(query));
+    return {...folder,items};
+  });
+  const destinations=threads.filter(t=>cur&&t.id!==cur.id&&(t.memoryAccount??null)===(cur.memoryAccount??null));
+  const target=destinations.find(t=>t.id===destination);
+  const merge=async()=>{
+    if(!cur||!target||moving||active)return;
+    if(pendingIn(target.id).length||Object.values(st.live).includes(target.id)){setMergeError("目标话题正在回复，请稍后再试");return}
+    setMoving(true);setMergeError("");
+    try{
+      await loop.mergeThreads(cur.id,target.id);
+      let notice="记录已合并到「"+target.title+"」";
+      try{moveThreadState(cur.id,target.id);moveExports(cur.id,target.id)}
+      catch{notice+="，本机草稿或导出索引未能同步"}
+      setMerging(false);reveal(target.projectId??"");select(target.id);
+      await loadThreads();ctx.refresh();ctx.toast(notice);
+    }catch(e){setMergeError(String(e))}
+    finally{setMoving(false)}
+  };
   // Accounts and phones, highlighted where Loop names them.
   const atNames = [...(data?.accounts ?? []).map((a) => a.handle), ...ctx.phones.map((p) => p.name)];
   const link=st.context?.key.startsWith("cycle:")?st.context.key.slice(6):sel?sessionStorage.getItem("loop.link."+sel)||undefined:undefined;
@@ -297,7 +347,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
         return "routines";
       }catch(e){ctx.toast(String(e),true);return null;}
     }
-    return (t.trim() || opts.files?.length ? ask(t, loadThreads, {...opts,askId,projectId: opts.projectId ?? projectId ?? undefined,discussion:context,mentions:!askId && context?.accountId && !opts.mentions?.some(m=>m.kind==="account") ? [
+    return (t.trim() || opts.files?.length ? ask(t, loadThreads, {...opts,askId,projectId: opts.projectId ?? (sel ? cur?.projectId ?? undefined : newProject || undefined),discussion:context,mentions:!askId && context?.accountId && !opts.mentions?.some(m=>m.kind==="account") ? [
     ...(opts.mentions ?? []).filter(m=>m.id!==context.accountId),
     {kind:"account",id:context.accountId,label:data?.accounts.find(a=>a.id===context.accountId)?.handle ?? context.title}
   ] : opts.mentions}) : Promise.resolve(null));
@@ -329,27 +379,40 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
       <div className="cl">
         <div className="lead"><span className="ava"><Logo size={22} /></span><div><div className="t1">Loop</div><div className="t2">你的运营总监</div></div></div>
         <div className="cl-list">
-          <details className="project-fold" key={projectId ?? "all"} open={!!projectId}>
-            <summary>项目{selectedProject ? " · "+selectedProject.name : " · "+projects.length}</summary>
-          <div className="project-head"><button className="btn sm gh" onClick={() => setProjectSheet(true)}><Icon name="plus" size={14}/> 新建</button></div>
-          <button className={`project-row ${!projectId ? "on" : ""}`} onClick={() => changeProject(null)}><span className="project-dot">全部</span><span>全部话题</span><span className="project-count">{threads.length}</span></button>
-          {projects.map((p) => <button key={p.id} className={`project-row ${projectId === p.id ? "on" : ""}`} onClick={() => changeProject(p.id)}><span className="project-dot">{p.name.slice(0, 1)}</span><span className="project-name">{p.name}</span><span className="project-count">{p.threadCount}</span></button>)}
-          {selectedProject?.description && <div className="project-note">{selectedProject.description}</div>}
-          </details>
-          <div className="gh2">话题<button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={() => { select(""); input.current?.focus(); }}><Icon name="plus" size={14}/> 新话题</button></div>
-          {threads.length > 0 && <input className="thread-search" type="search" value={threadQuery} onChange={(e) => setThreadQuery(e.target.value)} placeholder="搜索话题" aria-label="搜索话题" />}
-          {threadGroups.map((group) => group.items.length > 0 && <Fragment key={group.label}>
-            <div className="thread-group-label">{group.label}</div>
-            {group.items.map((t) => (
-              <div key={t.id} className={`th ${sel === t.id ? "on" : ""}`} onClick={() => select(t.id)}>
-                <div className="bx"><div className="tt">{t.title}</div><div className="ts">{review?.cur.threadId===t.id ? "计划待确认" : pendingIn(t.id).length ? "Loop 在想…" : status(t) || excerpt(t)}</div></div>
-                {st.unread.includes(t.id) && <span className="ur" />}
-                <button className="th-x" title="删除话题" aria-label="删除话题" onClick={(e) => { e.stopPropagation(); setDelThread(t); }}><Icon name="close" size={15} /></button>
+          <div className="topic-tools">
+            <button className="btn sm" onClick={()=>startTopic()}><Icon name="plus" size={14}/>新话题</button>
+            <button className="btn sm gh" onClick={()=>setProjectSheet(true)}><Icon name="folder" size={14}/>新建项目</button>
+          </div>
+          {threads.length>0 && <input className="thread-search" type="search" value={threadQuery} onChange={e=>setThreadQuery(e.target.value)} placeholder="搜索所有项目和话题" aria-label="搜索话题"/>}
+          {folders.length>1 && !query && <div className="folder-controls"><span>项目</span><button className="plain" aria-pressed={sorting} onClick={()=>setSorting(!sorting)}>{sorting?"完成排序":"调整顺序"}</button></div>}
+          {groups.map(({id,name,description,items},i)=>{
+            if((query||!id)&&!items.length)return null;
+            const open=!!query||!folded.includes(id);
+            return <section className="topic-folder" key={id} aria-label={name}>
+              <div className="folder-head" draggable={!!id&&!query}
+                onDragStart={e=>e.dataTransfer.setData("application/x-loop-project",id)}
+                onDragOver={e=>{if(id&&!query)e.preventDefault()}}
+                onDrop={e=>{e.preventDefault();if(id&&!query)reorder(folders.findIndex(x=>x.id===e.dataTransfer.getData("application/x-loop-project")),i)}}>
+                <button className="project-row" aria-expanded={open} title={description||name} disabled={!!query}
+                  onClick={()=>fold(xs=>open?[...xs,id]:xs.filter(x=>x!==id))}>
+                  <Icon name={open?"chevronDown":"arrowRight"} size={13}/>{id&&<Icon name="folder" size={15}/>}
+                  <span className="project-name">{name}</span><span className="project-count">{items.length}</span>
+                </button>
+                {sorting&&id&&!query?<>{([-1,1] as const).map(step=><button key={step} className="folder-action" aria-label={(step<0?"上移":"下移")+name} disabled={i+step<0||i+step>=folders.length} onClick={()=>reorder(i,i+step)}><Icon name={step<0?"chevronUp":"chevronDown"} size={16}/></button>)}</>:
+                id&&<button className="folder-action" title={"在「"+name+"」中新建话题"} onClick={()=>startTopic(id)}><Icon name="plus" size={16}/></button>}
               </div>
-            ))}
-          </Fragment>)}
-          {(threads.length > 0 || projectId) && visibleThreads.length === 0 && <div className="thread-empty">{projectId && projectThreads.length === 0 ? "这个项目还没有话题，点「新话题」开始。" : "没有匹配的话题"}</div>}
-          {!projectId && threads.length === 0 && <div className="dim" style={{ fontSize: 12, padding: "6px 10px", lineHeight: 1.6 }}>说一件想要的结果，就会开一个话题</div>}
+              {open&&items.map(t=><div key={t.id} className={"th "+(sel===t.id?"on":"")}>
+                <button className="bx" title={t.title} onClick={()=>select(t.id)} aria-current={sel===t.id?"true":undefined}>
+                  <div className="tt">{t.title}</div><div className="ts">{review?.cur.threadId===t.id?"计划待确认":pendingIn(t.id).length?"Loop 在想…":status(t)||excerpt(t)}</div>
+                </button>
+                {st.unread.includes(t.id)&&<span className="ur"/>}
+                <button className="th-x" title="删除话题" aria-label="删除话题" onClick={()=>setDelThread(t)}><Icon name="close" size={15}/></button>
+              </div>)}
+              {open&&!items.length&&<button className="plain empty-folder" onClick={()=>startTopic(id)}>开始第一个话题</button>}
+            </section>;
+          })}
+          {query&&!groups.some(g=>g.items.length)&&<div className="thread-empty">没有匹配的话题 <button className="plain" onClick={()=>setThreadQuery("")}>清除搜索</button></div>}
+          {!threads.length&&!folders.length&&<div className="thread-empty">说一件想做的事，就会开一个话题。</div>}
         </div>
       </div>
 
@@ -359,8 +422,11 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
             <h2>{cur?.title ?? st.context?.title ?? "新话题"}</h2>
             <span className="sp"/>
             {cur?.memoryAccount && <button className="btn sm gh" title="查看本账号的独立记忆和业务资料" onClick={()=>ctx.openMemory(cur.memoryAccount??undefined,undefined,true)}>{data?.accounts.find(a=>a.id===cur.memoryAccount)?.handle ?? "账号已移除"} · 独立记忆</button>}
-            {cur && <select className="project-inline" value={cur.projectId ?? ""} onChange={async (e) => { const next = e.target.value || null; try { await loop.threadProject(cur.id, next); loadThreads(); ctx.toast(next ? "已归入项目" : "已移出项目"); } catch (err) { ctx.toast(String(err), true); } }} aria-label="所属项目"><option value="">未归入项目</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
-            {cur && <button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={() => setDelThread(cur)}>删除话题</button>}
+            {(cur||(!sel&&!st.context))&&<select className="project-inline" disabled={moving} value={cur?cur.projectId??"":newProject}
+              onChange={e=>cur?void moveProject(cur,e.target.value):setNewProject(e.target.value)} aria-label="所属项目">
+              <option value="">未归入项目</option>{folders.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>}
+            {cur&&<button className="btn sm gh" onClick={()=>{setDestination("");setMergeError("");setMerging(true)}}>合并话题</button>}
             <button className="btn sm ws-toggle" aria-label={sidebar && contextTab==="workspace" ? "收起话题工作区" : "打开话题工作区"}
               aria-expanded={sidebar && contextTab==="workspace"} onClick={() => {switchContextTab("workspace");toggleFiles(!sidebar || contextTab!=="workspace")}}>
               <Icon name="folder" size={16}/>{outputs.length?`产出 ${outputs.length}`:"工作区"}
@@ -413,7 +479,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
                 ) : m.action?.kind === "errand" ? (
                   <ErrandReply ctx={ctx} m={m} msgs={msgs} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); ctx.refresh(); }} />
                 ) : m.action?.kind === "skill_run" ? (
-                  <span className="dim" style={{ fontSize: 11.5, display: "inline-block", marginTop: 4 }}>跑一次 · {skillTitle(m.action.skillId ?? "")}</span>
+                  <span className="dim" style={{ fontSize: "var(--text-xs)", display: "inline-block", marginTop: 4 }}>跑一次 · {skillTitle(m.action.skillId ?? "")}</span>
                 ) : m.action?.kind==="assign" || m.action?.kind==="plan" ? <ExecutionPlan ctx={ctx} message={m} thread={sel} request={msgs.slice(0,index).reverse().find(x=>x.role==="user")?.text ?? ""}/> : m.action?.kind==="open" && <button className="btn sm" onClick={()=>act(m)}>{m.action.label || "打开"}</button>}
               </div>
             </div>
@@ -455,7 +521,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
           <button className="btn sm gh" onClick={()=>recordRoutine(undefined)}>收起</button>
         </div>}
         {assistance.map(task => <PhoneHelp key={task.id} task={task} ctx={ctx}/>)}
-        {!assistance.length && <TakenBanner ctx={ctx} send={send} />}
+        {!assistance.length && <TakenBanner ctx={ctx} />}
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => {setDraft([text,q].filter(Boolean).join("\n")); input.current?.focus()}}>{q}</button>)}</div>
         <Composer active={active} stopping={stopping === sel} stop={stop} modes={modes} toggle={key => void changeModes(sel, {...modes, [key]: !modes[key]})} stage={stage} reuse={reuse} key={draftId} draftId={draftId} ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
       </div>
@@ -479,14 +545,28 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
         follow.current=false;
         ctx.openMemory(cur?.memoryAccount??undefined,value);
       }}/>
+      {merging && cur && <Sheet title="合并话题" icon={<Icon name="folder" size={20}/>} width={480} onClose={()=>{if(!moving)setMerging(false)}}
+        foot={<><span className="sp"/><button className="btn gh" disabled={moving} onClick={()=>setMerging(false)}>取消</button>
+          <button className="btn pri" disabled={!target||moving||active} onClick={merge}>{moving?"合并中…":"确认合并"}</button></>}>
+        <div className="form">
+          <label>把「{cur.title}」移入
+            <select value={destination} onChange={e=>{setDestination(e.target.value);setMergeError("")}} disabled={moving}>
+              <option value="">选择目标话题</option>
+              {destinations.map(t=><option key={t.id} value={t.id}>{folders.find(x=>x.id===t.projectId)?.name??"未归入项目"} / {t.title} · {ago(t.lastAt)}</option>)}
+            </select>
+          </label>
+          <p>{target?"消息按时间合并，附件和任务记录一起移入「"+target.title+"」。原话题将移除，合并后无法撤销。":"仅可合并使用相同账号记忆的话题。跨账号整理可使用「所属项目」。"}</p>
+          {(mergeError||active||!destinations.length)&&<p role="alert">{mergeError||(active?"当前话题还有任务或回复进行中，请结束后再合并。":"暂时没有可合并的话题。")}</p>}
+        </div>
+      </Sheet>}
       {delThread && (
         <Sheet icon="⊖" title={`删除话题「${delThread.title}」`} width={460} onClose={() => setDelThread(null)}
           foot={<><span className="sp" /><button className="btn gh" onClick={() => setDelThread(null)}>取消</button>
             <button className="btn rd" onClick={() => { const t = delThread; setDelThread(null); removeThread(t); }}>删除</button></>}>
-          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>这个话题里的对话会一起删除，不能恢复。已经交给 Loop 的事不受影响。</p>
+          <p style={{ margin: 0, fontSize: "var(--text-body)", lineHeight: 1.7 }}>这个话题里的对话会一起删除，不能恢复。已经交给 Loop 的事不受影响。</p>
         </Sheet>
       )}
-      {projectSheet && <ProjectSheet toast={ctx.toast} onClose={() => setProjectSheet(false)} onCreated={(p) => { setProjects((xs) => [p, ...xs]); changeProject(p.id); setProjectSheet(false); }} />}
+      {projectSheet && <ProjectSheet toast={ctx.toast} onClose={() => setProjectSheet(false)} onCreated={(p) => { setProjects((xs) => [p, ...xs]); startTopic(p.id); setProjectSheet(false); }} />}
     </div>
   );
 }
@@ -569,11 +649,8 @@ function PhoneHelp({task, ctx}: {task: PhoneTask; ctx: Ctx}) {
   </section>;
 }
 
-/**
- * While the user holds a phone, Loop cannot look at it or touch it, and a chat that needs it has nothing to say but "you are
- * in the way". This is the way out: hand the phone back and tell the chat to go on with what it was doing.
- */
-function TakenBanner({ ctx, send }: { ctx: Ctx; send: (t?: string, opts?: AskOpts) => Promise<string | null> }) {
+// Releasing the device resumes its own work. Never start a new chat turn.
+function TakenBanner({ ctx }: { ctx: Ctx }) {
   const [busy, setBusy] = useState(false);
   const held = ctx.phones.filter((p) => ctx.taken.includes(p.id)&&!ctx.remoteControl[p.id]);
   if (held.length === 0) return null;
@@ -581,18 +658,18 @@ function TakenBanner({ ctx, send }: { ctx: Ctx; send: (t?: string, opts?: AskOpt
     setBusy(true);
     try {
       for (const p of held) await loop.takeover(p.id, false);
-      ctx.refresh();
-      await send("我把手机交还给你了，接着刚才的事。");
+      ctx.toast("手机已交还给 Loop");
     } catch (e) {
       ctx.toast(String(e), true);
     } finally {
+      ctx.refresh();
       setBusy(false);
     }
   };
   return (
     <div className="taken-bar">
-      <span>你正在接管 {held.map((p) => p.name).join("、")}：Loop 暂时看不到、也动不了手机</span>
-      <button className="btn sm pri" disabled={busy} onClick={giveBack}>交还给 Loop 并接着做</button>
+      <span>你正在接管 {held.map((p) => p.name).join("、")}。交还后，暂停的任务会继续。</span>
+      <button className="btn sm pri" disabled={busy} onClick={giveBack}>交还给 Loop</button>
     </div>
   );
 }
@@ -1058,6 +1135,7 @@ function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId
     }
     if (pop && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setPop(null); return; }
     if (e.key === "Escape" && document.querySelector(".sheet2,.apv,dialog[open]")) return;
+    if (e.key === "Escape" && e.currentTarget.closest(".chat-drawer")) return;
     if (e.key === "Escape" && active && !stopping) { e.preventDefault(); e.stopPropagation(); stop(); return; }
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
     if (e.key === "Backspace" && !text && skills.length) setSkills(skills.slice(0, -1));
@@ -1079,8 +1157,7 @@ function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId
           {pop.kind === "/" && (
             <div className="cpop-f" onMouseDown={(e) => e.preventDefault()}>
               想要自己的技能？
-              <a onClick={() => { setPop(null); ctx.go({ page: "settings", tab: "skills" }); }}>写一个对话技能</a>（一个 .md 文件）·
-              <a onClick={() => { setPop(null); ctx.teach(); }}>在手机上示范一遍</a>（记成自己的流程）
+              <a onClick={() => { setPop(null); ctx.go({ page: "settings", tab: "skills" }); }}>写一个对话技能</a>（一个 .md 文件）
             </div>
           )}
         </div>
@@ -1152,7 +1229,8 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
   };
   const live = errand && !["done", "failed", "stopped"].includes(errand.status);
   const steps = errand?.steps ?? [];
-  const queued = errand?.mode === "sma" && errand.status === "asking" && !errand.question;
+  const queued = errand && ((errand.status === "running" && !errand.runId && errand.mode !== "browser")
+    || (errand.mode === "sma" && errand.status === "asking" && !errand.question));
   return (
     <div className="ncard task" data-testid="task-card">
       <div className="tx">
@@ -1169,7 +1247,7 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
           <>
             {steps.length > 0 && (
               <details className="phone-trace">
-                <summary>查看手机操作 · {steps.length} 步</summary>
+                <summary>查看手机操作 · {steps.length} 步{errand.status !== "done" && <> · 最近一步 {steps[steps.length-1]}</>}</summary>
                 <ol>{steps.map((x, i) => <li key={i}>{x}</li>)}</ol>
               </details>
             )}
@@ -1182,6 +1260,7 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
             </>}
             {live && <WaitBack phone={phone} />}
             {errand.result && <p style={{whiteSpace:"pre-wrap"}}>{errand.result}</p>}
+            {errand.status === "stopped" && !errand.error && !errand.result && <p>任务中断，未记录停止原因。请先核对手机进度。</p>}
             {errand.mode === "sma" && errand.status === "stopped" && errand.runId && <p>如操作已提交，请先在手机上核实，不要重复执行。</p>}
             {errand.error && errand.status !== "done" && <div className="task-err">
               <p>{userFacingError(errand.error)}</p>
@@ -1194,7 +1273,7 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
               {phone && <button className="btn sm gh" onClick={() => ctx.pip(phone.id)}>看一眼手机</button>}
               {errand.runId && <button className="btn sm gh" onClick={() => ctx.trace(errand.runId!)}>每一步</button>}
               <span className="sp" />
-              <span className="dim mono" style={{ fontSize: 11, alignSelf: "center" }}>¥{errand.costCny.toFixed(2)}</span>
+              <span className="dim mono" style={{ fontSize: "var(--text-xs)", alignSelf: "center" }}>¥{errand.costCny.toFixed(2)}</span>
             </div>
           </>
         )}
@@ -1306,7 +1385,7 @@ function ContextPanel({ ctx, data, tick, accountId }: { accountId?:string|null; 
           const p = ctx.phones.find((x) => x.id === a.phoneId);
           const current=runs.find(r=>r.accountId===a.id && r.status==="running");
           const queued=runs.find(r=>r.accountId===a.id && r.status!=="running");
-          const state = current ? `正在执行 · ${skillTitle(current.skillId)}` : a.status === "paused" ? "已暂停 · 等你恢复" : a.status === "error" ? `出现异常 · ${a.statusNote || "需要检查"}` : a.delta != null && a.delta > 0 ? `增长中 · ${signed(a.delta)} 粉丝` : queued ? `下一项 · ${skillTitle(queued.skillId)}` : "已接管 · Loop 正在盯着";
+          const state = current ? `正在执行 · ${skillTitle(current.skillId)}` : a.status === "paused" ? "已暂停 · 等你恢复" : a.status === "bad" ? `出现异常 · ${a.statusNote || "需要检查"}` : a.delta != null && a.delta > 0 ? `增长中 · ${signed(a.delta)} 粉丝` : queued ? `下一项 · ${skillTitle(queued.skillId)}` : a.needsYou ? a.needsYou+" 件待办" : a.followers!=null ? a.followers.toLocaleString()+" 位粉丝" : "查看手机";
           return (
             <div key={a.id} className="idr" onClick={() => ctx.pip(a.phoneId)}>
               <Avatar a={a} size={30}/>

@@ -42,6 +42,7 @@ export interface Turn {
   researchEpoch?: number;
   blockedProposal?: string;
   smaRegistered?: boolean;
+  phoneRegistered?: boolean;
 }
 
 type Host = (name: string, args: unknown) => Promise<any>;
@@ -330,7 +331,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       },
     }),
     phone_task: tool({
-      description: "一次交办完整手机目标。执行者只看到 goal 和 brief，续办时写清进度和待核验项。一部手机同时执行一件，回复后启动，结果回到本话题。",
+      description: "一次交办完整手机目标。用户要求打开或读取小红书笔记时，goal 保留用户给的笔记链接路径、标题和作者，去掉分享参数，禁止把链接当搜索词。执行者只看到 goal 和 brief，续办时写清进度和待核验项。一部手机同时执行一件，回复后启动，结果回到本话题。",
       inputSchema: z.object({
         goal: z.string().describe("整件事，一两句中文，带上用户给的关键词、数量、原文"),
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
@@ -359,7 +360,9 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         else delete task.app;
         const r = await run("phone_task", { ...task, _thread: ctx.threadId ?? null }, "交给手机去做：" + task.goal.slice(0, 20));
         if (!r || r.error) return r;
-        // The task tells the user how it went (and Loop is told when it ends).
+        // Only a real host receipt can override the empty-answer fallback.
+        turn.phoneRegistered = r.ok === true && !!r.errandId || !!turn.phoneRegistered;
+        if (turn.phoneRegistered) turn.blockedProposal = undefined;
         turn.reports = true;
         return r;
       },

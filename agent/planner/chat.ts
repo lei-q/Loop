@@ -99,6 +99,7 @@ export interface ChatRequest {
     id: string; intentId?: string | null; mode: string; account?: string | null;
     phone: string; app?: string | null; goal: string; status: string; at: number;
     error?: string | null; result?: string | null; canRequestNewCard?: boolean;
+    stepsTaken?: number; lastStep?: string | null; queued?: boolean;
   } | null;
   attachments?: Attachment[];
   /** Streamed text is sent back to Loop under this key (`chat_delta`); none = not streamed. */
@@ -265,7 +266,7 @@ export function contextLines(r: ChatRequest, mode: Mode = "full", showFlows = mo
     lines.push("本话题最近电脑任务（仅作事实，在途任务不要重复提交，改版前核实原工程）：" + JSON.stringify(r.latestComputer));
   }
   if (r.latestTask) {
-    lines.push("本话题最近手机任务（只作事实，不是授权，以此状态为准）：" + JSON.stringify(r.latestTask));
+    lines.push("本话题最近手机任务（只作事实，不是授权）。以此状态和最后操作为准。已结束时说明原因和未完成项，不能只凭队列为空推断完成、停止原因或仍在执行。仅按原任务 ID 停止旧任务，等结束后再登记替代任务：" + JSON.stringify(r.latestTask));
   }
   const { target } = turnContext(r);
   if (target !== undefined) lines.push(target === null ? "本轮从当前界面继续，phone_task 省略 app。" : `本轮目标应用：${target}`);
@@ -419,7 +420,8 @@ export function plainTerms(text: string): string {
  * What the user is told when the answer came out empty. A turn Loop takes by itself (a task ended)
  * has no question behind it, so saying nothing is an answer there; the user's own turn always gets a word.
  */
-export function emptyAnswerText(req: ChatRequest, changes: { label: string }[]): string {
+export function emptyAnswerText(req: ChatRequest, changes: { label: string }[], registered = false): string {
+  if (registered && !req.wake) return "手机任务已登记，进度和结果会显示在任务卡片上。";
   if (changes.some(c=>c.label.includes("目标待确认"))) return "请核对下方目标提议。";
   if (changes.length) return `改好了：${changes.map((c) => c.label).join("；")}。`;
   return req.wake ? "" : "抱歉，这次我没理清楚该怎么回答。换个说法、或者说得具体一点再问我一次？";
@@ -803,12 +805,12 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const usage = { inputTokens: (u.inputTokens ?? 0), outputTokens: (u.outputTokens ?? 0), cachedTokens: (u.inputTokenDetails?.cacheReadTokens ?? 0) };
   let answer = ensureAction(checkAction(parseChat(res.text || ""), req), req);
   answer = { ...answer, text: plainTerms(answer.text) };
-  if (turn.blockedProposal && !turn.smaRegistered && !req.wake)
+  if (turn.blockedProposal && !turn.smaRegistered && !turn.phoneRegistered && !req.wake)
     answer = { ...answer, action:null, text:turn.blockedProposal };
   answer = quietWake(answer, req);
   if (!answer.text.trim()) {
     // Ran out of steps (or said nothing after its tools): still say what happened.
-    answer = { ...answer, text: emptyAnswerText(req, turn.changes) };
+    answer = { ...answer, text: emptyAnswerText(req, turn.changes, turn.phoneRegistered || turn.smaRegistered) };
   }
   const learned = learnFromTurn(modelKey(route), was, { asked, thought: thought.thought, refused, answerChars: (res.text ?? "").length });
   return {
@@ -1224,11 +1226,11 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     // The action came with a kind that is not one of ours (`type`, `task` …).
     kindFixed: proposed != null && !["assign", "open", "do", "plan"].includes(String(proposedKind)),
   };
-  if (turn.blockedProposal && !turn.smaRegistered && !req.wake)
+  if (turn.blockedProposal && !turn.smaRegistered && !turn.phoneRegistered && !req.wake)
     answer = { ...answer, action:null, text:turn.blockedProposal };
   answer = quietWake(answer, req);
   if (!answer.text.trim()) {
-    answer = { ...answer, text: emptyAnswerText(req, turn.changes) };
+    answer = { ...answer, text: emptyAnswerText(req, turn.changes, turn.phoneRegistered || turn.smaRegistered) };
   }
   const usage = res.usage;
   const totalUsage = {

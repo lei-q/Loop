@@ -27,6 +27,8 @@ async fn run_skill<A: Agent>(
     let store = store_with_account();
     let phone = FakePhone::new(screens);
     if skill.prompt.is_some() {
+        let (platform, _) = skill.id.split_once('.').unwrap();
+        store.conn().execute("UPDATE account SET platform=?1 WHERE id='a1'", [platform]).unwrap();
         phone.focus(&skill.app);
     }
     let gw = Gateway::new(
@@ -1172,6 +1174,47 @@ async fn prompt_reads_real_nodes_only_and_rejects_unapproved_submits() {
         } else {
             assert!(matches!(out, Outcome::Failed { .. }));
         }
+    }
+}
+
+#[tokio::test]
+async fn reply_stops_unproductive_waits_without_guessing_account_status() {
+    let skill = bundled("reply_comments");
+    let page = screen(&[("加载中", "", [10, 300, 500, 800], false)]);
+    let agent = Decisions(std::sync::Mutex::new(vec![json!({"kind":"wait"}); 4].into()));
+    let (out, actions, _, _) = run_skill(&skill, &[page], &agent, RunOptions::default()).await;
+    assert!(matches!(&out, Outcome::Failed { reason, .. } if reason.contains("连续等待")), "{out:?}");
+    assert!(actions.is_empty());
+}
+
+#[tokio::test]
+async fn douyin_profile_rejects_author_on_recommendation_tab() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let skill = Skill::load(&crate::orchestrator::skill_path(&dir, "douyin.profile_sync")).unwrap();
+    let page = screen(&[
+        ("推荐", "", [10, 10, 100, 100], true),
+        ("作者", "", [10, 300, 500, 800], false),
+        ("我", "", [900, 1700, 1050, 1800], true),
+    ]).replace("com.xingin.xhs", &skill.app).replace(r#"text="推荐""#, r#"text="推荐" selected="true""#);
+    let agent = Decisions(std::sync::Mutex::new(vec![json!({"kind":"done","fields":{"handle":2}}); 2].into()));
+    let (out, actions, _, _) = run_skill(&skill, &[page], &agent, RunOptions::default()).await;
+    assert!(matches!(&out, Outcome::Failed { reason, .. } if reason.contains("推荐页")), "{out:?}");
+    assert!(actions.is_empty());
+}
+
+#[tokio::test]
+async fn warmup_without_topics_reads_feed_without_search_or_engagement() {
+    let skill = bundled("warmup");
+    let page = screen(&[("", "笔记 首页推荐", [10, 300, 500, 800], true)]);
+    for input in [json!({}), json!({"topics":[]})] {
+        let agent = Decisions(std::sync::Mutex::new([
+            json!({"kind":"fail","reason":"授权参数未提供 topics"}),
+            json!({"kind":"note","node":1}), json!({"kind":"done","reason":"浏览了首页推荐"}),
+        ].into()));
+        let (out, actions, _, _) = run_skill(&skill,&[page.clone()],&agent,
+            RunOptions{ vars:skill.bind(&input).unwrap(), ..Default::default() }).await;
+        assert!(matches!(out,Outcome::Done{..}),"{out:?}");
+        assert!(matches!(actions.as_slice(), [Action::Tap{..}]));
     }
 }
 

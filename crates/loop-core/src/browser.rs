@@ -20,6 +20,25 @@ pub fn add_browser_account_in_profile(s: &Store, owner: &str, platform: &str, id
     loop_assets::browser::add_browser_account_in_profile(s, owner, platform, identity, handle, profile)
 }
 
+/// Associate an existing login without replacing its profile or sampling history.
+pub fn associate(s: &Store, owner: &str, id: &str, account: &str, identity: &str) -> Result<()> {
+    let n = s.conn().execute(
+        "UPDATE OR IGNORE browser_binding SET account_id=?3,handle=(SELECT handle FROM account WHERE id=?3)
+         WHERE owner=?1 AND id=?2 AND account_id IS NULL AND identity=?4
+           AND EXISTS(SELECT 1 FROM account a WHERE a.id=?3 AND a.platform=browser_binding.platform
+                      AND a.removed_at IS NULL AND a.status NOT IN ('paused','bad'))
+           AND NOT EXISTS(SELECT 1 FROM browser_binding WHERE account_id=?3 AND owner=?1)
+           AND NOT EXISTS(SELECT 1 FROM browser_post p JOIN errand e ON e.id=p.task WHERE p.binding=?2 AND e.status='need_you')
+           AND NOT EXISTS(SELECT 1 FROM broadcast_queue WHERE json_extract(post,'$.browserBinding')=?2 AND error IS NULL)",
+        params![owner,id,account,identity],
+    )?;
+    ensure!(
+        n == 1,
+        "请核对账号和关联状态，先处理浏览器中未核实的任务或排期"
+    );
+    Ok(())
+}
+
 /// Keep the browser identity, its samples and completed posts. Never move
 /// work that was approved for a phone account to a different target.
 pub fn separate(s: &Store, owner: &str, id: &str, handle: &str) -> Result<()> {

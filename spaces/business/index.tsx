@@ -769,20 +769,20 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  const modeOptions=Object.entries(replyModes).map(([value,label])=><option value={value} key={value}>{label}</option>);
  return <section className="space-layout business" ref={root}>
  <header className="space-header">
-   <div className="space-heading">
-     <h1>商务对接</h1>
-     <p>{preview?"2 部手机 · 2 个工作微信":devices.length+" 部手机 · "+new Set(rows.map(r=>book[r.id].screen?.package)).size+" 个聊天应用"}</p>
-   </div>
-   {!preview&&panel==="chat"&&<label className="reply-mode default-mode">默认回复
-     <select aria-label="默认回复方式" disabled={frozen||!!hosting||!!ds.pending} value={defaultMode} onChange={e=>chooseMode(e.target.value as ReplyMode,true)}>
-       {modeOptions}
-     </select>
-   </label>}
+   <div className="space-heading"><h1>商务对接</h1></div>
    <nav className="space-nav" aria-label="商务空间导航">
      <button disabled={frozen} aria-current={panel==="chat"?"page":undefined} onClick={()=>switchPanel("chat")}>会话{!!waiting.length&&<span className="space-count">{waiting.length}</span>}</button>
      <button disabled={frozen} aria-current={panel==="map"?"page":undefined} onClick={()=>switchPanel("map")}>客户</button>
      <button disabled={frozen} aria-current={panel==="today"?"page":undefined} onClick={()=>switchPanel("today")}>跟进日程</button>
    </nav>
+   <div className="space-extras">
+     <span className="space-scope">{preview?"2 部手机 · 2 个工作微信":devices.length+" 部手机 · "+new Set(rows.map(r=>book[r.id].screen?.package)).size+" 个聊天应用"}</span>
+     {!preview&&panel==="chat"&&<label className="reply-mode default-mode">默认回复
+       <select aria-label="默认回复方式" disabled={frozen||!!hosting||!!ds.pending} value={defaultMode} onChange={e=>chooseMode(e.target.value as ReplyMode,true)}>
+         {modeOptions}
+       </select>
+     </label>}
+   </div>
  </header>
  {!ready?<div className="empty"><h2>接入第一部手机</h2><p>接管手机，打开聊天应用，读取当前会话。</p><button className="btn pri" onClick={bridge.addPhone}>接入手机</button>{archived}</div>:panel==="today"?<Agenda {...{book,rows,waiting,sent,open,map,preview}}
    profile={viewProfile} weekly={weekly.length} dates={preview?{}:Object.fromEntries(rows.map(m=>[m.id,preferences[m.id]?.followUp]))}

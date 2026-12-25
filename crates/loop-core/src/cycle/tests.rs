@@ -862,3 +862,20 @@ fn operating_context_is_scoped_and_a_pause_removes_the_next_review() -> Result<(
     assert!(paused["nextAt"].is_null());
     Ok(())
 }
+
+#[test]
+fn paused_account_has_one_actionable_alert_even_after_upgrade() -> Result<()> {
+    let s = setup();
+    s.conn().execute("UPDATE account SET status='paused',status_note='旧记录' WHERE id='a'",[])?;
+    let now = now_ms();
+    tick(&s, now)?;
+    s.conn().execute("INSERT INTO ask(id,kind,account_id,phone_id,title) VALUES ('pause','decide','a','ph','这个号连续失败，已暂停')",[])?;
+    for t in 1..=2 {
+        tick(&s,now+t)?;
+        assert_eq!(s.conn().query_row("SELECT group_concat(id) FROM ask WHERE account_id='a' AND status='open'",[],|r|r.get::<_,String>(0))?, "pause");
+    }
+    crate::tasks::resume_account(&s,"a")?;
+    tick(&s,now+3)?;
+    assert_eq!(s.conn().query_row("SELECT count(*) FROM ask WHERE account_id='a' AND status='open'",[],|r|r.get::<_,i64>(0))?,0);
+    Ok(())
+}

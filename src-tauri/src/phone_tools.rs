@@ -623,12 +623,17 @@ fn stop(h: &PhoneHost, args: &Value) -> Result<Value> {
     let id = arg(args, "id").ok_or_else(|| anyhow!("id 不能为空：phone_task 返回的 errandId"))?;
     let e = phone_task::get(&h.store, id)?;
     anyhow::ensure!(e.thread_id == thread, "这件事不在这个话题里");
-    if !phone_task::stop(&h.store, id)?
-        && let Ok(x) = phone_task::get(&h.store, id)
+    anyhow::ensure!(!h.pending.lock().unwrap().get(thread).is_some_and(|ids| ids.iter().any(|new|new==id)),
+        "不能把本轮新登记的任务作为旧任务停止，请核对原任务编号");
+    anyhow::ensure!(!e.is_over(), "这件事已经结束，请查看任务卡片");
+    let stopping = phone_task::stop_with_reason(&h.store, id, "对话请求停止了这项任务")?;
+    if !stopping && let Ok(x) = phone_task::get(&h.store, id)
     {
         h.bus.emit("errand", &x);
     }
-    Ok(json!({ "ok": true, "note": "已经让它停下。" }))
+    Ok(json!({ "ok": true, "errandId":id, "note": if stopping {
+        "停止请求已发出，等这项任务结束后再安排替代任务。"
+    } else { "这项任务已停止。" } }))
 }
 
 /// What `adb_shell` may print back to the model.

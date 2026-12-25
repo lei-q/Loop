@@ -490,6 +490,7 @@ pub fn pending_intents(store: &Store) -> Result<Vec<PhoneTask>> {
 pub struct Ctl {
     answer: Mutex<Option<String>>,
     stop: AtomicBool,
+    stop_reason: OnceLock<&'static str>,
     notify: Notify,
 }
 
@@ -525,7 +526,13 @@ pub fn resume_answer(store: &Store, id: &str, text: &str) -> Result<()> {
 /// Stop a running errand (it stops before its next step, or while waiting). Returns false when
 /// it is not running; then it is marked stopped here.
 pub fn stop(store: &Store, id: &str) -> Result<bool> {
-    if let Some(c) = active().lock().unwrap().get(id).cloned() {
+    stop_with_reason(store, id, "已收到停止请求，任务未完成")
+}
+
+pub fn stop_with_reason(store: &Store, id: &str, reason: &'static str) -> Result<bool> {
+    let active = active().lock().unwrap();
+    if let Some(c) = active.get(id) {
+        let _ = c.stop_reason.set(reason);
         c.stop.store(true, Ordering::SeqCst);
         c.notify.notify_waiters();
         return Ok(true);
@@ -534,6 +541,7 @@ pub fn stop(store: &Store, id: &str) -> Result<bool> {
     anyhow::ensure!(e.mode != "browser","请在分发空间核实浏览器发布结果");
     if !e.is_over() {
         e.status = "stopped".into();
+        e.error = Some(reason.into());
         e.question = None;
         e.ended_at = Some(now_ms());
         save(store, &e)?;
@@ -1028,5 +1036,46 @@ mod plain_failure_tests {
                 assert!(!out.contains(bad), "{raw} → {out} 不该带内部词 {bad}");
             }
         }
+    }
+}
+
+
+/// Use only the path of a single note in the assigned goal. Do not use the
+/// brief, screen text or any opaque share parameters as navigation commands.
+pub fn xhs_note_goal(goal: &str) -> Option<(String, String)> {
+    static LINK: OnceLock<regex::Regex> = OnceLock::new();
+    let re = LINK.get_or_init(|| regex::Regex::new(
+        r"https?://(?:www\.)?xiaohongshu\.com/(?:discovery/item|explore)/([0-9a-fA-F]{24})(?:[?#][a-zA-Z0-9_=&%+./?#~-]*)?"
+    ).unwrap());
+    let mut links = re.captures_iter(goal);
+    let hit = links.next()?;
+    let whole = hit.get(0)?;
+    let requests_note = ["打开", "点开", "读取", "提取", "读出", "查看", "读一下", "看看"]
+        .iter().any(|s| goal.contains(s));
+    if (!requests_note && goal.trim() != whole.as_str())
+        || links.next().is_some() || goal[..whole.start()].ends_with(['/', '=', '?', '&'])
+        || goal[whole.end()..].starts_with(|c:char| c.is_ascii_alphanumeric() || "/_%-".contains(c))
+        || ["不要打开", "不打开", "只搜索", "直接搜索", "不要点开", "不用打开", "别打开", "禁止打开", "不要访问", "复制链接", "发送链接"]
+            .iter().any(|s| goal.contains(s)) {
+        return None;
+    }
+    let id = hit[1].to_owned();
+    let mut sanitized = goal.to_owned();
+    sanitized.replace_range(whole.range(), &format!("笔记 ID {id}"));
+    Some((id, sanitized))
+}
+
+#[test]
+fn extract_note_target_without_forwarding_share_parameters() {
+    let id="6b28e5d70000000000d03092";
+    let url=format!("https://www.xiaohongshu.com/discovery/item/{id}");
+    let (target, text)=xhs_note_goal(&format!("请打开笔记（{url}?xsec_token=opaque&source=share），提取字幕")).unwrap();
+    assert_eq!(target,id);
+    assert_eq!(text,format!("请打开笔记（笔记 ID {id}），提取字幕"));
+    assert!(xhs_note_goal(&url.replace("discovery/item","explore")).is_some());
+    for bad in [format!("{url}f"),format!("{url} {url}"),format!("不要打开{url}"),
+        format!("请复制{url}"), format!("直接搜索标题，参考{url}"),
+        format!("https://other.invalid/?url={url}"),url.replace(".com/",".com.example/")] {
+        assert!(xhs_note_goal(&bad).is_none());
     }
 }

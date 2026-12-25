@@ -60,15 +60,6 @@ function Pin({
   detail: () => void;
   like: () => void;
 }) {
-  const ref = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    const card = ref.current!;
-    const observer = new ResizeObserver(() => {
-      card.style.gridRowEnd = "span " + Math.ceil((card.offsetHeight + 18) / 4);
-    });
-    observer.observe(card);
-    return () => observer.disconnect();
-  }, []);
   const [label, platform] = sourceInfo(item);
   const logo = platform && platformIcon?.(platform);
   const { repo, skill } = project(item);
@@ -77,7 +68,6 @@ function Pin({
     <article
       data-row={item.id}
       tabIndex={-1}
-      ref={ref}
       className={"idea-card" + (item.cover ? "" : " text-only") + (selected ? " chosen" : "")}
     >
       <button className="idea-detail" onClick={detail}>
@@ -152,6 +142,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
+  const wall = useRef<HTMLDivElement>(null);
   const cache = useRef<ReadingCache>(new Map());
   const editing = items.find((i) => i.id === edit);
   const chosen = selected.flatMap((id) => items.filter((i) => i.id === id));
@@ -165,6 +156,30 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
   );
+  useLayoutEffect(() => {
+    if (!wall.current) return;
+    const cards = Array.from(wall.current.querySelectorAll<HTMLElement>(".idea-card"));
+    if (!cards.length) return;
+    // Measure before writing so the first paint already has the correct row spans.
+    const layout = () => {
+      const spans = cards.map(card => "span " + Math.ceil((card.offsetHeight + 18) / 4));
+      cards.forEach((card, i) => {
+        if (card.style.gridRowEnd !== spans[i]) card.style.gridRowEnd = spans[i];
+      });
+    };
+    layout();
+    // Adding a scrollbar can resize every card. Keep writes out of observer delivery.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(layout);
+    });
+    cards.forEach(card => observer.observe(card));
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [items, favorite, sourceFilter, query, api.readerId]);
   const request = useRef(0);
   useEffect(() => {
     const n = ++request.current;
@@ -245,48 +260,50 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
   const reading = !!editing?.links.length;
   const close = () => dialog.current?.close();
   return (
-    <div className="page ideas">
+    <div className="page space-layout ideas">
       {api.readerId ? (
         <p>{error || "正在打开创意…"}</p>
       ) : (
         <>
-          <header>
-            <h1 className="h1">创意橱窗</h1>
-            <button className="btn" onClick={api.settings}>
-              <Icon name="link" />
-              飞书收录
-            </button>
-            <button className="btn pri" onClick={() => open()}>
-              <Icon name="plus" />
-              收录创意
-            </button>
-          </header>
-          <div className="idea-tools">
-            <div className="seg">
-              <button className={!favorite ? "on" : ""} onClick={() => setFavorite(false)}>
-                全部 {items.length}
+          <header className="space-header idea-tools">
+            <div className="space-heading"><h1>创意橱窗</h1></div>
+            <nav className="space-nav" aria-label="创意筛选">
+              <button className={!favorite ? "on" : ""} aria-pressed={!favorite} onClick={() => setFavorite(false)}>
+                全部 <span className="space-count">{items.length}</span>
               </button>
-              <button className={favorite ? "on" : ""} onClick={() => setFavorite(true)}>
-                精选 {items.filter((i) => i.favorite).length}
+              <button className={favorite ? "on" : ""} aria-pressed={favorite} onClick={() => setFavorite(true)}>
+                精选 <span className="space-count">{items.filter((i) => i.favorite).length}</span>
+              </button>
+            </nav>
+            <div className="space-extras">
+              <select aria-label="来源平台" value={sourceFilter} onChange={(e) => setSource(e.target.value)}>
+                <option value="">全部平台</option>
+                {sources.map((s) => (
+                  <option key={s}>{s}</option>
+                ))}
+              </select>
+              <label>
+                <Icon name="search" />
+                <input
+                  type="search"
+                  aria-label="搜索创意"
+                  placeholder="搜索标题、项目或想法"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="space-actions">
+              <button className="btn" onClick={api.settings}>
+                <Icon name="link" />
+                飞书收录
+              </button>
+              <button className="btn pri" onClick={() => open()}>
+                <Icon name="plus" />
+                收录创意
               </button>
             </div>
-            <div style={{ flex: 1 }} />
-            <select aria-label="来源平台" value={sourceFilter} onChange={(e) => setSource(e.target.value)}>
-              <option value="">全部平台</option>
-              {sources.map((s) => (
-                <option key={s}>{s}</option>
-              ))}
-            </select>
-            <label>
-              <Icon name="search" />
-              <input
-                type="search"
-                placeholder="搜索标题、项目或想法"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
-          </div>
+          </header>
           {error && <p role="alert">{error}</p>}
           {ready && !items.length ? (
             <section className="idea-empty">
@@ -311,7 +328,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
               </button>
             </p>
           ) : (
-            <div className="idea-wall">
+            <div className="idea-wall" ref={wall}>
               {show.map((i) => (
                 <Pin
                   key={i.id}

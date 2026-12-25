@@ -81,6 +81,7 @@ class FakePhone implements Observer, Executor {
       return { ok: true, error: null };
     }
     if (primitive === "act.launch") this.page = args["page"] as "shop" | "chat";
+    else if (primitive === "act.clear_input") this.composer = "";
     else if (primitive === "act.input") {
       const t = String(args["text"]);
       this.composer = this.truncateInputTo === null ? t : t.slice(0, this.truncateInputTo);
@@ -1096,4 +1097,32 @@ describe("运行级硬预算（P1-9）", () => {
     assert.deepEqual([r.outcome, r.reason], ["aborted", "budget_exceeded"]);
     assert.equal(phone.executions, 1, "第一次动作照常执行，之后不再继续");
   });
+});
+
+describe("手机委托的无进展保护", () => {
+  for (const mode of ["edit", "duplicate", "reader", "link", "unknown"]) {
+    test(mode, async () => {
+      const phone = new FakePhone();
+      phone.page = "chat";
+      phone.screenOnly = mode === "reader";
+      if (mode === "unknown") phone.execute = async () => {
+        phone.executions++;
+        return { ok:false, outcomeUnknown:true, error:"输入结果未确认" };
+      };
+      if (mode === "duplicate") phone.composer = "作者";
+      const observe = phone.observe.bind(phone);
+      phone.observe = async () => ({ ...await observe(), activity: ".GlobalSearchActivity" });
+      let calls = 0;
+      const planner: Planner = { async next() {
+        calls++;
+        const primitive = mode === "reader" ? "act.tap" : mode === "edit" && phone.composer ? "act.clear_input" : "act.input";
+        return { kind:"act", action: { primitive, channel:"L0", args:{text:mode === "link" ? "https://www.xiaohongshu.com/discovery/item/abc" : "作者"}, target:null, targetKey:null, inverse:null } };
+      }};
+      const r = await runTask(deps(phone,planner), { runId:"run-edit-"+mode, scope:ACC, deviceId:"dev-1",
+        trigger:"user", mode:"execution", taskText:"搜索作者", subgoals:[{id:"s",description:"搜索作者",acceptanceRules:[],accept:()=>false}] });
+      assert.equal(r.outcome,"fail");
+      assert.equal(phone.executions,mode === "edit" ? 4 : mode === "unknown" ? 1 : 0);
+      assert.ok(calls <= 6);
+    });
+  }
 });

@@ -581,7 +581,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         {compose && <div className="bc-lead-thumb">{cover ?
           <MediaThumb key={cover} file={cover} publish={publish} onDuration={duration=>setMetadata({file:cover,duration})}/> : <Icon name="edit" size={21}/>}</div>}
         <div>
-          <h1>{compose ? source.title.trim() || (filled ? "未命名原稿" : "准备帖子") : stage==="log" ? "发布记录" : "草稿箱"}</h1>
+          <h1 title={compose ? source.title.trim() : undefined}>{compose ? source.title.trim() || (filled ? "未命名原稿" : "准备帖子") : stage==="log" ? "发布记录" : "草稿箱"}</h1>
           {compose && <div className="bc-meta">
             {mediaInfo && <span>{mediaInfo}</span>}
             <span>{new Set(shown.map(a=>a.platform)).size} 个平台</span>
@@ -591,18 +591,18 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
           </div>}
         </div>
       </div>
-      <div className="bc-actions">
+      <div className="bc-actions bc-history">
         <button className="bc-link" onClick={()=>{setStage(stage==="log"?"compose":"log");setError("")}}>{stage==="log"?"返回分发":"发布记录"+(webJobs.length?" · "+webJobs.length+" 待核实":scheduled.length?" · "+scheduled.length:"")}</button>
         <button className="bc-link" onClick={()=>{setStage(stage==="drafts"?"compose":"drafts");setError("")}}>{stage==="drafts"?"返回分发":"草稿箱"}</button>
-        {compose && <>
-          <button className="btn bc-personas" onClick={openScope}>{personas.length===1 && <span className="bc-avatar">{groupName.slice(0,1)}</span>}{groupName}<Icon name="chevronDown" size={14}/></button>
-          <select aria-label="发布时间" value={state.timed?"timed":"now"} onChange={e=>{updateState({timed:e.target.value==="timed"}); setError("")}}>
-            <option value="now">尽快发布</option><option value="timed">定时发布 · 各账号当地时间</option>
-          </select>
-          {state.timed && <input type="datetime-local" aria-label="定时发布时间" value={state.time} onChange={e=>{updateState({time:e.target.value});setError("")}}/>}
-          <button className="btn primary" disabled={!canSubmit} onClick={openConfirm}><Icon name="send"/>检查并发布 · {selected.length}</button>
-        </>}
       </div>
+      {compose && <div className="bc-actions">
+        <button className="btn bc-personas" onClick={openScope}>{personas.length===1 && <span className="bc-avatar">{groupName.slice(0,1)}</span>}{groupName}<Icon name="chevronDown" size={14}/></button>
+        <select className={state.timed ? undefined : "bc-now"} aria-label="发布时间" value={state.timed?"timed":"now"} onChange={e=>{updateState({timed:e.target.value==="timed"}); setError("")}}>
+          <option value="now">尽快发布</option><option value="timed">定时发布 · 各账号当地时间</option>
+        </select>
+        {state.timed && <input type="datetime-local" aria-label="定时发布时间" value={state.time} onChange={e=>{updateState({time:e.target.value});setError("")}}/>}
+        <button className="btn primary" disabled={!canSubmit} onClick={openConfirm}><Icon name="send"/>检查并发布 · {selected.length}</button>
+      </div>}
     </header>
     {error && <p role="alert" className="bc-error">{error}</p>}
     {compose && <>

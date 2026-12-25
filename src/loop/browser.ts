@@ -22,6 +22,7 @@ type Action =
   | {op:"open"|"probe"|"watch";profile:number;platform:string}
   | {op:"add";profile:number;platform:string;identity:string;handle:string}
   | {op:"bind";profile:number;account:string;platform:string;identity:string}
+  | {op:"associate";id:string;account:string}
   | {op:"separate";id:string;handle:string}
   | {op:"unbind"|"analytics"|"read";id:string}
   | {op:"save";id:string;scope:string;metrics:Record<string,string>}
@@ -29,8 +30,25 @@ type Action =
   | {op:"resolve";task:string;published:boolean};
 export const browser = <T=void>(action:Action) => invoke<T>("loop_browser",{action});
 export const isVerified = (b:Binding) => b.valid && b.health==="online";
+const followerKey = /^(粉丝|粉丝数|粉丝总数|总粉丝|Followers|Subscribers)$/i;
+/** Keep each source separate. Rounded platform labels may be shown as-is,
+ * but only exact cumulative counts can be plotted. Samples are newest first. */
+export function webFollowers(binding?:Binding,now=Date.now()) {
+  const trend=Array<number|null>(7).fill(null);
+  let latest:{value:string;at:number}|undefined;
+  for(const sample of binding?.samples??[]){
+    const value=Object.entries(sample.metrics).find(([k,v])=>followerKey.test(k)&&/\d/.test(v))?.[1]?.trim();
+    if(!value||sample.at>now)continue;
+    latest??={value,at:sample.at};
+    const i=6-Math.floor((now-sample.at)/86400000);
+    if(i<0||trend[i]!=null||!/^([0-9]+|[0-9]{1,3}(,[0-9]{3})+)$/.test(value))continue;
+    const n=Number(value.replace(/,/g,""));
+    if(Number.isSafeInteger(n))trend[i]=n;
+  }
+  return latest&&{...latest,trend};
+}
 export function sampleMetrics(sample?: BrowserSample) {
-  const weight=(key:string)=>/^(粉丝|粉丝数|粉丝总数|总粉丝|Followers|Subscribers)$/i.test(key)?0:key==="关注"?2:1;
+  const weight=(key:string)=>followerKey.test(key)?0:key==="关注"?2:1;
   return Object.entries(sample?.metrics??{}).sort(([a],[b])=>weight(a)-weight(b));
 }
 export function browserTime(at:number) {

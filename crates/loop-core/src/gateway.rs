@@ -13,26 +13,39 @@ use crate::policy::{AskKind, HumanOnlyHit, detect_human_only};
 use crate::selector::{Selector, nodes_at, tap_target};
 use loop_device::device::{ActResult, Action, Observation, ObserveMode};
 use loop_device::uitree::UiTree;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use tokio::sync::watch;
 use std::time::Duration;
 
 const KEYCODE_ENTER: i32 = 66;
 const KEYCODE_NUMPAD_ENTER: i32 = 160;
 
 /// Shared per-phone switch flipped by the UI's 接管 / 交还给 Loop.
-#[derive(Debug, Clone, Default)]
-pub struct Takeover(Arc<AtomicBool>);
+#[derive(Debug, Clone)]
+pub struct Takeover(watch::Sender<bool>);
+
+impl Default for Takeover {
+    fn default() -> Self {
+        Self(watch::channel(false).0)
+    }
+}
 
 impl Takeover {
     pub fn take(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.send_replace(true);
     }
     pub fn release(&self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.0.send_replace(false);
     }
     pub fn is_held(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        *self.0.borrow()
+    }
+
+    /// Only an existing device worker subscribes. Releasing an idle phone
+    /// has no consumer and cannot create a new task.
+    pub async fn wait_for(&self, held: bool) {
+        let mut state = self.0.subscribe();
+        let _ = state.wait_for(|value| *value == held).await;
     }
 }
 

@@ -152,6 +152,24 @@ export function adjustPlan(request:string) {
   if (!state.draft.includes(prefix)) setDraft([state.draft,prefix].filter(Boolean).join("\n"));
 }
 
+export function moveThreadState(source:string,target:string) {
+  for(const key of Object.keys(sessionStorage)){
+    if(key.startsWith("loop.topic.") && sessionStorage.getItem(key)===source)sessionStorage.setItem(key,target);
+  }
+  const link=sessionStorage.getItem("loop.link."+source);
+  if(link&&!sessionStorage.getItem("loop.link."+target))sessionStorage.setItem("loop.link."+target,link);
+  sessionStorage.removeItem("loop.link."+source);
+  forgetOrigins(source,target);
+  const draft=[sessionStorage.getItem(draftKey(target)),sessionStorage.getItem(draftKey(source))].filter(Boolean).join("\n");
+  sessionStorage.setItem(draftKey(target),draft);
+  for(const type of ["files","mentions","skills"]){
+    const key=type+".thread.";
+    const items=[...readSession<unknown[]>(key+target,[]),...readSession<unknown[]>(key+source,[])];
+    sessionStorage.setItem(key+target,JSON.stringify([...new Set(items)]));
+  }
+  forgetThread(source);
+}
+
 export function forgetThread(id:string) {
   for (const k of Object.keys(sessionStorage)) {
     if (k.startsWith("loop.topic.") && sessionStorage.getItem(k) === id) sessionStorage.removeItem(k);

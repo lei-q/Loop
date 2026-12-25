@@ -11,24 +11,24 @@
 .ops-space .lvh.calm { border-color: var(--line); background: var(--panel); }
 .ops-space .lvg { display: grid; grid-template-columns: 380px 1fr; gap: 12px; margin-top: 12px; }
 .ops-space .lvm, .ops-space .lvc { padding: 14px 18px; }
-.ops-space .lvm h4, .ops-space .lvc h4 { font-size: 13.5px; font-weight: 500; margin: 0 0 8px; display: flex; justify-content: space-between; }
-.ops-space .lvc h4 span { font-size: 11.5px; color: var(--fg3); font-weight: 400; }
+.ops-space .lvm h4, .ops-space .lvc h4 { font-size: var(--text-body); font-weight: 500; margin: 0 0 8px; display: flex; justify-content: space-between; }
+.ops-space .lvc h4 span { font-size: var(--text-xs); color: var(--fg3); font-weight: 400; }
 .ops-space .vel { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
 .ops-space .vel b { display: block; font-size: 30px; font-weight: 300; color: var(--orange); }
-.ops-space .vel span { font-size: 11.5px; color: var(--fg3); line-height: 1.4; }
+.ops-space .vel span { font-size: var(--text-xs); color: var(--fg3); line-height: 1.4; }
 .ops-space .lcm { padding: 10px 0; border-top: 1px solid var(--line); }
 .ops-space .lcm:first-child { border-top: 0; }
 .ops-space .lcm .q { font-size: 13px; display: flex; gap: 8px; align-items: center; }
 .ops-space .lcm .q b { font-weight: 500; color: var(--fg2); }
-.ops-space .rp2, .ops-space .hold .dr { margin-top: 6px; margin-left: 16px; padding: 8px 12px; border-radius: 10px; background: var(--panel2); font-size: 12.5px; line-height: 1.55; }
-.ops-space .rp2 small, .ops-space .hold small { display: block; font-size: 11px; color: var(--fg3); margin-bottom: 2px; }
+.ops-space .rp2, .ops-space .hold .dr { margin-top: 6px; margin-left: 16px; padding: 8px 12px; border-radius: 10px; background: var(--panel2); font-size: var(--text-sm); line-height: 1.55; }
+.ops-space .rp2 small, .ops-space .hold small { display: block; font-size: var(--text-xs); color: var(--fg3); margin-bottom: 2px; }
 .ops-space .hold { border-left: 2px solid var(--amber); margin-left: 16px; padding-left: 10px; margin-top: 6px; }
 .ops-space .hold .dr { margin-left: 0; }
 .ops-space .hold .acts { display: flex; gap: 6px; margin-top: 6px; }
 .ops-space .calg { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow-x: auto; display: grid; grid-template-columns: 170px repeat(7, minmax(92px, 1fr)); }
 .ops-space .calg > div { border-left: 1px solid var(--line); border-top: 1px solid var(--line); padding: 8px; min-height: 70px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.ops-space .calg .c0 { border-left: 0; flex-direction: row; align-items: center; gap: 9px; font-size: 12.5px; }
-.ops-space .calg .hd { border-top: 0; min-height: 0; padding: 10px; font-size: 12.5px; color: var(--fg2); display: block; }
+.ops-space .calg .c0 { border-left: 0; flex-direction: row; align-items: center; gap: 9px; font-size: var(--text-sm); }
+.ops-space .calg .hd { border-top: 0; min-height: 0; padding: 10px; font-size: var(--text-sm); color: var(--fg2); display: block; }
 .ops-space .calg .hd b { font-size: 18px; font-weight: 300; color: var(--fg); margin-left: 4px; }
 .ops-space .calg .hd.today { color: var(--orange); }
 .ops-space .calg .hd.today b { color: var(--orange); }
@@ -38,12 +38,12 @@
 .ops-space .cp2:hover { background:color-mix(in srgb,var(--c) 18%,transparent); }
 .ops-space .calnote { grid-column: 1 / -1; border-top: 0 !important; border-left: 0 !important; min-height: 0 !important; padding: 10px 14px !important; font-size: 12px; color: var(--fg3); flex-direction: row !important; gap: 14px !important; }
 .ops-space .calnote i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
-.ops-space .kv { display: flex; justify-content: space-between; font-size: 12.5px; padding: 5px 0; border-top: 1px solid var(--line); }
+.ops-space .kv { display: flex; justify-content: space-between; font-size: var(--text-sm); padding: 5px 0; border-top: 1px solid var(--line); }
 .ops-space .kv span { color: var(--fg3); }
 .ops-space .kv b { font-weight: 500; }
 
 .ops-space { display:flex; flex-direction:column; height:100%; padding-bottom:var(--page-bottom); text-align:left; font-variant-numeric:tabular-nums; }
-.ops-body { margin:var(--content-gap) var(--space-inset) 0; min-height:0; overflow:auto; }
+.ops-body { margin:var(--space-body-gap) var(--space-inset) 0; min-height:0; overflow:auto; }
 .ops-web { margin-bottom:var(--content-gap); font-size:var(--text-sm) }
 .ops-web header,.ops-web strong,.ops-web button>div { display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap }
 .ops-web header {margin-bottom:10px}

@@ -11,7 +11,6 @@ import { TakeoverControls } from "../ui/NavBar";
 import { QualityPicker } from "../ui/Quality";
 import { PhoneTools, useClipKeys, useIdleRelease } from "../ui/Clip";
 import { I, Ico, Icon } from "../ui/icons";
-import { startTeach, useTeach } from "../ui/Teach";
 import { RemoveSheet, Rename } from "../ui/Manage";
 import { Diagnose } from "../ui/Diagnose";
 import { fsize } from "../ui/Files";
@@ -163,7 +162,7 @@ function Schedule({ ctx, runs, day0, cur, setSel }: { ctx: Ctx; runs: RunView[];
                 </div>
               );
             })}
-            {mine.length === 0 && <div className="dim" style={{ padding: "10px 0", fontSize: 12.5 }}>今天还没有安排 · 在对话中安排工作</div>}
+            {mine.length === 0 && <div className="dim" style={{ padding: "10px 0", fontSize: "var(--text-sm)" }}>今天还没有安排 · 在对话中安排工作</div>}
           </div>
         </div>
       )}
@@ -184,8 +183,6 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
   const [info, setInfo] = useState<DeviceInfo | null>(null);
   const [infoErr, setInfoErr] = useState<string | null>(null);
   const [reboot, setReboot] = useState(false);
-  const teach = useTeach();
-  const teaching = !!p && teach.phoneId === p.id;
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => (p && stage.current ? registerStage(p.id, stage.current) : undefined), [p?.id]);
   useClipKeys(ctx, p?.serial, taken);
@@ -201,7 +198,7 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
   useEffect(() => { setInfo(null); loadInfo(); }, [p?.id]);
   const groups = (["cn", "gl"] as const).map((r) => [r, ctx.phones.filter((v) => v.region === r && visible.includes(v.id))] as const).filter(([, xs]) => xs.length);
   const offline=!!p?.waitingBack || (!p?.cloud && ["离线","未授权"].includes(connection));
-  const status = !p ? "" : offline ? connection : owner ? "接管端 · "+owner+"，当前仅查看" : teaching ? "示范中 · Loop 在看着学" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.needsYou ? "需要你处理" : p.next ? `待命 · 接下来：${p.next}` : "待命";
+  const status = !p ? "" : offline ? connection : owner ? "接管端 · "+owner+"，当前仅查看" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.needsYou ? "需要你处理" : p.next ? `待命 · 接下来：${p.next}` : "待命";
   return (
     <div className="pv">
       <div className="pv-list">
@@ -233,22 +230,19 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
       {p ? (
         <>
           <div className="pc">
-            <div className="pc-h"><span className={`pd ${teaching ? "rd" : p.needsYou || taken ? "or" : ""}`} />{status}</div>
+            <div className="pc-h"><span className={`pd ${p.needsYou || taken ? "or" : ""}`} />{status}</div>
             <div className="phone-fit">
-              <div data-file-target={p?.id} ref={stage} className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}>
+              <div data-file-target={p?.id} ref={stage} className={`phone ${taken ? "taken" : ""}`}>
                 <div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} onHelp={() => setTab("diag")} /></div>
               </div>
             </div>
             <div className="pc-ctl">
-              {teaching ? <div className="teach-on"><span className="rec" />示范中 · 在画面上做一遍，右边的面板记着每一步</div> : (
                 <div className="row2" style={{ gap: 8 }}>
                   <button disabled={!!owner || (offline && !taken)} className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>
                     {taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}
                   </button>
-                  {!p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成流程" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
                 </div>
-              )}
-              {(taken || teaching) && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
+              {taken && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
               <PhoneTools ctx={ctx} serial={p.serial} name={p.name} phoneId={p.id} taken={taken} power onReboot={p.cloud ? undefined : () => setReboot(true)} />
             </div>
           </div>
@@ -289,7 +283,7 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
                   try { await loop.rebootPhone(p.id); ctx.toast(`${p.name} 正在重启 · 大约 1 分钟后画面自动回来`); }
                   catch (e) { ctx.toast(String(e), true); }
                 }}>重启</button></>}>
-              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>手机会关机再开机，大约需要 1 分钟。开机后画面会自动重新连上。<br />用无线调试连接的：有的手机重启后要在手机上重新打开「无线调试」。</p>
+              <p style={{ margin: 0, fontSize: "var(--text-body)", lineHeight: 1.7 }}>手机会关机再开机，大约需要 1 分钟。开机后画面会自动重新连上。<br />用无线调试连接的：有的手机重启后要在手机上重新打开「无线调试」。</p>
             </Sheet>
           )}
         </>
@@ -318,7 +312,7 @@ function DeviceOverview({ctx,p,tick,pick,info,offline,status,connection,setTab}:
   const drafts=ctx.today?.drafts.filter(d=>d.phoneId===p.id || (!d.phoneId && accounts.some(x=>x.id===d.accountId)))??[];
   const runs=work?.upcoming??[];
   const now=Date.now();
-  const oneOffs=work?.oneOffs?.filter(t=>["asking","need_you","running","paused"].includes(t.status))??[];
+  const oneOffs=work?.oneOffs?.filter(t=>["queued","asking","need_you","running","paused"].includes(t.status))??[];
   const taken=ctx.taken.includes(p.id)||!!ctx.remoteControl[p.id];
   const affected=runs.filter(r=>!r.held && !r.blocked && (!r.plannedAt||r.plannedAt<=now||r.status==="running")).length+
     oneOffs.filter(t=>t.status==="running").length;
@@ -358,7 +352,7 @@ function DeviceOverview({ctx,p,tick,pick,info,offline,status,connection,setTab}:
       </button>}
       {oneOffs.map(t=><div key={t.id} className="device-run">
         <button className="plain" onClick={()=>{select(t.threadId);ctx.openChat()}}>{t.title} ›</button>
-        <span>{t.question||workStatus({skillId:"",status:t.status})}</span></div>)}
+        <span>{t.status==="queued"?"已排队":t.question||workStatus({skillId:"",status:t.status})}</span></div>)}
       {!offline&&!taken&&affected>0&&<small>接管会暂停 Loop 在这部手机上的操作</small>}
     </div>
     {source? <div className="device-source">来自 {account(source)}</div> : pick && ctx.today && <span role="alert">原账号已不在这部手机上，请核对设备。</span>}
@@ -377,7 +371,7 @@ function DeviceOverview({ctx,p,tick,pick,info,offline,status,connection,setTab}:
 
 function InfoState({ err, reload }: { err: string | null; reload: () => void }) {
   return err
-    ? <div className="pnl" style={{ padding: 14 }}><div className="down" style={{ fontSize: 12.5 }}>{err}</div><button className="btn sm" style={{ marginTop: 10 }} onClick={reload}>重试</button></div>
+    ? <div className="pnl" style={{ padding: 14 }}><div className="down" style={{ fontSize: "var(--text-sm)" }}>{err}</div><button className="btn sm" style={{ marginTop: 10 }} onClick={reload}>重试</button></div>
     : <div className="dim" style={{ padding: 8 }}>正在读手机信息…</div>;
 }
 
@@ -425,16 +419,16 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
             <div key={a.package} className="apr2">
               <span className="ap-ic">{appLink(a)}</span>
               <div style={{ minWidth: 0 }}>
-                <div className="dim" style={{ fontSize: 11.5 }}>{a.skills.length ? `${a.skills.length} 个流程用到（${a.skills.join("、")}）· 验证过 ${a.verifiedRange || "所有版本"}` : "没有技能用到"}</div>
+                <div className="dim" style={{ fontSize: "var(--text-xs)" }}>{a.skills.length ? `${a.skills.length} 个流程用到（${a.skills.join("、")}）· 验证过 ${a.verifiedRange || "所有版本"}` : "没有技能用到"}</div>
               </div>
               <span className="mono" style={{ fontSize: 12 }}>{a.version}</span>
-              {a.verified === true ? <span className="st ok">已验证</span> : a.verified === false ? <span className="st need" title={`流程验证过 ${a.verifiedRange}`}>超出验证范围</span> : <span className="dim" style={{ fontSize: 11 }}>—</span>}
+              {a.verified === true ? <span className="st ok">已验证</span> : a.verified === false ? <span className="st need" title={`流程验证过 ${a.verifiedRange}`}>超出验证范围</span> : <span className="dim" style={{ fontSize: "var(--text-xs)" }}>—</span>}
             </div>
           ))}
           {missing && (
             <div className="apr2">
               <span className="ap-ic"><AppIcon id="xhs" size={28}/></span>
-              <div><div>运营流程依赖</div><div className="dim" style={{ fontSize: 11.5 }}>从应用商店安装，或选择 APK</div></div>
+              <div><div>运营流程依赖</div><div className="dim" style={{ fontSize: "var(--text-xs)" }}>从应用商店安装，或选择 APK</div></div>
               <span className="dim">—</span>
               <span className="st bad">未安装</span>
             </div>
@@ -450,16 +444,16 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
           {(apps?.length ?? 0) > 8 && <input className="apl-q" placeholder="找 App" value={q} onChange={(e) => setQ(e.target.value)} />}
           <button className="btn sm" disabled={installing.length > 0} onClick={install}>{installing.length ? `正在安装 ${installing[0]}…` : <><Icon name="plus" size={14}/> 安装 APK</>}</button>
         </div>
-        {apps === null && <div className="dim" style={{ padding: "8px 0", fontSize: 12.5 }}>正在读取…</div>}
-        {appsErr && <div className="down" style={{ padding: "8px 0", fontSize: 12.5 }}>{appsErr}</div>}
-        {apps && !appsErr && apps.length === 0 && <div className="dim" style={{ padding: "8px 0", fontSize: 12.5 }}>没有自己装的 App</div>}
+        {apps === null && <div className="dim" style={{ padding: "8px 0", fontSize: "var(--text-sm)" }}>正在读取…</div>}
+        {appsErr && <div className="down" style={{ padding: "8px 0", fontSize: "var(--text-sm)" }}>{appsErr}</div>}
+        {apps && !appsErr && apps.length === 0 && <div className="dim" style={{ padding: "8px 0", fontSize: "var(--text-sm)" }}>没有自己装的 App</div>}
         <div className="apl">
           {shown.map((a) => (
             <div key={a.package} className="apr3">
               <span className="ap-ic">{appLink(a)}</span>
               <div style={{ minWidth: 0 }}>
               </div>
-              <span className="mono dim" style={{ fontSize: 11.5 }}>{a.version || "—"}</span>
+              <span className="mono dim" style={{ fontSize: "var(--text-xs)" }}>{a.version || "—"}</span>
               <button className="btn sm gh danger" onClick={() => setRemoving(a)}>卸载</button>
             </div>
           ))}
@@ -469,7 +463,7 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
       {removing && (
         <Sheet icon="⊖" title={`卸载 ${removing.name || "这个应用"}？`} width={480} onClose={() => setRemoving(null)}
           foot={<><span className="sp" /><button className="btn gh" onClick={() => setRemoving(null)}>取消</button><button className="btn rd" onClick={() => uninstall(removing)}>卸载</button></>}>
-          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>
+          <p style={{ margin: 0, fontSize: "var(--text-body)", lineHeight: 1.7 }}>
             从 {p.name} 上卸载 {removing.name || "这个应用"}，它在手机上的数据会一起删除。
             {used(removing.package) && <><br /><b className="down">Loop 的「{used(removing.package)!.skills.join("、")}」要用它：卸载后这些事做不了，账号登录也要重新来。</b></>}
           </p>

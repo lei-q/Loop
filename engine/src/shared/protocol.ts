@@ -251,6 +251,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
       ok: { type: B },
       ms: { type: N, optional: true },
       via: { type: S(["ime", "input", "paste"]), optional: true },
+      outcomeUnknown: { type: B, optional: true },
       // 执行过程中值得记下的事（如自动切回输入法、清空改用逐字删除）：引擎写进轨迹，排障要用
       notes: { type: arr(S()), optional: true },
       error: { type: S(), optional: true },

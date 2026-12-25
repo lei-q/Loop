@@ -32,6 +32,15 @@ impl std::fmt::Display for CleanupFailed {
 }
 impl std::error::Error for CleanupFailed {}
 
+#[derive(Debug)]
+struct UnownedSession;
+impl std::fmt::Display for UnownedSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("无法确认自动化会话归属，结果未确认，请先核对手机，勿重复执行")
+    }
+}
+impl std::error::Error for UnownedSession {}
+
 struct Work(PathBuf);
 impl Drop for Work {
     fn drop(&mut self) {
@@ -129,21 +138,32 @@ impl Server {
         Ok(serde_json::from_value(self.get("sessions").await?)?)
     }
     async fn cleanup(&self, dir: &Path, serial: &str) -> Result<()> {
-        let sessions = self.sessions().await?;
+        // The Python bridge disconnects in finally. The first query can race
+        // Appium's asynchronous deletion. Only repeat read-only requests.
+        let sessions = match self.sessions().await {
+            Ok(v) => v,
+            Err(_) => {
+                sleep(Duration::from_millis(300)).await;
+                self.sessions().await?
+            }
+        };
         if sessions.is_empty() {
             return Ok(());
         }
-        ensure!(sessions.len() == 1, "存在无法归属的会话");
-        let session = &sessions[0];
-        let id = session["id"].as_str().context("缺少会话 ID")?;
+        let [session] = sessions.as_slice() else {
+            return Err(UnownedSession.into());
+        };
+        let id = session["id"].as_str().context(UnownedSession)?;
         let owned = fs::read_to_string(dir.join("session")).ok();
-        ensure!(owns(session, owned.as_deref(), serial), "会话归属无法确认");
-        self.client
-            .delete(format!("{}/session/{id}", self.url))
-            .send()
-            .await?
-            .error_for_status()?;
-        ensure!(self.sessions().await?.is_empty(), "会话未释放");
+        ensure!(owns(session, owned.as_deref(), serial), UnownedSession);
+        // A concurrent quit can return 404. Verify rather than sending DELETE again.
+        let _ = self.client.delete(format!("{}/session/{id}", self.url)).send().await;
+        timeout(Duration::from_secs(4), async {
+            loop {
+                if self.sessions().await.is_ok_and(|s| s.is_empty()) { return; }
+                sleep(Duration::from_millis(300)).await;
+            }
+        }).await.context("会话未释放")?;
         Ok(())
     }
 }
@@ -447,28 +467,25 @@ pub async fn execute_with_agent(
     progress("正在回收 SMA 会话");
     let cleaned = server.cleanup(&work.0, serial).await;
     terminate(&mut server.child).await;
+    // The private server is now gone. Its last HTTP response may have
+    // been lost. Confirm the actual Android owner separately in all cases.
     if cleaned.is_err() {
-        // 不能让 reader 在 UIA2 仍占用连接时误读。仅观察该 serial，不杀用户的服务。
+        progress("正在核实手机上的自动化连接是否已释放");
+    }
+    if timeout(Duration::from_secs(10), loop_device::reader::wait_for_release(serial)).await.is_err() {
         let serial = serial.to_owned();
         tokio::spawn(async move {
-            loop {
-                let stopped = timeout(
-                    Duration::from_secs(6),
-                    loop_device::adb::run_serial(&serial, &["shell", "ps", "-A", "-o", "NAME"]),
-                )
-                .await;
-                if let Ok(Ok(names)) = stopped
-                    && names.lines().any(|s| s.trim() == "init")
-                    && !names.contains("io.appium.uiautomator2.server")
-                {
-                    break;
-                }
-                sleep(Duration::from_secs(5)).await;
-            }
+            loop_device::reader::wait_for_release(&serial).await;
             drop(lease);
         });
         return Err(CleanupFailed.into());
     }
+    if let Err(e) = cleaned {
+        if e.is::<UnownedSession>() {
+            return Err(e);
+        }
+    }
+    // Release alone is never a business receipt. Preserve the original outcome.
     let summary = outcome?;
     let snapshot = if job.script.is_metrics() {
         let data: Value = serde_json::from_slice(&fs::read(work.0.join("result.json"))?)?;
@@ -557,6 +574,27 @@ mod tests {
             job.allow.clear();
             assert!(job.validate().is_err());
         }
+    }
+
+    // No driver or session is created. Tests the installed Appium API and
+    // device process list without launching an app or changing the screen.
+    #[tokio::test]
+    #[ignore = "requires a local Appium install and an idle Android device"]
+    async fn idle_appium_release_probe() -> Result<()> {
+        let serial = std::env::var("LOOP_RELEASE_SERIAL")?;
+        ensure!(safe_serial(&serial), "invalid serial");
+        let mut command = Command::new("node");
+        command.arg(std::env::var("LOOP_APPIUM_MAIN")?)
+            .env("APPIUM_HOME", std::env::var("LOOP_APPIUM_HOME")?).kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+        let work = Work::new()?;
+        let mut server = Server::start(&mut command, &CancellationToken::new()).await?;
+        let cleaned = server.cleanup(&work.0, &serial).await;
+        terminate(&mut server.child).await;
+        cleaned?;
+        timeout(Duration::from_secs(10), loop_device::reader::wait_for_release(&serial)).await?;
+        Ok(())
     }
 
     #[test]

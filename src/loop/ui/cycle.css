@@ -1,5 +1,5 @@
 .cycle {
-  font-size: 13px;
+  font-size: var(--text-body);
   color: var(--fg);
   line-height: 1.6;
   min-width: 0;
@@ -161,7 +161,7 @@
   border: none;
   padding: 3px 4px;
   color: var(--fg2);
-  font-size: 12px;
+  font-size: var(--text-control);
 }
 .cycle .cy-minor button:hover {
   color: var(--fg);
@@ -184,7 +184,7 @@
 }
 .cy-file button {
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--text-control);
 }
 .cy-file img {
   width: 100%;

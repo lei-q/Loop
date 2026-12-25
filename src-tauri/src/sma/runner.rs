@@ -229,7 +229,116 @@ fn gateway_healing_error(error: &anyhow::Error) -> Value {
     json!({"healing_desc": format!("Loop triage 失败：{error}"), "error_type":"UNKNOWN", "recommended_action":"ABORT", "confidence":0.0, "page_markers":[]})
 }
 
+/// Retry only a confirmed cancellation of a read-only operation. Publishing,
+/// messaging, engagement, uncertain outcomes and failed cleanup are never replayed.
+fn remaining_after_takeover(job: &mut Request, elapsed: Duration) -> bool {
+    if !job.allow.is_empty() || !job.script.spec().gates.is_empty() {
+        return false;
+    }
+    if job.script.is_metrics() {
+        return true;
+    }
+    if job.script.is_browse()
+        && let Some(seconds) = job.params.run_seconds
+    {
+        let remaining = seconds.saturating_sub(elapsed.as_secs() as u32);
+        // The plugin has a 10 second minimum. Never round up past the user's limit.
+        if remaining >= 10 {
+            job.params.run_seconds = Some(remaining);
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) enum Progress<'a> {
+    Step(&'a str),
+    Paused,
+    Resumed,
+}
+
 pub async fn execute_with_agent(
+    id: &str,
+    job: &Request,
+    serial: &str,
+    cancel: CancellationToken,
+    held: &loop_core::gateway::Takeover,
+    allow_install: bool,
+    agent: Option<Arc<AgentSlot>>,
+    recheck: impl Fn() -> Result<()>,
+    mut progress: impl FnMut(Progress<'_>) -> Result<()>,
+) -> Result<Execution> {
+    let mut job = job.clone();
+    let mut attempt = id.to_owned();
+    loop {
+        let token = cancel.child_token();
+        let mut connected = None;
+        let (result, interrupted) = {
+            let run = execute_attempt(
+                &attempt,
+                &job,
+                serial,
+                token.clone(),
+                allow_install,
+                agent.clone(),
+                &recheck,
+                |text| {
+                    if text == "SMA 已连接，正在运行脚本" && connected.is_none() {
+                        connected = Some(std::time::Instant::now());
+                    }
+                    if let Err(e) = progress(Progress::Step(text)) {
+                        log::warn!("SMA 阶段写入失败：{e}");
+                    }
+                },
+            );
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                result = &mut run => (result, None),
+                _ = held.wait_for(true) => {
+                    let interrupted = std::time::Instant::now();
+                    token.cancel();
+                    (run.await, Some(interrupted))
+                }
+            }
+        };
+        let Some(at) = interrupted else { return result };
+        let elapsed = connected
+            .map(|start| at.saturating_duration_since(start))
+            .unwrap_or_default();
+        if cancel.is_cancelled()
+            || !result.as_ref().is_err_and(|e| e.is::<Cancelled>())
+            || !remaining_after_takeover(&mut job, elapsed)
+        {
+            return result;
+        }
+        progress(Progress::Paused)?;
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Cancelled.into()),
+            _ = held.wait_for(false) => {}
+        }
+        recheck()?;
+        progress(Progress::Resumed)?;
+        // The plugin caches the terminal receipt by attempt ID.
+        attempt = loop_core::runlog::new_id("resume");
+    }
+}
+
+#[test]
+fn takeover_browse_keeps_only_remaining_seconds() {
+    let mut job: Request = serde_json::from_value(json!({
+        "script":"douyin/douyin_nurturing","params":{"run_seconds":60},"account":"a","_thread":"t"
+    }))
+    .unwrap();
+    assert!(remaining_after_takeover(&mut job, Duration::from_secs(21)));
+    assert_eq!(job.params.run_seconds, Some(39));
+    assert!(!remaining_after_takeover(&mut job, Duration::from_secs(31)));
+    job.allow.push("like".into());
+    assert!(!remaining_after_takeover(&mut job, Duration::ZERO));
+}
+
+async fn execute_attempt(
     id: &str,
     job: &Request,
     serial: &str,
@@ -330,12 +439,18 @@ pub async fn execute_with_agent(
     }
     // Appium can acknowledge session deletion before Android releases UiAutomation.
     // Keep the reader excluded until instrumentation has actually exited.
-    let result = if result.as_ref().is_err_and(|e| e.is::<Cancelled>())
-        && timeout(Duration::from_secs(10), wait_for_release(serial))
-            .await
-            .is_err()
-    {
-        Err(CleanupFailed.into())
+    let uncertain = result.as_ref().is_err_and(|e| e.is::<CleanupFailed>());
+    let cancelled = result.as_ref().is_err_and(|e| e.is::<Cancelled>());
+    let result = if uncertain || cancelled {
+        progress("正在核对手机读屏服务");
+        match timeout(Duration::from_secs(10), loop_device::reader::wait_for_release(serial)).await {
+            Err(_) => Err(CleanupFailed.into()),
+            Ok(()) if uncertain => {
+                // A lost receipt remains unknown even after Android releases the device.
+                Err(anyhow::anyhow!("手机读屏连接已释放，但未收到可核实的任务结果。请先核对手机，勿重复执行"))
+            }
+            Ok(()) => result,
+        }
     } else {
         result
     };
@@ -347,26 +462,9 @@ pub async fn execute_with_agent(
     if result.as_ref().is_err_and(|e| e.is::<CleanupFailed>()) {
         let serial = serial.to_owned();
         tokio::spawn(async move {
-            wait_for_release(&serial).await;
+            loop_device::reader::wait_for_release(&serial).await;
             drop(lease);
         });
     }
     result
-}
-
-async fn wait_for_release(serial: &str) {
-    loop {
-        let stopped = timeout(
-            Duration::from_secs(6),
-            loop_device::adb::run_serial(serial, &["shell", "ps", "-A", "-o", "NAME"]),
-        )
-        .await;
-        if let Ok(Ok(names)) = stopped
-            && names.lines().any(|s| s.trim() == "init")
-            && !names.contains("io.appium.uiautomator2.server")
-        {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
 }

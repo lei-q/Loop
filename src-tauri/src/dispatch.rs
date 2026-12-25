@@ -100,7 +100,7 @@ macro_rules! cmd {
 use crate::cycle_cmds as cy;
 use crate::loop_cmds as c;
 use crate::phone_task_cmds as phone_task;
-use crate::{account_cmds, ext_cmds, memory_cmds, settings_cmds, teach_cmds};
+use crate::{account_cmds, ext_cmds, memory_cmds, settings_cmds};
 
 static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
     vec![
@@ -352,33 +352,6 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              }| settings_cmds::save_model_impl(&h, a.cap, a.route, a.provider)
         ),
         cmd!("loop_list_models", Confirm, |h, a { provider_id: String, base_url: String, protocol: String, api_key: Option<String> }| settings_cmds::list_models_impl(&h, a.provider_id, a.base_url, a.protocol, a.api_key).await),
-        // ---- teach_cmds ----
-        cmd!("loop_teach_start", Allow, |h, a { phone_id: String }| {
-            teach_cmds::teach_start_impl(&h, a.phone_id).await
-        }),
-        cmd!(
-            "loop_teach_event",
-            Allow,
-            |_h,
-             a {
-                 event: loop_core::teach::TeachEvent,
-             }| teach_cmds::teach_event_impl(a.event)
-        ),
-        cmd!("loop_teach_undo", Allow, |_h| teach_cmds::teach_undo_impl()),
-        cmd!(
-            "loop_teach_state",
-            Allow,
-            |_h| teach_cmds::teach_state_impl()
-        ),
-        cmd!("loop_teach_cancel", Allow, |_h| {
-            teach_cmds::teach_cancel_impl()
-        }),
-        cmd!("loop_teach_finish", Allow, |_h, a { title: String }| {
-            teach_cmds::teach_finish_impl(a.title)
-        }),
-        cmd!("loop_teach_save", Confirm, |h, a { yaml: String }| {
-            teach_cmds::teach_save_impl(&h, a.yaml)
-        }),
         // ---- ext_cmds ----
         cmd!("loop_skills_all", Allow, |h, a { summary_only: Option<bool> }| ext_cmds::skills_all_impl(&h, a.summary_only)),
         cmd!(
@@ -736,6 +709,9 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             |h, a { account_id: String }| c::resume_account_impl(&h, a.account_id)
         ),
         cmd!("loop_new_thread", Allow, |h, a { title: String, refs: Vec<String> }| c::new_thread_impl(&h, a.title, a.refs)),
+        cmd!("loop_merge_threads", Confirm, |h, a { source: String, target: String }| {
+            c::merge_threads_impl(&h, a.source, a.target)
+        }),
         cmd!("loop_delete_thread", Allow, |h, a { thread_id: String }| {
             c::delete_thread_impl(&h, a.thread_id)
         }),
@@ -1111,7 +1087,6 @@ mod tests {
             "loop_save_model",
             "loop_list_models",
             "loop_dream_now",
-            "loop_teach_save",
             "loop_mcp_approve",
             "loop_mcp_set_tool_level",
             "loop_mcp_remove",
@@ -1121,6 +1096,7 @@ mod tests {
             "loop_hook_remove",
             "loop_audit_clear",
             "loop_skill_delete",
+            "loop_merge_threads",
             // A rule that stops tasks and replies, and switching one off.
         ] {
             assert_eq!(level(n), Remote::Confirm, "{n}");

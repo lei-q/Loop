@@ -216,7 +216,7 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
     let mut files: Vec<_> = walk(dir);
     files.extend(crate::skill::prompt_files(dir));
     files.sort();
-    // The user's own (示范的) skills show in every space: they are about whatever app was shown.
+    // The user's own saved skills show in every space: they are about whatever app was shown.
     let mine: Vec<_> = crate::teach::user_dir().map(walk).unwrap_or_default();
     let mine_set: std::collections::HashSet<_> = mine.iter().cloned().collect();
     files.extend(mine);
@@ -317,7 +317,7 @@ pub struct Deleted {
 pub fn delete_skill(store: &Store, id: &str) -> Result<Deleted> {
     anyhow::ensure!(
         id.starts_with("mine."),
-        "只有自己存的、示范的流程能删，自带的不行"
+        "只能删除自己保存的流程，自带的不行"
     );
     // A skill that is not there (deleted already, a wrong id): nothing changes.
     anyhow::ensure!(

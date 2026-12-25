@@ -18,7 +18,7 @@
 .profile-refresh:hover:not(:disabled) { background:var(--panel2); color:var(--fg); }
 .profile-refresh:disabled { opacity:.45; }
 .account-profile-meta { display:grid; gap:4px; padding-bottom:14px; margin-bottom:14px; border-bottom:1px solid var(--line); }
-.account-profile-meta small { color:var(--fg2); font-size:11px; }
+.account-profile-meta small { color:var(--fg2); font-size:var(--text-xs); }
 .account-profile-meta span { color:var(--fg); line-height:1.5; }
 .account-work { margin-bottom:16px; overflow:hidden; }
 .work-head,.work-account { display:flex; align-items:center; gap:13px; }
@@ -43,10 +43,10 @@
 .ws-list h5 { color:var(--fg2); font-size:12px; margin:0 0 6px; font-weight:500; }
 .ws-file { display:flex; gap:10px; padding:9px 6px; width:100%; text-align:left; font:inherit; background:none; border:none; color:inherit; align-items:center; cursor:pointer; border-radius:9px; }
 .ws-file:hover { background:var(--panel2); }
-.ws-type { font:600 10px Consolas,monospace; color:var(--mint); border:1px solid var(--line2); background:var(--panel); width:34px; height:38px; display:grid; place-items:center; border-radius:6px; flex:none; }
+.ws-type { font:600 var(--text-xs) Consolas,monospace; color:var(--mint); border:1px solid var(--line2); background:var(--panel); width:34px; height:38px; display:grid; place-items:center; border-radius:6px; flex:none; }
 .ws-file>span:last-child { min-width:0; }
 .ws-file b { display:block; font-size:13px; font-weight:500; }
-.ws-file small { color:var(--fg3); font-size:11px; }
+.ws-file small { color:var(--fg3); font-size:var(--text-xs); }
 .ws-preview { user-select:text; overflow-wrap:anywhere; font-size:14px; line-height:1.7; }
 .ws-photo { max-width:100%; max-height:60vh; display:block; margin:auto; }
 .workspace-context { border-top:1px solid var(--line); margin-top:auto; }
@@ -109,7 +109,7 @@
 .loop .dock-trigger svg { width:16px; height:16px; }
 .loop .dock-trigger[aria-expanded=true], .loop .dock-pin[aria-pressed=true] { color:var(--orange); }
 .loop .dock .dock-pin { position:sticky; top:0; z-index:2; background:var(--panel); font-size:11px; padding:5px 7px; }
-.project-fold > summary,.set-more > summary { cursor:pointer; color:var(--fg2); padding:10px; font-size:13px; }
+.set-more > summary { cursor:pointer; color:var(--fg2); padding:10px; font-size:13px; }
 .set-more button { width:100%; }
 .chat-welcome { text-align:center; margin:clamp(22px,12vh,160px) auto 0; line-height:1.7; }
 .chat-welcome h2 { font-size:22px; font-weight:550; margin:10px 0; }
@@ -119,3 +119,19 @@
 .loop .ops-today .work-head .work-account { gap:12px; }
 .loop .ops-today .inbox-item { padding:13px 18px; }
 .loop .ops-today #progress { scroll-margin-top:24px; }
+
+.topic-tools,.folder-head,.folder-controls {display:flex;align-items:center;gap:4px}
+.topic-tools {flex-wrap:wrap;margin-bottom:8px}
+.folder-controls {justify-content:space-between; padding:6px 8px; color:var(--fg3); font-size:var(--text-xs)}
+.topic-folder {margin-top:8px}
+.folder-head .project-row {min-width:0; flex:1; font-size:13px; font-weight:500; padding:8px 6px}
+.folder-head .project-row:disabled {opacity:1;cursor:default}
+.folder-head svg {flex:none}
+.folder-action {display:grid;place-items:center;background:transparent;color:var(--fg2);border:0;border-radius:var(--radius-control-sm);width:26px;height:28px;cursor:pointer}
+.folder-action:hover {background:var(--panel2)}
+.folder-action:disabled {opacity:.35}
+.topic-folder .empty-folder {margin:6px 0 6px 22px;font-size:var(--text-sm);color:var(--fg3)}
+.topic-space .cl .topic-folder .th {padding:0 0 0 12px}
+.topic-folder .bx {text-align:left;background:transparent;border:0;color:inherit;padding:8px 30px 8px 12px;cursor:pointer}
+.topic-folder .th:focus-within .th-x {opacity:1}
+.topic-space .cc-h>div:first-child {flex-wrap:wrap}

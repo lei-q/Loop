@@ -1,3 +1,4 @@
+import {DiagnosticHub} from "./diagnostic-hub";
 import {publicAssets} from "./assets";
 import { lensApi } from "./lens-api";
 import { lensFiles } from "../../../shared/lens";
@@ -15,6 +16,7 @@ const dir=import.meta.dir;
 const engine=new Bun.CryptoHasher("sha256").update(await Bun.file(join(dir,"../../operations/xhs-data.ts")).text()).digest("hex").slice(0,12);
 const folder=resolve(process.env.LOOP_CONSOLE_DIR||join(dir,"../../../output/loop-console"));
 mkdirSync(folder,{recursive:true});
+const hub=new DiagnosticHub(folder);
 const db=new Database(join(folder,"local.sqlite"));
 db.exec("PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS workspace (name TEXT PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL)");
 const read=db.query<{revision:number,body:string},[string]>("SELECT revision,body FROM workspace WHERE name=?");
@@ -46,8 +48,13 @@ Bun.serve({port,hostname:"127.0.0.1",maxRequestBodySize:4*1024*1024,
     }
     if(path!=="/api" || req.method!=="POST" || req.headers.get("origin")!==origin || req.headers.get("content-type")!=="application/json")return reply({},403);
     try{
-      const {space,revision,action,exportName,poll,inventory:list,report,assets,lens}=await req.json();
+      const {space,revision,action,exportName,poll,inventory:list,report,assets,lens,diagnostic}=await req.json();
       if(space!=="demo" && space!=="local")return reply({},400);
+      if(diagnostic){
+        if(space!=="local")return reply({error:"请切换到本地工作区"},403);
+        server.timeout(req,0);
+        return reply(await hub.act(diagnostic));
+      }
       if(lens){
         server.timeout(req,0);
         return reply(await lensApi(space==="demo",lens));
@@ -94,4 +101,7 @@ Bun.serve({port,hostname:"127.0.0.1",maxRequestBodySize:4*1024*1024,
 setInterval(() => {
   try { lensFiles(); } catch { /* The local diagnostics directory can go offline. */ }
 }, 60_000).unref();
-console.log("LOOP 调试台  "+origin+"  ·  Loop Lens  "+origin+"/#lens");
+console.log("LOOP 调试台  "+origin+"  ·  Loop Lens  "+origin+"/#lens  ·  测试设备  "+origin+"/#devices");
+if(process.platform==="win32"&&process.env.LOOP_OPEN_DIAGNOSTICS==="1"){
+  Bun.spawn(["explorer.exe",origin+"/#devices"],{stdout:"ignore",stderr:"ignore"}).unref();
+}

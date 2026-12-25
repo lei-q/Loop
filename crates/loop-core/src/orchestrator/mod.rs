@@ -61,6 +61,17 @@ pub fn is_comment_notice(title: &str, text: &str) -> bool {
     .any(|w| t.contains(w))
 }
 pub const FAILS_TO_PAUSE: i64 = 3;
+
+/// A failed automation is not evidence against the account. Only explicit
+/// account-state diagnostics count, including when reading pre-upgrade history.
+fn account_failure(reason: &str) -> bool {
+    let detail = reason.rsplit_once([':', '：']).map_or(reason, |(_, s)| s).trim();
+    ["账号异常", "账号已被封禁", "账号被封禁", "账号已封禁", "账号已冻结",
+     "登录状态失效", "登录已失效", "账号需要验证", "账号已被限制", "账号受限"]
+        .iter().any(|state| detail.strip_prefix(state)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with(['。','，',',','！',' ', '（'])))
+}
+
 const RETRY_DELAYS_MS: [i64; 2] = [60_000, 300_000];
 
 /// Builds a phone handle from a phone row's endpoint (`adb:<serial>`, `usb:…`, `tcp:…`).
@@ -930,24 +941,31 @@ impl<A: Agent + 'static> Orchestrator<A> {
         if run.skill_id.ends_with(".profile_sync") {
             crate::profile::mark_failed(&self.store, acc, reason)?;
         }
-        // Consecutive failed runs of this account (most recent first, stop at the first success).
-        let recent: Vec<String> = {
+        let streak = if account_failure(reason) {
             let c = self.store.conn();
-            let mut stmt = c.prepare("SELECT status FROM run WHERE account_id=?1 AND status IN ('done','failed') ORDER BY coalesce(ended_at, 0) DESC LIMIT 10")?;
-            stmt.query_map(params![acc], |r| r.get(0))?
-                .collect::<Result<_, _>>()?
-        };
-        let streak = recent.iter().take_while(|s| *s == "failed").count() as i64;
+            let mut stmt = c.prepare("SELECT status,coalesce(error,'') FROM run
+                WHERE account_id=?1 AND status IN ('done','failed')
+                AND coalesce(ended_at,0) > coalesce((SELECT max(resolved_at) FROM ask
+                  WHERE account_id=?1 AND title='这个号连续失败，已暂停' AND status='done'),0)
+                ORDER BY ended_at DESC,rowid DESC LIMIT ?2")?;
+            let recent = stmt.query_map(params![acc, FAILS_TO_PAUSE], |r|
+                Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            recent.iter().take_while(|(s,e)| s == "failed" && account_failure(e)).count() as i64
+        } else { 0 };
         if streak >= FAILS_TO_PAUSE {
-            self.store.conn().execute(
-                "UPDATE account SET status='paused', status_note=?2 WHERE id=?1",
+            let mut conn = self.store.conn();
+            let tx = conn.transaction()?;
+            if tx.execute(
+                "UPDATE account SET status='paused', status_note=?2 WHERE id=?1 AND status NOT IN ('paused','bad','need')",
                 params![acc, format!("连续 {streak} 次失败：{reason}")],
-            )?;
-            let id = new_id("ask");
-            self.store.conn().execute(
+            )? == 0 { return Ok(()); }
+            tx.execute(
                 "INSERT INTO ask(id, kind, account_id, phone_id, run_id, title, body) VALUES (?1, 'decide', ?2, ?3, ?4, ?5, ?6)",
-                params![id, acc, run.phone_id, run.id, "这个号连续失败，已暂停", reason],
+                params![new_id("ask"), acc, run.phone_id, run.id, "这个号连续失败，已暂停", reason],
             )?;
+            tx.commit()?;
+            drop(conn);
             self.emit(
                 "paused",
                 Some(&run.id),
@@ -963,7 +981,9 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 .checkpoint
                 .as_ref()
                 .is_some_and(|c| c.get("send").is_some());
-        if retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() && !single_reply && run.skill_id != "xhs.publish" {
+        let unsafe_retry = ["输入结果未确认", "结果未知", "结果未确认", "未提供 topics", "缺少话题", "SMA 会话"]
+            .iter().any(|s| reason.contains(s));
+        if retry && !unsafe_retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() && !single_reply && run.skill_id != "xhs.publish" {
             let delay = RETRY_DELAYS_MS[(attempt - 1).clamp(0, 1) as usize];
             let id = new_id("run");
             self.store.conn().execute(

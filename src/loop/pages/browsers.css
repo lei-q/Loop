@@ -28,7 +28,7 @@
 .web-card:active { transform:scale(.985) }
 .web-card-top,.web-foot { display:flex;justify-content:space-between;align-items:center;gap:5px }
 .web-card-top strong { font-size:17px;letter-spacing:-.4px;font-weight:800 }
-.web-card-top span { display:inline-flex;align-items:center;gap:5px; padding:4px 8px;border-radius:20px; background:#103e33;color:#e1ffed;font-weight:600;font-size:11px }
+.web-card-top span { display:inline-flex;align-items:center;gap:5px; padding:4px 8px;border-radius:20px; background:#103e33;color:#e1ffed;font-weight:600;font-size:var(--text-xs) }
 .web-card-top span::before { content:"";width:6px;height:6px;border-radius:50%;background:#74f5b6 }
 .web-card[data-warning=true] .web-card-top span {background:#692c12;color:#fff3d7}
 .web-card[data-warning=true] .web-card-top span::before {background:#ffad64}
@@ -51,7 +51,7 @@
 .web-id { margin-top:3px;font-size:12px;color:#54575b }
 .web-numbers,.web-unsampled { height:52px;margin:11px 0 9px;background:#1415170b;border-radius:7px;padding:0 10px;box-sizing:border-box }
 .web-numbers { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:center }
-.web-numbers small,.web-foot,.web-unsampled {font-size:11px;color:#54575b}
+.web-numbers small,.web-foot,.web-unsampled {font-size:var(--text-xs);color:#54575b}
 .web-unsampled { line-height:52px;text-align:center }
 .web-numbers b {font:700 17px/1.22 Arial,sans-serif;margin-top:2px}
 .web-foot b { font-size:12px;color:#16171a }
@@ -59,7 +59,7 @@
 .web-available .web-card {display:flex;gap:11px;align-items:center;border-radius:12px;padding:16px 13px;color:var(--fg);background:linear-gradient(115deg,color-mix(in srgb,var(--tone) 10%,var(--panel2)),var(--panel2) 65%)}
 .web-available .app-mark {border-radius:23%;opacity:.88}
 .web-available strong {display:block;font-size:14px}
-.web-available small {display:block;margin-top:4px;color:var(--fg2);font-size:11px}
+.web-available small {display:block;margin-top:4px;color:var(--fg2);font-size:var(--text-xs)}
 .web-available b {font-size:19px;color:var(--fg2);margin-left:auto;font-weight:400}
 .web-metrics { flex:1 0 100%;min-width:0;overflow-wrap:anywhere }
 .web-metrics header { display:flex;align-items:baseline;gap:5px 12px;flex-wrap:wrap;justify-content:space-between;margin:5px 0 9px }
@@ -86,9 +86,9 @@
 .web-method button[aria-pressed=true] {background:var(--panel);border-color:var(--line2);color:var(--fg);font-weight:600}
 .web-picker h3 {margin:0 0 10px;font-size:14px}
 .web-picker>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px}
-.web-picker button {display:flex;align-items:center;gap:6px;border-radius:10px;padding:10px 8px;cursor:pointer;background:var(--panel2);border:1px solid var(--line);color:inherit;font-size:13px;flex-wrap:wrap}
+.web-picker button {display:flex;align-items:center;gap:6px;border-radius:10px;padding:10px 8px;cursor:pointer;background:var(--panel2);border:1px solid var(--line);color:inherit;font-size:var(--text-control);flex-wrap:wrap}
 .web-picker button:hover {border-color:var(--mint)}
-.web-picker small {color:var(--fg3);font-size:10px}
+.web-picker small {color:var(--fg3);font-size:var(--text-xs)}
 @media(prefers-reduced-motion:reduce){.web-card,.web-card:hover {transition:none;transform:none}}
 .web-env summary { cursor:pointer; font-weight:600 }
 .web-env .web-panel { padding:10px 14px; margin:0 0 10px; background:var(--panel2); border-radius:10px }

@@ -1277,11 +1277,12 @@ class RpcExecutor implements Executor {
       raw = await this.endpoint.request("device.act", payload, this.timeoutMs);
     } catch (e) {
       // 超时不重试：动作可能已经生效（契约 §2.3）
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      return { ok: false, outcomeUnknown: true, error: e instanceof Error ? e.message : String(e) };
     }
     assertMessage("device.act.result", raw);
     const r = raw as {
       ok: boolean;
+      outcomeUnknown?: boolean;
       error?: string;
       notes?: string[];
       gate?: { id: string; what: string; why: string; completionCondition: string };
@@ -1289,6 +1290,7 @@ class RpcExecutor implements Executor {
     };
     return {
       ok: r.ok,
+      ...(r.outcomeUnknown ? { outcomeUnknown:true } : {}),
       error: r.error ?? null,
       ...(r.notes?.length ? { notes: r.notes } : {}),
       ...(r.gate ? { gate: r.gate } : {}),

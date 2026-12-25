@@ -61,7 +61,7 @@ impl Phone for Device {
         Box::pin(async move {
             match Device::act(self, action).await {
                 Err(e)
-                    if loop_device::adb::is_lost(&format!("{e:#}"))
+                    if !matches!(action, Action::Text { .. } | Action::DeleteCharacters { .. } | Action::OpenXhsNote { .. }) && loop_device::adb::is_lost(&format!("{e:#}"))
                         && loop_device::adb::wait_back(&self.serial).await =>
                 {
                     Device::act(self, action).await

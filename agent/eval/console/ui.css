@@ -170,3 +170,43 @@ nav{display:flex;height:43px;overflow:auto;flex-wrap:nowrap;justify-content:spac
 .lens fieldset select{width:auto;max-width:100%;margin:10px 0}.lens input[type=checkbox]{display:inline;width:auto;margin-right:8px}
 @media(max-width:1150px){header{gap:12px}nav{gap:6px;overflow:auto}nav button{padding:6px}}
 @media(max-width:820px){.lensStats{grid-template-columns:repeat(2,1fr)}.lensStats div{padding:12px}.lensStats div:last-child{grid-column:span 2}.lens .layout,.lens .compare{grid-template-columns:1fr}.lens aside{position:static}.lens .scroll{max-height:220px}.lensParts summary code{float:none;margin-left:8px}}
+
+.rd{display:grid;gap:14px;min-width:0;overflow-wrap:anywhere}
+.rd :is(h2,h3){margin:0}
+.rd>.rd-bar h2{font-size:18px}
+.rd :is(p,small){display:block}
+.rd p{font-size:13px;color:var(--dim);margin-top:4px}
+.rd p:empty{display:none}
+.rd-card,.rd-invite{background:var(--panel);border:1px solid var(--line);padding:18px;border-radius:14px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.rd-invite{background:var(--soft);padding:14px;gap:6px}
+.rd-invite input{flex:1;min-width:130px}
+.rd-bar,.rd-flow,.rd-device,.rd-pick{display:flex;flex-wrap:wrap;align-items:center;gap:9px}
+.rd-bar,.rd-device{justify-content:space-between}
+.rd-layout{display:grid;grid-template-columns:minmax(295px,30%) minmax(0,1fr);gap:16px;align-items:start}
+.rd-layout>div:first-child{display:grid;gap:12px;min-width:0}
+.rd .rd-device{width:100%;text-align:left;white-space:normal;flex-wrap:nowrap}
+.rd .rd-device span{min-width:0}
+.rd .rd-device[aria-pressed=true],.rd button[aria-pressed=true]{background:color-mix(in srgb,var(--mint) 8%,var(--panel));border-color:var(--mint)}
+.rd-device strong{font-variant-numeric:tabular-nums}
+.rd-event,.rd-chart{display:grid;align-items:center;gap:12px;grid-template-columns:124px 48px minmax(0,1fr) 85px}
+.rd-event{border-top:1px solid var(--line);padding-top:10px}
+.rd-event small:last-child,.rd-chart span:last-child{text-align:right}
+.rd-event span small{text-align:left!important}
+.rd .rd-chart{grid-template-columns:100px minmax(0,1fr) 80px;border:none;background:none;padding:3px;text-align:left}
+.rd-chart i{display:block;height:7px;border-radius:6px;background:var(--red)}
+.rd-mint{color:var(--mint)}
+.rd-red,.rd .rd-error{color:var(--red)}
+.rd label{color:var(--dim);cursor:pointer;font-size:13px;display:flex;gap:5px;align-items:center}
+.rd label input{width:auto;accent-color:var(--mint)}
+.rd select,.rd button{max-width:100%}
+.rd select{width:auto}
+.rd .rd-device small{margin-top:4px}
+.rd-card .rd-flow{max-width:100%}
+.rd .rd-flow select{flex-shrink:1}
+.rd>.rd-bar h2 small{font-size:13px}
+.rd .rd-card .rd-invite .rd-flow input{width:210px}
+.rd button.primary:hover:not(:disabled){background:var(--fg);opacity:.9}
+.rd details{color:var(--dim)}
+.rd .rd-empty{padding:38px;text-align:center}
+.rd details small{margin-top:7px}
+@media(max-width:850px){.rd-layout{grid-template-columns:minmax(0,1fr)}.rd-card{padding:12px}.rd-event{grid-template-columns:90px 32px minmax(0,1fr) 55px;gap:6px;font-size:12px}.rd{grid-template-columns:minmax(0,1fr)}.rd-flow{max-width:100%}}

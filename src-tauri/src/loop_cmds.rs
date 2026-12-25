@@ -1158,6 +1158,32 @@ pub fn new_thread_impl(state: &AppState, title: String, refs: Vec<String>) -> R<
 }
 
 #[tauri::command]
+pub fn loop_merge_threads(state: State<'_, AppState>, source: String, target: String) -> R<()> {
+    merge_threads_impl(&state, source, target)
+}
+
+pub fn merge_threads_impl(state: &AppState, source: String, target: String) -> R<()> {
+    let engine = &state.engine;
+    if !engine.chats.keys(&source).is_empty() || !engine.chats.keys(&target).is_empty() {
+        return Err("话题正在回复，请稍后再合并".into());
+    }
+    loop_core::chat::merge_threads(&engine.store, &source, &target).map_err(e)?;
+    let mut files = engine.thread_files.lock().unwrap();
+    if let Some(incoming) = files.remove(&source) {
+        let existing = files.entry(target).or_default();
+        for file in incoming {
+            if !existing.contains(&file) {
+                existing.push(file);
+            }
+        }
+    }
+    drop(files);
+    engine.chats.update(&source, |m| *m = Default::default());
+    engine.bus.emit("changed", json!([]));
+    Ok(())
+}
+
+#[tauri::command]
 pub fn loop_delete_thread(state: State<'_, AppState>, thread_id: String) -> R<()> {
     delete_thread_impl(&state, thread_id)
 }
@@ -1877,6 +1903,9 @@ pub(crate) fn chat_request(
             let clip = |v: &str| v.chars().take(180).collect::<String>();
             json!({"id":t.id,"intentId":t.intent_id,"mode":t.mode,"account":t.account_id,
                 "phone":t.phone_id,"app":t.app,"goal":clip(&t.goal),"status":t.status,
+                "stepsTaken":t.steps.len(),"lastStep":t.steps.last().map(|s|clip(s)),
+                "queued":(t.status=="running" && t.run_id.is_none()) ||
+                    (t.mode=="sma" && t.status=="asking" && t.question.is_none()),
                 "at":t.ended_at.unwrap_or(t.created_at),"error":t.error.as_deref().map(clip),
                 "result":t.result.as_deref().map(clip),"canRequestNewCard":t.retry_metrics})
         });
@@ -2203,7 +2232,7 @@ pub(crate) async fn run_turn(
         let modes = engine.chats.modes(tid);
         let task = loop_core::phone_task::get(s, &id).map_err(e)?;
         if modes.stopped {
-            let _ = loop_core::phone_task::stop(s, &id);
+            let _ = loop_core::phone_task::stop_with_reason(s, &id, "话题已停止，未启动这项任务");
         } else if task.mode == "sma" {
             if task.status == "asking" {
                 if let Err(error) = crate::phone_task_cmds::start_sma(engine.clone(), &task)

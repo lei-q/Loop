@@ -121,6 +121,9 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
             }
         }
         let mut params = json!(self.skill.bind(&params)?);
+        if id == "xhs.warmup" && params["topics"].is_null() {
+            params["topics"] = json!([]);
+        }
         if id == "xhs.publish" {
             params["post"] = self.vars["post"].clone();
         }
@@ -139,6 +142,10 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
         let mut current_note = None;
         let mut card: Option<Node> = None;
         let mut outside = 0;
+        let feed_only = id == "xhs.warmup" && params["topics"].as_array().is_some_and(Vec::is_empty);
+        let mut reminded_feed = false;
+        let mut retried_profile = false;
+        let mut consecutive_waits = 0;
         let yield_flag = self.opts.yield_flag.clone();
         let should_yield = || yield_flag.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
         crate::chat::usage::record(self.log.store(), id);
@@ -209,6 +216,9 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
             {
                 return Ok(Outcome::Yielded { checkpoint });
             }
+            if kind != "wait" {
+                consecutive_waits = 0;
+            }
             let refs = &action["fields"];
             let target = || {
                 node(&tree, &action["node"])
@@ -217,12 +227,32 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
             };
             match kind {
                 "done" => {
+                    // A visible creator on the recommended feed is not the signed-in user.
+                    if id == "douyin.profile_sync"
+                        && tree.nodes.iter().any(|n| n.selected && matches!(label(n), "推荐" | "首页"))
+                        && !tree.nodes.iter().any(|n| n.selected && label(n) == "我")
+                    {
+                        if retried_profile {
+                            return Err(anyhow!("仍在抖音推荐页，未能核实本人主页，未更新账号资料").into());
+                        }
+                        retried_profile = true;
+                        history.push(json!({"kind":"rejected","reason":"当前选中首页或推荐，未进入本人主页"}));
+                        continue;
+                    }
                     if id == "xhs.reply_comments" && checkpoint.get("send").is_some() {
                         self.restore_unsent()?;
                         return Err(anyhow!("没找到与审核记录一致的原评论，未发送").into());
                     }
                     let result = results(id, &tree, refs, &progress, &reason)?;
                     return Ok(Outcome::Done { result });
+                }
+                "fail" if feed_only && !reminded_feed &&
+                    (reason.contains("topics") || reason.contains("缺少话题") || reason.contains("未指定话题")) => {
+                    // A legacy model can treat the optional filter as required.
+                    // Give it one fresh observation, without granting any new actions.
+                    reminded_feed = true;
+                    history.push(json!({"kind":"instruction","reason":"当前任务是首页推荐浏览。话题可选，选普通推荐笔记阅读，不要搜索。"}));
+                    continue;
                 }
                 "fail" => return Err(anyhow!("技能未完成：{reason}").into()),
                 "help" => {
@@ -244,7 +274,13 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                         reason,
                     });
                 }
-                "wait" => tokio::time::sleep(Duration::from_secs(1)).await,
+                "wait" => {
+                    consecutive_waits += 1;
+                    if id == "xhs.reply_comments" && consecutive_waits >= 4 {
+                        return Err(anyhow!("小红书连续等待后仍未识别可操作的页面，请核对当前页面").into());
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
                 "back" => {
                     card = None;
                     self.act(&Action::Back).await?;

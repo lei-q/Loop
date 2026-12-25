@@ -7,6 +7,7 @@ import {Diagnostics,Path} from "./paths";
 import {recorded} from "./diagnose";
 import {Performance,Findings,useReports} from "./quality-view";
 import {Assets} from "./asset-view";
+import {DiagnosticPanel} from "./diagnostic-view";
 import {Lens} from "./lens-view";
 import {Atlas} from "./atlas";
 import {Strategies} from "./strategies";
@@ -39,7 +40,8 @@ function App(){
   const busy=useRef(false);
   const [data,setData]=useState<Payload>(),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [library,setLibrary]=useState(false);
-  const [tab,setTab]=useState(location.hash==="#lens"?8:6),[modal,setModal]=useState(false),[target,setTarget]=useState(0);
+  const [remote,setRemote]=useState(location.hash==="#devices");
+  const [tab,setTab]=useState(location.hash==="#lens"?8:location.hash==="#devices"?3:6),[modal,setModal]=useState(false),[target,setTarget]=useState(0);
   useEffect(()=>{let live=true;request({space}).then(d=>{if(live)setData(d)}).catch(e=>setError(e.message));return()=>{live=false}},[space]);
   useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(""),3200);return()=>clearTimeout(t)}},[notice]);
   useEffect(()=>{
@@ -80,9 +82,9 @@ function App(){
   const demo=space==="demo";
   function switchSpace(value:string){
     if(busy.current||value===space)return;
-    setData(undefined);setSpace(value);localStorage.setItem("loop-console-space",value);go(tab===8?8:6);setError("");setFeedError("");
+    setData(undefined);setSpace(value);localStorage.setItem("loop-console-space",value);go(tab===8?8:tab===3?3:6);setError("");setFeedError("");
   }
-  function go(i:number,id=0){history.replaceState(null,"",i===8?"#lens":"/");if(i===1)setLibrary(false);setTarget(id);setTab(i)}
+  function go(i:number,id=0){history.replaceState(null,"",i===8?"#lens":i===3&&remote?"#devices":"/");if(i===1)setLibrary(false);setTarget(id);setTab(i)}
   const [,changeDay]=useState(today);
   useEffect(()=>{const t=setInterval(()=>changeDay(today()),30000);return ()=>clearInterval(t)},[]);
   const s=data?.state;
@@ -110,8 +112,13 @@ function App(){
       {tab===0&&<Source {...props} available={data.available} open={()=>switchSpace("local")} problem={feedError}/>}
       {[0,1,2,7].includes(tab)&&!!view?.conflicts.size&&<button className="link warn" onClick={()=>go(5)}>{view.conflicts.size} 条策略待裁决，查看冲突 →</button>}
       {tab===1&&<div className="filters"><button aria-pressed={!library} onClick={()=>setLibrary(false)}>小红书入口规则</button><button aria-pressed={library} onClick={()=>setLibrary(true)}>提示词与技能版本</button></div>}
-      {tab===3&&<Findings {...props} go={go} {...reports}/>}
-      {tab===8?<Lens key={space} demo={demo}/>:tab===6?<Performance {...props} go={go} {...reports} key={space}/>:tab===7?<><Diagnostics {...props} go={go} evolve/><Findings {...props} go={go} {...reports} review/></>:tab===4?<Atlas s={s} demo={demo} go={go}/>:tab===5?<Strategies {...props} target={target} go={go}/>:tab===0?<Queue {...props} target={target} go={go} key={space+target}/>:tab===1&&library?<Assets {...props}/>:tab===1?<Versions {...props} target={target} go={go} key={space+target}/>:tab===3?<Diagnostics {...props} go={go}/>:<Training {...props}/>}
+      {tab===3&&<div className="filters">
+        <button aria-pressed={!remote} onClick={()=>{setRemote(false);history.replaceState(null,"","/")}}>全局问题</button>
+        <button aria-pressed={remote} onClick={()=>{setRemote(true);history.replaceState(null,"","#devices")}}>测试设备</button>
+      </div>}
+      {tab===3&&remote&&<DiagnosticPanel key={space} demo={demo} open={()=>switchSpace("local")}/>}
+      {tab===3&&!remote&&<Findings {...props} go={go} {...reports}/>}
+      {tab===8?<Lens key={space} demo={demo}/>:tab===6?<Performance {...props} go={go} {...reports} key={space}/>:tab===7?<><Diagnostics {...props} go={go} evolve/><Findings {...props} go={go} {...reports} review/></>:tab===4?<Atlas s={s} demo={demo} go={go}/>:tab===5?<Strategies {...props} target={target} go={go}/>:tab===0?<Queue {...props} target={target} go={go} key={space+target}/>:tab===1&&library?<Assets {...props}/>:tab===1?<Versions {...props} target={target} go={go} key={space+target}/>:tab===3?remote?null:<Diagnostics {...props} go={go}/>:<Training {...props}/>}
       <footer><span>案例与候选版本仅保存在本机 · {demo?"示例":"内部"}工作区</span><span>生效改动　{view?.effective.map(i=>"R"+i).join("、")||"R0"}　·　引擎 {data.engine}</span></footer>
       {JSON.stringify(s.base)!==JSON.stringify(xhsGuide)&&<p className="warn">仓库 Skill 已变化。本工作区保留原来的基线，导出前请核对差异。</p>}
       {modal&&<ImportBox {...props} close={()=>setModal(false)} done={()=>{setModal(false);go(0,-Date.now())}}/>}
