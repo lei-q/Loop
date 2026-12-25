@@ -1252,6 +1252,19 @@ const handlers: Record<string, (a: any) => any> = {
   loop_teach_cancel: () => { teach = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false }; return null; },
   loop_audio: (a: any) => { (window as any).__audio = a.serial; return null; },
   loop_audio_state: () => ({ serial: (window as any).__audio ?? null, error: null }),
+  loop_phone_speech: async ({ serial, requestId }: { serial: string; requestId: string }) => {
+    if (q0.has("noSpeech")) throw "未找到本地 SenseVoice 模型，请将模型和词表放入设置目录的 asr 文件夹";
+    diagnosing.add(requestId);
+    const emit = (data: unknown) => (window as any).__mockEmit?.("loop://speech/" + requestId, data);
+    emit("ready");
+    const sample = ["我们今天来看一款新产品。", "这款产品明天开始发货。", "商品详情可以查看页面下方。"];
+    while (diagnosing.has(requestId) && serial === (window as any).__audio) {
+      const text = sample.shift();
+      if (text) emit({ text, startMs: Date.now() - 2000, endMs: Date.now() });
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    diagnosing.delete(requestId);
+  },
   loop_routines: () => ({
     rows:accounts.map(a=>{
       const p=board.plans.find(p=>p.accountId===a.id);

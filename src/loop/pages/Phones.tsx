@@ -15,6 +15,7 @@ import { startTeach, useTeach } from "../ui/Teach";
 import { RemoveSheet, Rename } from "../ui/Manage";
 import { AppDiagnosis, Diagnose } from "../ui/Diagnose";
 import { TextWatch } from "../ui/TextWatch";
+import { SpeechPanel } from "../ui/SpeechPanel";
 import { getTransport, tauriTransport } from "../transport";
 import { fsize } from "../ui/Files";
 import { Sheet } from "../ui/Sheet";
@@ -275,6 +276,7 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
               ))}
             </div>
             <div className="pd2-b">
+              {getTransport() === tauriTransport && <SpeechPanel key={p.serial} phone={p}/>}
               {tab === "overview" && <DeviceOverview key={p.id} ctx={ctx} p={p} tick={tick} pick={accountId} info={info}
                 offline={offline} status={status} connection={connection} setTab={setTab} />}
               {tab === "apps" && <AppsTab key={p.id} ctx={ctx} p={p} info={info} err={infoErr} reload={loadInfo} />}

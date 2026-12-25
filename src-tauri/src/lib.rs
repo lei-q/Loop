@@ -29,6 +29,7 @@ mod mcp_client;
 mod native_mirror;
 mod pair_cmds;
 mod phone_engine_settings;
+mod phone_speech;
 mod phone_task_cmds;
 mod phone_decision;
 mod phone_tools;
@@ -560,6 +561,7 @@ pub fn run() {
             loop_cmds::loop_save_docx,
             loop_cmds::loop_audio,
             loop_cmds::loop_audio_state,
+            phone_speech::loop_phone_speech,
             business::loop_business_read,
             business::loop_business_open,
             business::loop_business_draft,

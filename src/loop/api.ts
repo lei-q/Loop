@@ -435,6 +435,7 @@ export const loop = {
   diagnose: (serial: string) => invoke<DiagCheck[]>("loop_diagnose", { serial }),
   diagnoseApp: (phoneId: string, pkg: string, requestId: string) => desktopSetting<DiagCheck[]>("loop_diagnose_app", { phoneId, package: pkg, requestId }),
   stopDiagnosis: (requestId: string) => desktopSetting<void>("loop_stop_diagnosis", { requestId }),
+  phoneSpeech: (serial: string, requestId: string) => desktopSetting<void>("loop_phone_speech", { serial, requestId }),
   watchApp: (phoneId: string, requestId: string, spec: WatchSpec) =>
     desktopSetting<{frames: number; changes: number; matched: boolean}>("loop_watch_app", { phoneId, requestId, spec }),
   rebootPhone: (phoneId: string) => invoke("loop_reboot_phone", { phoneId }),

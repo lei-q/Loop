@@ -1144,6 +1144,10 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .pc-h { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg2); }
 .pc .acts { display: flex; gap: 8px; }
 .pc-ctl { width: 280px; display: grid; gap: 8px; flex: none; }
+.speech-panel { display:grid; gap:8px; margin-bottom:12px; padding:12px; font-size:13px; overflow-wrap:anywhere; }
+.speech-panel .row { flex-wrap:wrap; }
+.speech-lines { max-height:168px; overflow:auto; }
+.speech-lines time { font-variant-numeric:tabular-nums; font-size:12px; }
 .pd2 { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 20px 28px; overflow: auto; }
 .pd2-h { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .pd2-h h2 { font-size: 20px; font-weight: 500; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

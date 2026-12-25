@@ -14,10 +14,10 @@ use tokio_util::sync::CancellationToken;
 static RUNNING: LazyLock<Mutex<HashMap<String, CancellationToken>>> =
     LazyLock::new(Default::default);
 
-struct Inspection(String);
+pub(crate) struct Inspection(String);
 
 impl Inspection {
-    fn start(id: String) -> Result<(Self, CancellationToken), String> {
+    pub(crate) fn start(id: String) -> Result<(Self, CancellationToken), String> {
         let token = CancellationToken::new();
         let mut runs = RUNNING.lock().unwrap();
         if runs.contains_key(&id) || !loop_core::engine_host::safe_package_id(&id) {

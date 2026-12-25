@@ -38,10 +38,28 @@ struct Playing {
     stats: Arc<Stats>,
 }
 
-#[derive(Default)]
 pub struct Stats {
     pub bytes: std::sync::atomic::AtomicU64,
     pub loud_samples: std::sync::atomic::AtomicU64,
+    speech: tokio::sync::broadcast::Sender<SpeechFrame>,
+}
+
+/// Local receipt time and source packet PTS. Each subscriber belongs to one playback only.
+#[derive(Clone)]
+pub struct SpeechFrame {
+    pub pcm: Arc<[u8]>,
+    pub pts_us: u64,
+    pub received_ms: u64,
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self {
+            bytes: Default::default(),
+            loud_samples: Default::default(),
+            speech: tokio::sync::broadcast::channel(128).0,
+        }
+    }
 }
 
 /// The one phone whose sound is playing on this computer.
@@ -80,23 +98,41 @@ impl AudioPlayer {
         }
     }
 
+    pub fn speech_frames(
+        &self,
+        serial: &str,
+    ) -> Result<(
+        tokio::sync::broadcast::Receiver<SpeechFrame>,
+        CancellationToken,
+    )> {
+        let current = self.cur.lock().unwrap();
+        let playing = current
+            .as_ref()
+            .filter(|p| p.serial == serial && !p.cancel.is_cancelled())
+            .context("请先在电脑上播放这部手机的声音")?;
+        Ok((playing.stats.speech.subscribe(), playing.cancel.clone()))
+    }
+
     /// Play `serial`'s sound here (stops any other phone's). Returns once sound is flowing,
     /// or with the reason it can't (old Android, no output device…).
     pub async fn start(self: &Arc<Self>, serial: &str) -> Result<()> {
-        self.stop();
         let cancel = CancellationToken::new();
         let ended = Arc::new(Mutex::new(None));
         let stats = Arc::new(Stats::default());
-        *self.cur.lock().unwrap() = Some(Playing {
+        let previous = self.cur.lock().unwrap().replace(Playing {
             serial: serial.to_string(),
             cancel: cancel.clone(),
             ended: ended.clone(),
             stats: stats.clone(),
         });
+        if let Some(previous) = previous {
+            previous.cancel.cancel();
+        }
         match self
             .open(serial, cancel.clone(), ended.clone(), stats)
             .await
         {
+            Ok(()) if cancel.is_cancelled() => bail!("手机声音已停止或切换"),
             Ok(()) => Ok(()),
             Err(e) => {
                 cancel.cancel();
@@ -154,7 +190,12 @@ impl AudioPlayer {
             .trim()
             .parse()
             .context("parse forwarded port")?;
-        let res = self.connect(serial, scid, port, cancel, ended, stats).await;
+        let res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(anyhow!("已停止播放")),
+            result = tokio::time::timeout(Duration::from_secs(20), self.connect(serial, scid, port, cancel.clone(), ended, stats)) =>
+                result.unwrap_or_else(|_| Err(anyhow!("等待手机声音服务超时"))),
+        };
         let _ = adb::run_serial(serial, &["forward", "--remove", &format!("tcp:{port}")]).await;
         res
     }
@@ -286,8 +327,9 @@ impl AudioPlayer {
                         return Some("声音数据不对".to_string());
                     }
                     buf.resize(size, 0);
-                    if sock.read_exact(&mut buf).await.is_err() {
-                        return Some("手机断开了".to_string());
+                    tokio::select! {
+                        _ = cancel.cancelled() => return None,
+                        r = sock.read_exact(&mut buf) => if r.is_err() { return Some("手机断开了".to_string()); }
                     }
                     if u64::from_be_bytes(head[0..8].try_into().unwrap()) >> 63 == 1 {
                         continue; // config packet (none for raw, but be safe)
@@ -296,6 +338,12 @@ impl AudioPlayer {
                     let loud = buf.as_chunks::<2>().0.iter().filter(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() > 64).count();
                     stats.loud_samples.fetch_add(loud as u64, Ordering::Relaxed);
                     push_pcm(&queue, &buf);
+                    if stats.speech.receiver_count() > 0 {
+                        let pts_us = u64::from_be_bytes(head[0..8].try_into().unwrap()) & ((1u64 << 62) - 1);
+                        let received_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default().as_millis() as u64;
+                        let _ = stats.speech.send(SpeechFrame { pcm: Arc::from(buf.as_slice()), pts_us, received_ms });
+                    }
                 }
             }
             .await;
@@ -458,6 +506,34 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires two authorized Android 11+ devices and an output device"]
+    async fn switch_and_stop_audio_without_recording() -> Result<()> {
+        let jar = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../src-tauri/resources/scrcpy-server");
+        let player = AudioPlayer::new(jar);
+        let mut previous: Option<CancellationToken> = None;
+        for var in ["LOOP_AUDIO_PHONE_A", "LOOP_AUDIO_PHONE_B"] {
+            let serial = std::env::var(var)?;
+            player.start(&serial).await?;
+            if let Some(token) = previous {
+                assert!(token.is_cancelled());
+            }
+            assert_eq!(player.current().as_deref(), Some(serial.as_str()));
+            assert!(player.speech_frames("different").is_err());
+            let (mut frames, cancel) = player.speech_frames(&serial)?;
+            previous = Some(cancel);
+            let frame = tokio::time::timeout(Duration::from_secs(5), frames.recv()).await??;
+            assert!(!frame.pcm.is_empty() && frame.pcm.len().is_multiple_of(4));
+            assert!(player.stats().0 > 0);
+        }
+        player.stop();
+        assert!(previous.unwrap().is_cancelled());
+        assert!(player.current().is_none());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        Ok(())
+    }
 
     #[test]
     fn queue_keeps_frames_whole_and_bounded() {
