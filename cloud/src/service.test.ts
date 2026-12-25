@@ -16,7 +16,7 @@ import {
 } from "../../engine/src/feedback/cloud-contract.ts";
 import { buildTelemetryPackage, type TelemetryPackage } from "../../engine/src/feedback/telemetry.ts";
 import type { AnyTrajectoryEvent } from "../../engine/src/trajectory/events.ts";
-import { canonicalJson, packageDigest, signEd25519 } from "./protocol.ts";
+import { appHashOf, canonicalJson, packageDigest, signEd25519 } from "./protocol.ts";
 import { EvolutionCloudService, type CloudServiceConfig } from "./service.ts";
 
 const AT = "2026-12-17T02:00:00.000Z";
@@ -153,11 +153,13 @@ function telemetryFor(prefix: string, createdAt = AT, failures = 3): TelemetryPa
 function pkgFor(
   install: Install,
   prefix: string,
-  opts: { createdAt?: string; consent?: "samples" | "aggregate"; failures?: number } = {},
+  opts: { createdAt?: string; consent?: "samples" | "aggregate"; failures?: number; app?: string; engineVersion?: string } = {},
 ): CloudEvolutionPackage {
+  const telemetry = telemetryFor(prefix, opts.createdAt ?? AT, opts.failures ?? 3);
   return buildCloudPackageFromTelemetry({
-    telemetry: telemetryFor(prefix, opts.createdAt ?? AT, opts.failures ?? 3),
-    installation: { anonymousId: install.anonymousId, clientVersion: "0.1.43", engineVersion: "0.1.43", platform: "darwin" },
+    telemetry: opts.app ? JSON.parse(JSON.stringify(telemetry).replaceAll(APP, opts.app)) : telemetry,
+    ...(opts.app ? { scope: "app", app: { packageName: opts.app, version: "2.0.0" } } : {}),
+    installation: { anonymousId: install.anonymousId, clientVersion: "0.1.43", engineVersion: opts.engineVersion ?? "0.1.43", platform: "darwin" },
     consent: { mode: opts.consent ?? "samples", policyVersion: "2026-12-16" },
     installationSecret: install.secret,
     signer: ed25519Signer(install.keyId, createPrivateKey(install.privatePem)),
@@ -205,6 +207,35 @@ function resign(pkg: CloudEvolutionPackage, install: Install): CloudEvolutionPac
 }
 
 describe("云端服务：校验、隐私门、幂等与限额", () => {
+  test("两种应用和两个引擎主版本分别签发，不互相覆盖候选和研究提案", t => {
+    const clients = [newInstall(), newInstall()];
+    const service = makeService(clients);
+    t.after(() => service.close());
+    for (const app of [APP, "com.example.other"]) {
+      for (const engineVersion of ["0.2.39", "1.0.0"]) {
+        for (const [index, client] of clients.entries()) {
+          const pkg = pkgFor(client, app + engineVersion + index, { app, engineVersion });
+          assert.equal(ingest(service, pkg).body.status, "accepted");
+        }
+      }
+    }
+    assert.equal(service.status().bundles, 4);
+    for (const app of [APP, "com.example.other"]) {
+      for (const engineMajor of [0, 1]) {
+        const appHash = appHashOf(app);
+        const { bundles } = service.pullBundles({ appHash, engineMajor });
+        assert.equal(bundles.length, 1);
+        const b = bundles[0]!;
+        assert.equal(b.manifest?.appHash, appHash);
+        assert.equal(b.compatibility.engineMajor, engineMajor);
+        assert.equal(b.candidates.length, 1);
+        assert.equal(b.proposals?.length, 1);
+        assert.deepEqual(b.manifest?.dependencies, [{ candidateId: b.candidates[0]!.id, fixtures: [0, 1] }]);
+        assert.ok(checkBundleSafety(b).ok);
+      }
+    }
+    assert.deepEqual(service.pullBundles({ appHash: appHashOf("other.app") }).bundles, []);
+  });
   test("合法包接收；重复 packageId 返回 duplicate；样本 sampleId 去重；坏包按原因拒绝并审计", () => {
     const a = newInstall();
     const service = makeService([a]);
@@ -439,6 +470,8 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.equal(service.status().installs, 1);
     assert.equal(service.status().aggregate?.skills[0]?.status, "observing");
     assert.deepEqual(service.withdrawals().ids, [bundle.bundleId]);
+    assert.ok(service.receipt(bundle.bundleId, { installationId: a.anonymousId, status: "reverted" }).ok);
+    assert.equal(service.status().receipts, 0);
     assert.equal(ingest(service, old).body.status, "rejected");
     assert.equal(service.eraseFeedback(a.keyId, a.anonymousId, NOW).duplicate, true);
     assert.equal(service.status().packages, 1);

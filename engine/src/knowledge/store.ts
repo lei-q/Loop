@@ -446,7 +446,7 @@ export class KnowledgeStore {
     if (!this.writes) return this.transaction(s => s.recordBuiltinProposals(bundleId, rollbackId, proposals));
     let added = 0;
     for (const proposal of proposals) {
-      if (this.builtin.proposals.some((p) => p.proposal.id === proposal.id)) continue;
+      if (this.builtin.proposals.some((p) => p.bundleId === bundleId && p.proposal.id === proposal.id)) continue;
       this.builtin.proposals.push({ bundleId, rollbackId, proposal: structuredClone({ ...proposal, state: "pending" }) });
       added++;
     }
@@ -516,10 +516,12 @@ export class KnowledgeStore {
   ): { ok: boolean; error?: string; rolledBack: { nodes: number; edges: number; playbooks: number; negatives: number; annotations: number } } {
     if (!this.writes) return this.transaction(s => s.rollbackBuiltinBundle(rollbackId, _now));
     const rolledBack = { nodes: 0, edges: 0, playbooks: 0, negatives: 0, annotations: 0 };
+    const before = this.builtin.proposals.length;
+    this.builtin.proposals = this.builtin.proposals.filter(p => p.rollbackId !== rollbackId);
     const contribution = this.builtin.contributions.find((c) => c.rollbackId === rollbackId);
     if (!contribution) {
       const affected = this.builtin.candidates.filter(c => c.rollbackId === rollbackId && c.state !== "rolled_back");
-      if (!affected.length) return { ok: false, error: `没有回滚记录：${rollbackId}`, rolledBack };
+      if (!affected.length && this.builtin.proposals.length === before) return { ok: false, error: `没有回滚记录：${rollbackId}`, rolledBack };
       for (const c of affected) {
         c.state = "rolled_back";
         rolledBack.nodes += c.navigationGraph?.nodes.length ?? 0;

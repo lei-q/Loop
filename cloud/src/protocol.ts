@@ -114,6 +114,7 @@ export interface Proposal {
 }
 
 export interface BuiltinBundle {
+  manifest?: import("../../engine/src/feedback/bundle-manifest.ts").BundleManifest;
   schemaVersion: 1;
   bundleId: string;
   issuedAt: string;

@@ -1,5 +1,5 @@
 import { aggregatePackages, researchFromClusters, type AggregateResult } from "./aggregate.ts";
-import { buildBundleFromAggregate } from "./bundle.ts";
+import { buildAppBundles } from "./bundle.ts";
 import { compare } from "./evaluation.ts";
 import {
   appHashOf,
@@ -359,13 +359,7 @@ export class EvolutionCloudService {
     const research = researchFromClusters(aggregate.clusters, { now: at, minInstalls, researchMinCount });
     this.store.saveResearch(research);
 
-    let engineMajor = this.cfg.engineMajor;
-    if (engineMajor === undefined) {
-      const last = packages[packages.length - 1];
-      const m = last ? /^(\d+)\./.exec(last.pkg.installation.engineVersion) : null;
-      engineMajor = m ? Number(m[1]) : 0;
-    }
-    const bundle = buildBundleFromAggregate(aggregate, research, {
+    const bundles = buildAppBundles(aggregate, research, {
       bundleKeyId: this.cfg.bundleKeyId,
       bundlePrivateKeyPem: this.cfg.bundlePrivateKeyPem,
       now,
@@ -373,10 +367,10 @@ export class EvolutionCloudService {
       proposalTtlDays: this.cfg.proposalTtlDays ?? DEFAULTS.proposalTtlDays,
       minClientVersion: this.cfg.minClientVersion ?? DEFAULTS.minClientVersion,
       ...(this.cfg.maxClientVersion ? { maxClientVersion: this.cfg.maxClientVersion } : {}),
-      engineMajor,
+      ...(this.cfg.engineMajor !== undefined ? { engineMajor: this.cfg.engineMajor } : {}),
     });
-    if (!bundle) return { aggregate, research, bundleId: null };
-    if (!this.store.bundle(bundle.bundleId)) {
+    for (const bundle of bundles) {
+      if (this.store.bundle(bundle.bundleId)) continue;
       this.store.saveBundle({ bundleId: bundle.bundleId, bundle, createdAt: at });
       this.store.audit({
         at,
@@ -389,7 +383,7 @@ export class EvolutionCloudService {
         },
       });
     }
-    return { aggregate, research, bundleId: bundle.bundleId };
+    return { aggregate, research, bundleId: bundles[0]?.bundleId ?? null };
   }
 
   close(): void { this.store.close(); }
@@ -436,7 +430,7 @@ export class EvolutionCloudService {
   }
 
   /** 有新用户导航特征的包必须先过审核和内测，旧的本机联调服务仍可发送旧格式候选。 */
-  pullBundles(query: { installationId?: string; clientVersion?: string; engineMajor?: number }): { bundles: BuiltinBundle[] } {
+  pullBundles(query: { installationId?: string; clientVersion?: string; engineMajor?: number; appHash?: string }): { bundles: BuiltinBundle[] } {
     const now = this.now();
     const bundles = this.store
       .bundles()
@@ -447,6 +441,11 @@ export class EvolutionCloudService {
         return !!release && !!query.installationId && inCohort(release, query.installationId, this.policy);
       })
       .filter((b) => Date.parse(b.expiresAt) > now)
+      .filter(b => {
+        if (!query.appHash) return true;
+        if (b.manifest) return b.manifest.appHash === query.appHash;
+        return b.fixtures.length > 0 && b.fixtures.every(f => (f as { appHash?: string })?.appHash === query.appHash);
+      })
       .filter((b) => query.engineMajor === undefined || b.compatibility.engineMajor === query.engineMajor)
       .filter((b) => {
         if (!query.clientVersion) return true;
@@ -498,7 +497,11 @@ export class EvolutionCloudService {
     const installationId = typeof body.installationId === "string" ? body.installationId : "";
     const release = this.store.release(bundleId);
     const receipts = this.store.receipts().filter(r => r.bundleId === bundleId && r.installationId === installationId);
-    if (release && !receipts.some(r => r.status === "downloaded")) return { ok: false, error: "not_in_cohort" };
+    if (release && !receipts.some(r => r.status === "downloaded")) {
+      // 删除反馈或留存清理后，客户端仍须完成离线撤回，避免补写已删除的回执。
+      if (release.stage === "withdrawn" && status === "reverted") return { ok: true };
+      return { ok: false, error: "not_in_cohort" };
+    }
     if (status === "usage") {
       const { counters, sinceMs, throughMs } = body;
       if (sinceMs !== undefined && sinceMs <= this.store.erasedThrough(installationId)) return { ok: false, error: "erased" };

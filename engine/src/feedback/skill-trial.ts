@@ -8,7 +8,7 @@ import type { SkillContent } from "../skills/content.ts";
 import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
 import { checkBundleSafety, verifyBuiltinBundle, type BuiltinBundle } from "./builtin-bundle.ts";
 import { appHashOf, canonicalJson } from "./cloud-contract.ts";
-import { NAV_LABELS } from "./cloud-profile.ts";
+import { replay, shape } from "./bundle-fixture.ts";
 import type { NavigationSample } from "./navigation-sample.ts";
 import type { AppEnvironment } from "../shared/page-features.ts";
 
@@ -21,49 +21,6 @@ export interface SkillTrial {
   playbook: Playbook;
   bundleId: string;
   expires: number;
-}
-
-/** 只接受固定导航子集。拒绝坐标、参数、自由标签和额外字段。 */
-function shape(primitive: string, text?: string) {
-  if (primitive === "act.back" && !text) return { primitive };
-  if (primitive === "act.tap" && text && NAV_LABELS.has(text)) return { primitive, target: { text } };
-  return null;
-}
-
-/** 对照每条签名样本的请求、执行结果和应用逐步重放，不能只相信最后的 success。 */
-function replay(raw: unknown, appHash: string, content: SkillContent): boolean {
-  const f = raw as { appHash: string; expected: { outcome: string }; events: AnyTrajectoryEvent[] };
-  if (f.appHash !== appHash || f.expected?.outcome !== "success" || !Array.isArray(f.events)) return false;
-  const end = f.events.at(-1);
-  if (f.events[0]?.type !== "RunStarted" || end?.type !== "RunFinished" || end.payload.outcome !== "success") return false;
-  let seen = false,
-    pending = false,
-    index = 0;
-  for (const e of f.events.slice(1, -1)) {
-    switch (e.type) {
-      case "ObservationTaken":
-        if (e.payload.package !== appHash) return false;
-        seen = true;
-        break;
-      case "ActionRequested": {
-        const action = shape(e.payload.primitive, e.payload.target?.text);
-        if (!seen || pending || !action || index >= content.steps.length || canonicalJson(action) !== canonicalJson(content.steps[index]))
-          return false;
-        pending = true;
-        break;
-      }
-      case "ActionExecuted":
-        if (!pending || !e.payload.ok || !e.payload.screen_changed) return false;
-        pending = false;
-        index++;
-        break;
-      case "ModelCalled":
-        break;
-      default:
-        return false;
-    }
-  }
-  return !pending && index === content.steps.length;
 }
 
 function matches(pb: Playbook, content: SkillContent, store: KnowledgeStore) {
@@ -117,6 +74,7 @@ export function eligibleSkills(
         if (
           !b ||
           b.bundleId !== c.bundleId ||
+          (b.manifest && b.manifest.appHash !== hash) ||
           !verifyBuiltinBundle(b, { now, clientVersion, engineMajor: Number(clientVersion.split(".")[0]), publicKeys }).ok ||
           !checkBundleSafety(b).ok
         )
@@ -140,7 +98,7 @@ export function eligibleSkills(
       )
         continue;
       const fixtures = b.fixtures.filter((f) => (f as { candidateId?: string })?.candidateId === c.id);
-      if (fixtures.length < 2 || !fixtures.every((f) => replay(f, hash, content))) continue;
+      if (!b.manifest && (fixtures.length < 2 || !fixtures.every((f) => replay(f, hash, content)))) continue;
       const navigation = signed[0]!.navigation;
       if (navigation) {
         if (environment?.version !== navigation.version || environment.locale.split(/[-_]/)[0] !== navigation.language ||

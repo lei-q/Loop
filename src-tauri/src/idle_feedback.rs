@@ -120,11 +120,14 @@ fn permitted(path: &str, body: &str, grant: &Consent) -> bool {
                 .is_some_and(|t| t.timestamp_millis() >= grant.since_ms);
     }
     if let Some(query) = path.strip_prefix("/v1/evolution/bundles?") {
-        return body.is_empty()
-            && query.len() <= 256
-            && query
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_.=&".contains(&c));
+        static QUERY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"^installationId=anon-[a-f0-9]{24}&clientVersion=[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}",
+                r"&engineMajor=[0-9]{1,5}(&appHash=app-[a-f0-9]{16})?$"
+            ))
+            .unwrap()
+        });
+        return body.is_empty() && QUERY.is_match(query);
     }
     let Ok(receipt) = serde_json::from_str::<Value>(body) else {
         return false;
@@ -219,6 +222,7 @@ async fn send_request(origin: &str, r: Request) -> Result<Value> {
     // 保留上报的业务拒绝与限流原因，交给引擎分别隔离或退避。
     ensure!(
         response.status().is_success()
+            || (r.path.ends_with("/receipt") && response.status().as_u16() == 400)
             || (r.path == "/v1/evolution/ingest"
                 && matches!(response.status().as_u16(), 400 | 413 | 422 | 429)),
         "回流服务未成功应答"
@@ -567,11 +571,19 @@ mod tests {
     fn local_routes_are_bounded_by_consent() {
         let mut grant = consent(&settings(), "phone").unwrap();
         grant.mode = "receive".into();
+        let path = "/v1/evolution/bundles?installationId=anon-0123456789abcdef01234567&clientVersion=0.2.39&engineMajor=0";
+        assert!(permitted(path, "", &grant));
         assert!(permitted(
-            "/v1/evolution/bundles?installationId=test",
+            &format!("{path}&appHash=app-0123456789abcdef"),
             "",
             &grant
         ));
+        assert!(!permitted(
+            &format!("{path}&appHash=com.example.app"),
+            "",
+            &grant
+        ));
+        assert!(!permitted(&format!("{path}&note=private"), "", &grant));
         assert!(!permitted(
             "/v1/evolution/ingest",
             r#"{"consent":{"mode":"receive"}}"#,

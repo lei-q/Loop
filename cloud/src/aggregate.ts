@@ -112,21 +112,25 @@ function addCapped(list: string[], values: readonly string[], cap = 20): void {
 /** 仅从完整的只读导航序列提炼，不把用户上报的任意参数作为动作下发。 */
 export function skillStepsFromEvents(events: readonly unknown[]): SkillStepDraft[] | null {
   const steps: SkillStepDraft[] = [];
+  const frames = events as { type: string; payload: Record<string, unknown> }[];
+  if (frames[0]?.type !== "RunStarted" || frames.at(-1)?.type !== "RunFinished") return null;
   let pending = false;
-  for (const raw of events) {
-    const { type, payload } = raw as { type: string; payload: Record<string, unknown> };
-    if (type === "ActionRequested") {
-      if (pending || steps.length >= 40) return null;
+  let observed = false;
+  for (const { type, payload } of frames.slice(1, -1)) {
+    if (type === "ObservationTaken") observed = true;
+    else if (type === "ModelCalled") continue;
+    else if (type === "ActionRequested") {
+      if (!observed || pending || steps.length >= 12 || Object.keys(payload.args as object).length) return null;
       const label = (payload.target as { text?: string } | null)?.text;
       if (payload.primitive === "act.tap" && label && ["设置", "通用设置", "首页", "菜单", "返回", "搜索"].includes(label)) {
         steps.push({ primitive: "act.tap", target: { text: label } });
-      } else if (payload.primitive === "act.back") steps.push({ primitive: "act.back" });
+      } else if (payload.primitive === "act.back" && !label) steps.push({ primitive: "act.back" });
       else return null;
       pending = true;
     } else if (type === "ActionExecuted") {
-      if (!pending || payload.ok !== true) return null;
+      if (!pending || payload.ok !== true || payload.screen_changed !== true) return null;
       pending = false;
-    }
+    } else return null;
   }
   return steps.length && !pending ? steps : null;
 }

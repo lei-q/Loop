@@ -1,4 +1,5 @@
 import type { AggregateResult, SkillDraft } from "./aggregate.ts";
+import { bundleManifest } from "../../engine/src/feedback/bundle-manifest.ts";
 import {
   BUNDLE_SCHEMA_VERSION,
   MAX_BUNDLE_BYTES,
@@ -61,8 +62,34 @@ function proposalFromResearch(r: ResearchItem, cfg: BundleBuildConfig, createdAt
   };
 }
 
-export function buildBundleFromAggregate(
+/** 按源引擎主版本和应用分发。跨应用研究保留在调试台。 */
+export function buildAppBundles(
   aggregate: AggregateResult,
+  research: readonly ResearchItem[],
+  cfg: Omit<BundleBuildConfig, "engineMajor"> & { engineMajor?: number },
+): BuiltinBundle[] {
+  const groups = new Map<string, { engineMajor: number; skills: SkillDraft[]; research: ResearchItem[] }>();
+  function group(app: string, bucket: string) {
+    const engineMajor = Number(bucket.split(".")[0]);
+    if (cfg.engineMajor !== undefined && cfg.engineMajor !== engineMajor) return;
+    const key = app + "|" + engineMajor;
+    if (!groups.has(key)) groups.set(key, { engineMajor, skills: [], research: [] });
+    return groups.get(key)!;
+  }
+  for (const skill of aggregate.skills) group(skill.appHash, skill.group)?.skills.push(skill);
+  for (const item of research) {
+    if (item.app) group(item.app, item.clusterKey)?.research.push(item);
+  }
+  const bundles: BuiltinBundle[] = [];
+  for (const { engineMajor, skills, research } of groups.values()) {
+    const bundle = buildBundleFromAggregate({ skills }, research, { ...cfg, engineMajor });
+    if (bundle) bundles.push(bundle);
+  }
+  return bundles;
+}
+
+export function buildBundleFromAggregate(
+  aggregate: Pick<AggregateResult, "skills">,
   research: readonly ResearchItem[],
   cfg: BundleBuildConfig,
 ): BuiltinBundle | null {
@@ -95,12 +122,18 @@ export function buildBundleFromAggregate(
 
   if (candidates.length === 0 && proposals.length === 0) return null;
 
+  const apps = new Set([...aggregate.skills.map(s => s.appHash), ...research.map(r => r.app)]);
+  const app = [...apps][0];
+  if (apps.size !== 1 || !app) throw new Error("签名包必须对应单个应用");
+  const manifest = bundleManifest(app, candidates, fixtures);
+
   const compatibility: BuiltinBundle["compatibility"] = {
     minClient: cfg.minClientVersion,
     ...(cfg.maxClientVersion ? { maxClient: cfg.maxClientVersion } : {}),
     engineMajor: cfg.engineMajor,
   };
   const content = {
+    manifest,
     candidates,
     proposals: proposals.map(({ createdAt, expiresAt, ...p }) => p),
     fixtures,
@@ -111,6 +144,7 @@ export function buildBundleFromAggregate(
   // 内容摘要确定版本后，再给每个版本分配独立的撤回范围。
   for (const candidate of candidates) candidate.rollbackId = "rb-" + shortHash(bundleId + ":" + candidate.id, 16);
   const unsigned: Omit<BuiltinBundle, "signature"> = {
+    manifest,
     schemaVersion: BUNDLE_SCHEMA_VERSION,
     bundleId,
     issuedAt,

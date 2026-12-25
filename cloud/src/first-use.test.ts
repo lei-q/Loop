@@ -14,7 +14,7 @@ import { authorizedTelemetry, bundleUsage } from "../../engine/src/evolution/cyc
 import { buildCloudPackageFromTelemetry, ed25519Signer, newInstallation } from "../../engine/src/feedback/cloud-contract.ts";
 import { syncIdleFeedback } from "../../engine/src/feedback/idle-sync.ts";
 import { EvolutionCloudService } from "./service.ts";
-import { canonicalJson, sha256Hex, shortHash } from "./protocol.ts";
+import { appHashOf, canonicalJson, sha256Hex, shortHash, signEd25519 } from "./protocol.ts";
 import { installBuiltinBundle, type BuiltinBundle } from "../../engine/src/feedback/builtin-bundle.ts";
 import type { Evaluation } from "./evaluation.ts";
 import { firstUsePlanner } from "../../engine/src/feedback/first-use.ts";
@@ -127,6 +127,24 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   const bundle = service.bundleRecords()[0]!;
   assert.equal(bundle.candidates.length, 1);
   assert.equal(bundle.fixtures.length, 2);
+  const nav = bundle.candidates[0]!.navigation!;
+  assert.deepEqual(bundle.manifest?.profiles, [{ version: env.version, language: "zh", layout: nav.from.layout,
+    pages: [nav.from.skeleton, nav.to.skeleton] }]);
+  const isolated = KnowledgeStore.open(join(root, "invalid", "knowledge"));
+  const context = { store: isolated, app, now: Date.now(), clientVersion: version, engineMajor: 0, publicKeys };
+  assert.equal(installBuiltinBundle(bundle, { ...context, app: "other.app" }).ok, false);
+  for (const change of ["dependency", "missing", "fixture", "profile"]) {
+    const { signature, ...bad } = structuredClone(bundle);
+    if (change === "dependency") bad.manifest!.dependencies[0]!.to = nav.from.skeleton;
+    if (change === "missing") bad.fixtures.pop();
+    if (change === "fixture") (bad.fixtures[0] as { appHash: string }).appHash = appHashOf("other.app");
+    if (change === "profile") bad.manifest!.profiles[0]!.version = "10.0.0";
+    signature.value = signEd25519(release.privateKey.export({ type: "pkcs8", format: "pem" }).toString(), Buffer.from(canonicalJson(bad)));
+    const invalid = installBuiltinBundle({ ...bad, signature }, context);
+    assert.ok(!invalid.ok && invalid.code === "bad_candidate", change);
+  }
+  assert.deepEqual(isolated.listBuiltinCandidates(), []);
+  assert.equal(isolated.signedBundle(bundle.bundleId), undefined);
   const query = { installationId: recipient.anonymousId, clientVersion: version, engineMajor: 0 };
   const reviewer = { name: "review", role: "reviewer" as const };
   const publisher = { name: "publish", role: "publisher" as const };
@@ -146,7 +164,7 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
     writeFileSync(join(rootC, "cloud/keys.json"), JSON.stringify(publicKeys));
     writeFileSync(join(rootC, "scope.json"), JSON.stringify({ app }));
     const local = KnowledgeStore.open(join(rootC, "knowledge"));
-    const installed = installBuiltinBundle(bundle as BuiltinBundle, { store: local, now: Date.now(), clientVersion: version, engineMajor: 0, publicKeys });
+    const installed = installBuiltinBundle(bundle as BuiltinBundle, { store: local, app, now: Date.now(), clientVersion: version, engineMajor: 0, publicKeys });
     assert.ok(installed.ok);
     if (!index) {
       const raw = await new SearchPhone().observe("test");
@@ -163,6 +181,16 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
       checks.inputFocus = await fallback({ inputFocused: true });
       checks.commit = await fallback({ elements: obs.elements!.map(e => e.text === "搜索" ? {...e,desc:"发送"} : e) });
       checks.crossApp = await fallback({ package: "other.app" });
+      const hints: string[][] = [];
+      const inspect = () => firstUsePlanner(local, rootC, version, task, { async next(v) {
+        hints.push(v.hints ?? []);
+        return { kind: "give_up", reason: "fallback" };
+      } })!;
+      await inspect().next(view({ ...obs, elements: [...obs.elements!, ...obs.elements!] }));
+      await inspect().next(view({ ...obs, package: "other.app" }));
+      await inspect().next(view({ ...obs, fingerprint: "0123456789abcdef" }));
+      assert.match(hints[0]!.join(""), /公共页面参考.*搜索/);
+      assert.deepEqual(hints.slice(1), [[], []]);
       const once = planner();
       checks.duplicate = (await once.next(view(obs))).kind === "act" && (await once.next(view(obs))).kind === "give_up";
     }
@@ -209,7 +237,8 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   const sync = (now: number) => syncIdleFeedback(dir, version, { mode: "receive", sinceMs: 1, port: 18787 }, async req => {
     assert.doesNotMatch(req.path, /ingest/);
     if (req.path.endsWith("/receipt")) return service.receipt(bundleId, JSON.parse(req.body));
-    return { ...service.pullBundles(query), withdrawals: service.withdrawals() };
+    assert.ok(req.path.endsWith("&appHash=" + appHashOf(app)) && !req.path.includes(app));
+    return { ...service.pullBundles({ ...query, appHash: appHashOf(app) }), withdrawals: service.withdrawals() };
   }, now);
   const now = Date.now();
   const installed = await sync(now);

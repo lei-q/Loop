@@ -63,7 +63,7 @@ export function LearningFeedbackSettings() {
           {!state.partitions.length && <option value="">请先添加手机</option>}
           {state.partitions.map(p => <option key={p.scope} value={p.scope}>{p.phone} · {p.app} · {p.scope.slice(-6)}</option>)}
         </select></div>
-      <p className="model-note">{state.destination} · 使用匿名安装身份接收知识包并反馈安装和撤回状态。</p>
+      <p className="model-note">{state.destination} · 使用匿名安装身份和所选应用的包名摘要获取更新，反馈安装和撤回状态。</p>
       {mode !== "receive" && <p className="model-note">贡献授权后的任务成败、失败类型、耗时、费用和知识使用汇总。
         {mode === "samples" && "另提供有限的去标识步骤、页面结构特征和应用版本，查询词以参数替代。"}
         个人对话、截图、控件树原文和账号保留在本地。</p>}

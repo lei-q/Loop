@@ -130,7 +130,10 @@ export function createCloudServer(config: CloudServiceConfig) {
       if (pull) {
         const clientVersion = url.searchParams.get("clientVersion");
         const major = url.searchParams.get("engineMajor");
+        const appHash = url.searchParams.get("appHash");
         if (
+          (appHash !== null && !/^app-[a-f0-9]{16}$/.test(appHash)) ||
+          [...url.searchParams.keys()].some(key => !["installationId", "clientVersion", "engineMajor", "appHash"].includes(key) || url.searchParams.getAll(key).length !== 1) ||
           id !== url.searchParams.get("installationId") ||
           !clientVersion ||
           !/^\d+\.\d+\.\d+$/.test(clientVersion) ||
@@ -138,7 +141,7 @@ export function createCloudServer(config: CloudServiceConfig) {
           !/^\d+$/.test(major)
         )
           return send(res, 400, { error: "bad_query" });
-        const { bundles } = service.pullBundles({ installationId: id, clientVersion, engineMajor: Number(major) });
+        const { bundles } = service.pullBundles({ installationId: id, clientVersion, engineMajor: Number(major), ...(appHash ? { appHash } : {}) });
         return send(res, 200, { bundles: bundles.slice(0, 1), withdrawals: service.withdrawals() });
       }
       if (receipt) {

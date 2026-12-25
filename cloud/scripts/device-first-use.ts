@@ -137,6 +137,7 @@ function prepare(root: string) {
       const store = KnowledgeStore.open(join(dir, "knowledge"));
       if (store.allPlaybooks().length || store.graph(app)) throw Error("分区非空");
       const installed = installBuiltinBundle(bundle as BuiltinBundle, {
+        app,
         store,
         now: Date.now(),
         clientVersion: version,

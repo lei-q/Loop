@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { authorizedTelemetry, bundleUsage } from "../evolution/cycle.ts";
 import { KnowledgeStore } from "../knowledge/store.ts";
 import { installBuiltinBundle, type BuiltinBundle } from "./builtin-bundle.ts";
-import { buildCloudPackageFromTelemetry, canonicalJson, CONSENT_POLICY_VERSION, ed25519Signer, type CloudIngestResponse } from "./cloud-contract.ts";
+import { appHashOf, buildCloudPackageFromTelemetry, canonicalJson, CONSENT_POLICY_VERSION, ed25519Signer, type CloudIngestResponse } from "./cloud-contract.ts";
 import { CloudOutbox } from "./cloud-outbox.ts";
 import { deploymentIdentity, readInstallation, signCloudRequest } from "./cloud-request.ts";
 
@@ -44,6 +44,9 @@ export async function syncIdleFeedback(
   if (!Number.isSafeInteger(cfg.sinceMs) || cfg.sinceMs <= 0 || cfg.sinceMs > now || !["aggregate", "samples", "receive"].includes(cfg.mode))
     throw new Error("同步授权无效");
   const root = join(dataDir, "cloud");
+  const manifest = join(dataDir, "scope.json");
+  const app: unknown = existsSync(manifest) ? JSON.parse(readFileSync(manifest, "utf8")).app : undefined;
+  if (app !== undefined && (typeof app !== "string" || !app)) throw new Error("应用分区无效");
   const fileName = join(root, "identity.json");
   const identity = cfg.origin ? deploymentIdentity(dataDir, cfg.origin) : readInstallation(fileName);
   const publicKeys: Record<string, string> = cfg.releaseKeys ?? JSON.parse(readFileSync(join(root, "keys.json"), "utf8"));
@@ -80,8 +83,6 @@ export async function syncIdleFeedback(
     try {
       const telemetry = authorizedTelemetry(join(dataDir, "trajectory"), cfg.sinceMs, now, cfg.mode === "samples");
       if (telemetry) {
-        const manifest = join(dataDir, "scope.json");
-        const app = existsSync(manifest) ? JSON.parse(readFileSync(manifest, "utf8")).app : undefined;
         const pkg = buildCloudPackageFromTelemetry({
           telemetry,
           ...(typeof app === "string" && app ? { scope: "app", app: { packageName: app, version: null } } : {}),
@@ -105,6 +106,7 @@ export async function syncIdleFeedback(
         if (
           pkg.consent.mode !== cfg.mode ||
           pkg.installation.anonymousId !== identity.anonymousId ||
+          (app && pkg.app?.packageHash !== appHashOf(app)) ||
           Date.parse(pkg.sampleWindow.from) < cfg.sinceMs
         )
           return { status: "rejected", code: "scope", reason: "不在本次授权内" };
@@ -120,8 +122,12 @@ export async function syncIdleFeedback(
       status: r.status,
       ...(r.reason ? { reason: r.reason } : {}),
     });
-    if ((response as { ok?: boolean })?.ok !== true) throw new Error("回执失败");
-    if (r.status === "installed") state.acknowledged = r.bundleId;
+    const result = response as { ok?: boolean; error?: string };
+    if (result?.ok !== true) {
+      if (result?.error !== "not_in_cohort" && result?.error !== "unknown_bundle") throw new Error("回执失败");
+      warnings.push("receipt_expired");
+    }
+    if (result.ok && r.status === "installed") state.acknowledged = r.bundleId;
     if (r.status === "reverted") state.outstandingWithdrawals = state.outstandingWithdrawals?.filter(id => id !== r.bundleId);
     delete state.pendingReceipt;
     save();
@@ -132,6 +138,7 @@ export async function syncIdleFeedback(
       catch { warnings.push("receipt"); }
     }
     const query = new URLSearchParams({ installationId: identity.anonymousId, clientVersion, engineMajor: clientVersion.split(".")[0]! });
+    if (app) query.set("appHash", appHashOf(app));
     const { bundles, withdrawals } = (await http(`/v1/evolution/bundles?${query}`)) as {
       bundles: BuiltinBundle[];
       withdrawals?: { kind: string; keyId: string; ids: string[]; signature: string };
@@ -143,7 +150,8 @@ export async function syncIdleFeedback(
       if (!key || body.kind !== "withdrawals" || !Array.isArray(body.ids) || body.ids.some(id => !/^bnd-[a-f0-9]{16}$/.test(id)) ||
           !verify(null, Buffer.from(canonicalJson(body)), key, Buffer.from(signature, "base64"))) throw new Error("撤回单无效");
       const store = KnowledgeStore.open(join(dataDir, "knowledge"));
-      const affected = store.listBuiltinCandidates().filter(c => c.state !== "rolled_back" && body.ids.includes(c.bundleId));
+      const affected = [...store.listBuiltinCandidates().filter(c => c.state !== "rolled_back"), ...store.pendingBuiltinProposals()]
+        .filter(c => body.ids.includes(c.bundleId));
       if (affected.length) {
         state.outstandingWithdrawals = [...new Set([...(state.outstandingWithdrawals ?? []), ...affected.map(c => c.bundleId)])];
         if (state.pendingReceipt && body.ids.includes(state.pendingReceipt.bundleId)) delete state.pendingReceipt;
@@ -167,6 +175,7 @@ export async function syncIdleFeedback(
       if (!/^bnd-[a-f0-9]{16}$/.test(bundle.bundleId)) throw new Error("反馈包编号错误");
       const store = KnowledgeStore.open(join(dataDir, "knowledge"));
       const result = installBuiltinBundle(bundle, {
+        ...(app ? { app } : {}),
         store,
         now,
         clientVersion,

@@ -6,6 +6,7 @@ import { templateOf } from "../knowledge/playbook.ts";
 import type { KnowledgeStore } from "../knowledge/store.ts";
 import type { AnyTrajectoryEvent, Payloads } from "../trajectory/events.ts";
 import type { GraphSnapshot } from "../knowledge/page-graph.ts";
+import { featureHints } from "../knowledge/page-profile.ts";
 import type { PageFeatures } from "../shared/page-features.ts";
 import { eligibleSkills, type SkillTrial } from "./skill-trial.ts";
 import type { NavigationPage } from "./navigation-sample.ts";
@@ -27,8 +28,23 @@ export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVers
       navigationIntent(templateOf(task.taskText).template) !== "搜索") return null;
   const eligible = (state: "candidate" | "promoted") => eligibleSkills(store, dataDir, hostVersion, state, Date.now(), task.appEnvironment)
     .filter(t => t.navigation && t.playbook.app === task.targetApp);
-  const trials = [...eligible("promoted"), ...eligible("candidate")];
+  const trials = [...eligible("promoted").reverse(), ...eligible("candidate").reverse()];
   if (!trials.length) return null;
+  const model: Planner = {
+    next(view) {
+      const obs = view.observation;
+      if (obs.package !== task.targetApp || !obs.raw?.treeXml || view.hints?.length) return inner.next(view);
+      const features = pageFeatures(obs);
+      if (!features) return inner.next(view);
+      const pages = trials.filter(t => t.expires > Date.now()).flatMap(t => [t.navigation!.from, t.navigation!.to])
+        .filter(page => matchesFeatures(obs.fingerprint, features, page));
+      if (!pages.length) return inner.next(view);
+      // 同页多条路径只提示共同特征，仍走 Planner 的控件树授权门。
+      const sets = pages.map(featureHints);
+      const common = sets[0]!.filter(h => sets.every(lines => lines.includes(h)));
+      return inner.next({ ...view, hints: common.map(h => "公共页面参考 · " + h) });
+    },
+  };
   let attempted = false;
   let active: SkillTrial | undefined;
   return {
@@ -46,18 +62,22 @@ export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVers
           return inner.next({ ...view, feedback: reason });
         }
       }
-      if (attempted) return inner.next(view);
+      if (attempted) return model.next(view);
       attempted = true;
-      if (obs.package !== task.targetApp || obs.inputFocused || obs.composerText || obs.popup || obs.popupDismiss || obs.screenOnly) return inner.next(view);
+      if (obs.package !== task.targetApp || obs.inputFocused || obs.composerText || obs.popup || obs.popupDismiss || obs.screenOnly) return model.next(view);
       // 同一导航随多个版本分发时优先用本机验证过的版本，旧版撤回不影响新版。
-      const matches = [...new Map(trials.filter(t => t.expires > Date.now() && matchesPage(obs, t.navigation!.from))
-        .reverse().map(t => [t.skill.id, t])).values()];
+      const matches = new Map<string, SkillTrial>();
+      for (const trial of trials) {
+        if (!matches.has(trial.skill.id) && trial.expires > Date.now() && matchesPage(obs, trial.navigation!.from)) {
+          matches.set(trial.skill.id, trial);
+        }
+      }
       const elements = obs.elements?.filter(e => e.text === "搜索" || e.desc === "搜索") ?? [];
       const el = elements[0];
-      if (matches.length !== 1 || elements.length !== 1 || !el?.clickable || el.enabled === false || el.checked !== undefined ||
-          el.editable || el.labelFromChildren || (el.text && el.text !== "搜索") || (el.desc && el.desc !== "搜索")) return inner.next(view);
-      const trial = matches[0]!;
-      if ((trial.navigation!.label === "desc" ? el.desc : el.text) !== "搜索") return inner.next(view);
+      if (matches.size !== 1 || elements.length !== 1 || !el?.clickable || el.enabled === false || el.checked !== undefined ||
+          el.editable || el.labelFromChildren || (el.text && el.text !== "搜索") || (el.desc && el.desc !== "搜索")) return model.next(view);
+      const trial = matches.values().next().value!;
+      if ((trial.navigation!.label === "desc" ? el.desc : el.text) !== "搜索") return model.next(view);
       active = trial;
       const planner = new SkillPlanner({ skill: trial.skill, inner, pages: {
         lookup: (app, fingerprint) => app === obs.package && fingerprint === obs.fingerprint

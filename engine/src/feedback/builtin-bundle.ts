@@ -7,7 +7,9 @@ import { CONSTITUTION_RULES, TIER_ORDER, type GuardRule } from "../governance/ri
 import type { EdgeAction } from "../knowledge/page-graph.ts";
 import type { KnowledgeChange, KnowledgeStore } from "../knowledge/store.ts";
 import { validateSkillContent, type SkillContent } from "../skills/content.ts";
-import { canonicalJson } from "./cloud-contract.ts";
+import { appHashOf, canonicalJson } from "./cloud-contract.ts";
+import { bundleManifest, type BundleManifest } from "./bundle-manifest.ts";
+import { replay as replayFixture } from "./bundle-fixture.ts";
 import { replayBuiltinFixtures } from "../evolution/evolver.ts";
 import { validNavigation, type NavigationSample } from "./navigation-sample.ts";
 
@@ -35,6 +37,7 @@ export interface BundleCandidate {
 }
 
 export interface BuiltinBundle {
+  manifest?: BundleManifest;
   schemaVersion: 1;
   bundleId: string;
   issuedAt: string;
@@ -74,7 +77,7 @@ const BUNDLE_ID = /^bnd-[A-Za-z0-9_-]{8,64}$/;
 const ROLLBACK_ID = /^rb-[A-Za-z0-9_-]{6,64}$/;
 const APP_ID = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
 
-const TOP_FIELDS = new Set(["schemaVersion", "bundleId", "issuedAt", "expiresAt", "keyId", "compatibility", "candidates", "proposals", "fixtures", "signature"]);
+const TOP_FIELDS = new Set(["schemaVersion", "bundleId", "issuedAt", "expiresAt", "keyId", "compatibility", "candidates", "proposals", "fixtures", "signature", "manifest"]);
 const COMPAT_FIELDS = new Set(["minClient", "maxClient", "engineMajor", "apps"]);
 const CANDIDATE_FIELDS = new Set(["kind", "id", "payload", "provenance", "rollbackId", "navigation"]);
 const KNOWLEDGE_FIELDS = new Set(["app", "nodes", "edges", "playbooks", "annotations", "negatives"]);
@@ -321,10 +324,29 @@ export function checkBundleSafety(bundle: BuiltinBundle): BundleCheck {
     }
   }
   if (!Array.isArray(bundle.fixtures)) return reject("bad_candidate", "fixtures 必须是数组");
+  if (bundle.manifest !== undefined) {
+    const hash = bundle.manifest?.appHash;
+    if (typeof hash !== "string" || !/^app-[a-f0-9]{16}$/.test(hash)) return reject("bad_candidate", "清单缺少应用标识");
+    const expected = bundleManifest(hash, bundle.candidates, bundle.fixtures);
+    if (canonicalJson(bundle.manifest) !== canonicalJson(expected) ||
+        expected.dependencies.reduce((n, d) => n + d.fixtures.length, 0) !== bundle.fixtures.length ||
+        new Set(bundle.candidates.map(c => c.rollbackId)).size !== ids.size) {
+      return reject("bad_candidate", "签名清单中的页面、样本或撤回引用不一致");
+    }
+    for (const [i, c] of bundle.candidates.entries()) {
+      const content = c.payload as SkillContent;
+      const indices = expected.dependencies[i]!.fixtures;
+      if (c.kind !== "skill" || (content.app && appHashOf(content.app) !== hash) || indices.length < 2 ||
+          !indices.every(index => replayFixture(bundle.fixtures[index], hash, content))) {
+        return reject("bad_candidate", "候选与签名样本不匹配");
+      }
+    }
+  }
   return { ok: true };
 }
 
 export interface InstallBundleContext {
+  app?: string;
   store: KnowledgeStore;
   now: number;
   clientVersion: string;
@@ -349,6 +371,17 @@ export function installBuiltinBundle(bundle: BuiltinBundle, ctx: InstallBundleCo
   if (!verified.ok) return verified;
   const safety = checkBundleSafety(bundle);
   if (!safety.ok) return safety;
+  if (ctx.app) {
+    const expected = appHashOf(ctx.app);
+    const mismatched = bundle.fixtures.some(f => {
+      const hash = (f as { appHash?: string })?.appHash;
+      return hash !== undefined && hash !== expected;
+    });
+    if (mismatched || (bundle.manifest && bundle.manifest.appHash !== expected) ||
+        (bundle.compatibility.apps && !bundle.compatibility.apps.includes(ctx.app))) {
+      return { ok: false, code: "incompatible", reason: "签名包与本地应用分区不匹配" };
+    }
+  }
 
   const installedAt = new Date(ctx.now).toISOString();
   const items = bundle.candidates.map((c) => ({

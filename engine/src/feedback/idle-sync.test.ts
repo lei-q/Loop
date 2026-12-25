@@ -78,8 +78,28 @@ function setup(t: TestContext) {
     ...body,
     signature: { algorithm: "ed25519", value: sign(null, Buffer.from(canonicalJson(body)), release.privateKey).toString("base64") },
   };
-  return { dir, run, bundle };
+  return { dir, run, bundle, release };
 }
+test("已被清退的旧回执不会阻止同次同步接收新包", async t => {
+  const { dir, bundle, release } = setup(t);
+  const config = { ...cfg, mode: "receive" as const };
+  const first = await syncIdleFeedback(dir, "0.1.43", config, async req => {
+    if (req.path.includes("bundles?")) return { bundles: [bundle] };
+    throw new Error("offline");
+  }, now);
+  assert.deepEqual(first.warnings, ["receipt"]);
+  const { signature, ...body } = structuredClone(bundle);
+  body.bundleId = "bnd-fedcba9876543210";
+  body.candidates[0]!.rollbackId = "rb-new-version";
+  signature.value = sign(null, Buffer.from(canonicalJson(body)), release.privateKey).toString("base64");
+  const retried = await syncIdleFeedback(dir, "0.1.43", config, async req => {
+    if (req.path.includes("bundles?")) return { bundles: [{ ...body, signature }] };
+    if (req.path.includes(bundle.bundleId)) return { ok: false, error: "not_in_cohort" };
+    return { ok: true };
+  }, now + 300_000);
+  assert.equal(retried.installed, 1);
+  assert.deepEqual(retried.warnings, ["receipt_expired"]);
+});
 test("仅统计授权后启动的任务；断网后下个窗口续传同一个包，分析周期未到也拉取", async (t) => {
   const { dir, run } = setup(t);
   run(now - 2000, "private-old");

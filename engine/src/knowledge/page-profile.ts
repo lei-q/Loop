@@ -67,15 +67,20 @@ export function activeProfile(node: PageNode, env: AppEnvironment, layout: Layou
 
 const REGION_NAMES: Record<Region, string> = { left: "左栏", right: "右栏", bottom: "底部面板", top: "顶部栏", main: "主区域" };
 
-export function profileHints(graph: PageGraph, node: PageNode, env: AppEnvironment, layout: Layout, goal: string, now: number): string[] {
-  const profile = activeProfile(node, env, layout, now);
-  if (!profile) return [];
-  const { anchors, containers, input, dynamic } = profile.features;
+export function featureHints({ anchors, containers, input, dynamic }: PageFeatures): string[] {
   const hints: string[] = [];
   if (anchors.length) hints.push("本页常见栏目或控件：" + anchors.slice(0, 8).join("、"));
   if (containers.length) hints.push("可滚动区域：" + containers.map(c => REGION_NAMES[c]).join("、"));
   if (input) hints.push("本页通常有输入框，按当前焦点核对");
   if (dynamic) hints.push("页面内容会动态变化，按目标区域核对");
+  return hints;
+}
+
+export function profileHints(graph: PageGraph, node: PageNode, env: AppEnvironment, layout: Layout, goal: string, now: number): string[] {
+  const profile = activeProfile(node, env, layout, now);
+  if (!profile) return [];
+  const { anchors } = profile.features;
+  const hints = featureHints(profile.features);
   for (const edge of graph.outgoing(node.id)) {
     const target = edge.action.target;
     const label = anchors.find(a => (target?.text === a || target?.content_desc === a) && goal.includes(a));

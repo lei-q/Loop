@@ -10,7 +10,8 @@ import { promisify } from "node:util";
 import { trialSmoke } from "../scripts/trial-smoke.ts";
 import { createCloudServer } from "./server.ts";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { deploymentIdentity, eraseRequest, signCloudRequest } from "../../engine/src/feedback/cloud-request.ts";
+import { deploymentIdentity, eraseRequest, readInstallation, signCloudRequest } from "../../engine/src/feedback/cloud-request.ts";
+import { appHashOf } from "./protocol.ts";
 import { syncIdleFeedback } from "../../engine/src/feedback/idle-sync.ts";
 
 test("新安装仅接收更新，服务保留公钥；轮换、吊销和调试台权限独立", async t => {
@@ -89,6 +90,16 @@ test("HTTP + 独立 CLI：签名上报、下发候选、重试和安装回执", 
   assert.equal(service.status().aggregate?.totals.runs, 6);
   assert.equal(service.rebuild(Date.now() + 1000).bundleId, result.bundleId);
   assert.equal(service.status().bundles, 1);
+  const identity = readInstallation(join(dir, "phone", "identity.json"));
+  async function pull(hash: string) {
+    const path = "/v1/evolution/bundles?installationId=" + identity.anonymousId + "&clientVersion=0.2.39&engineMajor=0&appHash=" + hash;
+    const r = signCloudRequest(identity, path);
+    return fetch(origin + path, { headers: { "X-Client-Key-Id": r.keyId, "X-Request-Time": r.at, "X-Request-Signature": r.signature } });
+  }
+  assert.equal((await (await pull(appHashOf("com.example.demo"))).json()).bundles.length, 1);
+  assert.equal((await (await pull(appHashOf("other.app"))).json()).bundles.length, 0);
+  assert.equal((await pull("other.app")).status, 400);
+  assert.equal((await pull(appHashOf("other.app") + "&appHash=" + appHashOf("com.example.demo"))).status, 400);
   for (const mode of ["blocked", "tampered", "wrong_page", "success"] as const) {
     await t.test(`签名候选技能复验：${mode}`, async () => {
       await trialSmoke(dir, mode);

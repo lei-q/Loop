@@ -293,6 +293,10 @@ describe("签名反馈包（Task 10）", () => {
     }
     const id = one.candidates[0]!.id;
     assert.equal(s.recordBuiltinTrial(id, two.bundleId, "p", "trial", true, NOW), true);
+    const proposals = s.pendingBuiltinProposals();
+    assert.equal(proposals.length, 2);
+    assert.ok(s.rollbackBuiltinBundle(proposals[0]!.rollbackId, NOW).ok);
+    assert.deepEqual(s.pendingBuiltinProposals().map(p => p.bundleId), [two.bundleId]);
     assert.equal(s.rollbackBuiltinBundle(one.candidates[0]!.rollbackId, NOW).ok, true);
     assert.equal(s.listBuiltinCandidates({ state: "promoted" })[0]?.bundleId, two.bundleId);
     assert.equal(s.recordBuiltinTrial(id, two.bundleId, "p", "stale", false, NOW + 1), true);
