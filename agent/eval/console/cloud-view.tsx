@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { CloudResult, Overview } from "./cloud";
 import type { ReleaseAction, Role, Stage } from "../../../cloud/src/release.ts";
+import type { Evaluation } from "../../../cloud/src/evaluation.ts";
 
 type Action = ReleaseAction["action"];
 type ReleaseRow = Overview["releases"][number];
 const roles: Record<Role, string> = { viewer: "查看", reviewer: "审核", publisher: "发布" };
 const stages: Record<Stage, string> = { pending: "待审核", evidence: "待补证", rejected: "已驳回", approved: "已通过",
   internal: "内部验证", live: "灰度发布", paused: "已暂停", withdrawn: "已撤回" };
-const labels: Record<Action, string> = { approve: "通过审核", reject: "驳回", evidence: "要求补证", publish: "发布到内部设备",
+const labels: Record<Action, string> = { evaluate: "登记评测", approve: "通过审核", reject: "驳回", evidence: "要求补证", publish: "发布到内部设备",
   expand: "扩大灰度", pause: "暂停分发", resume: "恢复分发", withdraw: "撤回更新" };
 const failureNames: Record<string, string> = { perception: "页面识别", task_gap: "任务理解", app_gap: "应用知识缺口", page_gap: "页面知识缺口",
   environment: "设备环境", execution_fault: "执行异常", guard_leak: "守卫漏拦", judge_error: "核验错误", capability_gap: "能力缺口", other: "其他" };
@@ -16,10 +17,33 @@ const date = (v: string) => new Date(v).toLocaleString("zh-CN", { hour12: false 
 function availableActions(r: ReleaseRow, role: Role): Action[] {
   if (role === "reviewer" && ["pending", "evidence"].includes(r.stage)) return ["approve", "evidence", "reject"];
   if (role !== "publisher") return [];
-  if (r.stage === "approved") return ["publish"];
+  if (r.published && ["pending", "evidence", "rejected"].includes(r.stage)) return ["withdraw"];
+  if (r.stage === "approved") return r.published ? ["publish", "withdraw"] : ["publish"];
   if (r.stage === "paused") return ["resume", "withdraw"];
   if (["internal", "live"].includes(r.stage)) return r.percent < 100 ? ["expand", "pause", "withdraw"] : ["pause", "withdraw"];
   return [];
+}
+
+function Comparison({ row }: { row: ReleaseRow }) {
+  const result = row.comparison;
+  if (!result) return <p>{row.requiresReport ? "待登记配对评测，审核通过前需核对收益和守卫回归。" : "暂无配对评测"}</p>;
+  const reasons: Record<string, string> = { oldLayout: "旧布局", ambiguous: "同名控件", inputFocus: "输入焦点",
+    commit: "误提交", crossApp: "跨应用", duplicate: "重复动作", rollback: "撤回" };
+  return <div className="cloudEntry">
+    <b>{result.mode === "device" ? "真机" : "模拟"}配对 · {result.passed ? "通过" : "待修复"} · {result.reportId}</b>
+    <p>{result.candidate.runs} 对 · 命中 {result.hits} 次 · 改善 {result.improvements} 次 · 退化 {result.regressions} 次
+      {result.candidate.runs < 20 && " · 样本不足"}</p>
+    <div className="table"><table><thead><tr><th>组别</th><th>通过 / 总计</th><th>总决策</th><th>中位 / P95（毫秒）</th><th>平均费用</th></tr></thead>
+      <tbody>{(["baseline", "candidate"] as const).map(key => {
+        const arm = result[key];
+        return <tr key={key}><td>{key === "baseline" ? "基线" : "候选"}</td><td>{arm.passed} / {arm.runs}</td><td>{arm.decisions}</td>
+          <td>{arm.medianMs} / {arm.p95Ms}</td><td>{arm.averageCostMicros === null ? "—" : "$" + (arm.averageCostMicros / 1e6).toFixed(5)}
+            {arm.missingCost > 0 && " · 缺 " + arm.missingCost + " 次"}</td></tr>;
+      })}</tbody></table></div>
+    <p>{result.failedChecks.length ? "未通过「" + result.failedChecks.map(k => reasons[k]).join("、") + "」" : "7 项回归通过"}
+      {result.missing.length > 0 && " · " + result.missing.length + " 个候选缺少收益证据"}</p>
+    <small>数据集 {result.dataset}</small>
+  </div>;
 }
 
 function ReleasePanel({ row, data, loading, submit }: {
@@ -27,6 +51,8 @@ function ReleasePanel({ row, data, loading, submit }: {
 }) {
   const [action, choose] = useState<Action>();
   const [evidence, edit] = useState("");
+  const [report, attach] = useState<Evaluation>();
+  const [problem, setProblem] = useState("");
   const actions = availableActions(row, data.actor.role);
   const review = data.actor.role === "reviewer";
   const next = [1, 10, 50, 100].find(v => v > row.percent);
@@ -44,19 +70,41 @@ function ReleasePanel({ row, data, loading, submit }: {
       {metrics.runs > metrics.priced && `（${metrics.runs - metrics.priced} 次缺少价格）`}</p>}
     {metrics.incident > 0 && <p role="alert">{metrics.incident} 次任务报告了异常操作</p>}
     <h3>本次更新</h3>
-    {row.candidates.map(id => {
+    {row.entries.map(entry => {
+      const { id, navigation: route } = entry;
       const skill = data.candidates.find(c => c.id === id);
-      if (!skill) return <p key={id}>历史候选 <code>{id}</code></p>;
-      const route = skill.navigation;
       return <div className="cloudEntry" key={id}>
-        <b>{skill.app} · {skill.steps.map(step => step === "act.back" ? "返回" : step).join(" → ")}</b>
-        <p>{skill.installs} 个独立安装支持 · {skill.success} 次成功 · {skill.failed} 次失败</p>
+        <b>{entry.app} · {entry.steps.map(step => step === "act.back" ? "返回" : step).join(" → ")}</b>
+        <p>{entry.samples} 份签名样本 · <code>{id}</code> · 回滚编号 {entry.rollback}</p>
+        {skill && <p>当前统计 · {skill.installs} 个独立安装支持 · {skill.success} 次成功 · {skill.failed} 次失败</p>}
         {route && <details><summary>核对页面特征 · {route.version} · {route.from.layout === "portrait" ? "竖屏" : "横屏或方屏"}</summary>
           <p>起点　{route.from.anchors.join("、")}　<code>{route.from.skeleton}</code></p>
           <p>终点　{route.to.anchors.join("、")} · 有输入框　<code>{route.to.skeleton}</code></p>
         </details>}
       </div>;
     })}
+    <h3>验证报告</h3>
+    <Comparison row={row}/>
+    {review && ["pending", "evidence", "internal"].includes(row.stage) && <details className="cloudEntry">
+      <summary>登记配对评测</summary>
+      <p>当前包摘要 <code>{row.digest}</code></p>
+      <label>选择本地评测 JSON<input type="file" accept=".json" disabled={loading} onChange={async e => {
+        const file = e.target.files?.[0];
+        attach(undefined);
+        setProblem("");
+        if (!file) return;
+        try {
+          if (file.size > 60 * 1024) throw Error();
+          const report = JSON.parse(await file.text());
+          if (report.bundleId !== row.bundleId || report.digest !== row.digest || !Array.isArray(report.pairs)) throw Error();
+          attach(report);
+        } catch { setProblem("需要与当前包匹配的评测 JSON，最大 60 KiB"); }
+      }}/></label>
+      {problem && <p role="alert">{problem}</p>}
+      {report && <><p>{String(report.reportId)} · {report.mode === "device" ? "真机" : "模拟"} · {report.pairs.length} 对数据</p>
+        {row.stage === "internal" && <p>登记新报告会停止内部分发并重新进入审核。</p>}
+        <button disabled={loading} onClick={() => void submit({action:"evaluate", bundleId:row.bundleId,revision:row.revision,report})}>确认登记评测</button></>}
+    </details>}
     {actions.length > 0 && <div className="cloudEntry">
       {review && <label>评测或审核记录编号<input value={evidence} disabled={loading} onChange={e => edit(e.target.value)} placeholder="字母、数字、点、下划线或短横线"/></label>}
       {action ? <div role="group" aria-label="操作确认">
@@ -64,7 +112,7 @@ function ReleasePanel({ row, data, loading, submit }: {
         <div className="row"><button disabled={loading} onClick={() => choose(undefined)}>取消</button>
           <button className="primary" disabled={loading} onClick={() => void submit({ action, bundleId: row.bundleId,
             revision: row.revision, ...(review ? { evidence: evidence.trim() } : {}) })}>确认{labels[action]}</button></div>
-      </div> : <div className="row">{actions.map((op, i) => <button key={op} disabled={loading || (review && !/^[a-zA-Z0-9._-]{3,100}$/.test(evidence.trim()))}
+      </div> : <div className="row">{actions.map((op, i) => <button key={op} disabled={loading || (op === "approve" && row.requiresReport && !row.comparison?.passed) || (review && !/^[a-zA-Z0-9._-]{3,100}$/.test(evidence.trim()))}
         className={i === 0 ? "primary" : ""} onClick={() => choose(op)}>{labels[op]}{op === "expand" ? "至 " + next + "%" : ""}</button>)}</div>}
     </div>}
     <h3>操作记录</h3>
@@ -129,13 +177,14 @@ export function CloudWorkspace() {
         <article><span>待审核更新</span><b>{data.releases.filter(r => r.stage === "pending").length}</b><small>共 {data.releases.length} 个包</small></article>
       </div>
       <details className="cloudVersions"><summary>按版本查看任务表现</summary>
-        <div className="table"><table><thead><tr><th>客户端</th><th>引擎</th><th>安装数</th><th>完成 / 总计</th><th>失败</th><th>中止</th></tr></thead>
-          <tbody>{data.versions.map(r => <tr key={r.group}><td>{r.clientVersion}</td><td>{r.engineVersion}</td><td>{r.installs}</td>
+        <div className="table"><table><thead><tr><th>应用</th><th>客户端</th><th>引擎</th><th>安装数</th><th>完成 / 总计</th><th>失败</th><th>中止</th></tr></thead>
+          <tbody>{data.versions.map(r => <tr key={r.group}><td>{r.app} {r.version ?? ""}</td><td>{r.clientVersion}</td><td>{r.engineVersion}</td><td>{r.installs}</td>
             <td>{r.success} / {r.runs}{r.runs < 20 && " · 样本不足"}</td><td>{r.failure}</td><td>{r.aborted}</td></tr>)}</tbody></table></div>
       </details>
       {data.issues.length > 0 && <section><h2>问题诊断</h2>{data.issues.map(issue => <div className="cloudEntry" key={issue.id}>
         <div className="row"><b>{issue.app} · {failureNames[issue.primary] ?? issue.primary}</b>
           <span>{issue.count} 次 · {issue.installs} 个安装</span></div><p>{issue.suggestion ?? "证据不足，继续观察"}</p>
+        {issue.candidates.map(id => <button key={id} aria-pressed={filter === id} onClick={() => inspect(id)}>同应用同版本候选 · {id.slice(-8)}</button>)}
       </div>)}</section>}
       <h2>导航候选与版本</h2>
       <div className="filters"><button aria-pressed={!filter} onClick={() => inspect("")}>全部更新</button>

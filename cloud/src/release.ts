@@ -1,5 +1,6 @@
 import { shortHash, type BuiltinBundle } from "./protocol.ts";
 import type { CloudStore } from "./store.ts";
+import { compare, validateEvaluation, type Evaluation } from "./evaluation.ts";
 
 export type Role = "viewer" | "reviewer" | "publisher";
 export type Member = { name: string; role: Role };
@@ -13,11 +14,14 @@ export type Release = {
   baseline?: Record<string, import("./store.ts").Usage>;
   evidence?: string;
   reviewer?: string;
+  reportId?: string;
+  published?: boolean;
 };
 export interface ReleaseAction {
   bundleId: string;
   revision: number;
-  action: "approve" | "reject" | "evidence" | "publish" | "expand" | "pause" | "resume" | "withdraw";
+  action: "evaluate" | "approve" | "reject" | "evidence" | "publish" | "expand" | "pause" | "resume" | "withdraw";
+  report?: Evaluation;
   evidence?: string;
 }
 export interface RolloutPolicy {
@@ -71,13 +75,38 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
   const bundle = store.bundle(op.bundleId)?.bundle;
   if (!bundle) return { error: "找不到发布包", status: 404 };
   const current = store.release(op.bundleId) ?? initialRelease(bundle);
-  const review = ["approve", "reject", "evidence"].includes(op.action);
+  const review = ["evaluate", "approve", "reject", "evidence"].includes(op.action);
   if (actor.role !== (review ? "reviewer" : "publisher")) return { error: "当前成员没有操作权限", status: 403 };
   if (op.revision !== current.revision) return { error: "版本已变化，请刷新后核对", status: 409 };
   if (Date.parse(bundle.expiresAt) <= now && op.action !== "withdraw") return { error: "发布包已过期", status: 409 };
   const next: Release = { ...current, revision: current.revision + 1, at: new Date(now).toISOString() };
   const invalid = { error: "当前阶段无法执行此操作", status: 409 };
+  const needsReport = bundle.candidates.some(c => c.navigation);
+  if ((needsReport || current.reportId) && ["approve", "publish", "expand", "resume"].includes(op.action)) {
+    const report = current.reportId && store.evaluation(current.reportId);
+    if (!report || !validateEvaluation(report, bundle) || !compare(report, bundle).passed) {
+      return { status: 409, error: "需要匹配当前包、通过守卫回归且有配对收益的评测报告" };
+    }
+    if (op.action === "expand" && (report.mode !== "device" || report.pairs.length < 2)) {
+      return { status: 409, error: "扩大灰度前需通过重复真机配对评测" };
+    }
+  }
   switch (op.action) {
+    case "evaluate": {
+      if (!["pending", "evidence", "internal"].includes(current.stage)) return invalid;
+      if (!validateEvaluation(op.report, bundle)) return { status: 400, error: "报告与当前包不匹配、数据不完整或包含未允许的字段" };
+      if (store.evaluation(op.report.reportId)) return { status: 409, error: "评测编号已登记，请使用新的报告编号" };
+      store.saveEvaluation(op.report);
+      next.reportId = op.report.reportId;
+      if (current.stage === "internal") {
+        next.published = true;
+        next.stage = "pending";
+        delete next.reviewer;
+        delete next.evidence;
+        next.percent = 0;
+      }
+      break;
+    }
     case "evidence":
     case "reject":
     case "approve": {
@@ -89,7 +118,8 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
       break;
     }
     case "publish":
-      if (current.stage !== "approved" || !policy.internal.length) return invalid;
+      if (current.stage !== "approved" || !policy.internal.length || current.reviewer === actor.name) return invalid;
+      next.published = true;
       next.stage = "internal";
       break;
     case "expand": {
@@ -117,7 +147,7 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
       next.stage = current.percent ? "live" : "internal";
       break;
     case "withdraw":
-      if (!["live", "internal", "paused"].includes(current.stage)) return invalid;
+      if (current.stage === "withdrawn" || (!current.published && !["live", "internal", "paused"].includes(current.stage))) return invalid;
       next.stage = "withdrawn";
       break;
     default: return invalid;
@@ -128,7 +158,8 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
   }
   store.saveRelease(next);
   store.audit({ at: next.at, kind: "release", bundleId: op.bundleId,
-    detail: { actor: actor.name, action: op.action, revision: next.revision, stage: next.stage, percent: next.percent, evidence: next.evidence } });
+    detail: { actor: actor.name, action: op.action, revision: next.revision, stage: next.stage, percent: next.percent,
+      evidence: next.evidence, reportId: next.reportId } });
   const { baseline: _baseline, ...publicRelease } = next;
   return { status: 200, release: publicRelease };
 }

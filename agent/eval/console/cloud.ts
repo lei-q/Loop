@@ -1,5 +1,6 @@
 import type { ReleaseAction } from "../../../cloud/src/release.ts";
 import type { EvolutionCloudService } from "../../../cloud/src/service.ts";
+import { validReport } from "../../../cloud/src/evaluation.ts";
 
 export type Overview = ReturnType<EvolutionCloudService["overview"]>;
 export type CloudResult = { status: "connected"; data: Overview } |
@@ -29,6 +30,17 @@ export async function cloudReport(action?: ReleaseAction, base = process.env.LOO
       throw new Error();
     };
     if (action) {
+      if (action.action === "evaluate") {
+        const overview = await request();
+        const error = await check(overview);
+        if (error) return error;
+        const data = await overview.json() as Overview;
+        const release = data.releases.find(r => r.bundleId === action.bundleId);
+        if (data.actor.role !== "reviewer") return { status: "denied", error: "仅审核成员可以登记评测" };
+        if (!release || !validReport(action.report, release.bundleId, release.digest, release.candidates)) {
+          return { status: "invalid", error: "本机校验未通过，请核对报告字段与包摘要" };
+        }
+      }
       const issue = await check(await request(action));
       if (issue) return issue;
     }
@@ -36,7 +48,9 @@ export async function cloudReport(action?: ReleaseAction, base = process.env.LOO
     const issue = await check(res);
     if (issue) return issue;
     const data = await res.json();
-    if (!data?.actor?.role || !data.counts || ![data.releases, data.versions, data.candidates, data.issues, data.audit].every(Array.isArray)) {
+    if (!data?.actor?.role || !data.counts || ![data.releases, data.versions, data.candidates, data.issues, data.audit].every(Array.isArray) ||
+        !data.releases.every((r: Overview["releases"][number]) => Array.isArray(r.entries)) ||
+        !data.issues.every((r: Overview["issues"][number]) => Array.isArray(r.candidates))) {
       return { status: "invalid", error: "云端返回的概览格式不完整" };
     }
     return { status: "connected", data };

@@ -62,6 +62,7 @@ export interface CandidateExperience {
 }
 
 export interface SkillDraft {
+  group: string;
   navigation?: NavigationSample;
   id: string;
   steps: SkillStepDraft[];
@@ -303,7 +304,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
       let row = skills.get(id);
       if (!row) {
         row = {
-          draft: { id, steps, appHash: [...apps][0]!, installs: [], runIds: [], sampleEvents: [], successRuns: 0, failRuns: 0, status: "observing",
+          draft: { id, steps, group: bucketKey, appHash: [...apps][0]!, installs: [], runIds: [], sampleEvents: [], successRuns: 0, failRuns: 0, status: "observing",
             ...(c.navigation ? { navigation: c.navigation } : {}) },
           installs: new Set(),
         };

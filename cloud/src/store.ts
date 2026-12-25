@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BuiltinBundle, CloudEvolutionPackage } from "./protocol.ts";
 import type { Release } from "./release.ts";
+import type { Evaluation } from "./evaluation.ts";
 
 export interface StoredPackage {
   packageId: string;
@@ -170,6 +171,8 @@ export class CloudStore {
     this.set("identities", keyId, record);
   }
   saveRelease(record: Release): void { this.set("releases", record.bundleId, record); }
+  evaluation(id: string): Evaluation | null { return this.get("evaluations", id); }
+  saveEvaluation(report: Evaluation): void { this.set("evaluations", report.reportId, report); }
   releases(): Release[] { return this.all("releases"); }
 
   prune(cutoff: string): void {

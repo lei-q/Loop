@@ -56,7 +56,7 @@ export function createCloudServer(config: CloudServiceConfig) {
         if (method === "GET" && path.endsWith("/overview")) return send(res, 200, service.overview(actor));
         if (method !== "POST" || !path.endsWith("/release")) return send(res, 405, { error: "不支持该请求" });
         if (req.headers["content-type"]?.split(";")[0] !== "application/json") return send(res, 415, { error: "需要 JSON 请求" });
-        const body = await read(req, 4096);
+        const body = await read(req, 64 * 1024);
         if (!body) return send(res, 400, { error: "缺少发布参数" });
         const op = JSON.parse(body);
         if (!op || typeof op.bundleId !== "string" || !Number.isSafeInteger(op.revision)) return send(res, 400, { error: "缺少发布包或版本" });

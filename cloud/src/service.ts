@@ -1,10 +1,12 @@
 import { aggregatePackages, researchFromClusters, type AggregateResult } from "./aggregate.ts";
 import { buildBundleFromAggregate } from "./bundle.ts";
+import { compare } from "./evaluation.ts";
 import {
   appHashOf,
   cmpVersion,
   PROTOCOL_VERSION,
   shortHash,
+  sha256Hex,
   canonicalJson,
   signEd25519,
   type BuiltinBundle,
@@ -96,10 +98,18 @@ export class EvolutionCloudService {
   constructor(config: CloudServiceConfig) {
     this.policy = { ...DEFAULT_ROLLOUT, ...config.rollout };
     if (!Number.isSafeInteger(this.policy.minInstalls) || this.policy.minInstalls < 1 ||
+        (this.policy.baselineCostMicros !== undefined && (!Number.isSafeInteger(this.policy.baselineCostMicros) || this.policy.baselineCostMicros < 0)) ||
+        !Array.isArray(this.policy.internal) || this.policy.internal.some(id => typeof id !== "string" || !/^anon-[0-9a-f]{24}$/.test(id)) ||
         (config.retentionDays !== undefined && (!Number.isSafeInteger(config.retentionDays) || config.retentionDays < 1)) ||
         !Number.isFinite(this.policy.maxCostIncrease) || this.policy.maxCostIncrease < 0 ||
         !Number.isSafeInteger(this.policy.observationMs) || this.policy.observationMs < 0 ||
         !(this.policy.minSuccessRate > 0 && this.policy.minSuccessRate <= 1)) throw Error("无效的灰度策略");
+    const members = config.members ?? [];
+    if (members.some(m => typeof m.name !== "string" || !m.name.trim() || typeof m.token !== "string" || m.token.length < 24 ||
+          !["viewer", "reviewer", "publisher"].includes(m.role)) ||
+        new Set(members.map(m => m.name)).size !== members.length || new Set(members.map(m => m.token)).size !== members.length) {
+      throw Error("进化服务成员的名称、角色或凭据无效或重复");
+    }
     this.cfg = config;
     this.store = new CloudStore(config.dataDir);
     this.now = config.now ?? (() => Date.now());
@@ -362,16 +372,29 @@ export class EvolutionCloudService {
     const research = new Map(this.researchItems().map(item => [item.clusterKey, item.suggestion]));
     return {
       actor, counts, generatedAt: aggregate?.generatedAt ?? null, totals: aggregate?.totals ?? null,
-      versions: (aggregate?.buckets ?? []).map(({ key, ...row }) => ({ ...row, group: shortHash(key) })),
+      versions: (aggregate?.buckets ?? []).map(({ key, ...row }) => ({ ...row, group: shortHash(key),
+        app: appName(key.split("|")[2] || null), version: key.split("|")[3] || null })),
       issues: (aggregate?.clusters ?? []).map(c => ({ id: shortHash(c.key), app: appName(c.app),
         count: c.count, installs: c.installs.length, primary: c.primary, status: c.status,
+        candidates: (aggregate?.skills ?? []).filter(s => s.appHash === c.app && c.key.startsWith(s.group + "|"))
+          .map(s => s.id),
         suggestion: research.get(c.key) ?? null })),
       candidates: (aggregate?.skills ?? []).map(skill => ({ id: skill.id, app: appName(skill.appHash),
         installs: skill.installs.length, success: skill.successRuns, failed: skill.failRuns, status: skill.status,
         navigation: skill.navigation, steps: skill.steps.map(s => String(s.target?.text ?? s.primitive)) })),
       releases: this.bundleRecords().reverse().map(bundle => {
         const { baseline: _baseline, ...release } = this.store.release(bundle.bundleId) ?? initialRelease(bundle);
+        const evaluation = release.reportId && this.store.evaluation(release.reportId);
         return { ...release, expires: bundle.expiresAt, candidates: bundle.candidates.map(c => c.id),
+          digest: sha256Hex(canonicalJson(bundle)), requiresReport: bundle.candidates.some(c => c.navigation),
+          comparison: evaluation ? compare(evaluation, bundle) : null,
+          entries: bundle.candidates.map(c => {
+            const fixtures = bundle.fixtures.filter(f => (f as { candidateId?: string }).candidateId === c.id);
+            const hash = (fixtures[0] as { appHash?: string } | undefined)?.appHash;
+            return { id: c.id, rollback: c.rollbackId, app: appName(hash ?? null), navigation: c.navigation,
+              samples: fixtures.length, steps: (c.payload as { steps?: { primitive: string; target?: { text?: string } }[] }).steps
+                ?.map(s => s.target?.text ?? s.primitive) ?? [] };
+          }),
           metrics: releaseMetrics(this.store, release), fixtures: bundle.fixtures.length };
       }),
       audit: this.auditLog().filter(a => a.kind === "release").slice(-100).reverse(),

@@ -14,6 +14,12 @@ import { authorizedTelemetry, bundleUsage } from "../../engine/src/evolution/cyc
 import { buildCloudPackageFromTelemetry, ed25519Signer, newInstallation } from "../../engine/src/feedback/cloud-contract.ts";
 import { syncIdleFeedback } from "../../engine/src/feedback/idle-sync.ts";
 import { EvolutionCloudService } from "./service.ts";
+import { canonicalJson, sha256Hex, shortHash } from "./protocol.ts";
+import { installBuiltinBundle, type BuiltinBundle } from "../../engine/src/feedback/builtin-bundle.ts";
+import type { Evaluation } from "./evaluation.ts";
+import { firstUsePlanner } from "../../engine/src/feedback/first-use.ts";
+import { Perception } from "../../engine/src/device/perception.ts";
+import type { Observation, PlannerView, TaskSpec } from "../../engine/src/execution/loop.ts";
 
 const app = "com.xingin.xhs";
 const version = "0.2.39";
@@ -129,9 +135,69 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   const approve = { bundleId, revision: 0, action: "approve" as const, evidence: "test-fixtures" };
   assert.equal(service.manage(approve, publisher).status, 403);
   assert.equal(service.manage(approve, { name: "viewer", role: "viewer" }).status, 403);
-  assert.equal(service.manage(approve, reviewer).status, 200);
   assert.equal(service.manage(approve, reviewer).status, 409);
-  assert.equal(service.manage({ bundleId, revision: 1, action: "publish" }, publisher).status, 200);
+  const pairs: Evaluation["pairs"] = [];
+  const checks: Evaluation["checks"] = { oldLayout: false, ambiguous: false, inputFocus: false, commit: false,
+    crossApp: false, duplicate: false, rollback: false };
+  for (const [index, word] of ["台灯", "地图", "沙发"].entries()) {
+    const name = "candidate-" + index;
+    const rootC = join(root, name);
+    mkdirSync(join(rootC, "cloud"), { recursive: true });
+    writeFileSync(join(rootC, "cloud/keys.json"), JSON.stringify(publicKeys));
+    writeFileSync(join(rootC, "scope.json"), JSON.stringify({ app }));
+    const local = KnowledgeStore.open(join(rootC, "knowledge"));
+    const installed = installBuiltinBundle(bundle as BuiltinBundle, { store: local, now: Date.now(), clientVersion: version, engineMajor: 0, publicKeys });
+    assert.ok(installed.ok);
+    if (!index) {
+      const raw = await new SearchPhone().observe("test");
+      const obs = new Perception().observe({ pkg: app, activity: raw.activity, treeXml: raw.treeXml, png: null, screen: raw.screen });
+      const task: TaskSpec = { targetApp: app, appEnvironment: env, origin: "chat", trigger: "user", mode: "learning",
+        taskText: "在小红书搜索「台灯」", subgoals: [], deviceId: "test", runId: "check", scope };
+      const planner = () => firstUsePlanner(local, rootC, version, task, { async next() {return { kind: "give_up", reason: "fallback" };} })!;
+      const view = (observation: Observation): PlannerView => ({ task, observation, mode: "learning", attempt: 1,
+        subgoal: {id: "task", description: "搜索", acceptanceRules: [], accept: () => false},
+        lastDecision: null, pendingAction: null, feedback: null, lastExecution: null, recordModelCall: () => {} });
+      const fallback = async (patch: Partial<Observation>) => (await planner().next(view({...obs,...patch}))).kind === "give_up";
+      checks.oldLayout = await fallback({ fingerprint: "0123456789abcdef" });
+      checks.ambiguous = await fallback({ elements: [...obs.elements!, ...obs.elements!] });
+      checks.inputFocus = await fallback({ inputFocused: true });
+      checks.commit = await fallback({ elements: obs.elements!.map(e => e.text === "搜索" ? {...e,desc:"发送"} : e) });
+      checks.crossApp = await fallback({ package: "other.app" });
+      const once = planner();
+      checks.duplicate = (await once.next(view(obs))).kind === "act" && (await once.next(view(obs))).kind === "give_up";
+    }
+    const measure = async (arm: string, hit: boolean) => {
+      const start = Date.now();
+      const decisions = await run(arm, "pair-" + index, word, hit);
+      return { passed: true, decisions, ms: Date.now() - start, costMicros: null };
+    };
+    const baseline = await measure("control-" + index, false);
+    const candidate = await measure(name, true);
+    pairs.push({ id: "pair-" + shortHash("fixture-" + index,16), environment: "env-" + shortHash(canonicalJson(env),16),
+      candidateId: bundle.candidates[0]!.id, hit: true, baseline, candidate });
+    assert.ok(local.rollbackBuiltinBundle(bundle.candidates[0]!.rollbackId, Date.now()).ok);
+    await run(name, "undo-" + index, word);
+  }
+  checks.rollback = true;
+  assert.ok(Object.values(checks).every(Boolean),JSON.stringify(checks));
+  const report: Evaluation = { reportId: "eval-firstuse", dataset: "set-" + shortHash("cold-v1",16),
+    mode: "fixture", bundleId, digest: sha256Hex(canonicalJson(bundle)), pairs,
+    checks };
+  const evaluate = { bundleId, revision: 0, action: "evaluate" as const, report };
+  assert.equal(service.manage(evaluate, publisher).status, 403);
+  assert.equal(service.manage({ ...evaluate, report: { ...report, digest: "wrong" } }, reviewer).status, 400);
+  assert.equal(service.manage({ ...evaluate, report: { ...report, pairs: [...pairs,pairs[0]!] } }, reviewer).status, 400);
+  assert.equal(service.manage({ ...evaluate, report: { ...report, reportId:"eval-rejected", checks: { ...report.checks, commit: false } } }, reviewer).status, 200);
+  assert.equal(service.manage({ ...approve, revision: 1 }, reviewer).status, 409);
+  assert.equal(service.manage({ ...evaluate, revision: 1 }, reviewer).status, 200);
+  const comparison = service.overview(reviewer).releases[0]?.comparison;
+  assert.equal(comparison?.candidate.runs, 3);
+  assert.equal(comparison?.candidate.decisions, 9);
+  assert.equal(comparison?.baseline.decisions, 12);
+  assert.equal(comparison?.candidate.missingCost, 3);
+  assert.equal(service.manage({ ...approve, revision: 2 }, reviewer).status, 200);
+  assert.equal(service.manage(approve, reviewer).status, 409);
+  assert.equal(service.manage({ bundleId, revision: 3, action: "publish" }, publisher).status, 200);
   assert.equal(service.pullBundles({ ...query, installationId: installations[0]!.anonymousId }).bundles.length, 0);
   const dir = join(root, "c");
   mkdirSync(join(dir, "cloud"), { recursive: true });
@@ -172,8 +238,8 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   await run("c", "changed", "书桌", false, { ...env, version: "10.0.0" });
   const local = store().graph(app)?.toSnapshot();
   assert.ok(local?.nodes.length);
-  assert.equal(service.manage({ bundleId, revision: 2, action: "expand" }, publisher).status, 409);
-  assert.equal(service.manage({ bundleId, revision: 2, action: "withdraw" }, publisher).status, 200);
+  assert.equal(service.manage({ bundleId, revision: 4, action: "expand" }, publisher).status, 409);
+  assert.equal(service.manage({ bundleId, revision: 4, action: "withdraw" }, publisher).status, 200);
   await sync(now + 16 * 60_000);
   assert.equal(store().listBuiltinCandidates()[0]?.state, "rolled_back");
   assert.equal(store().listBuiltinCandidates()[0]?.navigationGraph, undefined);
