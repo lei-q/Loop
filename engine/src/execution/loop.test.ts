@@ -174,6 +174,29 @@ function deps(phone: FakePhone, planner: Planner, notices: LeakNotification[] = 
   };
 }
 
+test("小红书搜索入口等待聚焦后结束，公共技能与普通点击读取相同帧数", async () => {
+  for (const via of [false, true]) {
+    const phone = new FakePhone();
+    const observe = phone.observe.bind(phone);
+    let reads = 0;
+    phone.observe = async () => {
+      reads++;
+      return { ...await observe(), activity: reads === 1 ? ".IndexActivityV2" : ".GlobalSearchActivity",
+        inputFocused: reads >= 3, fingerprint: "page-" + reads, texts: ["搜索"] };
+    };
+    phone.execute = async () => { phone.executions++; return { ok: true, error: null }; };
+    const planner: Planner = { async next() {
+      return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: { content_desc: "搜索" },
+        targetKey: null, inverse: null, via_skill: via ? { skill_id: "search", version: "1" } : null } };
+    } };
+    const result = await runTask(deps(phone, planner), { ...replyTask("settle-search-" + via), taskText: "打开搜索页",
+      subgoals: [{ id: "task", description: "打开搜索页", accept: o => o.inputFocused, acceptanceRules: [] }] });
+    assert.equal(result.outcome, "success");
+    assert.equal(reads, 3);
+    assert.equal(phone.executions, 1);
+  }
+});
+
 test("单次上滑：旧树只补读，不重复派发，也不允许零次就报完成", async () => {
   const phone = new FakePhone();
   let readsAfterSwipe = 0;

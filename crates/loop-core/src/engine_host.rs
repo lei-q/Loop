@@ -15,6 +15,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 mod wait;
 mod metrics;
+#[cfg(test)]
+mod first_use_test;
 pub mod android;
 
 /// 读屏可以在重连后重试，已派发的动作则无论结果如何都不重发。
@@ -2292,10 +2294,10 @@ mod tests {
         Ok(())
     }
 
-    struct TestDir(std::path::PathBuf);
+    pub(super) struct TestDir(pub(super) std::path::PathBuf);
 
     impl TestDir {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let path = std::env::temp_dir().join(format!(
                 "loop-shadow-{}-{}-{}",

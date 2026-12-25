@@ -835,7 +835,14 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           const settleMs = deps.settleMs ?? 1200;
           // 搜索等延迟切页，首帧仍是旧屏。返回时即使首帧已变，也可能是新 Activity 配上旧树。
           if (screenSignature(rawAfter) === before) await reread(settleMs);
-          if (a.primitive === "act.back" || (a.via_skill && a.primitive === "act.tap")) {
+          // 搜索页的 Activity 常先于输入框出现。把过渡帧留在本步内，避免多问一次模型并误学空页面。
+          const searchEntry = a.primitive === "act.tap" && !obs.inputFocused && (a.target?.text ?? a.target?.content_desc) === "搜索" &&
+              obs.package === "com.xingin.xhs" && obs.activity?.endsWith(".IndexActivityV2");
+          if (searchEntry) {
+            for (let i = 0; i < 3 && !searchLanding({ package: obs.package, destination: "search" }, rawAfter); i++) {
+              if (rawAfter.package !== obs.package || !await reread(Math.min(350, settleMs))) break;
+            }
+          } else if (a.primitive === "act.back" || (a.via_skill && a.primitive === "act.tap")) {
             // 忽略时钟、计数器等动态文字；最多补读两帧，避免动画一直变化时无限等待。
             for (let n = 0; n < 2; n++) {
               const prev = rawAfter;
