@@ -14,6 +14,7 @@ use std::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 mod wait;
+mod metrics;
 pub mod android;
 
 /// 读屏可以在重连后重试，已派发的动作则无论结果如何都不重发。
@@ -2097,6 +2098,7 @@ where
         // 引擎对命中流程的复用回写（ReuseRecorded）：宿主据此判断流程是否真的走通了，
         // 不能只看 run.finished 的 outcome（复验时模型接手把任务做成，运行成功但流程记失败）。
         let mut reuse_feedback: Option<Value> = None;
+        let mut metrics = metrics::Metrics::default();
         loop {
             // 协助期间引擎仍会观察，甚至自行判定完成。优先处理已到达的结束事件。
             let line = if let Some(deadline) = receipt_deadline {
@@ -2191,8 +2193,13 @@ where
                     let rid = params["runId"].as_str().unwrap_or_default();
                     anyhow::ensure!(accepted && (rid == device.run_id.as_str()), "收到不匹配的结束通知");
                     let mut result = params.clone();
+                    if start["origin"] == "shadow" {
+                        result["metrics"] = json!(metrics);
+                        result["appEnvironment"] = start["appEnvironment"].clone();
+                    }
                     if device.halted {
                         return Ok(json!({"runId":rid,"outcome":"fail","outcomeUnknown":true,
+                            "metrics":result["metrics"],"appEnvironment":result["appEnvironment"],
                             "result":"手机动作结果未知，请先核对手机上的实际结果，避免重复操作",
                             "actionSteps":action_steps,"acceptedClaims":[]}));
                     }
@@ -2207,6 +2214,9 @@ where
                     rid == device.run_id.as_str()
                 } {
                     let event = &params["event"];
+                    if start["origin"] == "shadow" && event.get("run_id").is_none_or(|id| id == &params["runId"]) {
+                        metrics.add(event, &hello["modelRoutes"]["roles"]);
+                    }
                     if let Some(chat) = &desktop {
                         if event.get("run_id").is_some_and(|id| id != &params["runId"]) { continue; }
                         if event["type"] == "AssistanceResolved" { assistance.deadline = None; waiting_since = None; stage = "等待引擎下一步"; }

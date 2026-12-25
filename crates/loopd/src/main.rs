@@ -1007,6 +1007,7 @@ async fn eval_cmd(
         let root = flag("--shadow-batch")
             .filter(|arg| !arg.starts_with("--"))
             .context("--shadow-batch 需要引擎目录")?;
+        let frozen = eval::frozen_suite(&tasks);
         let tasks = eval::shadow_batch_tasks(&picked)?;
         let routes =
             flag("--model-routes").context("影子批次需要显式指定 --model-routes JSON 文件")?;
@@ -1039,6 +1040,7 @@ async fn eval_cmd(
         ));
         std::fs::create_dir(&out)?;
         println!("影子批次：{} 条只读任务，手机 {}", tasks.len(), dev.serial);
+        let environment = eval::environment(&dev, &routes).await;
         let batch = eval::run_shadow_batch(dev, &root, &out, &routes, &tasks).await;
         let mut report = eval::report_json(
             "shadow-batch",
@@ -1048,7 +1050,8 @@ async fn eval_cmd(
             &batch.outcomes,
         );
         // 只有跑满冻结的 9 条才可能用于 M1 对照；单条验证不能被当成正式样本。
-        report["m1Comparable"] = serde_json::json!(tasks.len() == 9);
+        report["m1Comparable"] = serde_json::json!(frozen && tasks.len() == 9 && batch.not_run.is_empty() && batch.outcomes.len() == 9);
+        report["environment"] = environment;
         // 已标注的难题只是报告里的注解，仍计入分母。
         report["knownHard"] = serde_json::json!(
             tasks
@@ -1096,6 +1099,7 @@ async fn eval_cmd(
             std::process::id()
         ));
         std::fs::create_dir(&out)?;
+        let environment = eval::environment(&dev, &routes).await;
         let outcome = eval::run_shadow_smoke(dev, &root, &out, routes, task).await;
         let mut report = eval::report_json(
             "shadow-smoke",
@@ -1110,6 +1114,7 @@ async fn eval_cmd(
                 .then_some("host-audit.jsonl")
         );
         report["m1Comparable"] = serde_json::json!(false);
+        report["environment"] = environment;
         let path = out.join("report.json");
         std::fs::write(&path, serde_json::to_vec_pretty(&report)?)?;
         println!(

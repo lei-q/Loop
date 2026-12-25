@@ -251,7 +251,12 @@ pub struct Outcome {
     pub sent_back: usize,
     /// Run again because the phone went away mid-way.
     pub retries: u32,
-    pub cost_cny: f64,
+    pub cost_cny: Option<f64>,
+    pub cost_usd: Option<f64>,
+    pub exchange_rate: f64,
+    pub metrics: Value,
+    pub app_environment: Value,
+    pub failure_tag: Value,
     pub secs: f64,
     /// Of `secs`, the time spent waiting for the phone to come back (the task's own time is the rest).
     pub waited_secs: f64,
@@ -401,6 +406,8 @@ fn validate_read_only(task: &Task) -> Result<()> {
 pub fn shadow_batch_tasks<'a>(picked: &[&'a Task]) -> Result<Vec<&'a Task>> {
     anyhow::ensure!(!picked.is_empty(), "影子批次没有任务");
     for task in picked {
+        anyhow::ensure!(!task.id.is_empty() && !matches!(task.id.as_str(), "." | "..") &&
+            task.id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)), "批次任务编号无效");
         validate_read_only(task)?;
     }
     Ok(picked.to_vec())
@@ -477,6 +484,7 @@ async fn run_shadow_task(
     options: crate::shadow_engine::EvalOptions,
 ) -> Outcome {
     let started = Instant::now();
+    let exchange_rate = loop_core::settings::load(&loop_core::settings::path()).unwrap_or_default().usd_cny;
     let serial = dev.serial.clone();
     let mut outcome = Outcome {
         id: task.id.clone(),
@@ -489,7 +497,12 @@ async fn run_shadow_task(
         asked: 0,
         sent_back: 0,
         retries: 0,
-        cost_cny: 0.0,
+        cost_cny: None,
+        cost_usd: None,
+        exchange_rate,
+        metrics: Value::Null,
+        app_environment: Value::Null,
+        failure_tag: Value::Null,
         secs: 0.0,
         waited_secs: 0.0,
         result: None,
@@ -497,8 +510,6 @@ async fn run_shadow_task(
         errand_id: None,
         labels: vec![],
     };
-    outcome.status = "error".into();
-    outcome.error = None;
     match crate::shadow_engine::run_eval(dev, root, out, routes, task, options).await {
         Ok(result) => {
             outcome.status = match result["outcome"].as_str() {
@@ -508,7 +519,14 @@ async fn run_shadow_task(
             }
             .into();
             outcome.steps = result["steps"].as_u64().unwrap_or_default() as usize;
-            outcome.cost_cny = result["cost"].as_f64().unwrap_or_default();
+            outcome.errand_id = result["runId"].as_str().map(str::to_owned);
+            outcome.metrics = result["metrics"].clone();
+            outcome.app_environment = result["appEnvironment"].clone();
+            outcome.failure_tag = result["prelimFailureTag"].clone();
+            if outcome.metrics["missingCost"] == false {
+                outcome.cost_usd = result["cost"].as_f64();
+                outcome.cost_cny = outcome.cost_usd.map(|cost| cost * exchange_rate);
+            }
             outcome.result = result["acceptedClaims"].as_array().map(|claims| {
                 claims
                     .iter()
@@ -573,6 +591,27 @@ pub fn out_dir(flag: Option<String>) -> PathBuf {
     PathBuf::from(flag.unwrap_or_else(|| "eval/phone/runs".into()))
 }
 
+pub fn frozen_suite(path: &Path) -> bool {
+    let expected = include_str!("../../../engine/eval-dev/m1/echo-hand-m1-readonly.yaml");
+    std::fs::read_to_string(path).is_ok_and(|source| source.replace("\r\n", "\n") == expected.replace("\r\n", "\n"))
+}
+
+pub async fn environment(dev: &Device, routes: &Value) -> Value {
+    let mut report = json!({"hostVersion":env!("CARGO_PKG_VERSION"), "knowledge":"empty", "roles":{}});
+    if let Ok(Ok(info)) = tokio::time::timeout(Duration::from_secs(5),dev.info()).await {
+        report["device"] = json!({"model":info.model,"brand":info.brand,"sdk":info.sdk,"android":info.android,
+            "width":info.width,"height":info.height,"density":info.density});
+    }
+    for role in ["default", "execution_decision", "page_recognition", "judging", "guard_judgment"] {
+        let config = &routes["roles"][role];
+        if let Some(name) = config["model"].as_str() {
+            report["roles"][role] = json!({"model":name, "inputUsdPerMillion":config["price"]["input"].as_f64(),
+                "outputUsdPerMillion":config["price"]["output"].as_f64(),"vision":config["vision"].as_bool()});
+        }
+    }
+    report
+}
+
 pub fn report_json(
     label: &str,
     model: &str,
@@ -580,12 +619,47 @@ pub fn report_json(
     verify: bool,
     outs: &[Outcome],
 ) -> Value {
-    json!({ "label": label, "at": loop_core::runlog::now_ms(), "model": model, "harness": harness, "verify": verify, "outcomes": outs })
+    let mut ms: Vec<_> = outs.iter().map(|o| (o.secs * 1000.0).round() as u64).collect();
+    ms.sort_unstable();
+    let n = ms.len();
+    let total = |field: &str| outs.iter().filter_map(|o| o.metrics[field].as_u64()).sum::<u64>();
+    let count = |field: &str| outs.iter().filter(|o| o.metrics[field] == true).count();
+    let independent = outs.iter().filter(|o| o.pass && o.metrics["human"] == false
+        && o.metrics["modelTakeover"] == false && o.metrics["uncertain"] == false).count();
+    let summary = json!({
+        "runs":n,"passed":outs.iter().filter(|o|o.pass).count(),
+        "independent":independent,"missingMetrics":outs.iter().filter(|o|o.metrics.is_null()).count(),
+        "modelTakeover":count("modelTakeover"),"human":count("human"),"uncertain":count("uncertain"),
+        "aborted":outs.iter().filter(|o|o.status=="stopped").count(),
+        "environmentFailures":outs.iter().filter(|o|o.failure_tag=="environment").count(),
+        "harnessErrors":outs.iter().filter(|o|o.status=="error").count(),
+        "steps":outs.iter().map(|o|o.steps).sum::<usize>(),"screenshots":total("screenshots"),"decisions":total("decisions"),
+        "reviews":total("reviews"),"inputTokens":total("inputTokens"),"outputTokens":total("outputTokens"),
+        "missingCost":outs.iter().filter(|o|o.cost_usd.is_none()).count(),
+        "totalUsd":(n>0).then(||outs.iter().map(|o|o.cost_usd).sum::<Option<f64>>()),
+        "totalCny":(n>0).then(||outs.iter().map(|o|o.cost_cny).sum::<Option<f64>>()),
+        "medianMs":(n>0).then(||(ms[(n-1)/2] as f64+ms[n/2] as f64)/2.0),
+        "p95Ms":(n>0).then(||ms[(n*95).div_ceil(100)-1]),
+        "duplicateReceipts":total("duplicateReceipts"),"navigationFailures":total("navigationFailures"),
+        "recovered":total("recovered"),"guardBlocks":total("guardBlocks"),
+    });
+    json!({ "label": label, "at": loop_core::runlog::now_ms(), "model": model, "harness": harness, "verify": verify,
+        "outcomes": outs, "summary":summary })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_frozen_suite_is_comparable_and_empty_reports_have_no_latency() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../engine/eval-dev/m1");
+        assert!(frozen_suite(&root.join("echo-hand-m1-readonly.yaml")));
+        assert!(!frozen_suite(&root.join("echo-hand-pair.yaml")));
+        let report = report_json("test", "fixture", "loop-node", true, &[]);
+        assert!(report["summary"]["p95Ms"].is_null());
+        assert!(report["summary"]["medianMs"].is_null());
+    }
 
     #[test]
     fn the_suite_parses() {
