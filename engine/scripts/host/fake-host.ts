@@ -95,7 +95,8 @@ endpoint.on("device.waitUntil", async (raw) => {
   const { condition } = raw as { condition: { kind: string; value?: string; gone?: boolean } };
   const frame = await device.observe(deviceId);
   const nodes = parseUiTreeSafe(frame.treeXml ?? "");
-  if (!nodes.length) return { status: "tree_unavailable", ms: 0, polls: 1 };
+  if (frame.treeError?.includes("unauthorized")) return { status: "device_unauthorized", ms: 0, polls: 1 };
+  if (!nodes.length || frame.treeError || nodes[0]!.packageName !== frame.package) return { status: "tree_unavailable", ms: 0, polls: 1 };
   let matched = false;
   switch (condition.kind) {
     case "text": matched = nodes.some((n) => n.text === condition.value || n.contentDesc === condition.value) !== !!condition.gone; break;

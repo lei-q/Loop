@@ -227,6 +227,21 @@ describe("假宿主 × 引擎：握手与运行", () => {
     assert.equal(events.find((e) => e.type === "ActionExecuted")?.payload["device_ms"], 520);
   });
 
+  test("等待未授权设备时记录明确原因和下一步", async () => {
+    let waited = false;
+    const planner: Planner = { async next() {
+      if (waited) return { kind: "give_up", reason: "等待设备授权" };
+      waited = true;
+      return { kind: "act", action: { primitive: "act.wait", channel: "L0", args: { condition: { kind: "stable" } },
+        target: null, targetKey: null, inverse: null } };
+    } };
+    const { events, actRequests } = await runOnce({ planner, waitUntil: () => ({ status: "device_unauthorized", polls: 1, ms: 25 }) });
+    const receipt = events.find(e => e.type === "ActionExecuted")?.payload;
+    assert.equal(receipt?.error_code, "device_unauthorized");
+    assert.match(String(receipt?.suggestion), /调试授权/);
+    assert.equal(actRequests.length, 0);
+  });
+
   test("运行准备阶段出错也会回报 run.finished，不让宿主只看到 EOF", async (t) => {
     const dataDir = mkdtempSync(join(tmpdir(), "loop-host-crash-"));
     // KnowledgeStore.open must fail before runTask starts. This used to become

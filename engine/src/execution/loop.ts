@@ -789,7 +789,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             source: "execution",
             causation_id: req.event_id,
             subgoal_id: sgId,
-            payload: { ok: false, error: `宿主底线拦截：${result.blocked.reason}`, screen_changed: false, duration_ms: Math.max(0, deps.now() - startedAt) },
+            payload: actionOutcome({ ...result, ok: false, error: `宿主底线拦截：${result.blocked.reason}`,
+              errorCode: result.errorCode ?? result.blocked.reason }, false, deps.now() - startedAt),
           });
           if (deps.strictTrial) return finish(deps, rec, "fail", "宿主拒绝复验动作", null, stats);
           if (optional) {

@@ -287,7 +287,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     name: "device.waitUntil.result",
     direction: "host->engine",
     fields: {
-      status: { type: S(["matched", "timeout", "tree_timeout", "tree_unavailable", "device_offline", "popup", "takeover", "human_only", "outside_target_app"]) },
+      status: { type: S(["matched", "timeout", "tree_timeout", "tree_unavailable", "device_offline", "device_unauthorized", "popup", "takeover", "human_only", "outside_target_app"]) },
       ms: { type: N }, polls: { type: N },
     },
   },

@@ -164,7 +164,10 @@ impl<'a> TaskSession<'a> {
                 let Some(action) = self.pending.take() else {
                     return Ok(false);
                 };
-                let Some(label) = crate::engine_host::action_summary(&action) else {
+                let label = crate::engine_host::action_summary(&action).or_else(|| {
+                    (action["primitive"] == "act.wait" && p["ok"] == false).then(|| "等待页面就绪".to_owned())
+                });
+                let Some(label) = label else {
                     return Ok(false);
                 };
                 let ok = p["ok"] == true;
@@ -187,7 +190,7 @@ impl<'a> TaskSession<'a> {
                     .unwrap_or_default()
                     .trim_start_matches("act.");
                 let mut item = json!({"kind":kind, "summary":step, "target":action["target"], "direction":action["args"]["direction"]});
-                for field in ["outcome_unknown", "via", "device_ms", "error_code", "suggestion"] {
+                for field in ["outcome_unknown", "via", "device_ms", "duration_ms", "error_code", "suggestion"] {
                     if let Some(value) = p.get(field) {
                         item[field] = value.clone();
                     }

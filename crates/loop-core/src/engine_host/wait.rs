@@ -155,13 +155,20 @@ impl<P: Phone> ShadowDevice<P> {
             }
             let Some(tree) = &frame.tree else {
                 break match frame.tree_error.as_deref() {
+                    Some(err) if err.to_ascii_lowercase().contains("unauthorized") => {
+                        "device_unauthorized"
+                    }
                     Some(err) if err.contains("timed out") => "tree_timeout",
                     Some(err) if loop_device::adb::is_lost(err) => "device_offline",
                     _ => "tree_unavailable",
                 };
             };
             let pkg = frame.foreground_package();
-            if tree.nodes.is_empty() || pkg.is_none() || tree.nodes.iter().any(|n| n.password) {
+            if frame.tree_error.is_some()
+                || tree.nodes.is_empty()
+                || pkg.is_none()
+                || tree.nodes.iter().any(|n| n.password)
+            {
                 break "tree_unavailable";
             }
             if popups::find(tree, pkg, &[], &[], true).is_some() {
@@ -170,10 +177,18 @@ impl<P: Phone> ShadowDevice<P> {
             if self.policy.as_ref().is_some_and(|p| !p.matches_app(pkg)) {
                 break "outside_target_app";
             }
+            if tree.package() != pkg {
+                break "tree_unavailable";
+            }
             if condition.matches(&frame, tree, reference.as_ref()) {
                 break "matched";
             }
-            if matches!(condition, Condition::Stable) {
+            if matches!(condition, Condition::Stable)
+                || (matches!(condition, Condition::ListUpdated)
+                    && reference.as_ref().is_none_or(|previous| {
+                        previous.foreground != frame.foreground || previous.tree.is_none()
+                    }))
+            {
                 reference = Some(frame);
             }
             tokio::select! {

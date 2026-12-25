@@ -445,7 +445,14 @@ impl<P: Phone> ShadowDevice<P> {
         phase: &str,
         reason: Option<&str>,
     ) -> Result<Value> {
-        if phase == "rejected" {
+        if phase == "blocked" {
+            result["errorCode"] = json!(reason.unwrap_or("guard_blocked"));
+            result["suggestion"] = json!(match reason {
+                Some("takeover") => "用户已接管，等待交还手机",
+                Some("human_only") => "请在手机上完成验证",
+                _ => "请先核对提交内容和授权范围",
+            });
+        } else if phase == "rejected" {
             let code = reason.unwrap_or("unsupported_kind");
             result["errorCode"] = json!(code);
             result["suggestion"] = json!(match code {
@@ -2809,6 +2816,37 @@ mod tests {
         let result = device.request("device.waitUntil", &stable).await?;
         assert_eq!(result["status"], "takeover");
         assert_eq!(device.gateway.phone_ref().calls.load(Ordering::Relaxed), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wait_until_uses_first_valid_list_and_rejects_wrong_window() -> Result<()> {
+        use crate::gateway::tests::FakePhone as ListPhone;
+        let dir = TestDir::new();
+        let list = |label: &str| format!(r#"<hierarchy><node package="com.example" scrollable="true" bounds="[0,0][720,1280]">
+            <node package="com.example" resource-id="com.example:id/item" text="{label}" bounds="[20,40][300,90]"/>
+        </node></hierarchy>"#);
+        let phone = ListPhone::new(&[list("加载中")]);
+        phone.focus("com.example/.Main");
+        let mut device = ShadowDevice::new(&phone, Takeover::default(), "wait".into(), &dir.0.join("audit"))?;
+        let request = |condition| json!({"deviceId":"fake","runId":"wait","timeoutMs":1500,"condition":condition});
+        let update = request(json!({"kind":"list_updated"}));
+        let cancelled = tokio::time::timeout(Duration::from_millis(40), device.request("device.waitUntil", &update)).await;
+        assert!(cancelled.is_err());
+        let change = async {
+            tokio::time::sleep(Duration::from_millis(320)).await;
+            phone.show(list("新商品"));
+        };
+        let (result, _) = tokio::join!(device.request("device.waitUntil", &update), change);
+        let result = result?;
+        assert_eq!(result["status"], "matched", "{result}");
+        assert!(result["polls"].as_u64().unwrap() >= 2);
+        let id = request(json!({"kind":"id","value":"item"}));
+        assert_eq!(device.request("device.waitUntil", &id).await?["status"], "matched");
+        device.gateway.phone_ref().focus("other.app/.Main");
+        let gone = request(json!({"kind":"id","value":"other","gone":true}));
+        assert_eq!(device.request("device.waitUntil", &gone).await?["status"], "tree_unavailable");
+        assert!(device.gateway.phone_ref().actions.lock().unwrap().is_empty());
         Ok(())
     }
 

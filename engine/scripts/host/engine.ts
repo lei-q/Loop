@@ -1353,7 +1353,9 @@ class RpcExecutor implements Executor {
           const { status, ms, polls } = raw as { status: string; ms: number; polls: number };
           const notes = [`等待条件检查 ${polls} 次，耗时 ${ms} 毫秒`];
           if (status === "matched") return { ok: true, error: null, ms, notes };
-          return { ok: false, error: `等待条件未满足（${status}）`, errorCode: status, ms, notes };
+          const suggestion = status === "device_unauthorized" ? "请在手机上确认调试授权" :
+            status === "device_offline" ? "请重新连接手机" : "请重新观察手机，核对当前页面";
+          return { ok: false, error: `等待条件未满足（${status}）`, errorCode: status, ms, notes, suggestion };
         } catch (e) {
           return { ok: false, error: failureText(e), errorCode: "wait_unavailable" };
         }
