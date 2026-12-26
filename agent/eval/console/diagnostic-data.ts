@@ -14,13 +14,16 @@ export const pick = z
   .refine((a) => new Set(a).size === a.length);
 export const os = z.enum(["windows", "macos", "linux"]);
 export const version = z.string().regex(/^\d{1,5}\.\d{1,5}\.\d{1,5}$/);
-export const policy = z.strictObject({
-  modules: pick,
-  detail: z.boolean(),
-  auto: z.boolean(),
-  live: z.boolean(),
-  ai: z.boolean(),
-});
+export const policy = z
+  .strictObject({
+    level: z.enum(["trace", "deep"]).optional(),
+    modules: pick,
+    detail: z.boolean(),
+    auto: z.boolean(),
+    live: z.boolean(),
+    ai: z.boolean(),
+  })
+  .refine((p) => !p.level || (p.detail && p.live && p.modules.length === modules.length));
 export const pair = z.strictObject({
   alias: z
     .string()

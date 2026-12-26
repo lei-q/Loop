@@ -68,6 +68,7 @@ export interface Mention {
 }
 
 export interface ChatRequest {
+  liveTrace?: import("../../shared/live-trace").TraceTicket & {run:string};
   goalMode?: boolean;
   fullAccess?: boolean;
   smaEnabled?: boolean;
@@ -586,7 +587,7 @@ function tainting<T extends Record<string, any>>(tools: T, turn: Turn): T {
 }
 
 /** On the last turn Loop may take by itself nothing that starts more work is there: the tools are taken away, not asked to be left alone. */
-const STARTS_WORK: Record<string, true> = { run_sma: true, phone_task: true, run_skill: true, publish_post: true, computer_task: true };
+const STARTS_WORK: Record<string, true> = { research_pages: true, account_task: true, run_sma: true, phone_task: true, run_skill: true, publish_post: true, computer_task: true };
 export function wakeTools<T>(tools: Record<string, T>, req: ChatRequest): Record<string, T> {
   if (!req.threadId || req.researchEpoch === null || (req.wake && !req.wake.completed?.length)) delete tools.save_research;
   if (!req.smaEnabled && !req.sma) {
@@ -696,6 +697,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
         const skill = await askSkill("skill", {id});
         if (typeof skill?.instructions !== "string" || skill.error) return {error:skill?.error ?? "技能不可用"};
         loaded.add(id);
+        flow.live?.declare(id,skill.tools);
         const extra = (skill.tools ?? []).filter((name:string) => !(name in tools));
         Object.assign(tools, tainting(webTools(extra, undefined, turn.observedUrls), turn));
         return {instructions:skill.instructions,files:skill.files};
@@ -719,14 +721,17 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   let toolsRan = false;
   const system = policy.system;
   const flow = traceTurn(req, mode, policy);
+  const completed = new Set<string>();
   const messages = buildChatMessages(req, mode, policy.groups.has("flow"));
   const inputText=(messages[0].content as {text:string}[])[0].text;
   const initial = initialTools(mode, Object.keys(tools), policy);
   const loader = capabilityLoader(policy, initial, Object.keys(tools), () => flowLine(req, task.target));
+  flow.live?.available(Object.keys(tools).filter(name=>loader.active.has(name)||name==="web_search"||name==="fetch_page"));
   const ask = (level: ThinkLevel | null) => {
     // 备用对话返回 JSON。预览只展示顶层 text；按钮和标题必须等整条消息校验后再处理。
     let parser = new StreamingJsonParser();
     let started = false;
+    flow.live?.model("ai-sdk");
     return collectStream({
       abortSignal: signal,
       model,
@@ -738,11 +743,16 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
       temperature: 0.5,
       maxOutputTokens: (long ? 4000 : 3000) + (level ? THINK_EXTRA_TOKENS[level] : 0),
       ...(level ? { providerOptions: aiSdkThinking(route, level) } : {}),
-      onToolExecutionStart: () => { toolsRan = true; },
+      onToolExecutionStart: ({toolCall:c}) => { toolsRan = true; flow.live?.start(c.toolCallId,c.toolName,c.input) },
+      onToolExecutionEnd: ({toolCall:c,toolOutput:o})=>{
+        if (!flow.live) return;
+        completed.add(c.toolCallId);
+        flow.record(c.toolName,c.input,"output" in o?o.output:undefined,o.type==="tool-error",c.toolCallId)
+      },
       onStepEnd: (st) => {
         for (const c of st.toolCalls) {
           const result=st.toolResults.find(t=>t.toolCallId===c.toolCallId);
-          flow.record(c.toolName,c.input,result?.output,!result);
+          if(!completed.delete(c.toolCallId))flow.record(c.toolName,c.input,result?.output,!result,c.toolCallId);
           const l = webStep(c.toolName, c.input);
           if (l && !turn.steps.includes(l)) turn.steps.push(l);
         }
@@ -805,13 +815,14 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const usage = { inputTokens: (u.inputTokens ?? 0), outputTokens: (u.outputTokens ?? 0), cachedTokens: (u.inputTokenDetails?.cacheReadTokens ?? 0) };
   let answer = ensureAction(checkAction(parseChat(res.text || ""), req), req);
   answer = { ...answer, text: plainTerms(answer.text) };
-  if (turn.blockedProposal && !turn.smaRegistered && !turn.phoneRegistered && !req.wake)
+  if (turn.blockedProposal && !turn.smaRegistered && !turn.phoneRegistered && !turn.webRegistered && !req.wake)
     answer = { ...answer, action:null, text:turn.blockedProposal };
   answer = quietWake(answer, req);
   if (!answer.text.trim()) {
     // Ran out of steps (or said nothing after its tools): still say what happened.
-    answer = { ...answer, text: emptyAnswerText(req, turn.changes, turn.phoneRegistered || turn.smaRegistered) };
+    answer = { ...answer, text: turn.webRegistered ? "网页任务已登记，进度和结果会返回当前话题。" : emptyAnswerText(req, turn.changes, turn.phoneRegistered || turn.smaRegistered) };
   }
+  flow.live?.finish(usage,answer.text);
   const learned = learnFromTurn(modelKey(route), was, { asked, thought: thought.thought, refused, answerChars: (res.text ?? "").length });
   return {
     ...answer,
@@ -1147,6 +1158,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       return result;
     },
   });
+  flow.live?.available(firstTools.map(t=>t.name));
   const earlier = req.messages.slice(-17, -1);
   const last = req.messages[req.messages.length - 1];
   const images = (req.attachments ?? []).filter((a) => a.kind === "image" && a.data).map((a) => ({ data: a.data!, mimeType: a.mediaType }));
@@ -1161,8 +1173,10 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     // A provider retry starts with a new conversation, including a fresh capability set.
     if (loader.expanded) loader = newLoader();
     late.length = 0;
+    flow.live?.model("pi");
     return runAgent({
       system,
+      onToolStart:flow.live?.start,
       onToolResult:flow.record,
       history: earlier.map((m) => ({ role: m.role === "user" ? "user" : "assistant", text: m.text, calls: m.calls })),
       prompt: { role: "user", text: prompt, images },
@@ -1226,11 +1240,11 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     // The action came with a kind that is not one of ours (`type`, `task` …).
     kindFixed: proposed != null && !["assign", "open", "do", "plan"].includes(String(proposedKind)),
   };
-  if (turn.blockedProposal && !turn.smaRegistered && !turn.phoneRegistered && !req.wake)
+  if (turn.blockedProposal && !turn.smaRegistered && !turn.phoneRegistered && !turn.webRegistered && !req.wake)
     answer = { ...answer, action:null, text:turn.blockedProposal };
   answer = quietWake(answer, req);
   if (!answer.text.trim()) {
-    answer = { ...answer, text: emptyAnswerText(req, turn.changes, turn.phoneRegistered || turn.smaRegistered) };
+    answer = { ...answer, text: turn.webRegistered ? "网页任务已登记，进度和结果会返回当前话题。" : emptyAnswerText(req, turn.changes, turn.phoneRegistered || turn.smaRegistered) };
   }
   const usage = res.usage;
   const totalUsage = {
@@ -1238,6 +1252,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     outputTokens: (usage.outputTokens ?? 0),
     cachedTokens: (usage.cachedTokens ?? 0),
   };
+  flow.live?.finish(totalUsage,answer.text);
   const learned = learnFromTurn(modelKey(route.route), was, { asked, thought: thought.thought, refused, answerChars: res.text.length });
   return {
     ...answer,

@@ -6,6 +6,16 @@ mod posts;
 pub(super) use html::extract;
 pub(super) use posts::from_x;
 
+fn link_style(url: Url, offset: usize, length: usize) -> Option<Value> {
+    (length > 0
+        && matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.as_str().len() <= 8192)
+        .then(|| json!({"style":"LINK","href":url.as_str(),"offset":offset,"length":length}))
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Block {
     kind: String,
@@ -88,7 +98,7 @@ pub(super) struct Reading {
 }
 
 fn doc_key(link: &str) -> String {
-    format!("reading2-{}", cache::key(link))
+    format!("reading3-{}", cache::key(link))
 }
 impl Reading {
     fn valid(&self) -> bool {
@@ -132,13 +142,25 @@ async fn load(url: Url) -> Option<Reading> {
         .ok()
 }
 
-fn saved(cache: &Cache, id: i64, link: &str) -> Option<Reading> {
-    serde_json::from_str(&cache.get(id, &doc_key(link))?).ok()
+fn saved(cache: &Cache, id: i64, link: &str) -> Option<(Reading, bool)> {
+    let (data, legacy) = cache
+        .get(id, &doc_key(link))
+        .map(|s| (s, false))
+        .or_else(|| {
+            cache
+                .get(id, &format!("reading2-{}", cache::key(link)))
+                .map(|s| (s, true))
+        })?;
+    Some((serde_json::from_str(&data).ok()?, legacy))
 }
 
 pub(crate) async fn read(cache: &Cache, id: i64, link: &str, refresh: bool) -> Option<Value> {
-    if !refresh && let Some(page) = saved(cache, id, link) {
-        return Some(page.public());
+    if !refresh && let Some((page, legacy)) = saved(cache, id, link) {
+        let mut data = page.public();
+        if legacy {
+            data["upgradeLinks"] = json!(true);
+        }
+        return Some(data);
     }
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
     let _permit = SLOTS.acquire().await.ok()?;
@@ -153,7 +175,7 @@ pub(crate) async fn read(cache: &Cache, id: i64, link: &str, refresh: bool) -> O
 }
 
 pub(crate) async fn picture(cache: &Cache, id: i64, link: &str, slot: usize) -> Option<String> {
-    let page = saved(cache, id, link)?;
+    let (page, _) = saved(cache, id, link)?;
     let src = page.images.get(slot)?;
     let key = format!("picture-{}", cache::key(src));
     if let Some(data) = cache.get(id, &key) {
@@ -208,8 +230,18 @@ mod tests {
             br#"<article><p>Before <img src="/one.jpg"/> after</p><h2>Title</h2><pre>  hello
 world</pre></article>"#,
         );
+        cache.put(
+            1,
+            &format!("reading2-{}", cache::key(link)),
+            &serde_json::to_string(&page).unwrap(),
+        );
+        assert_eq!(
+            read(&cache, 1, link, false).await.unwrap()["upgradeLinks"],
+            true
+        );
         page.save(&cache, 1, link);
         let data = read(&cache, 1, link, false).await.unwrap();
+        assert!(data.get("upgradeLinks").is_none());
         assert_eq!(data["content"]["blocks"][1]["image"], 0);
         assert_eq!(data["content"]["blocks"][2]["text"], "after");
         assert_eq!(data["content"]["blocks"][3]["kind"], "header-two");

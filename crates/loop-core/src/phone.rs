@@ -22,6 +22,66 @@ pub trait Phone: Send + Sync {
     }
 }
 
+/// A queued job may outlive a transport. Recheck the logical binding on
+/// dispatch, including after a delayed observation or a screen handoff.
+pub(crate) struct BoundPhone {
+    pub store: std::sync::Arc<crate::Store>,
+    pub id: String,
+    pub endpoint: String,
+    pub inner: Box<dyn Phone>,
+}
+impl BoundPhone {
+    fn check(&self) -> Result<()> {
+        let ok:bool=self.store.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM phone p LEFT JOIN phone_link l ON l.phone_id=p.id
+            WHERE p.id=?1 AND p.endpoint=?2 AND p.removed_at IS NULL AND coalesce(l.mode,'auto')='auto'
+              AND coalesce(l.state,'online')='online')",
+            [&self.id,&self.endpoint],|r|r.get(0))?;
+        anyhow::ensure!(ok, "设备连接已变化，请重新检查手机现场");
+        Ok(())
+    }
+}
+impl Phone for BoundPhone {
+    fn serial(&self) -> &str {
+        self.inner.serial()
+    }
+    fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation> {
+        Box::pin(async move {
+            if self.check().is_ok() {
+                let obs = self.inner.observe(mode).await;
+                if self.check().is_ok() {
+                    return obs;
+                }
+            }
+            let error = Some("设备连接已变化，请重新检查手机现场".to_string());
+            Observation {
+                serial: self.serial().into(),
+                tree_error: error.clone(),
+                screenshot_error: error,
+                ..Default::default()
+            }
+        })
+    }
+    fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>> {
+        Box::pin(async move {
+            self.check()?;
+            self.inner.act(action).await
+        })
+    }
+    fn notifications<'a>(&'a self, package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {
+        Box::pin(async move {
+            self.check()?;
+            self.inner.notifications(package).await
+        })
+    }
+    fn wake(&self) -> BoxFut<'_, Result<bool>> {
+        Box::pin(async move {
+            self.check()?;
+            self.inner.wake().await
+        })
+    }
+}
+
 /// Did this look at the phone fail because the phone went away (every part that was asked for)?
 pub fn observation_lost(o: &Observation, mode: ObserveMode) -> bool {
     let lost = |e: &Option<String>| e.as_deref().is_some_and(loop_device::adb::is_lost);
@@ -36,10 +96,8 @@ pub fn observation_lost(o: &Observation, mode: ObserveMode) -> bool {
     }
 }
 
-/// Real phones ride out a drop: a cloud phone's tunnel reconnecting, a cable or Wi-Fi hiccup.
-/// When a look or an action fails because the phone went away, wait for it to answer again
-/// (up to [`loop_device::adb::wait_back_limit`], reconnecting meanwhile) and do it once more.
-/// An action that failed that way did not happen, so doing it again is safe.
+/// A lost observation may be read again. An action may already have reached
+/// Android when the transport fails. Only a new observation may justify another action.
 impl Phone for Device {
     fn serial(&self) -> &str {
         &self.serial
@@ -59,15 +117,13 @@ impl Phone for Device {
     }
     fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>> {
         Box::pin(async move {
-            match Device::act(self, action).await {
-                Err(e)
-                    if !matches!(action, Action::Text { .. } | Action::DeleteCharacters { .. } | Action::OpenXhsNote { .. }) && loop_device::adb::is_lost(&format!("{e:#}"))
-                        && loop_device::adb::wait_back(&self.serial).await =>
-                {
-                    Device::act(self, action).await
+            Device::act(self, action).await.map_err(|e| {
+                if loop_device::adb::is_lost(&format!("{e:#}")) {
+                    e.context("连接中断，操作结果未知，请先核对手机现场，未自动重试")
+                } else {
+                    e
                 }
-                r => r,
-            }
+            })
         })
     }
     fn notifications<'a>(&'a self, package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {

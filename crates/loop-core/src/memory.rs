@@ -353,14 +353,27 @@ pub fn confirm(store: &Store, draft_id: &str, edited: Option<&str>) -> Result<De
         job.is_some(),
         "no job to send this draft with (draft {draft_id})"
     );
-    store.conn().execute(
-        "UPDATE draft SET status=?2, final_text=?3 WHERE id=?1",
-        params![
-            draft_id,
-            if changed { "edited" } else { "sent" },
-            final_text
-        ],
-    )?;
+    // Desktop and mobile can answer the same card concurrently. Claiming the
+    // pending draft and queuing exactly one send must commit together.
+    let (job_id, skill_id, priority, phone_id) = job.unwrap();
+    let id = new_id("run");
+    let send = json!({ "send": { "target": target, "text": final_text, "comment": d.context["comment"], "draftId": draft_id } });
+    {
+        let mut conn = store.conn();
+        let tx = conn.transaction()?;
+        anyhow::ensure!(tx.execute(
+            "UPDATE draft SET status=?2, final_text=?3 WHERE id=?1 AND status='pending' AND text=?4",
+            params![draft_id, if changed { "edited" } else { "sent" }, final_text, d.text],
+        )? == 1, "这份草稿已处理或内容已变化，请重新核对");
+        anyhow::ensure!(tx.execute(
+            "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, checkpoint)
+             SELECT ?1,j.id,a.id,a.phone_id,j.skill_id,0,?6,'queued',?7,?8 FROM job j JOIN account a ON a.id=j.account_id
+             WHERE j.id=?2 AND a.id=?3 AND a.phone_id=?4 AND j.skill_id=?5 AND a.removed_at IS NULL",
+            params![id, job_id, d.account_id, phone_id, skill_id, priority, now_ms(), send.to_string()],
+        )? == 1, "账号或任务已变化，请重新核对");
+        tx.commit()?;
+    }
+    let send_run = Some(id);
     let ex = Example {
         comment,
         draft: d.text.clone(),
@@ -375,20 +388,6 @@ pub fn confirm(store: &Store, draft_id: &str, edited: Option<&str>) -> Result<De
         &format!("{} → {}", ex.comment, final_text),
         serde_json::to_value(&ex)?,
     )?;
-    let send_run = match job {
-        Some((job_id, skill_id, priority, phone_id)) => {
-            let id = new_id("run");
-            // The send run gets the confirmed target and the final text as parameters.
-            let params_json = json!({ "send": { "target": target, "text": final_text, "comment": d.context["comment"], "draftId": draft_id } });
-            store.conn().execute(
-                "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, checkpoint)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, 'queued', ?7, ?8)",
-                params![id, job_id, d.account_id, phone_id, skill_id, priority, now_ms(), json!({ "send": params_json["send"] }).to_string()],
-            )?;
-            Some(id)
-        }
-        None => None,
-    };
     let suggest_ask = bump_streak(store, &d.account_id, &d.kind, !changed)?;
     Ok(Decision {
         draft_id: draft_id.into(),
@@ -401,10 +400,10 @@ pub fn confirm(store: &Store, draft_id: &str, edited: Option<&str>) -> Result<De
 pub fn drop_draft(store: &Store, draft_id: &str, reason: Option<&str>) -> Result<Decision> {
     let d = draft_row(store, draft_id)?;
     let reason = reason.map(str::trim).filter(|r| !r.is_empty());
-    store.conn().execute(
-        "UPDATE draft SET status='dropped', drop_reason=?2 WHERE id=?1",
+    anyhow::ensure!(store.conn().execute(
+        "UPDATE draft SET status='dropped', drop_reason=?2 WHERE id=?1 AND status='pending'",
         params![draft_id, reason],
-    )?;
+    )? == 1, "这份草稿已处理");
     if let Some(cid) = &d.commit_id {
         store.conn().execute(
             "UPDATE commit_log SET status='dropped' WHERE id=?1",
@@ -539,6 +538,21 @@ mod tests {
                 params![id, format!("c{id}"), json!({ "comment": { "user": user, "text": text } }).to_string(), reply],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn concurrent_approvals_claim_a_draft_once_and_queue_failure_rolls_back() {
+        let s = setup();
+        draft(&s, "race", "阿花", "好可爱", "谢谢呀");
+        s.conn().execute_batch("CREATE TRIGGER fail_queue BEFORE INSERT ON run BEGIN SELECT RAISE(ABORT,'full'); END;").unwrap();
+        assert!(confirm(&s,"race",None).is_err());
+        s.conn().execute_batch("DROP TRIGGER fail_queue").unwrap();
+        std::thread::scope(|scope| {
+            let calls = (0..8).map(|_| scope.spawn(|| confirm(&s,"race",None).is_ok())).collect::<Vec<_>>();
+            assert_eq!(calls.into_iter().map(|c|c.join().unwrap()).filter(|ok| *ok).count(), 1);
+        });
+        assert_eq!(s.conn().query_row("SELECT count(*) FROM run WHERE status='queued'",[],|r| r.get::<_,i64>(0)).unwrap(),1);
+        assert!(drop_draft(&s,"race",None).is_err());
     }
 
     #[test]

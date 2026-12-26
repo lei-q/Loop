@@ -450,6 +450,7 @@ impl Device {
     /// Posted notifications (from `dumpsys notification --noredact`), optionally for one app.
     pub async fn notifications(&self, package: Option<&str>) -> Result<Vec<Notice>> {
         let out = self.shell("dumpsys notification --noredact").await?;
+        anyhow::ensure!(!out.trim().is_empty() && !out.contains("Permission Denial:") && !out.contains("java.lang.SecurityException:"), "系统不允许读取通知");
         Ok(parse_notifications(&out)
             .into_iter()
             .filter(|n| package.is_none_or(|p| n.package == p))

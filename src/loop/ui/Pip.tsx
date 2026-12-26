@@ -1,3 +1,4 @@
+import {blocked, linkLabel} from "./DeviceHealth";
 import { useState } from "react";
 import { loop, type PhoneView } from "../api";
 import type { Ctx } from "../LoopApp";
@@ -22,7 +23,7 @@ export interface PipState {
 }
 
 export type PipAction =
-  | { type: "close" | "refresh" | "sound" | "files" | "device" | "schedule" }
+  | { type: "close" | "refresh" | "sound" | "files" | "device" | "schedule" | "display" | "diagnose" }
   | { type: "toast"; msg: string; err?: boolean };
 
 export function PipPanel({ state, act, mode }: {
@@ -38,7 +39,7 @@ export function PipPanel({ state, act, mode }: {
   };
   const [busy, setBusy] = useState(false);
   const [offline, setOffline] = useState(false);
-  useClipKeys(ctx, p.serial, taken);
+  useClipKeys(ctx, p.serial, taken&&!blocked(p));
   useIdleRelease(ctx, p.id, taken);
   const toggle = async () => {
     setBusy(true);
@@ -62,12 +63,12 @@ export function PipPanel({ state, act, mode }: {
           <b title={p.name}>{p.name}</b>
           <span className="sub"><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>{p.city && <span title={p.city}>{p.city}</span>}</span>
         </div>
-        <SoundIcon playing={state.playing} busy={state.soundBusy} toggle={() => act({ type: "sound" })} />
+        {!blocked(p)&&<SoundIcon playing={state.playing} busy={state.soundBusy} toggle={() => act({ type: "sound" })} />}
         <QualityPill ctx={ctx} phone={p} />
         <button type="button" className="ibtn pip-close" title="关闭" onClick={() => act({ type: "close" })}><Ico d={I.close} size={16} /></button>
       </>}>
       <div className="phone-fit" data-grip={mode !== "embedded" && !taken ? "" : undefined}>
-        <div className={`phone ${taken ? "taken" : ""}`}><div className="scr"><Screen onOffline={setOffline} serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
+        <div className={`phone ${taken ? "taken" : ""}`}><div className="scr">{blocked(p)?<div className="dh-blocked">{linkLabel(p.linkState)}</div>:<Screen onOffline={setOffline} serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} />}</div></div>
       </div>
       <div className="ft">
         <WaitBack phone={p} />
@@ -75,12 +76,13 @@ export function PipPanel({ state, act, mode }: {
           {owner ? "接管端 · "+owner+"，当前仅查看" : taken ? `${TAKEOVER_HINT}完成后交还。` : p.running ? `正在${p.running}` : p.next ? `接下来：${p.next}` : "空闲"}
         </div>
           <div className="row2" style={{ gap: 8 }}>
-            <button className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} disabled={busy||!!owner} onClick={toggle}>{taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}</button>
-            <button className="btn gh" onClick={() => act({ type: "device" })}>设备</button>
+            <button className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} disabled={busy||!!owner||(!taken&&blocked(p))} onClick={toggle}>{taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}</button>
+            <button className="btn gh" onClick={() => act({ type: "display" })}>{mode==="embedded"?"独立窗口":"侧边查看"}</button>
+            <button className="btn gh" onClick={() => act({ type: offline||blocked(p)||p.waitingBack?"diagnose":"device" })}>{offline||blocked(p)||p.waitingBack?"排查":"设备"}</button>
             <button className="btn gh" onClick={() => act({ type: "schedule" })}>日程</button>
           </div>
-        {taken && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
-        {taken && <PhoneTools ctx={ctx} serial={p.serial} name={p.name} phoneId={p.id} taken sound={false} />}
+        {taken && !blocked(p) && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
+        {taken && !blocked(p) && <PhoneTools ctx={ctx} serial={p.serial} name={p.name} phoneId={p.id} taken sound={false} />}
       </div>
     </PipFrame>
   );

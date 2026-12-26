@@ -5,7 +5,10 @@ fn health(data: &Value) -> (&'static str, &'static str) {
     match data["status"].as_str() {
         Some("online") => ("online", "已核对登录身份"),
         Some("expired") => ("expired", "登录已失效，请重新登录"),
-        Some("mismatch") => ("mismatch", "当前网页登录与此浏览器环境保存的账号不同，已暂停网页操作。请切回原账号，或另添加浏览器账号"),
+        Some("mismatch") => (
+            "mismatch",
+            "当前网页登录与此浏览器环境保存的账号不同，已暂停网页操作。请切回原账号，或另添加浏览器账号",
+        ),
         Some("inconsistent") => (
             "unknown",
             "已打开的首页与后台登录状态不一致，请刷新创作首页后再检查",
@@ -166,7 +169,7 @@ pub(super) async fn check_now(
     site: &Site,
     collect: bool,
 ) -> Result<()> {
-    let mut lock = slot(site.global).lock().await;
+    let mut lock = lease(site.global, b.profile).await;
     ensure!(
         !state.engine.stop.load(std::sync::atomic::Ordering::SeqCst),
         "应用已退出"
@@ -270,56 +273,80 @@ pub(super) async fn tick(state: &AppState, sites: &[Site], at: i64, global: bool
     if !db::due(store, &user, at)? {
         return Ok(());
     }
-    for b in db::bindings(store, &user)? {
-        if owner(state) != user || state.engine.stop.load(std::sync::atomic::Ordering::SeqCst) {
-            break;
-        }
-        let Some(site) = sites
-            .iter()
-            .find(|s| s.id == b.platform && s.global == global)
-        else {
-            continue;
-        };
-        if !db::reserve(store, &user, &b, at)? {
-            continue;
-        }
-        if !b.valid || !db::matches_account(store, &b)? {
-            db::record_check(
-                store,
-                &user,
-                &b,
-                "unknown",
-                "手机账号已变更或暂停，未执行采集",
-            )?;
-        } else {
-            let _ = check_now(state, &user, &b, site, true).await;
-            // Only inspect a bounded number of recent, unresolved posts per visit.
-            if db::bindings(store, &user)?
-                .iter()
-                .any(|x| x.id == b.id && x.health == "online" && x.interval_min > 0)
-            {
-                let mut lock = slot(global).lock().await;
-                if let Some(browser) = lock.get_mut(&b.profile).filter(|v| v.owner == user) {
-                    if let Some(row) = db::results(store, &user)?
+    use futures_util::{StreamExt, stream};
+    let jobs = db::bindings(store, &user)?;
+    let checks = stream::iter(jobs)
+        .map(|b| {
+            let user = &user;
+            async move {
+                if owner(state) != *user
+                    || state.engine.stop.load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Ok(());
+                }
+                let Some(site) = sites
+                    .iter()
+                    .find(|s| s.id == b.platform && s.global == global)
+                else {
+                    return Ok(());
+                };
+                if !db::reserve(store, user, &b, at)? {
+                    return Ok(());
+                }
+                if !b.valid || !db::matches_account(store, &b)? {
+                    db::record_check(
+                        store,
+                        user,
+                        &b,
+                        "unknown",
+                        "手机账号已变更或暂停，未执行采集",
+                    )?;
+                } else {
+                    let _ = check_now(state, user, &b, site, true).await;
+                    // Only inspect a bounded number of recent, unresolved posts per visit.
+                    if db::bindings(store, user)?
                         .iter()
-                        .filter(|r| {
-                            r.binding == b.id
-                                && r.link.is_none()
-                                && r.candidate.is_none()
-                                && at - r.submitted_at < 7 * 86_400_000
-                        })
-                        .min_by_key(|r| r.link_checked.unwrap_or_default())
+                        .any(|x| x.id == b.id && x.health == "online" && x.interval_min > 0)
                     {
-                        let _ = follow::recover(state, &user, browser, site, &b, row).await;
+                        let mut lock = lease(global, b.profile).await;
+                        if let Some(browser) = lock.browser.as_mut().filter(|v| v.owner == *user) {
+                            if let Some(row) = db::results(store, user)?
+                                .iter()
+                                .filter(|r| {
+                                    r.binding == b.id
+                                        && r.link.is_none()
+                                        && r.candidate.is_none()
+                                        && at - r.submitted_at < 7 * 86_400_000
+                                })
+                                .min_by_key(|r| r.link_checked.unwrap_or_default())
+                            {
+                                let _ = follow::recover(state, user, browser, site, &b, row).await;
+                            }
+                        }
                     }
                 }
+                state.engine.bus.emit("changed", ());
+                Ok::<(), anyhow::Error>(())
             }
-        }
-        state.engine.bus.emit("changed", ());
+        })
+        .buffer_unordered(3)
+        .collect::<Vec<_>>()
+        .await;
+    for result in checks {
+        result?;
     }
     Ok(())
 }
 pub fn start(state: AppState) {
+    if let Err(e) = work::recover(&state.store) {
+        log::warn!("网页任务恢复未完成: {e}");
+    }
+    let state = std::sync::Arc::new(state);
+    let _ = state
+        .engine
+        .agent
+        .web_host
+        .set(std::sync::Arc::downgrade(&state));
     for global in [false, true] {
         let state = state.clone();
         tauri::async_runtime::spawn(async move {

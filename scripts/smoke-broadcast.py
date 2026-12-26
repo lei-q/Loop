@@ -105,6 +105,13 @@ def run(page, url):
     for ack in ui.locator(".bc-review input").all():
         ack.check()
     expect(submit).to_be_enabled()
+    ui.get_by_role("button", name="查看发布手机").first.click()
+    expect(page.locator(".pip")).to_be_visible()
+    expect(ui.locator("dialog[open]")).to_have_count(0)
+    page.locator(".pip-close").first.click()
+    expect(submit).to_be_visible()
+    expect(submit).to_be_enabled()
+    expect(ui.locator(".bc-review input:checked")).to_have_count(3)
     ui.locator(".bc-check-row .bc-target-row input").first.uncheck()
     expect(ui.get_by_role("button", name="确认发布 · 2")).to_be_disabled()
     click("重新检查")

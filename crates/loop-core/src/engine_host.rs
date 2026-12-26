@@ -18,7 +18,7 @@ pub fn single_dispatch(device: Device) -> impl Phone {
     ShadowPhone(device)
 }
 
-// 影子运行可以恢复只读观察，但不能调用会在掉线时重发动作的 Phone for Device。
+// 影子运行只恢复只读观察，动作遵循单次派发。
 struct ShadowPhone(Device);
 
 impl Phone for ShadowPhone {

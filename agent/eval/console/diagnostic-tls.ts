@@ -6,15 +6,18 @@ import { networkInterfaces } from "node:os";
 export const random = () => randomBytes(24).toString("base64url");
 export const hash = (s: string) => createHash("sha256").update(s).digest("base64url");
 export function addresses() {
+  const virtual = (name:string) => Number(/^(vEthernet|docker|br-|vbox|vmnet|VMware|WSL|Hyper-V)/i.test(name));
   return [
     ...new Set(
-      Object.values(networkInterfaces())
-        .flatMap((net) => net ?? [])
+      Object.entries(networkInterfaces())
+        .sort(([a],[b])=>virtual(a)-virtual(b))
+        .flatMap(([,net]) => net ?? [])
         .filter(
           (n) =>
             !n.internal && n.family === "IPv4" && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(n.address),
         )
-        .map((n) => n.address),
+        .map((n) => n.address)
+        .concat("127.0.0.1"),
     ),
   ];
 }

@@ -63,6 +63,7 @@
 .desk-composer:focus-within { border-color:var(--fg4); }
 .desk-compose-row,.desk-files { display:flex; align-items:center; gap:3px; }
 .desk-files { flex-wrap:wrap; gap:5px; margin:0 0 6px; max-height:64px; overflow:auto; }
+.desk-files .media-tile { --edge:42px; }
 .desk-files button { display:flex; gap:4px; align-items:center; background:var(--panel3); font-size:var(--text-control); max-width:155px; padding:4px 6px; border-radius:8px; }
 .desk-compose-row textarea { flex:1; min-width:0; background:none; border:0; outline:none!important; color:var(--fg); padding:5px; resize:none; font:inherit; line-height:1.5; user-select:text; }
 .desk-compose-row .desk-tool:last-child { background:var(--fg); color:var(--panel); border-radius:50%; }

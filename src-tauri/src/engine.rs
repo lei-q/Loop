@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 /// Model process that can be (re)started after the user edits settings. Every model call
 /// goes through here, so the budgets (账单与用量) are checked here.
 pub struct AgentSlot {
+    pub(crate) web_host: std::sync::OnceLock<std::sync::Weak<crate::commands::AppState>>,
     inner: Mutex<Option<Arc<Sidecar>>>,
     gateway: Option<crate::core_worker::Gateway>,
     store: Arc<Store>,
@@ -57,6 +58,7 @@ const SPENDING: &[&str] = &[
 impl AgentSlot {
     pub fn new(store: Arc<Store>) -> AgentSlot {
         AgentSlot {
+            web_host: Default::default(),
             inner: Mutex::new(None),
             gateway: None,
             store,
@@ -317,7 +319,7 @@ pub struct Engine {
     pub holders: crate::takeover::Holders,
     /// Questions waiting for the user (a tool wants to write or run something), by id.
     pub approvals: Approvals,
-    pub computer_questions: Approvals,
+    pub computer_questions: Questions,
     /// Loop topics (对话 thread ids) whose Codex computer approvals are allowed for this topic.
     pub computer_threads: Arc<Mutex<std::collections::HashSet<String>>>,
     /// Phones watching a phone's screen, one live view each (`live.rs`).
@@ -333,8 +335,24 @@ pub struct Engine {
 }
 
 /// Where the answer goes for each question the model process asked and is waiting on.
-pub type Approvals =
-    Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>>;
+type Questions = Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>>;
+pub struct PendingApproval {
+    server: String,
+    tool: String,
+    pub reply: Option<tokio::sync::oneshot::Sender<String>>,
+}
+pub type Approvals = Arc<Mutex<std::collections::HashMap<String, PendingApproval>>>;
+
+pub fn revoke_approval(
+    approvals:&Approvals, settings:&std::path::Path, server:&str, tool:&str,
+) -> anyhow::Result<()> {
+    // Serialize revocation with consuming a decision, including a reply that
+    // has already arrived but has not yet been consumed or remembered.
+    let mut pending=approvals.lock().unwrap();
+    pending.retain(|_,p|p.server!=server || p.tool!=tool);
+    loop_core::ext_mcp::remove_always(settings,server,tool)?;
+    Ok(())
+}
 
 /// How long the user has to answer before it counts as a no.
 const APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
@@ -395,6 +413,8 @@ impl Engine {
             Ok(None) => {}
             Err(e) => log::warn!("app notes recount: {e:#}"),
         }
+        store.conn().execute("INSERT OR IGNORE INTO phone_link(phone_id) SELECT id FROM phone WHERE removed_at IS NULL AND (provider='vmaos' OR endpoint LIKE 'adb:%')",[])?;
+        store.conn().execute("UPDATE phone_link SET state='checking',checked_at=0,reason='正在重新核对设备' WHERE mode='auto'",[])?;
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let sma_store = store.clone();
         let sma_stop = stop.clone();
@@ -469,7 +489,14 @@ impl Engine {
                 } else {
                     backoff = 5;
                 }
+            }
+        });
+        // Model restart backoff should not postpone a cloud tunnel renewal.
+        let e = engine.clone();
+        tauri::async_runtime::spawn(async move {
+            while !e.stop.load(std::sync::atomic::Ordering::SeqCst) {
                 e.ensure_cloud_phones().await;
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
         });
         // 整理记忆 (Loop's「做梦」): once a day at night, or after a day and a half without one.
@@ -563,6 +590,7 @@ impl Engine {
             if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
+            if loop_core::device_events::allowed(&self.store,&p.id).is_err() { continue; }
             if let Err(e) = self.check_phone(&p.id, &p.serial).await {
                 log::debug!("phone check {}: {e:#}", p.id);
             }
@@ -601,11 +629,16 @@ impl Engine {
     /// `127.0.0.1:<port>`. When the port had to change, the old adb connection and mirror are
     /// dropped and the UI is told, so nothing keeps using the dead serial.
     pub async fn ensure_cloud_phones(&self) {
+        static CLOUD:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
+        let _guard=CLOUD.lock().await;
         let rows = loop_core::view::cloud_phones(&self.store).unwrap_or_default();
         if rows.is_empty() {
             return;
         }
-        let Ok(client) = self.vmaos() else { return };
+        let Ok(client) = self.vmaos() else {
+            for p in rows {let _=crate::device_link::cloud_state(&self.store,&p.id,false);}
+            return
+        };
         for p in rows {
             let prefer = p
                 .serial
@@ -614,14 +647,24 @@ impl Engine {
                 .and_then(|x| x.parse().ok());
             match self.tunnels.ensure(&client, &p.code, prefer).await {
                 Ok(serial) => {
-                    if p.serial.as_deref() == Some(serial.as_str()) {
-                        if !p.online {
-                            let _ = loop_core::view::set_phone_serial(&self.store, &p.id, &serial);
-                            self.orch.notify("phone_connected", &p.id, serial);
+                    let moved=p.serial.as_deref()!=Some(serial.as_str());
+                    let recovered=crate::device_link::link(&self.store,&p.id).is_ok_and(|l|l.state!="online");
+                    if moved || !p.online {
+                        if let Err(err)=loop_core::view::set_phone_serial(&self.store,&p.id,&serial) {
+                            log::warn!("记录云机连接失败: {err:#}");
+                            let _=crate::device_link::cloud_state(&self.store,&p.id,false);
+                            continue;
                         }
+                    }
+                    if moved || recovered {self.orch.takeover(&p.id).invalidate_observation();}
+                    if let Err(err)=crate::device_link::cloud_state(&self.store,&p.id,true){
+                        log::warn!("更新云机状态失败: {err:#}");
                         continue;
                     }
-                    let _ = loop_core::view::set_phone_serial(&self.store, &p.id, &serial);
+                    if !moved {
+                        if !p.online || recovered { self.orch.notify("phone_connected",&p.id,serial); }
+                        continue;
+                    }
                     if let Some(old) = p.serial.as_deref().filter(|s| s.contains(':')) {
                         log::info!("cloud phone {}: adb {old} → {serial}", p.code);
                         self.mirrors.stop(old);
@@ -631,7 +674,9 @@ impl Engine {
                 }
                 Err(e) => {
                     log::warn!("cloud phone {}: {e:#}", p.code);
+                    let _=crate::device_link::cloud_state(&self.store,&p.id,false);
                     if p.online {
+                        self.orch.takeover(&p.id).invalidate_observation();
                         let _ = loop_core::view::set_phone_offline(&self.store, &p.id);
                         self.orch.notify("phone_offline", &p.id, format!("{e:#}"));
                     }
@@ -642,32 +687,9 @@ impl Engine {
 
     /// Check connected phones and reconnect remembered WiFi phones that dropped.
     pub async fn reconnect_phones(self: &Arc<Self>, app: &tauri::AppHandle) {
-        let online: Vec<String> = match loop_device::adb::list_devices().await {
-            Ok(d) => d
-                .into_iter()
-                .filter(|x| x.state == "device")
-                .map(|x| x.serial)
-                .collect(),
-            Err(_) => return,
-        };
-        let Ok(phones) = loop_core::view::phones(&self.store) else {
-            return;
-        };
-        crate::sma_setup::phones::observe(app, self, &phones, &online);
-        // Cloud phones are left to ensure_cloud_phones: their port belongs to a tunnel.
-        for serial in phones
-            .into_iter()
-            .filter(|p| p.cloud.is_none())
-            .map(|p| p.serial)
-            .filter(|s| s.contains(':') && !online.contains(s))
-        {
-            match loop_device::adb::connect(&serial).await {
-                Ok(_) => {
-                    log::info!("reconnected {serial}");
-                    self.health.lock().unwrap().adb_reconnects += 1;
-                }
-                Err(e) => log::debug!("reconnect {serial}: {e:#}"),
-            }
+        match crate::device_link::scan(self,None).await {
+            Ok((phones,online))=>crate::sma_setup::phones::observe(app,self,&phones,&online),
+            Err(e)=>log::debug!("检查设备连接失败：{e:#}"),
         }
     }
 
@@ -740,6 +762,10 @@ impl Engine {
                 Box::pin(async move {
                     if method == "computer_task_event" || method == "computer_task_finished" {
                         return crate::computer_task_cmds::event(&store, &bus, &params);
+                    }
+                    if method == "trace_event" {
+                        let _=crate::support::trace::event(&store,&params);
+                        return Ok(serde_json::Value::Null);
                     }
                     if method == "chat_delta" {
                         // Nobody listening is fine: the answer still arrives whole.
@@ -848,6 +874,20 @@ impl Engine {
                             );
                         }
                         args["account"] = serde_json::json!(id);
+                    }
+                    if matches!(name.as_str(), "account_task" | "account_channels" | "research_pages") {
+                        let state = computer_agent.web_host.get().and_then(std::sync::Weak::upgrade)
+                            .ok_or_else(|| anyhow::anyhow!("桌面执行环境尚未就绪"))?;
+                        let thread = args.as_object_mut().and_then(|v| v.remove("_thread"))
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .ok_or_else(||anyhow::anyhow!("请从对话安排账号任务"))?;
+                        if name == "research_pages" {
+                            return Box::pin(crate::browser::public::from_chat(&state,&thread,args)).await;
+                        }
+                        if name == "account_channels" {
+                            return crate::browser::work::inventory(&state,&thread);
+                        }
+                        return Box::pin(crate::browser::work::start(&state,serde_json::from_value(args)?,Some(&thread))).await;
                     }
                     if name == "about_loop" {
                         // Needs the settings (models, never keys) and the app's version.
@@ -1013,7 +1053,9 @@ async fn ask_with_id(
     // Asked because the model had read text someone else wrote: this one call only, never "for the topic" or "for good".
     let tainted = params["tainted"].as_bool().unwrap_or(false);
     let (tx, rx) = tokio::sync::oneshot::channel();
-    approvals.lock().unwrap().insert(id.clone(), tx);
+    approvals.lock().unwrap().insert(id.clone(), PendingApproval {
+        server:server.clone(),tool:tool.clone(),reply:Some(tx),
+    });
     let mut card = params;
     card["id"] = json!(id);
     if !bus.emit("approval", &card) {
@@ -1021,9 +1063,10 @@ async fn ask_with_id(
         return deny();
     }
     let answer = tokio::time::timeout(APPROVAL_WAIT, rx).await;
-    approvals.lock().unwrap().remove(&id);
     // Tell the page the question is over (answered, or timed out): its card goes away.
     let _ = bus.emit("approval", json!({ "id": id, "closed": true }));
+    let mut pending=approvals.lock().unwrap();
+    if pending.remove(&id).is_none() {return deny()}
     let decision = match answer {
         Ok(Ok(d)) if matches!(d.as_str(), "once" | "thread" | "always") => d,
         _ => return deny(),
@@ -1135,10 +1178,24 @@ mod approval_tests {
         let tx = approvals
             .lock()
             .unwrap()
-            .remove(&id)
+            .get_mut(&id).and_then(|p|p.reply.take())
             .expect("a question is waiting");
         tx.send(decision.into()).unwrap();
         card
+    }
+
+    #[tokio::test]
+    async fn revoked_unconsumed_answer_cannot_restore_the_grant() {
+        let stream=crate::bus::EventBus::new();
+        let mut rx=stream.subscribe();
+        let approvals:Approvals=Arc::default();
+        let path=settings_file("revoke-pending");
+        let (a2,p2)=(approvals.clone(),path.clone());
+        let task=tokio::spawn(async move {ask_user(&stream,&a2,&p2,json!({"kind":"tool","server":"fs","tool":"write"})).await.unwrap()});
+        answer(&mut rx,&approvals,"always").await;
+        revoke_approval(&approvals,&path,"fs","write").unwrap();
+        assert_eq!(task.await.unwrap()["decision"],"deny");
+        assert!(loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()).is_empty());
     }
 
     #[tokio::test]

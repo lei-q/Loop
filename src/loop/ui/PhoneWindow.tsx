@@ -30,6 +30,9 @@ export function Pip({
   const sound = useSound();
   const index = ctx.phones.findIndex((p) => p.id === phoneId);
   const phone = ctx.phones[index];
+  useEffect(()=>{
+    if(!phone){onClose();ctx.toast("手机已移除，已关闭画面",true);}
+  },[phoneId,!!phone]);
   if (!phone) return null;
   const owner = ctx.remoteControl[phoneId];
   const state: PipState = {
@@ -54,6 +57,10 @@ export function Pip({
         return void setSound(ctx, state.playing ? null : phone.serial, phone.name);
       case "drop":
         return void deliver(ctx, action.payload, [action.phoneId]).catch((e) => ctx.toast(String(e), true));
+      case "display":
+        ctx.setPhoneDisplay(embedded?"floating":"embedded");
+        return;
+      case "diagnose":
       case "files":
       case "device":
       case "schedule":
@@ -66,7 +73,7 @@ export function Pip({
             .catch((e) => ctx.toast(String(e), true));
         }
         if (action.type === "files") return ctx.files(phoneId);
-        ctx.go({ page: "phones", id: phoneId, tab: action.type === "schedule" ? "sched" : undefined });
+        ctx.go({ page: "phones", id: phoneId, tab: action.type === "schedule" ? "sched" : action.type==="diagnose"?"diag":undefined });
         onClose();
     }
   };

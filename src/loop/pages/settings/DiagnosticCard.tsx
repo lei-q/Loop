@@ -10,11 +10,12 @@ type Status = {
   message: string;
   last: number;
   live: number;
+  tracking?: number;
   audit: { at: number; note: string }[];
 };
 const call = <T,>(input: unknown) => invoke<T>("loop_diagnostic", { input });
 const date = (time: number) => new Date(time).toLocaleString();
-const flags: [keyof Omit<Policy, "modules">, string][] = [
+const flags: [keyof Pick<Policy, "detail" | "auto" | "live" | "ai">, string][] = [
   ["detail", "允许查看成功步骤和执行耗时"],
   ["auto", "自动发送新出现的错误和警告"],
   ["live", "允许每次最多 10 分钟的实时诊断"],
@@ -62,12 +63,19 @@ export function DiagnosticCard() {
   function toggle(area: Area) {
     setPolicy({
       ...policy,
+      level: undefined,
       modules: allowed.includes(area) ? allowed.filter((m) => m !== area) : [...allowed, area],
     });
   }
   const period = history ? (history === 30 ? "最近 30 分钟" : "最近 24 小时") : "从授权开始";
   async function act(op: string) {
     if (busy) return;
+    const tracking =
+      policy.level === "deep"
+        ? "深度调试，含用户输入、回复、提示词、上下文和工具摘要的脱敏片段，可能仍有敏感信息"
+        : policy.level === "trace"
+          ? "实时追踪，含工具和技能标识、版本及调用关系"
+          : "";
     const summary =
       allowed.map((m) => areas[m]).join("、") +
       "\n" +
@@ -86,6 +94,7 @@ export function DiagnosticCard() {
           period +
           "及之后的数据。\n" +
           summary +
+          (tracking ? "\n" + tracking + "，每次最长 10 分钟，授权期内可重复开启。" : "") +
           "\n请确认配对码来自你信任的同事。",
       )
     )
@@ -107,7 +116,7 @@ export function DiagnosticCard() {
         const out = await call<{ count: number; cancelled?: boolean }>({
           op,
           minutes: history,
-          policy: { ...policy, auto: false, live: false },
+          policy: { ...policy, auto: false, live: false, level: undefined },
         });
         say(out.cancelled ? "已取消导出" : "已保存 " + out.count + " 条诊断记录，文件需自行保管。");
       } else {
@@ -139,9 +148,11 @@ export function DiagnosticCard() {
           {busy
             ? "处理中…"
             : g
-              ? status!.live > Date.now()
-                ? "实时诊断中"
-                : status?.message
+              ? (status?.tracking ?? 0) > Date.now()
+                ? "正在追踪任务 · " + date(status!.tracking!) + " 结束"
+                : status!.live > Date.now()
+                  ? "实时诊断中"
+                  : status?.message
               : status?.message || (status ? "未授权" : "正在读取…")}
         </small>
       </div>
@@ -159,6 +170,10 @@ export function DiagnosticCard() {
           <small>
             自动上报{g.policy.auto ? "已开" : "已关"} · 实时诊断{g.policy.live ? "可用" : "未授权"} · Codex{" "}
             {g.policy.ai ? "允许分析" : "未授权"}
+          </small>
+          <small>
+            任务追踪 ·{" "}
+            {g.policy.level === "deep" ? "允许深度调试" : g.policy.level === "trace" ? "允许实时追踪" : "未授权"}
           </small>
           {!!status?.last && <small>最近连接 {date(status.last)}</small>}
           <button className="btn sm" disabled={!!busy} onClick={() => act("revoke")}>
@@ -286,11 +301,54 @@ export function DiagnosticCard() {
               <div className="row2" key={k}>
                 {label}
                 <span className="sp" />
-                <Toggle label={label} on={policy[k]} onChange={(v) => setPolicy({ ...policy, [k]: v })} />
+                <Toggle
+                  label={label}
+                  on={policy[k]}
+                  onChange={(v) =>
+                    setPolicy({
+                      ...policy,
+                      [k]: v,
+                      level: !v && (k === "detail" || k === "live") ? undefined : policy.level,
+                    })
+                  }
+                />
               </div>
             ))}
+          {!offline && (
+            <>
+              <div className="row2">
+                任务追踪
+                <Dropdown
+                  size="sm"
+                  value={policy.level ?? "off"}
+                  items={[
+                    { value: "off", label: "仅基础诊断" },
+                    { value: "trace", label: "实时追踪" },
+                    { value: "deep", label: "深度调试" },
+                  ]}
+                  onChange={(v) =>
+                    setPolicy(
+                      v === "off"
+                        ? { ...policy, level: undefined }
+                        : { ...policy, modules, live: true, detail: true, level: v as Policy["level"] },
+                    )
+                  }
+                />
+              </div>
+              <small>
+                开启追踪会勾选全部模块、成功步骤及实时诊断。允许接收方在授权期内多次查看新任务的技能、工具标识和执行链，每次最多
+                10 分钟。取消任一必需项会关闭追踪。
+              </small>
+              {policy.level === "deep" && (
+                <strong>
+                  深度调试还会发送用户输入、回答、提示词、上下文和工具摘要的脱敏片段，仍可能包含私人内容。请仅用测试任务，记录保留
+                  7 天。
+                </strong>
+              )}
+            </>
+          )}
           <small>
-            包含系统类型、LOOP 版本、时间、模块、事件编号和异常分类。每包最多 500
+            基础诊断包含系统类型、LOOP 版本、时间、模块、事件编号和异常分类。每包最多 500
             条。排除对话正文、截图、记忆、原始报错、文件路径及密钥。调试台保留 7 天。允许 Codex
             时，所选记录可发送到接收方配置的模型服务。
           </small>

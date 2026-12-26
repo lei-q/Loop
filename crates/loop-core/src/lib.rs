@@ -12,6 +12,7 @@ pub mod computer_task;
 pub mod creative;
 pub mod cycle;
 pub mod devices;
+pub mod device_events;
 pub mod device_query;
 pub mod devinfo;
 pub mod docx;

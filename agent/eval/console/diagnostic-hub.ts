@@ -1,3 +1,4 @@
+import { accept, trace } from "./trace-store";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import mdns from "multicast-dns";
@@ -64,21 +65,37 @@ export class DiagnosticHub {
     CREATE TABLE IF NOT EXISTS membership(report TEXT REFERENCES reports(id) ON DELETE CASCADE,num INTEGER REFERENCES records(num) ON DELETE CASCADE,PRIMARY KEY(report,num));
     CREATE INDEX IF NOT EXISTS membership_record ON membership(num);
     CREATE INDEX IF NOT EXISTS timeline ON records(device,at);
+    CREATE TABLE IF NOT EXISTS spans(device TEXT,run TEXT,span TEXT,num INTEGER,at INTEGER,version TEXT,body TEXT,session TEXT,skill TEXT,tool TEXT,PRIMARY KEY(device,run,span,num));
+    CREATE INDEX IF NOT EXISTS trace_order ON spans(device,run,at,num);
+    CREATE TABLE IF NOT EXISTS trace_marks(device TEXT,run TEXT,at INTEGER,body TEXT,PRIMARY KEY(device,run));
     CREATE TABLE IF NOT EXISTS audit(device TEXT,at INTEGER,note TEXT);
     `);
     this.clean();
+    for (const d of this.list())
+      if (d.capture) {
+        delete d.capture;
+        this.save(d);
+        this.note(d.id, "调试台重启，追踪已结束");
+      }
     this.timer = setInterval(() => this.clean(), 30000);
     this.timer.unref();
+  }
+  trace(input: unknown) {
+    return trace(this, input);
   }
   q(sql: string) {
     return this.db.query(sql);
   }
   clean(now = Date.now()) {
-    for (const table of ["records", "reports", "audit"])
+    for (const table of ["records", "reports", "audit", "spans", "trace_marks"])
       this.q("DELETE FROM " + table + " WHERE at<?").run(now - ttl);
     for (const [ip, x] of this.clients) if (now > x.reset) this.clients.delete(ip);
     if (this.invite && this.invite.until <= now) this.invite = undefined;
     for (const d of this.list()) {
+      if (d.capture && d.capture.until <= now) {
+        delete d.capture;
+        this.save(d);
+      }
       if (d.expires <= now) {
         this.sockets.get(d.id)?.close();
         this.q("UPDATE devices SET token=NULL WHERE id=?").run(d.id);
@@ -106,7 +123,8 @@ export class DiagnosticHub {
   }
   remove(id: string) {
     this.sockets.get(id)?.close();
-    for (const t of ["reports", "records", "audit"]) this.q("DELETE FROM " + t + " WHERE device=?").run(id);
+    for (const t of ["reports", "records", "audit", "spans", "trace_marks"])
+      this.q("DELETE FROM " + t + " WHERE device=?").run(id);
     this.q("DELETE FROM devices WHERE id=?").run(id);
   }
   stop() {
@@ -123,6 +141,7 @@ export class DiagnosticHub {
     this.sockets.clear();
     this.listening = "";
     for (const device of this.list().filter((d) => d.source === "lan")) {
+      delete device.capture;
       device.liveUntil = 0;
       delete device.pending;
       this.save(device);
@@ -220,6 +239,7 @@ export class DiagnosticHub {
             return deny(400);
           }
           if (path === "/v1/revoke" && req.method === "POST") {
+            delete d.capture;
             d.expires = now;
             d.liveUntil = 0;
             delete d.pending;
@@ -232,8 +252,23 @@ export class DiagnosticHub {
           if (path === "/v1/next" && req.method === "GET") {
             d.last = now;
             d.version = version.parse(req.headers.get("x-loop-version"));
+            if (d.capture && req.headers.get("x-capture") === d.capture.id && d.traceAck !== d.capture.id) {
+              d.traceAck = d.capture.id;
+              hub.note(d.id, "客户端已就绪");
+            }
             hub.save(d);
-            return Response.json({ job: d.pending ?? null, liveUntil: d.liveUntil });
+            return Response.json({
+              job: d.pending ?? null,
+              liveUntil: d.liveUntil,
+              capture: d.capture && d.capture.until > now ? d.capture : undefined,
+            });
+          }
+          if (path === "/v1/trace" && req.method === "POST") {
+            const body = await req.text(),
+              current = lookup();
+            if (!current) return deny(401);
+            accept(hub, JSON.parse(current.body), req.headers.get("x-capture"), body);
+            return deny(204);
           }
           if (path === "/v1/push" && req.method === "POST") {
             const body = await req.text();
@@ -254,7 +289,7 @@ export class DiagnosticHub {
       },
     });
     this.listening = ip + ":" + this.server.port;
-    if (!this.test) {
+    if (!this.test && ip !== "127.0.0.1") {
       try {
         const discovery = mdns({ interface: ip, bind: "0.0.0.0", reuseAddr: true });
         this.mdns = discovery;

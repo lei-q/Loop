@@ -1,3 +1,4 @@
+import {linkLabel} from "../ui/DeviceHealth";
 import { useEffect, useState } from "react";
 import type { Ctx, Nav } from "../LoopApp";
 import { loop, type AppInfo, type PhoneApp, STATUS } from "../api";
@@ -87,6 +88,7 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
   const members = app ? bindings.filter(a=>a.platform===app) : bindings;
   const phoneState = (id:string) => {
     const phone = ctx.phones.find(p=>p.id===id);
+    if(phone?.linkState && phone.linkState!=="online")return linkLabel(phone.linkState);
     return phone?.waitingBack ? "连接中断" : states[phone?.serial ?? ""] ?? "连接待核实";
   };
   const open = (mode:View, id?:string) => {ctx.go({page:mode,id});};

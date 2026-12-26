@@ -98,6 +98,85 @@ def run(p,base,desktop):
     approved[0]=True
     click(rd,"移除并清理记录")
     expect(rd).not_to_contain_text("离线包 ·")
+    p.set_viewport_size({"width":1440,"height":960})
+    click(rd,"查看实时追踪")
+    trace=p.locator(".lt")
+    expect(trace).to_contain_text("重新配对")
+    click(trace,"管理测试设备")
+    click(rd,"生成配对码")
+    policy.update(level="deep",modules=["pc","tool","phone","plugin","skill","app","model","agent"])
+    data.update(alias="Trace Mac",policy=policy,expires=int(time.time()*1000)+3600000,since=int(time.time()*1000)-1000)
+    token=api("pair",rd.get_by_label("配对码",exact=True).input_value().split(".")[-1],json.dumps(data))["token"]
+    sync()
+    rd.locator(".rd-device").filter(has_text="Trace Mac").click()
+    click(rd,"查看实时追踪")
+    approved[0]=False
+    click(trace,"深度调试")
+    assert "capture" not in sync()
+    click(trace,"开始追踪 10 分钟")
+    expect(trace).to_contain_text("等待新任务")
+    ticket=sync()["capture"]
+    assert ticket["level"]=="trace"
+    # Re-launching must leave the first hub and its in-progress session intact.
+    duplicate=subprocess.run([bun,str(path)],env=env,capture_output=True,timeout=12)
+    assert duplicate.returncode==0,duplicate.stderr.decode(errors="replace")
+    assert base.encode() in duplicate.stdout and sync()["capture"]==ticket
+    api("next",token,extra={"x-loop-version":"0.2.39","x-capture":ticket["id"]})
+    expect(trace).to_contain_text("追踪已就绪")
+    stamp=int(time.time()*1000)
+    def event(num,span,parent,kind,name,state,**kw):
+        return dict(run="Q"*32,at=stamp+num*60,order=num,span=span,kind=kind,name=name,state=state,**({"parent":parent} if parent else {}),**kw)
+    pack=[event(0,"root",None,"turn","chat","start"),event(1,"s1","root","context","input","loaded",chars=24),
+       event(2,"s2","root","policy","loop-core","loaded",rev="0f84e249ab",chars=650),
+       event(3,"s3","root","catalog","skills","offered",catalog=["video-production","xhs.publish","product-research"]),
+       event(4,"s4","root","tool","use_skill","start",target="video-production"),
+       event(5,"s4","root","tool","use_skill","called",ms=60),event(6,"s6","s4","skill","video-production","loaded",rev="0ffffa2123",source="builtin",catalog=["computer_task"],chars=850),
+       event(7,"s7","root","tool","computer_task","start"),event(8,"s7","root","tool","computer_task","called",ms=60),
+       event(9,"d1","s7","pc","computer_task","start"),event(10,"d1_1","d1","plugin","render_motion","failed"),
+       event(11,"d1","s7","pc","computer_task","failed",ms=120),event(12,"s9","root","model","usage","done",input=2092,output=643),event(13,"root",None,"turn","chat","done",ms=780)]
+    def push(events):api("trace",token,chr(10).join(map(json.dumps,events)),{"x-capture":ticket["id"]})
+    push(pack[:5])
+    expect(trace.locator(".lt-event")).to_have_count(5)
+    push(pack[5:]+[dict(pack[0],run="R"*32)])
+    expect(trace.locator(".lt-event")).to_have_count(14)
+    trace.locator(".lt-event").filter(has_text="读取技能").click()
+    expect(trace).to_contain_text("0ffffa2123")
+    expect(trace).to_contain_text("技能声明工具 · computer_task")
+    expect(trace).to_contain_text("候选目录 · 3 个")
+    trace.get_by_placeholder("输入技能 ID 或点击上方候选").fill("video-production")
+    trace.get_by_label("校准判断").select_option("execution")
+    click(trace,"保存校准标注")
+    expect(trace).to_contain_text("已保存到本机")
+    p.screenshot(path=out/"trace.png",full_page=True)
+    click(trace,"回放")
+    expect(trace.locator(".lt-event")).to_have_count(1)
+    click(trace,"回到最新")
+    trace.get_by_placeholder("筛选技能或工具").fill("no-match")
+    click(trace,"清除筛选")
+    p.set_viewport_size({"width":390,"height":830})
+    p.screenshot(path=out/"trace-narrow.png",full_page=True)
+    assert trace.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    click(trace,"停止追踪")
+    expect(trace).to_contain_text("开始追踪 10 分钟")
+    assert "capture" not in sync()
+    trace.locator(".lt-runs button").filter(has_text="RRRRRRR").click()
+    expect(trace.locator(".lt-event")).to_have_count(1)
+    trace.locator(".lt-runs button").filter(has_text="QQQQQQQ").click()
+    expect(trace.get_by_label("校准判断")).to_have_value("execution")
+    approved[0]=True
+    click(trace,"深度调试")
+    expect(trace).to_contain_text("等待客户端就绪")
+    ticket=sync()["capture"]
+    assert ticket["level"]=="deep"
+    api("next",token,extra={"x-loop-version":"0.2.39","x-capture":ticket["id"]})
+    push([dict(pack[0],run="D"*32),dict(pack[1],run="D"*32,preview="仅合成测试数据")])
+    click(trace,"查看本次新任务")
+    expect(trace).to_contain_text("仅合成测试数据")
+    click(trace,"停止追踪")
+    expect(trace).to_contain_text("开始追踪 10 分钟")
+    click(trace,"管理测试设备")
+    expect(rd.get_by_role("button",name="查看实时追踪")).to_be_visible()
+    approved[0]=True
     click(rd,"停止接收")
     expect(rd).to_contain_text("已关闭")
     p.set_viewport_size({"width":1440,"height":960})
@@ -118,6 +197,9 @@ def run(p,base,desktop):
     panel.get_by_role("switch").first.click()
     panel.get_by_role("switch").nth(1).click()
     panel.get_by_role("switch").nth(2).click()
+    panel.get_by_text("仅基础诊断",exact=True).click()
+    p.get_by_text("深度调试",exact=True).last.click()
+    expect(panel).to_contain_text("仍可能包含私人内容")
     panel.screenshot(path=out/"authorization.png")
     approved[0]=True
     click(panel,"确认授权并连接")
@@ -130,7 +212,7 @@ def run(p,base,desktop):
     click(panel,"选择保存位置")
     expect(panel).to_contain_text("已取消导出")
     assert not errors,errors
-    print("OK · pairing, pull, live/stop, filters, file, revoke, consent, cancel, light/narrow")
+    print("OK · pairing, pull, live/stop, filters, file, revoke, consent, cancel, light/narrow, trace, deep, concurrent turns, replay, calibration")
 
 if __name__=="__main__":
     assert (out/"mock/index.html").exists()
@@ -147,6 +229,7 @@ if __name__=="__main__":
         threading.Thread(target=web.serve_forever,daemon=True).start()
         import shutil
         env.pop("LOOP_OPEN_DIAGNOSTICS",None)
+        env.pop("LOOP_OPEN_CONSOLE",None)
         bun=os.getenv("BUN_BIN") or shutil.which("bun") or "bun"
         service=subprocess.Popen([bun,str(path)],env=env)
         try:

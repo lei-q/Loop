@@ -15,6 +15,7 @@ mod core_worker;
 mod desktop_drop;
 mod desktop_voice;
 mod diagnose;
+mod device_link;
 mod dispatch;
 mod engine;
 mod ext_cmds;
@@ -111,7 +112,11 @@ pub fn run() {
             loop_core::teach::set_user_dir(data_dir.join("skills"));
             let paths = engine::Paths::resolve(app.path().resource_dir().ok(), data_dir);
 
-            let remotes = store.remote_addrs().unwrap_or_default();
+            let mut remotes = store.remote_addrs().unwrap_or_default();
+            // Registered phones have a single reconnect owner, including paused ones.
+            if let Ok(phones) = loop_core::view::phones(&store) {
+                remotes.retain(|s| !phones.iter().any(|p| p.serial==*s || p.id==*s));
+            }
             let info = tauri::async_runtime::block_on(ws::start(mgr.clone()))?;
             log::info!("ws server on 127.0.0.1:{}", info.port);
 
@@ -133,6 +138,7 @@ pub fn run() {
             ))?;
             tauri::async_runtime::spawn(sma_setup::phones::watch(app.handle().clone(), engine.clone()));
             exchange::init(db.with_added_extension("exchange"))?;
+            exchange::connect_events(store.clone());
             app.manage(creative::Inboxes::start(
                 db.with_added_extension("feishu.json"),
                 engine.core.clone().context("核心进程未启动")?,
@@ -549,6 +555,7 @@ pub fn run() {
             loop_cmds::loop_transfer_send,
             loop_cmds::loop_transfer_pull,
             loop_cmds::loop_transfers,
+            loop_cmds::loop_transfer_retry,
             loop_cmds::loop_transfer_cancel,
             loop_cmds::loop_transfer_clear,
             loop_cmds::loop_phone_ls,
@@ -595,6 +602,9 @@ pub fn run() {
             account_cmds::loop_account_key,
             loop_cmds::loop_phone_info,
             loop_cmds::loop_diagnose,
+            device_link::loop_device_health,
+            device_link::loop_device_events,
+            device_link::loop_review_submit,
             loop_cmds::loop_reboot_phone,
             loop_cmds::loop_open_logs,
             loop_cmds::loop_usb_to_wifi,

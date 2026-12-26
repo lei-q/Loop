@@ -1,4 +1,6 @@
 """Local mock only. No social sites, messages or real uploads."""
+import os
+from pathlib import Path
 import sys
 from playwright.sync_api import sync_playwright, expect
 
@@ -13,7 +15,8 @@ def run(page, base):
       const host=window.__TAURI_INTERNALS__, old=host.invoke;
       window.checked=[];
       window.actions=[];
-      let job=null,result=null,minutes=0,alert="";
+      let job=null,result=null,minutes=0,alert="",work=[];
+      window.webPreferred=true;
       window.linked=false;
       window.weibo=null;window.second=null;
       const samples=["12,561","11,908"].map((fans,i)=>({
@@ -29,8 +32,36 @@ def run(page, base):
           if(a.op==='alerts')return alert?[alert]:[];
           if(a.op==='list'){
             const data=await old(cmd,args);
-            return {...data,installed:true,jobs:job?[job]:[],results:result?[result]:[],
+            return {...data,installed:true,jobs:job?[job]:[],results:result?[result]:[],work,
+              publishRoutes:{a2:window.webPreferred?{channel:"browser",binding:"demo-web",reason:"手机正在接管"}:{channel:"phone",reason:"手机可用"}},
               bindings:[...(window.linked?data.bindings.map(b=>({...b,...window.separated,intervalMin:minutes,samples,alert,detail:alert||b.detail})):[]),...(window.weibo?[window.weibo]:[]),...(window.second?[window.second]:[])]};
+          }
+          if(a.op==='research'){
+            if(a.urls.length!==2||a.overseas||!a.goal)throw Error("wrong research");
+            work=a.urls.map((url,i)=>({id:"public"+i,account:"site"+i,handle:url,platform:"web",
+              goal:a.goal,state:i?"done":"waiting",updated:Date.now(),activeMs:500,cost:0.01,
+              revision:1,stepCount:2,summary:i?"页面数据已收集":"网页需要核对",reason:"公开网页使用独立浏览环境"}));
+            return work.map(w=>w.id);
+          }
+          if(a.op==='workStart'){
+            if(a.request.channel!=="browser"||a.request.account!=="a2")throw Error("wrong account");
+            work=[{id:"w1",account:"a2",binding:"demo-web",platform:"xhs",handle:"@小鹿的厨房",
+              goal:a.request.goal,state:"running",updated:Date.now(),activeMs:0,cost:0,stepCount:2,
+              revision:1,reason:"按你指定的方式执行",lastStep:"筛选近 7 天"}];
+            return {workId:"w1"};
+          }
+          if(a.op==='workSteps'&&window.delaySteps) {
+            await new Promise(resolve=>{window.releaseSteps=resolve});
+            if(window.stepFailure)throw Error("步骤加载失败");
+            if(window.noSteps)return [];
+          }
+          if(a.op==='workSteps')return [{at:Date.now(),label:"已核对账号",detail:"近 7 天"},{at:Date.now(),label:"筛选",detail:"复用已验证步骤"}];
+          if(a.op==='workControl'){
+            if(a.id!==work[0].id||a.revision!==work[0].revision)throw Error("stale action");
+            if(a.control==="view")throw Error("原页面已关闭");
+            work[0].state={hold:"held",resume:"running",pause:"paused",stop:"stopped"}[a.control];
+            work[0].revision++;
+            return null;
           }
           if(a.op==='watch'){
             if(["bilibili","channels"].includes(a.platform))return window.creatorProbe;
@@ -124,6 +155,28 @@ def run(page, base):
         page.keyboard.press("Escape")
         expect(row).to_have_count(0)
     expect(env.locator(".web-card[data-linked=true]")).to_contain_text("12,561")
+    research=env.locator(".ww-research")
+    research.get_by_text("研究公开网页",exact=True).click()
+    research.get_by_label("研究目标").fill("对照两个网页的时间范围")
+    urls=research.get_by_label("公开网址")
+    urls.fill("\n".join("https://example.test/"+str(i) for i in range(9)))
+    expect(research.get_by_role("alert")).to_contain_text("最多 8 页")
+    urls.fill("https://example.test/1\nhttps://example.test/2\nhttps://example.test/1")
+    research.get_by_label("研究网络").select_option("global")
+    start=research.get_by_role("button",name="开始研究 · 2 页")
+    expect(start).to_be_disabled()
+    research.get_by_label("研究网络").select_option("cn")
+    start.click()
+    expect(research.locator(".ww-row")).to_have_count(2)
+    expect(research).to_contain_text("网页需要核对")
+    expect(research).to_contain_text("页面数据已收集")
+    page.locator('.rail [title="今天"]').click()
+    expect(page.locator(".ww:visible")).to_contain_text("网页需要核对")
+    page.get_by_role("button",name="任务与记录",exact=True).click()
+    expect(page.locator(".ww:visible")).to_contain_text("网页需要核对")
+    page.locator('.rail [data-management]').click()
+    switch("浏览器")
+    expect(research).to_contain_text("页面数据已收集")
     env.get_by_text("网络设置 · 海外待配置").click()
     expect(env.get_by_text("国内环境",exact=True)).to_be_visible()
     expect(env).to_contain_text("系统 VPN")
@@ -131,6 +184,63 @@ def run(page, base):
     expect(env.get_by_role("button",name="测试连接")).to_be_disabled()
     page.keyboard.press("Escape")
     env.get_by_role("button",name="小红书浏览器").click()
+    env.get_by_text("分析后台数据",exact=True).click()
+    expect(env.get_by_role("button",name="开始分析")).to_be_disabled()
+    env.get_by_label("网页任务目标").fill("查看近 7 天数据")
+    env.get_by_role("button",name="开始分析").click()
+    web=env.locator(".ww")
+    expect(web).to_contain_text("筛选近 7 天")
+    web.get_by_text("查看现场",exact=True).click()
+    expect(web).to_contain_text("原页面已关闭")
+    web.get_by_text("接管网页",exact=True).click()
+    web.get_by_text("取消",exact=True).click()
+    expect(web).to_contain_text("执行中")
+    web.get_by_text("接管网页",exact=True).click()
+    web.get_by_text("确认接管",exact=True).click()
+    expect(web).to_contain_text("你在接管")
+    page.keyboard.press("Escape")
+    env.get_by_role("button",name="小红书浏览器").click()
+    web.get_by_text("交还并继续",exact=True).click()
+    web.get_by_text("暂停",exact=True).click()
+    web.get_by_text("重新核对并继续",exact=True).click()
+    web.get_by_text("执行步骤",exact=False).click()
+    expect(web.locator("ol")).to_contain_text("已核对账号")
+    web.get_by_text("下一步",exact=True).click()
+    expect(web.locator(".ww-replay")).to_contain_text("复用已验证步骤")
+    web.get_by_text("回放步骤",exact=True).click()
+    expect(web.locator(".ww-replay")).to_contain_text("第 1 / 2 步")
+    web.get_by_text("暂停回放",exact=True).click()
+    size=page.viewport_size
+    light=page.locator(".loop").evaluate("el=>el.classList.contains('light')")
+    for is_light,width in [(True,1000),(False,800)]:
+        page.locator(".loop").evaluate("(el,b)=>el.classList.toggle('light',b)",is_light)
+        page.set_viewport_size(dict(width=width,height=780))
+        replay=web.get_by_text("回放步骤",exact=True)
+        expect(replay).to_be_visible()
+        replay.hover()
+        expect(web.get_by_text("上一步",exact=True)).to_be_disabled()
+        assert web.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+        if os.getenv("LOOP_SCREENSHOTS"):
+            web.screenshot(path=Path(os.environ["LOOP_SCREENSHOTS"])/("steps-light.png" if is_light else "steps-dark.png"))
+        web.get_by_text("收起步骤",exact=False).click()
+        page.evaluate("Object.assign(window,{delaySteps:true,stepFailure:true,noSteps:false,releaseSteps:null});void 0")
+        web.get_by_text("执行步骤",exact=False).click()
+        expect(web).to_contain_text("正在读取步骤")
+        page.evaluate("window.releaseSteps()")
+        expect(web.get_by_role("alert")).to_contain_text("步骤加载失败")
+        page.evaluate("window.stepFailure=false;window.noSteps=true;window.releaseSteps=null")
+        web.get_by_text("重试",exact=True).click()
+        page.wait_for_function("!!window.releaseSteps")
+        page.evaluate("window.releaseSteps()")
+        expect(web).to_contain_text("暂无可查看的步骤")
+        web.get_by_text("收起步骤",exact=False).click()
+        page.evaluate("window.delaySteps=false")
+        web.get_by_text("执行步骤",exact=False).click()
+    page.locator(".loop").evaluate("(el,b)=>el.classList.toggle('light',b)",light)
+    page.set_viewport_size(size)
+    web.get_by_text("停止",exact=True).click()
+    web.get_by_text("确认停止",exact=True).click()
+    expect(web).to_contain_text("已停止")
     env.get_by_text("登录检查和数据采集",exact=False).click()
     env.get_by_label("小红书检查频率").select_option("60")
     env.get_by_role("button",name="立即采集").click()
@@ -209,7 +319,19 @@ def run(page, base):
     click("全选可用账号")
     click("应用发布范围")
     route=ui.get_by_label("@小鹿的厨房发布方式")
-    expect(route).to_have_value("")
+    expect(route).to_have_value("auto")
+    expect(ui.get_by_text("手机正在接管",exact=True)).to_be_visible()
+    click("检查并发布")
+    expect(ui.locator(".bc-check-row")).to_have_count(5)
+    assert any(p["accountIds"]==["a2"] and p.get("browserBinding")=="demo-web" for p in page.evaluate("checked"))
+    click("返回修改")
+    route.select_option(label="手机")
+    page.evaluate("checked.length=0")
+    click("检查并发布")
+    expect(ui.locator(".bc-check-row")).to_have_count(5)
+    assert any(p["accountIds"]==["a2"] and not p.get("browserBinding") for p in page.evaluate("checked"))
+    click("返回修改")
+    page.evaluate("checked.length=0")
     route.select_option(label="国内浏览器")
     expect(ui.get_by_label("独立微博发布方式")).to_be_disabled()
     click("检查并发布")

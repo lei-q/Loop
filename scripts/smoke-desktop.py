@@ -136,6 +136,7 @@ def run(p, base):
     target = first.bounding_box()
     drag(l("#material-sample"), target["x"]+70, target["y"]+40)
     expect(chat.locator(".desk-files")).to_contain_text("sample.png")
+    expect(chat.locator(".desk-files .media-tile img").first).to_be_visible()
     assert p.evaluate("window.__lastChat.text==='继续'")
     job("asking", "review")
     expect(l("[data-panel=todo]")).to_contain_text("跟随测试")

@@ -50,9 +50,19 @@ function diagnosticLabel(e: Item) {
     (e.kind === "other" ? "其他调用" : e.kind === "fault" ? "错误" : e.kind === "warn" ? "警告" : e.kind)
   );
 }
-export function DiagnosticPanel({ demo, open }: { demo: boolean; open: () => void }) {
+export function DiagnosticPanel({
+  demo,
+  open,
+  device,
+  track,
+}: {
+  demo: boolean;
+  open: () => void;
+  device: string;
+  track: (id: string) => void;
+}) {
   const [v, set] = useState<View>(),
-    [selected, select] = useState(""),
+    [selected, select] = useState(device),
     [ip, choose] = useState(""),
     [busy, wait] = useState(""),
     [err, fail] = useState(""),
@@ -187,9 +197,11 @@ export function DiagnosticPanel({ demo, open }: { demo: boolean; open: () => voi
             </b>
             <p>
               {linked
-                ? v.advertised
-                  ? "同事可在 LOOP 查找中心或填写地址"
-                  : "请同事在 LOOP 手动填写上面的地址"
+                ? v.listening.startsWith("127.")
+                  ? "仅本机可连接。在本机 LOOP 设置中填入上方地址。"
+                  : v.advertised
+                    ? "同事可在 LOOP 查找中心或填写地址"
+                    : "请同事在 LOOP 手动填写上面的地址"
                 : "仅开启后接收配对和上报。调试台页面始终只在本机开放。"}
             </p>
           </div>
@@ -218,7 +230,9 @@ export function DiagnosticPanel({ demo, open }: { demo: boolean; open: () => voi
                 >
                   {!v.ips.length && <option value="">没有局域网地址</option>}
                   {v.ips.map((x) => (
-                    <option key={x}>{x}</option>
+                    <option key={x} value={x}>
+                      {x === "127.0.0.1" ? "仅本机 · 127.0.0.1" : x}
+                    </option>
                   ))}
                 </select>
                 <button
@@ -235,7 +249,10 @@ export function DiagnosticPanel({ demo, open }: { demo: boolean; open: () => voi
         {v.invite && (
           <div className="rd-invite">
             <strong>一次性配对码 · {time(v.until!)} 到期</strong>
-            <p>私下发给同事。请对方打开「设置 → 常用设置 → 内部测试与诊断」，核对接收地址和授权范围。</p>
+            <p>
+              {v.listening.startsWith("127.") ? "仅供本机 LOOP 使用。" : "私下发给同事。"}打开「设置 → 常用设置 →
+              内部测试与诊断」，核对接收地址和授权范围。
+            </p>
             <div className="rd-flow">
               <input readOnly aria-label="配对码" value={v.invite} onFocus={(e) => e.target.select()} />
               <button
@@ -362,6 +379,7 @@ export function DiagnosticPanel({ demo, open }: { demo: boolean; open: () => voi
                   <small>
                     自动上报{d.auto ? "已开" : "已关"} · Codex {d.ai ? "允许" : "未授权"}
                   </small>
+                  <button onClick={() => track(d.id)}>查看实时追踪</button>
                   <div className="rd-pick">
                     {allowed.map((k) => (
                       <label key={k}>

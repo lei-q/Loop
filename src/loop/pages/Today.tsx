@@ -1,3 +1,4 @@
+import {DeviceSignals} from "../ui/DeviceHealth";
 import { RoutineTips } from "../routines/Panel";
 import { dailyBrief, attentionRank } from "../brief";
 import { ReplyRulesEditor } from "../ui/Assigned";
@@ -7,6 +8,7 @@ import { useViewState } from "../../../spaces/sdk";
 import { dateLabel, skillTitle, type AccountDetail, type AccountView, type AskView, type DraftView, type TodayView, ago, fans, signed, STATUS, loop } from "../api";
 import { featured, goalProgress, postDiscussion, when, workStatus } from "../operations";
 import type { Ctx } from "../LoopApp";
+import { WebTasks, liveWork } from "../ui/WebWork";
 import { bindingStatus, webFollowers, type Binding } from "../browser";
 import { AppIcon, Avatar, platformName } from "../ui/Platform";
 import { Sheet } from "../ui/Sheet";
@@ -297,6 +299,7 @@ export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
     </div>
     <div className="op-actions">
       {reply ? <>
+        {ctx.phones.some(p=>p.id===d.phoneId)&&<button className="btn sm gh" onClick={()=>ctx.pip(d.phoneId)}>核对原评论</button>}
         {d.context?.needsSource ?
           <button className="btn sm" onClick={()=>ctx.go({page:"acct",id:d.accountId,tab:"jobs"})}>去执行巡检</button> :
           <button className="btn sm pri" disabled={!text.trim() || busy} onClick={()=>submit(true)}>发送</button>}
@@ -400,7 +403,9 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
   const progress=()=>ctx.go({page:"today",focus:"progress"});
   const missed=ctx.scheduled.filter(p=>p.error).length;
   const hasAccounts = ctx.identities.length > 0;
-  const clear = !records && !count && hasAccounts;
+  const webWork = ctx.browser.data?.work?.filter(liveWork) ?? [];
+  const webPending = webWork.filter(w=>["waiting","held","paused"].includes(w.state)).length;
+  const clear = !records && !count && hasAccounts && !webWork.length;
   const alert = !!data.failed24h || issues.length > 0;
   const showReview = (data.accounts.length>0 || !!data.done24h || !!data.failed24h || !!count) && mode !== "silent" && (mode !== "issues" || alert);
   const highlightFailures = !count && !issues.length && !missed && showReview && !!data.failed24h;
@@ -438,7 +443,7 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
       </div>
       <div className="op-heading brief-sub">
         <div className="seg">
-          <button className={records ? "" : "on"} aria-pressed={!records} onClick={()=>ctx.go({page:"today",focus:"participate"})}>待办 · {count}</button>
+          <button className={records ? "" : "on"} aria-pressed={!records} onClick={()=>ctx.go({page:"today",focus:"participate"})}>待办 · {count+webPending}</button>
           <button className={records ? "on" : ""} aria-pressed={records} onClick={progress}>任务与记录</button>
         </div>
         {!records && !!missed && <button className="btn sm" onClick={progress}>{missed} 条分发排期未执行 · 查看原因</button>}
@@ -451,6 +456,8 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
     </header>
     <div className={clear ? "desk inbox-clear" : "desk"}>
     <div className="day-column" id="participate" hidden={records} tabIndex={-1}>
+      <WebTasks ctx={ctx} items={webWork}/>
+      {ctx.phones.length>0&&<DeviceSignals ctx={ctx} tick={tick} compact/>}
       {!ctx.identities.length && !ctx.browser.data && !ctx.browser.error && <p role="status">正在读取账号…</p>}
       {ctx.browser.error && <section className="card op-block" role="alert">浏览器账号暂时无法读取。<button className="plain" onClick={ctx.refresh}>重试</button></section>}
       {!ctx.identities.length && !ctx.browser.error && !!ctx.browser.data && <section className="card op-block"><h2>接入第一个账号</h2><div className="row2">

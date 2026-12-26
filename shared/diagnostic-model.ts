@@ -63,7 +63,14 @@ export const kinds = [
   "warn",
   "fault",
 ];
-export type Policy = { modules: Area[]; detail: boolean; auto: boolean; live: boolean; ai: boolean };
+export type Policy = {
+  level?: "trace" | "deep";
+  modules: Area[];
+  detail: boolean;
+  auto: boolean;
+  live: boolean;
+  ai: boolean;
+};
 export type Item = {
   version?: string;
   at: number;
@@ -96,6 +103,8 @@ export type Device = Policy & {
   expires: number;
   since: number;
   liveUntil: number;
+  traceAck?: string;
+  capture?: import("./live-trace").TraceTicket;
   online: boolean;
   pending?: Job;
   errors: number;

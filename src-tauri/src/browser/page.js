@@ -1,7 +1,9 @@
 // Only public UI fields. No cookies, private APIs or page-wide text returned.
-async (catalog, {platform, op, origin, path, expected, title, body, video, count, keys}) => {
+async (catalog, {platform, op, origin, path, expected, title, body, video, count, keys, media}) => {
   const a = catalog[platform];
-  const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== "hidden";
+  const visible = el => el && el.isConnected && el.getClientRects().length &&
+    el.ownerDocument.defaultView.getComputedStyle(el).visibility === "visible" &&
+    (!el.checkVisibility || el.checkVisibility({opacityProperty:true,visibilityProperty:true}));
   const all = (base, selectors) => [...base.querySelectorAll(selectors)].filter(visible);
   const text = el => (el?.innerText || "").trim();
   const clean = s => s.trim().replace(/^@/,"");
@@ -164,41 +166,110 @@ async (catalog, {platform, op, origin, path, expected, title, body, video, count
     }
     return {...ok,links};
   }
-  if(path!=="/" && location.pathname!==path && !location.pathname.startsWith(path.replace(/\/$/,"")+"/")) return state("notComposer");
-  if (/\/(direct|messages?|inbox|chat|settings|edit-profile|comments?|notifications?)\b/i.test(location.pathname))return state("notComposer");
-  const outside = el => el.closest('[role=chat],[role=comment],[data-testid*=reply i],[data-testid*=message i],[class*=private-chat i],[class*=comment-editor i],[class*=profile-edit i]');
-  const roots=all(document,a.root).filter(el=>!outside(el)&&(!a.dialog||a.dialog.test(text(el))));
-  if(roots.some(el=>!roots.every(other=>other.contains(el)||el.contains(other))))return state("notComposer");
-  if (!roots.length) return state("notComposer");
+  const unrelated=/\/(direct|messages?|inbox|chat|settings|edit-profile|comments?|notifications?)\b/i;
+  if(!path || (path!=="/" && location.pathname!==path && !location.pathname.startsWith(path.replace(/\/$/,"")+"/")) ||
+     unrelated.test(location.pathname))return state("notComposer");
+  // Keep identity discovery in the top document. Descendants never establish the account.
+  // Carry ancestry across both kinds of boundary, including exclusions on the host.
+  const parent = node => node.getRootNode().host || node.ownerDocument.defaultView.frameElement;
+  function inside(el,root) {
+    for(let node=el;node;node=parent(node))if(root.contains(node))return true;
+    return false;
+  }
+  function outside(el) {
+    for(let node=el;node;node=parent(node)){
+      if(node.closest('[inert],[aria-hidden=true],[role=chat],[role=comment],[data-testid*=reply i],[data-testid*=message i],[class*=private-chat i],[class*=comment-editor i],[class*=profile-edit i]'))return true;
+    }
+    return false;
+  }
+  const scopes=[document];
+  for(const scope of scopes){
+    for(const el of scope.querySelectorAll("*")){
+      if(!(el.shadowRoot || el.localName==="iframe") || !visible(el) || outside(el))continue;
+      const child=el.shadowRoot || el.contentDocument;
+      if(!child)continue;
+      if(!el.shadowRoot && (child.defaultView.origin!==location.origin || unrelated.test(child.location.pathname)))continue;
+      if(scopes.length>=64)return {...state("notComposer"),reason:"complex"};
+      if(all(child,'input[type=password],[class*=captcha],iframe[src*=captcha],[data-testid=challenge],[class*=login-qrcode]').length)
+        return state("challenge");
+      // A nested signed-in header may refer to a different profile. Never infer identity from it.
+      if(all(child,selfSelector).length || all(child,headers).some(h=>/账号|号\s*[:：]|UID|Account ID|Channel ID/i.test(text(h))))
+        return state("ambiguous");
+      scopes.push(child);
+    }
+  }
+  const roots=scopes.flatMap(scope=>all(scope,a.root)).filter(el=>!outside(el)&&(!a.dialog||a.dialog.test(text(el))));
+  if(roots.some(el=>!roots.every(other=>inside(el,other)||inside(other,el))))return {...state("notComposer"),reason:"multiple"};
+  if (!roots.length) return {...state("notComposer"),reason:"missing"};
   function fields(selector,hidden=false){
     if(!selector)return [];
-    return [...new Set(roots.flatMap(root=>[...root.querySelectorAll(selector)]))]
-      .filter(el=>!outside(el)&&!el.disabled&&!el.readOnly&&(hidden||visible(el)));
+    return scopes.flatMap(scope=>[...scope.querySelectorAll(selector)])
+      .filter(el=>roots.some(root=>inside(el,root))&&!outside(el)&&!el.matches(':disabled,[aria-disabled=true],[aria-readonly=true]')&&!el.readOnly&&(hidden||visible(el)));
   }
-  const files=fields(a.file,true).filter(el=>el.type==="file"&&!el.files.length&&(count<=1||el.multiple)
+  const fileInputs=fields(a.file,true).filter(el=>el.type==="file");
+  const files=fileInputs.filter(el=>!el.files.length&&(count<=1||el.multiple)
       && (video ? /video|\.mp4|\.mov/i : /image|\.png|\.jpg|\.jpeg|\.webp/i).test(el.accept|| (platform==="youtube"?"video":"")));
   const titles=fields(a.title), editors=fields(a.editor);
-  const empty=el=>!(el.value||text(el)).trim();
+  function value(el){
+    if(!el)return "";
+    // Chromium inserts a single filler <br> into each blank editable block.
+    // innerText counts it twice between paragraphs. Preserve intentional blank lines.
+    if(el.isContentEditable && el.querySelector(":scope > div:has(> br:only-child)")){
+      let out="";
+      for(const node of el.childNodes){
+        if(node.nodeName==="DIV"){
+          if(node.previousSibling)out+="\n";
+          if(!(node.childNodes.length===1 && node.firstChild.nodeName==="BR"))out+=node.innerText;
+        } else out+=node.nodeName==="BR"?"\n":node.innerText??node.textContent;
+      }
+      return out;
+    }
+    return (el.value ?? el.innerText ?? "").replace(/\r\n?/g,"\n");
+  }
+  const empty=el=>!value(el).trim();
   const cleanDraft=editors.length<=1 && titles.length<=1 && [...editors,...titles].every(empty);
-  if(op==="upload")return cleanDraft && files.length===1?files[0]:null;
-  if(op==="ready")return {...ok,ready:cleanDraft && (count?files.length===1:editors.length===1)};
+  const noFiles=fileInputs.every(el=>!el.files.length);
+  if(op==="upload")return cleanDraft && noFiles && files.length===1?files[0]:null;
+  if(op==="ready")return {...ok,ready:cleanDraft && noFiles && (count?files.length===1:editors.length===1),
+    reason:!cleanDraft||!noFiles?"occupied":count&&files.length!==1?"file":editors.length!==1?"editor":""};
+  const description=!a.title&&title?[title,body].filter(Boolean).join("\n\n"):body;
+  if(op==="verify"){
+    const selected=fileInputs.flatMap(el=>Array.from(el.files));
+    const agrees=selected.length===media.length && selected.every((file,i)=>file.name===media[i].name&&file.size===media[i].size);
+    const failed=fields('[role=alert],.upload-error,[data-upload-status=error]').some(el=>/上传失败|上传出错|upload failed/i.test(text(el))||el.dataset.uploadStatus==="error");
+    const pending=fields('progress,[role=progressbar],[data-upload-status=uploading]').some(el=>{
+      const current=el.getAttribute("aria-valuenow")??el.getAttribute("value");
+      return current===null || Number(current)<Number(el.getAttribute("aria-valuemax")??el.getAttribute("max")??(el.localName==="progress"?1:100));
+    });
+    const uploaded=fields('[data-upload-status=done],[data-upload-status=success],.upload-success').length;
+    return {...ok,title:!title||!a.title||(titles.length===1 && value(titles[0])===title.replace(/\r\n?/g,"\n")),
+      body:!description||(editors.length===1 && value(editors[0])===description.replace(/\r\n?/g,"\n")),
+      upload:!media.length?"none":failed?"failed":selected.length&&!agrees?"mismatch":pending?"pending":
+        uploaded===media.length&&agrees?"complete":agrees?"selected":"unknown"};
+  }
   if(!cleanDraft)return {...ok,title:false,body:false,occupied:true};
   if(op!=="fill"||editors.length!==1||titles.length>1)return state("notComposer");
   const editor=editors[0], titleBox=titles[0];
-  if(titleBox && !roots.some(root=>root.contains(titleBox)&&root.contains(editor)))return state("notComposer");
+  if(titleBox && !roots.some(root=>inside(titleBox,root)&&inside(editor,root)))return state("notComposer");
   function set(el,value) {
-    if (!el || !value || (el.value || text(el)).trim()) return false;
+    if (!el || !value || !visible(el) || !empty(el)) return false;
+    const doc=el.ownerDocument, win=doc.defaultView;
     if (el.isContentEditable) {
       el.focus();
-      if (!document.execCommand("insertText", false, value)) return false;
+      if (el.getRootNode().activeElement!==el) return false;
+      const range=doc.createRange();
+      range.selectNodeContents(el);
+      const selection=win.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      if (!doc.execCommand("insertText", false, value)) return false;
     } else {
       if (el.maxLength >= 0 && value.length > el.maxLength) return false;
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,value);
-      el.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText",data:value}));
-      el.dispatchEvent(new Event("change",{bubbles:true}));
+      el.dispatchEvent(new win.InputEvent("input",{bubbles:true,composed:true,inputType:"insertText",data:value}));
+      el.dispatchEvent(new win.Event("change",{bubbles:true,composed:true}));
     }
     return true;
   }
-  const description=!a.title&&title?[title,body].filter(Boolean).join("\n\n"):body;
   return {...ok,title:!title || !a.title || set(titleBox,title),body:!description||set(editor,description)};
 }

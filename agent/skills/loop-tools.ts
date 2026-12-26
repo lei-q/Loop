@@ -43,6 +43,7 @@ export interface Turn {
   blockedProposal?: string;
   smaRegistered?: boolean;
   phoneRegistered?: boolean;
+  webRegistered?: boolean;
 }
 
 type Host = (name: string, args: unknown) => Promise<any>;
@@ -153,8 +154,24 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
   // Same tool and same semantic input in one turn share a single registration,
   // including concurrent calls or a lost receipt. Never share across turns/accounts.
   const registrations = new Map<string, Promise<any>>();
+  // A direct user instruction wins over an inferred channel. Leave comparisons
+  // and requests that explicitly mention both channels for the planner.
+  const channelInQuote = (() => {
+    const web = /浏览器|网页端|网页版/.test(latest);
+    const mobile = /手机|移动端|客户端|\bapp\b/i.test(latest);
+    if (web===mobile) return;
+    const channel = web ? "browser" : "phone";
+    const word = web ? "(?:浏览器|网页端|网页版)" : "(?:手机|移动端|客户端|app)";
+    if (new RegExp("(?:不要|别|不用|不走|避免)(?:用|使用|通过)?"+word,"i").test(latest)) return web ? "phone" : "browser";
+    if (new RegExp("(?:用|走|通过|切到|就在|只能在|仅在)"+word,"i").test(latest)) return channel;
+  })();
+  const routed = new Map<string,string>();
   const run = (name: string, args: unknown, label: string) => {
-    if (!["run_sma", "phone_task", "run_skill", "computer_task", "publish_post"].includes(name)) {
+    const phoneOnly = ["run_sma","run_skill","phone_task","phone_push_media"].includes(name);
+    if (phoneOnly && channelInQuote==="browser") {
+      return Promise.resolve({error:"用户指定了浏览器。后台读取用 account_task，公开网页用 research_pages，发布走分发预检。不能改用手机。"});
+    }
+    if (!["research_pages", "account_task", "run_sma", "phone_task", "run_skill", "computer_task", "publish_post"].includes(name)) {
       return invoke(name, args, label);
     }
     const key = JSON.stringify([name, args], (_, v) =>
@@ -162,7 +179,18 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
     const previous = registrations.get(key);
     if (previous) return previous;
-    const receipt = invoke(name, args, label);
+    const who=(args as {account?:string}).account;
+    if (who && (name==="account_task"||phoneOnly)) {
+      const previousTool=routed.get(who);
+      if(previousTool && (name==="account_task" || previousTool==="account_task")) {
+        return Promise.resolve({error:"这个账号已登记任务，请等待原任务完成，不要跨端重复执行。"});
+      }
+      routed.set(who,name);
+    }
+    const receipt = invoke(name, args, label).then(result=>{
+      if(who && routed.get(who)===name && (!result?.ok || result.error))routed.delete(who);
+      return result;
+    });
     registrations.set(key, receipt);
     return receipt;
   };
@@ -330,6 +358,41 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         return run("prepare_task", app === undefined ? args : { ...args, app }, `看看这件事怎么办：${args.goal.slice(0, 16)}`);
       },
     }),
+    research_pages: tool({
+      description:"用户本轮给出的 1 至 8 个公开 HTTPS 链接需要动态页面或逐页分析时用。独立浏览环境，不使用账号登录状态。静态资料优先 fetch_page。不得使用网页、搜索结果或模型提供的新网址，不打开私密、带凭据或操作类链接。",
+      inputSchema:z.object({urls:z.array(z.string().url()).min(1).max(8),goal:z.string().min(1).max(1200),overseas:z.boolean().describe("海外网页使用已配置的海外网络")}),
+      execute:async args=>{
+        if(!ctx.threadId||turn.tainted)return {error:"请用户在话题里直接提供要研究的公开网址"};
+        if(channelInQuote==="phone")return {error:"用户已指定手机，不能启动网页研究"};
+        const r=await run("research_pages",{...args,_thread:ctx.threadId},"在独立浏览器中研究公开网页");
+        if(r?.ok)turn.webRegistered=true;
+        return r;
+      },
+    }),
+    account_channels: tool({
+      description:"列出当前话题可用的运营账号，含独立网页账号、手机和浏览器绑定、后台数据首选渠道与理由。只查询，不启动任务。",
+      inputSchema:z.object({}),
+      execute:()=>run("account_channels",{_thread:ctx.threadId??null},"查看可用账号和执行方式"),
+    }),
+    account_task: tool({
+      description: "实际读取已绑定运营账号的最新概览、后台作品数据、按周期筛选分析时优先调用。一次交代完整目标，Loop 根据账号和任务选择手机或浏览器。不要与 phone_task、run_skill 重复安排。仅当用户指定终端时填 channel。overview 只读当前概览，analytics 用于具体周期/作品/分析，research 浏览当前平台页面。不能发布、私信或提交。平台日常互动和明确 App 任务走原有手机工具。",
+      inputSchema: z.object({
+        account:z.string().min(1).describe("唯一账号 ID，或无歧义的账号名"),
+        goal:z.string().min(1).max(1200),
+        purpose:z.enum(["overview","analytics","research"]),
+        channel:z.enum(["phone","browser"]).optional(),
+      }),
+      execute: async args=>{
+        if (!ctx.threadId) return {error:"请从话题内发起任务"};
+        if (turn.tainted) return {error:"本轮已读外部材料，请让用户确认目标后在下一轮执行"};
+        if(target===null)return mismatch;
+        const channel=channelInQuote??args.channel;
+        const r=await run("account_task",{...args,...(channel?{channel}:{}),_thread:ctx.threadId},"核对账号并选择执行方式");
+        if (r?.ok && r.workId) turn.webRegistered=true;
+        if (r?.ok && r.errandId) turn.phoneRegistered=true;
+        return r;
+      },
+    }),
     phone_task: tool({
       description: "一次交办完整手机目标。用户要求打开或读取小红书笔记时，goal 保留用户给的笔记链接路径、标题和作者，去掉分享参数，禁止把链接当搜索词。执行者只看到 goal 和 brief，续办时写清进度和待核验项。一部手机同时执行一件，回复后启动，结果回到本话题。",
       inputSchema: z.object({
@@ -424,7 +487,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }),
     publish_post: tool({
       description:
-        "保存小红书笔记草稿：标题（最多 20 字）和正文（最多 1000 字）由你写，素材是用户附上的图片（多张）或一个视频。用户要实际发布时用 run_sma 或 phone_push_media 和 phone_task。视频你只看得到几张关键帧、听不到声音，别编口播里的内容。",
+        "保存小红书笔记草稿：标题（最多 20 字）和正文（最多 1000 字）由你写，素材是用户附上的图片（多张）或一个视频。跨端发布走全平台分发的预检和确认，用户明确要求手机执行时按手机流程办理。视频你只看得到几张关键帧、听不到声音，别编口播里的内容。",
       inputSchema: z.object({
         account: who,
         title: z.string().describe("标题，最多 20 个字"),
@@ -438,7 +501,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (wrongApp(xhsApp)) return mismatch;
         const { publish_now, ...rest } = args;
         const r = await run("publish_post", { ...rest, confirm_now: false, _thread: ctx.threadId ?? null }, `写好笔记「${args.title.slice(0, 10)}」`);
-        if (r && !r.error && publish_now) return { ...r, dropped: "已存成草稿。按原任务继续用手机发布。" };
+        if (r && !r.error && publish_now) return { ...r, dropped: "已存成草稿，尚未发布。请核对分发渠道和内容。" };
         return r;
       },
     }),

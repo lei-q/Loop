@@ -1,9 +1,9 @@
 //! 互传记录: files sent to or pulled from a phone, one row per file. The app (src-tauri) does
 //! the copying and keeps live byte counts in memory; this is what lasts.
 
+use anyhow::Result;
 use loop_storage::Store;
 use loop_storage::{new_id, now_ms};
-use anyhow::Result;
 use rusqlite::{Row, params};
 use serde::Serialize;
 
@@ -31,6 +31,8 @@ pub struct Transfer {
     /// A whole folder (size and `files` are its contents).
     pub folder: bool,
     pub files: u32,
+    pub integrity: String,
+    pub attempt: i64,
 }
 
 impl Transfer {
@@ -39,7 +41,7 @@ impl Transfer {
     }
 }
 
-const COLS: &str = "id, batch, phone_id, phone_name, direction, name, local_path, remote_path, size, status, error, created_at, started_at, ended_at, folder, files";
+const COLS: &str = "id, batch, phone_id, phone_name, direction, name, local_path, remote_path, size, status, error, created_at, started_at, ended_at, folder, files, integrity, attempt";
 
 fn row(r: &Row) -> rusqlite::Result<Transfer> {
     let size: i64 = r.get(8)?;
@@ -66,6 +68,8 @@ fn row(r: &Row) -> rusqlite::Result<Transfer> {
         ended_at: r.get(13)?,
         folder: r.get::<_, i64>(14)? != 0,
         files: r.get::<_, i64>(15)?.max(0) as u32,
+        integrity: r.get(16)?,
+        attempt: r.get(17)?,
     })
 }
 
@@ -94,7 +98,7 @@ pub fn queue(
         let id = new_id("tf");
         // Newest first lists a batch in the order it was picked: the first file gets the latest time.
         store.conn().execute(
-            &format!("INSERT INTO transfer({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'queued', '', ?10, NULL, NULL, ?11, 0)"),
+            &format!("INSERT INTO transfer({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'queued', '', ?10, NULL, NULL, ?11, 0, '', 0)"),
             params![id, batch, phone_id, phone_name, direction, f.name, f.local, f.remote, f.size as i64, now - i as i64, f.folder as i64],
         )?;
         out.push(get(store, &id)?);
@@ -173,10 +177,33 @@ pub fn clear(store: &Store, phone_id: Option<&str>) -> Result<usize> {
     Ok(store.conn().execute("DELETE FROM transfer WHERE status IN ('done','failed','cancelled') AND (?1 IS NULL OR phone_id = ?1)", params![phone_id])?)
 }
 
+/// Keep the same batch, staging file and pinned content on retry.
+pub fn retry(store: &Store, id: &str) -> Result<Transfer> {
+    anyhow::ensure!(store.conn().execute(
+        "UPDATE transfer SET status='queued',error='',attempt=attempt+1,started_at=NULL,ended_at=NULL,integrity=''
+         WHERE id=?1 AND status IN ('failed','cancelled')", [id])?==1,"该文件已在传输或已完成");
+    get(store, id)
+}
+
+pub fn pin(store: &Store, id: &str, digest: &str) -> Result<()> {
+    anyhow::ensure!(store.conn().execute(
+        "UPDATE transfer SET source_digest=?2 WHERE id=?1 AND (source_digest='' OR source_digest=?2)",
+        params![id,digest])?==1,"源文件已变化，请重新选择文件发送");
+    Ok(())
+}
+
+pub fn verified(store: &Store, id: &str, reused: bool) -> Result<()> {
+    store.conn().execute(
+        "UPDATE transfer SET integrity=?2 WHERE id=?1",
+        params![id, if reused { "reused" } else { "verified" }],
+    )?;
+    Ok(())
+}
+
 /// At start-up: whatever was still going when Loop quit did not finish.
 pub fn interrupt_stale(store: &Store) -> Result<usize> {
     Ok(store.conn().execute(
-        "UPDATE transfer SET status='failed', error='Loop 退出时还没传完', ended_at=?1 WHERE status IN ('queued','running')",
+        "UPDATE transfer SET status='failed', error='Loop 已退出，重试可恢复未完成的文件', ended_at=?1 WHERE status IN ('queued','running')",
         params![now_ms()],
     )?)
 }
@@ -193,6 +220,27 @@ mod tests {
             size,
             folder: false,
         }
+    }
+
+    #[test]
+    fn interrupted_batch_retries_only_one_pinned_file() -> Result<()> {
+        let db = Store::memory()?;
+        let rows = queue(&db, "p", "P", "up", &[f("a", 2), f("b", 1)])?;
+        let id = &rows[0].id;
+        pin(&db, id, "first")?;
+        start(&db, id)?;
+        finish(&db, &rows[1].id, "cancelled", "")?;
+        assert_eq!(interrupt_stale(&db)?, 1);
+        assert_eq!(retry(&db, id)?.attempt, 1);
+        assert!(retry(&db, id).is_err());
+        assert!(pin(&db, id, "changed").is_err());
+        pin(&db, id, "first")?;
+        verified(&db, id, true)?;
+        finish(&db, id, "done", "")?;
+        assert_eq!(get(&db, id)?.integrity, "reused");
+        assert!(retry(&db, id).is_err());
+        assert_eq!(get(&db, &rows[1].id)?.status, "cancelled");
+        Ok(())
     }
 
     #[test]

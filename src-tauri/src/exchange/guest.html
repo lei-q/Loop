@@ -35,6 +35,27 @@
       color: #66635f;
       overflow-wrap: anywhere;
     }
+    article,
+    main a {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+    article div {
+      flex: 1;
+      min-width: 0;
+    }
+    main img,
+    main video {
+      width: 68px;
+      height: 68px;
+      object-fit: cover;
+      border-radius: 10px;
+      flex: none;
+    }
+    main a {
+      text-align: left;
+    }
     progress {
       width: 100%;
       accent-color: #39775e;
@@ -72,7 +93,28 @@
       retry.style.display = "none";
       progress.max = file.size || 1;
       name.textContent = file.name + " · 排队中";
-      area.append(name, progress, retry);
+      const row = document.createElement("article"),
+        info = document.createElement("div");
+      if (/^(image|video)\//.test(file.type)) {
+        const video = file.type.startsWith("video/");
+        const media = document.createElement(video ? "video" : "img");
+        const url = URL.createObjectURL(file);
+        media.onerror = () => {
+          media.remove();
+          URL.revokeObjectURL(url);
+        };
+        if (video) {
+          media.muted = true;
+          media.playsInline = true;
+          media.preload = "metadata";
+        }
+        media.src = url + (video ? "#t=0.1" : "");
+        media.setAttribute("aria-label", file.name);
+        row.append(media);
+      }
+      info.append(name, progress, retry);
+      row.append(info);
+      area.append(row);
       const send = async () => {
         retry.style.display = "none";
         try {
@@ -107,6 +149,16 @@
             a.href = "/download/" + f.id;
             a.download = f.name;
             area.append(a);
+            if (/\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|mp4|webm|3gp|mov|mkv|m4v)$/i.test(f.name)) {
+              call("thumbnail", "", { "X-Id": f.id })
+                .then((url) => {
+                  const image = new Image();
+                  image.alt = "";
+                  image.src = url;
+                  a.prepend(image);
+                })
+                .catch(() => {});
+            }
           }
         } else {
           dest.textContent = m.phone ? "发送到 Loop 指定的设备" : m.draft ? "添加到 Loop 对话草稿" : "发送到 Loop 收件箱";

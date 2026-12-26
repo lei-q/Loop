@@ -1,5 +1,6 @@
 //! Opt-in support channel. The receiver can request only a time range and a
 //! subset of locally granted categories. There is no generic RPC or file reader.
+pub(crate) mod trace;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use futures_util::StreamExt;
@@ -32,7 +33,8 @@ fn nonce() -> String {
     B64.encode(rand::random::<[u8; 24]>())
 }
 fn valid_address(addr: SocketAddrV4) -> bool {
-    (addr.ip().is_private() && addr.port() == 17323) || (cfg!(test) && addr.ip().is_loopback())
+    ((addr.ip().is_private() || *addr.ip() == Ipv4Addr::LOCALHOST) && addr.port() == 17323)
+        || (cfg!(test) && addr.ip().is_loopback())
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -43,6 +45,8 @@ struct Policy {
     auto: bool,
     live: bool,
     ai: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
 }
 impl Policy {
     fn validate(&self) -> Result<()> {
@@ -56,6 +60,15 @@ impl Policy {
                     .all(|(i, a)| AREAS.contains(&a.as_str()) && !self.modules[..i].contains(a)),
             "请选择有效的诊断范围"
         );
+        if let Some(l) = &self.level {
+            ensure!(
+                self.live
+                    && self.detail
+                    && self.modules.len() == AREAS.len()
+                    && matches!(l.as_str(), "trace" | "deep"),
+                "追踪授权无效"
+            );
+        }
         Ok(())
     }
 }
@@ -82,6 +95,7 @@ struct Job {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Next {
+    capture: Option<trace::Ticket>,
     job: Option<Job>,
     live_until: i64,
 }
@@ -303,6 +317,7 @@ struct Session {
     message: String,
     last: i64,
     live: i64,
+    tracking: i64,
 }
 impl Session {
     fn note(&self, note: &str) -> Result<()> {
@@ -315,6 +330,7 @@ impl Session {
         self.db.execute("DELETE FROM local_grant", [])?;
         self.grant = None;
         self.live = 0;
+        self.tracking = 0;
         self.last = 0;
         if let Some(grant) = g {
             self.db.execute(
@@ -336,7 +352,7 @@ impl Session {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let grant=self.grant.as_ref().map(|g|json!({"address":g.addr,"alias":g.alias,"policy":g.policy,"since":g.since,"expires":g.expires}));
         Ok(
-            json!({"grant":grant,"audit":audit,"message":self.message,"last":self.last,"live":self.live}),
+            json!({"grant":grant,"audit":audit,"message":self.message,"last":self.last,"live":self.live,"tracking":self.tracking}),
         )
     }
 }
@@ -366,6 +382,7 @@ impl Support {
                 message: String::new(),
                 last: 0,
                 live: 0,
+                tracking: 0,
             })),
             signal,
             actions: Arc::new(Mutex::new(())),
@@ -381,8 +398,13 @@ impl Support {
     }
     async fn sync(&self, g: &mut Grant, http: &Client, live_at: &mut i64) -> Result<bool> {
         ensure!(now() < g.expires);
-        let res = http
-            .get(url(g, "next"))
+        let mut poll = http.get(url(g, "next"));
+        if g.policy.level.is_some()
+            && let Some(t) = trace::ticket(&self.store.conn())
+        {
+            poll = poll.header("x-capture", t.id);
+        }
+        let res = poll
             .bearer_auth(&g.token)
             .header("x-loop-version", VERSION)
             .send()
@@ -393,6 +415,7 @@ impl Support {
                 return Ok(false);
             }
             s.change(None)?;
+            trace::reset(&self.store);
             s.note("接收中心已解除配对")?;
             s.message = "配对已失效，请重新配对".into();
             return Ok(false);
@@ -412,6 +435,15 @@ impl Support {
             s.live = if live { next.live_until } else { 0 };
             s.last = t;
         }
+        let tracking = next.capture.as_ref().map_or(0, |x| x.until);
+        if g.policy.level.is_some() {
+            self.trace_sync(g, http, next.capture).await?;
+            let mut s = self.session.lock().await;
+            if s.tracking > 0 && tracking == 0 {
+                s.note("已停止任务追踪")?
+            }
+            s.tracking = tracking;
+        }
         let mut jobs = Vec::new();
         if let Some(j) = next.job {
             ensure!(
@@ -430,7 +462,7 @@ impl Support {
             );
             jobs.push(("manual", j));
         }
-        if live {
+        if live && (tracking <= t || t - *live_at >= 3500) {
             let from = (*live_at).max(t - 15000).max(g.since).min(t);
             jobs.push((
                 "live",
@@ -531,7 +563,13 @@ impl Support {
                     .ok()
                     .and_then(Result::ok)
             }
-            let pause = Duration::from_secs(if live { 4 } else { 15 });
+            let pause = Duration::from_secs(if self.session.lock().await.tracking > now() {
+                1
+            } else if live {
+                4
+            } else {
+                15
+            });
             if let Some(socket) = ws.as_mut() {
                 match tokio::time::timeout(pause, socket.next()).await {
                     Ok(Some(Ok(m))) if m.is_text() => {
@@ -551,6 +589,7 @@ impl Support {
     async fn worker(self) {
         let mut wake = self.signal.subscribe();
         loop {
+            trace::reset(&self.store);
             wake.borrow_and_update();
             let g = self.session.lock().await.grant.clone();
             let Some(g) = g else {
@@ -578,7 +617,9 @@ impl Support {
                 if !s.grant.as_ref().is_some_and(|x| x.token == g.token) {
                     continue;
                 }
+                trace::reset(&self.store);
                 s.live = 0;
+                s.tracking = 0;
                 s.message = "连接中断或同步失败，15 秒后重试".into();
             }
             tokio::select! {_=wake.changed()=>{},_=tokio::time::sleep(Duration::from_secs(15))=>{}}
@@ -606,6 +647,7 @@ impl Support {
                 let mut s = self.session.lock().await;
                 let old = s.grant.clone();
                 s.change(None)?;
+                trace::reset(&self.store);
                 s.message = "已解除授权，本机停止发送".into();
                 self.signal.send_modify(|x| *x += 1);
                 s.note("已解除授权")?;

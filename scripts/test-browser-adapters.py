@@ -204,6 +204,95 @@ def test(page, site, account, identity, composer, card, result, separate):
     print(site, "passed")
 
 
+def nested_editor(page, site, account, identity, composer, *_):
+    def run(op, **overrides):
+        args = dict(op=op, platform=site, expected=identity, origin="https://example.test",
+                    path="/", title="Caption", body="Post body", count=0, media=[])
+        return page.evaluate(SCRIPT, {**args, **overrides})
+
+    def mount(mode, content, attr=""):
+        page.set_content(account + f'<section id="fixture" {attr}></section>')
+        page.evaluate("""([mode,html])=>{
+            const host=document.getElementById('fixture');
+            if(mode==='shadow')host.attachShadow({mode:'open'}).innerHTML=html;
+            else {
+                const f=document.createElement('iframe');
+                host.append(f);
+                f.contentDocument.body.innerHTML=html;
+            }
+        }""", [mode, content])
+
+    for mode in ("iframe", "shadow"):
+        mount(mode, composer)
+        assert run("ready", expected="wrong")["status"]=="mismatch"
+        assert run("ready")["ready"], (site,mode)
+        run("fill")
+        actual = run("verify")
+        assert actual["title"] and actual["body"], (site,mode,actual)
+        assert not run("ready")["ready"]
+        mount(mode, composer, "role=chat")
+        assert run("fill")["status"]=="notComposer"
+        mount(mode, composer+'<div class=captcha>Verify</div>')
+        assert run("fill")["status"]=="challenge"
+        mount(mode, composer)
+        page.evaluate("s=>document.body.insertAdjacentHTML('beforeend',s)",composer)
+        assert run("fill")["status"]=="notComposer"
+    if site=="douyin":
+        page.set_content(account+composer)
+        page.evaluate("""()=>document.querySelector('textarea').addEventListener('input',e=>
+            setTimeout(()=>{e.target.value=''},250))""")
+        run("fill")
+        page.wait_for_timeout(400)
+        assert not run("verify")["body"]
+        page.set_content(account+composer.replace("</div>",'<input type=file accept="image/*"></div>'))
+        page.locator("input[type=file]").set_input_files(dict(name="a.png", mimeType="image/png", buffer=b"img"))
+        media = [dict(name="a.png",size=3)]
+        assert not run("ready", count=1)["ready"]
+        assert run("verify",media=media)["upload"]=="selected"
+        assert run("verify",media=[dict(name="b.png",size=3)])["upload"]=="mismatch"
+        for fragment, expected in [("<progress value=.4></progress>","pending"),
+                                   ("<span data-upload-status=done>OK</span>","complete"),
+                                   ("<div role=alert>上传失败</div>","failed")]:
+            page.evaluate("""s=>{document.querySelector('.publish-form').insertAdjacentHTML('beforeend',s)}""",fragment)
+            assert run("verify",media=media)["upload"]==expected
+            page.evaluate("()=>document.querySelector('.publish-form').lastElementChild.remove()")
+
+
+def observation(page):
+    script="args=>("+ (ROOT/"observe.js").read_text("utf8")+"\n)(args)"
+    page.set_content("""<section><p>曝光量 230</p><input type=search placeholder="搜索"><select aria-label="周期">
+        <option>今日</option><option>近7天</option><option>发布</option></select></section>
+        <p>其他内容</p><article><span role=chat>私人消息</span></article>
+        <a href="/articles">阅读指南</a><a href="https://elsewhere.test/">查看更多</a>
+        <div id="nested"></div><iframe></iframe>""")
+    page.evaluate("""()=>{
+      document.querySelector('#nested').attachShadow({mode:'open'}).innerHTML='<button>筛选</button>';
+      document.querySelector('iframe').contentDocument.body.innerHTML='<button>下一页</button>';
+    }""")
+    def read(action=None):
+        return page.evaluate(script,dict(origin="https://example.test",action=action,query="搜索早餐",research=True))
+    data=read()
+    by_name={r["name"]:r for r in data["items"]}
+    assert by_name["阅读指南"]["op"]=="click" and by_name["查看更多"]["op"]=="read"
+    assert "私人消息" not in str(data)
+    assert by_name["周期"]["options"]==["今日","近7天"]
+    def act(name,kind,value=""):
+        return read(dict(epoch=data["epoch"],ref=by_name[name]["ref"],kind=kind,value=value))
+    assert act("周期","select","近7天")["acted"]
+    assert act("周期","select","发布")["stale"]
+    assert act("搜索","search","无关")["blocked"]
+    assert act("搜索","search","早餐")["acted"]
+    assert page.locator("input").input_value()=="早餐"
+    assert "其他内容" not in str(act("曝光量 230","inspect"))
+    for name in ["筛选","下一页"]:
+        assert act(name,"click")["acted"]
+    page.evaluate("history.pushState({},'', '/changed')")
+    assert act("筛选","click")["stale"]
+    page.evaluate("document.querySelector('iframe').contentDocument.body.innerHTML='<header>账号: other</header>'")
+    assert page.evaluate(script,dict(origin="https://example.test"))["blocked"]
+    page.evaluate("history.replaceState({},'', '/')")
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge")
@@ -212,4 +301,7 @@ if __name__ == "__main__":
         page.goto("https://example.test/")
         for case in CASES:
             test(page, *case)
+            nested_editor(page, *case)
+        observation(page)
+        print("All adapter, nested editor and observation checks passed")
         browser.close()

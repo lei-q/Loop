@@ -3,5 +3,9 @@
   "identifier": "reader",
   "description": "Local creative reading windows",
   "windows": ["reader-*"],
-  "permissions": ["core:default", "core:window:allow-close", "core:window:allow-set-fullscreen", "opener:default"]
+  "permissions": [
+    "core:default", "core:window:allow-close", "core:window:allow-set-fullscreen",
+    "core:window:allow-set-size", "core:window:allow-center", "core:window:allow-show",
+    "core:window:allow-set-focus", "opener:default"
+  ]
 }

@@ -250,7 +250,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         }),
         // ---- 对话 and 交代的事 (needs the event bus) ----
         cmd!("loop_chat", Allow, |h, a { thread_id: String, project_id: Option<String>, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, files: Option<Vec<String>>, stream_key: Option<String>, thinking: Option<String> }| c::chat_impl(&h, a.thread_id, a.project_id, a.text, a.mentions, a.skills, a.files, a.stream_key, a.thinking, None).await),
-        cmd!("loop_exchange_mobile", Allow, |_h, who, a { op:String, data:Value }| crate::exchange::mobile(&who, &a.op, a.data)),
+        cmd!("loop_exchange_mobile", Allow, |_h, who, a { op:String, data:Value }| crate::exchange::mobile_request(&who, &a.op, a.data).await),
         cmd!("loop_chat_upload", Allow, |h, who, a { thread_id: String, project_id: Option<String>, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, uploads: Vec<c::ChatUpload>, stream_key: Option<String>, thinking: Option<String> }| c::chat_upload_impl(&h, &who.id, a.thread_id, a.project_id, a.text, a.mentions, a.skills, a.uploads, a.stream_key, a.thinking).await),
         cmd!("loop_chat_inflight", Allow, |h, a { thread_id: String }| {
             c::chat_inflight_impl(&h, a.thread_id)
@@ -865,7 +865,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              }| c::install_apk_impl(&h, a.phone_id, a.path).await
         ),
         cmd!("loop_files_to_phone", Deny, |h, a { serial: String, files: Vec<String> }| c::files_to_phone_impl(&h, a.serial, a.files).await),
-        cmd!("loop_transfer_send", Deny, |h, a { phone_id: String, files: Vec<String> }| c::transfer_send_impl(&h, a.phone_id, a.files)),
+        cmd!("loop_transfer_send", Deny, |h, a { phone_id: String, files: Vec<String> }| c::transfer_send_impl(&h, a.phone_id, a.files).await),
         cmd!("loop_audio", Deny, |h, a { serial: Option<String> }| c::audio_impl(&h, a.serial).await),
         cmd!("loop_audio_state", Deny, |h| c::audio_state_impl(&h)),
     ]

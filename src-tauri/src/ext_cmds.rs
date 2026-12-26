@@ -344,7 +344,7 @@ pub fn ext_approve_impl(state: &AppState, id: String, decision: String) -> R<()>
     if !matches!(decision.as_str(), "once" | "thread" | "always" | "deny") {
         return Err(format!("不认识的回答：{decision}"));
     }
-    let tx = state.engine.approvals.lock().unwrap().remove(&id);
+    let tx = state.engine.approvals.lock().unwrap().get_mut(&id).and_then(|p|p.reply.take());
     match tx {
         Some(tx) => tx.send(decision).map_err(|_| "已经过期了".to_string()),
         None => Err("这个请求已经过期了（超过 5 分钟没回答会按「不允许」处理）".into()),
@@ -359,7 +359,11 @@ pub fn loop_permission_remove(state: State<'_, AppState>, server: String, tool: 
 
 /// `loop_permission_remove` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn permission_remove_impl(state: &AppState, server: String, tool: String) -> R<()> {
-    mcp::remove_always(&settings_path(state), &server, &tool).map_err(e)
+    crate::engine::revoke_approval(&state.engine.approvals,&settings_path(state),&server,&tool).map_err(e)?;
+    if server=="Codex" && tool=="computer" {
+        state.engine.computer_threads.lock().unwrap().clear();
+    }
+    Ok(())
 }
 
 #[tauri::command]

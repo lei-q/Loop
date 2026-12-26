@@ -175,9 +175,12 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
       const name = typeof p.tool === "string" ? p.tool : "";
       if (name === "motion_guide" && motion && !wasStopped()) {
         try {
+          event(req.taskId,"plugin_call",{tool:name},emit);
           const page = await motionGuide(p.arguments, media, abort.signal);
+          event(req.taskId,"plugin_done",{tool:name},emit);
           return {success:true,contentItems:[{type:"inputText",text:JSON.stringify(page)}]};
         } catch {
+          event(req.taskId,"plugin_failed",{tool:name},emit);
           return {success:false,contentItems:[{type:"inputText",text:"无法读取该页，请检查主题、页码和本机版本。"}]};
         }
       }
@@ -187,12 +190,15 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
         rendering = true;
         rendered = undefined;
         try {
+          event(req.taskId,"plugin_call",{tool:name},emit);
           event(req.taskId, "step", {text:"MotionHarness 正在渲染分镜"}, emit);
           rendered = await renderMotion(p.arguments, media, req.workdir, abort.signal);
           event(req.taskId, "step", {text:"已解码核验成片", video: rendered}, emit);
+          event(req.taskId,"plugin_done",{tool:name},emit);
           return reply(true, JSON.stringify(rendered));
         } catch (e) {
           const message = e instanceof Error ? e.message : "";
+          event(req.taskId,"plugin_failed",{tool:name},emit);
           return reply(false, message.startsWith("Command failed") ? "渲染或核验失败，检查本地 MotionHarness 和 FFmpeg" : message.slice(0,400));
         } finally { rendering = false; }
       }

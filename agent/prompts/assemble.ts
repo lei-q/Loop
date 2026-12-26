@@ -60,10 +60,10 @@ function matching(req: ChatRequest, reasons: Map<Capability,string>): Set<Capabi
   // A selected skill must always reach the model. The catalog remains discoverable for open-ended work.
   if (req.aiSkills?.length || req.skillCatalog?.length || /技能|流程/.test(recent)) ids.add("skills");
   if (req.latestComputer || req.goalMode || /电脑|本机|视频|成片|文件|脚本|环境/.test(recent)) ids.add("computer");
-  if (req.wake || req.mentions?.some(m => m.kind === "account") || matches("account", /账号|人设|数据|发布|发了|粉丝|运营|作品|复盘|研究/)) ids.add("account");
+  if (req.wake || req.mentions?.some(m => m.kind === "account") || matches("account", /账号|人设|数据|发布|发了|粉丝|运营|作品|复盘|研究|创作者|后台|浏览器|播放量|观看量|曝光量/)) ids.add("account");
   if (req.wake || matches("memory", /记住|记下|记忆|偏好|喜欢|以后|人设|底线|人物背景|忘掉|忘记/)) ids.add("memory");
   if (req.wake || matches("writing", /文案|写|稿|笔记|发帖|发布|文章|文档|标题|选题/)) ids.add("writing");
-  if (req.wake?.completed?.length || matches("research", /研究|同行|对标|竞品|运营|涨粉|获客|增长|策略|规划|经营|目标|复盘/)) ids.add("research");
+  if (req.wake?.completed?.length || matches("research", /研究|同行|对标|竞品|运营|涨粉|获客|增长|策略|规划|经营|目标|复盘|https:|网页/)) ids.add("research");
   const scheduling = matches("schedule", /定时|每天|每周|每月|每隔|每.{0,5}(小时|分钟|天|周)|周期|日常|安排|排期|重复|停掉|停用|暂停|恢复|取消|计划|长期|持续|运营/);
   if (scheduling) ids.add("schedule");
   if (req.plan?.trim() || req.goalMode || req.wake || scheduling ||

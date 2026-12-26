@@ -9,6 +9,9 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
+#[path = "../../../shared/file_manifest.rs"]
+mod file_manifest;
+
 fn key(s: &str) -> Result<&str> {
     ensure!(
         s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -86,13 +89,43 @@ fn local(app: &AppHandle, op: &str, v: &Value) -> Result<Value> {
     }
     let id = key(v["id"].as_str().context("文件标识")?)?;
     let offset = || v["offset"].as_u64().context("进度错误");
-    if matches!(op, "read" | "discard") {
+    if matches!(op, "read" | "discard" | "preview") {
         let dir = if v["library"] == true {
             root.join("loop-native").join(id)
         } else {
             share.join(id)
         };
         let path = entry(&dir)?;
+        if op == "preview" {
+            let extension = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            ensure!(
+                matches!(
+                    extension.as_str(),
+                    "png"
+                        | "jpeg"
+                        | "jpg"
+                        | "gif"
+                        | "webp"
+                        | "avif"
+                        | "bmp"
+                        | "heic"
+                        | "heif"
+                        | "mp4"
+                        | "webm"
+                        | "mov"
+                        | "mkv"
+                        | "m4v"
+                        | "3gp"
+                ),
+                "无法预览"
+            );
+            app.asset_protocol_scope().allow_file(&path)?;
+            return Ok(json!(path));
+        }
         if op == "discard" {
             fs::remove_file(path)?;
             fs::remove_dir(dir)?;
@@ -127,6 +160,12 @@ fn local(app: &AppHandle, op: &str, v: &Value) -> Result<Value> {
             ensure!(Some(len) == v["size"].as_u64(), "尚未完成");
             f.sync_all()?;
             drop(f);
+            if let Some(d) = v["digest"].as_str().filter(|d| !d.is_empty()) {
+                if file_manifest::manifest(&path)? != d {
+                    fs::remove_file(&path)?;
+                    anyhow::bail!("文件校验失败，请重新接收");
+                }
+            }
             let filename = name(v["name"].as_str().context("文件名")?)?;
             #[cfg(target_os = "android")]
             app.state::<tauri::plugin::PluginHandle<tauri::Wry>>()

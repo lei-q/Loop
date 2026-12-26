@@ -37,6 +37,7 @@ pub struct PhoneView {
     /// Work is waiting for this phone to come back (it dropped): since when (ms), and how long
     /// it will wait at most (seconds) before giving up.
     pub waiting_back: Option<WaitingBack>,
+    pub link_state: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -189,7 +190,7 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
              WHERE coalesce(k.phone_id,a.phone_id)=p.id AND k.status='open') +
            (SELECT count(*) FROM draft d JOIN account a ON a.id=d.account_id
              WHERE a.phone_id=p.id AND d.status='pending'),
-           p.provider, p.env, p.model
+           p.provider, p.env, p.model,(SELECT state FROM phone_link WHERE phone_id=p.id)
          FROM phone p LEFT JOIN persona pe ON pe.id = p.persona_id WHERE p.removed_at IS NULL ORDER BY p.created_at",
     )?;
     let rows = st.query_map([], |r| {
@@ -228,6 +229,7 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
                 .unwrap_or_else(|| "hd".into()),
             model: r.get(16)?,
             waiting_back: None,
+            link_state: r.get(17)?,
         })
     })?;
     let mut v: Vec<PhoneView> = rows.collect::<Result<_, _>>()?;

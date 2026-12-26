@@ -4,14 +4,14 @@ import type { Mode } from "./chat-context";
 
 // Group membership controls discovery, never permission. Only names already admitted by the host are staged.
 const groups = {
-  account: ["get_account", "list_accounts", "list_jobs", "about_loop", "PureShowWidget"],
+  account: ["account_channels", "account_task", "get_account", "list_accounts", "list_jobs", "about_loop", "PureShowWidget"],
   memory: ["get_account", "list_accounts", "update_persona", "add_memory", "delete_memory", "remember_about_user"],
   phone: ["get_phone", "list_phones", "phone_screen", "phone_task", "phone_task_stop", "prepare_task", "adb_shell", "forget_playbook", "phone_push_media", "publish_post"],
   flow: ["list_skills", "run_skill", "propose_action", "sma_search", "sma_describe", "run_sma", "get_phone", "list_phones", "get_account", "list_accounts"],
   schedule: ["list_jobs", "update_job", "stop_job", "propose_action", "list_skills", "get_account", "list_accounts"],
   plan: ["plan_set", "plan_update"],
   writing: ["publish_post", "PureShowWidget", "get_account"],
-  research: ["save_research", "get_account", "list_accounts", "PureShowWidget"],
+  research: ["research_pages", "account_channels", "account_task", "save_research", "get_account", "list_accounts", "PureShowWidget"],
   skills: ["use_skill", "skill_file", "list_skills"],
   computer: ["inspect_capabilities", "computer_task", "computer_task_stop"],
   xhs: [],
@@ -22,7 +22,7 @@ const names = Object.keys(groups) as Capability[];
 export const loadSchema = z.strictObject({
   groups: z.array(z.enum(names)).min(1).optional(),
 });
-export const LOAD_HELP = "按需指定 groups 补载工具和说明，可多次调用。plan 多步骤任务清单，phone 手机操作，flow 流程脚本，schedule 定时，research 运营研究，xhs 小红书规则，skills 技能，extensions 扩展。仅需全部时省略。加载不执行操作，不扩大授权。";
+export const LOAD_HELP = "按需指定 groups 补载工具和说明，可多次调用。account 实时账号读取与选端，plan 多步骤任务清单，phone 手机操作，flow 流程脚本，schedule 定时，research 运营研究，xhs 小红书规则，skills 技能，extensions 扩展。仅需全部时省略。加载不执行操作，不扩大授权。";
 
 const groupedTools = new Set<string>(Object.values(groups).flat());
 const focused: Record<Exclude<Mode, "full">, string[]> = {

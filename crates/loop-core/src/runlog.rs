@@ -219,6 +219,49 @@ impl<'s> RunLog<'s> {
         self.seq
     }
 
+    /// Persist the dispatch boundary before handing the tap to Android. Preserve
+    /// the existing checkpoint (including the approved draft and loop cursor).
+    pub fn begin_submit(&self, id: &str, kind: &str, target: &str) -> Result<()> {
+        let marker = serde_json::json!({"id":id,"kind":kind,"target":target});
+        anyhow::ensure!(self.store.conn().execute(
+            "UPDATE run SET checkpoint=json_set(coalesce(checkpoint,'{}'),'$.inFlight',json(?2))
+             WHERE id=?1 AND status='running' AND json_extract(checkpoint,'$.inFlight') IS NULL
+             AND NOT EXISTS (SELECT 1 FROM run prev WHERE prev.account_id IS run.account_id
+                AND (run.account_id IS NOT NULL OR prev.phone_id=run.phone_id)
+                AND prev.skill_id=run.skill_id
+                AND (?3='' OR json_extract(prev.checkpoint,'$.inFlight.target') IN ('',?3))
+                AND json_extract(prev.checkpoint,'$.inFlight.kind')=?4)",
+            params![self.run_id,marker.to_string(),target,kind],
+        )? == 1, "提交结果未知或任务已停止，请先核对原记录");
+        Ok(())
+    }
+
+    pub fn finish_submit(&self, id: &str, target: &str, payload: &serde_json::Value) -> Result<()> {
+        let mut conn = self.store.conn();
+        let tx = conn.transaction()?;
+        anyhow::ensure!(tx.execute(
+            "UPDATE run SET checkpoint=json_remove(checkpoint,'$.inFlight')
+             WHERE id=?1 AND json_extract(checkpoint,'$.inFlight.id')=?2
+               AND json_extract(checkpoint,'$.inFlight.target')=?3",
+            params![self.run_id,id,target],
+        )? == 1, "提交回执不匹配，结果未知");
+        tx.execute("UPDATE commit_log SET status='done' WHERE id=?1 AND run_id=?2", params![id,self.run_id])?;
+        if let Some(acc) = &self.account_id && !target.is_empty() {
+            tx.execute(
+                "INSERT OR IGNORE INTO progress(account_id, skill_id, key, run_id, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![acc, self.skill_id, target, self.run_id, payload.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn unresolved_submit(&self) -> Result<bool> {
+        Ok(self.store.conn().query_row(
+            "SELECT json_extract(checkpoint,'$.inFlight') IS NOT NULL FROM run WHERE id=?1",
+            [&self.run_id], |r| r.get(0))?)
+    }
+
     pub fn checkpoint(&self, cp: &serde_json::Value) -> Result<()> {
         self.store.conn().execute(
             "UPDATE run SET checkpoint=?2 WHERE id=?1",

@@ -32,7 +32,7 @@ fn response(status: u16, mime: &str, data: impl Into<Bytes>) -> Reply {
         .header("cache-control","no-store").header("content-type",mime)
         .header("x-content-type-options","nosniff")
         .header("referrer-policy","no-referrer")
-        .header("content-security-policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        .header("content-security-policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src blob: data:; media-src blob:; frame-ancestors 'none'; base-uri 'none'")
         .body(Full::new(data.into()).map_err(|e|match e{}).boxed_unsync()).unwrap()
 }
 impl Session {
@@ -139,6 +139,16 @@ impl Session {
         ensure!(self.valid(), "已撤销");
         let owner = format!("guest:{}", self.id);
         let out = match path.as_str() {
+            "/thumbnail" => {
+                let file = self.files.iter().find(|f| f.id == id).context("未分享")?;
+                ensure!(stamp(&file.path)? == file.modified, "文件已变化");
+                let image = thumbnail::local(file.path.clone()).await?;
+                ensure!(
+                    self.valid() && stamp(&file.path)? == file.modified,
+                    "已失效"
+                );
+                image
+            }
             "/meta" => {
                 json!({"files":self.files.iter().map(Job::public).collect::<Vec<_>>(),"draft":self.route.starts_with("draft:"),"phone":!self.route.is_empty()&&!self.route.starts_with("draft:")})
             }
@@ -354,10 +364,15 @@ async fn browser_guest_loopback() -> Result<()> {
         tokio::time::sleep(Duration::from_millis(100)).await;
         if let Some(j) = hub()?.list(None)?.into_iter().find(|j| j.status == "done") {
             ensure!(fs::read(&j.path)? == vec![42u8; 640000], "内容不同");
-            let download = serve(ip, "download", vec![j.path]).await?;
+            let image = j.path.with_file_name("样片.png");
+            image::RgbImage::from_pixel(48, 64, image::Rgb([20, 50, 180])).save(&image)?;
+            let upload_image = serve(ip, "inbox", vec![]).await?;
+            println!("IMAGE {}", text(&upload_image, "url")?);
+            let download = serve(ip, "download", vec![j.path, image]).await?;
             println!("DOWNLOAD {}", text(&download, "url")?);
-            tokio::time::sleep(Duration::from_secs(6)).await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
             revoke(text(&upload, "id")?);
+            revoke(text(&upload_image, "id")?);
             revoke(text(&download, "id")?);
             return Ok(());
         }

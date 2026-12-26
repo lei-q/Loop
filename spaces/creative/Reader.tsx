@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Idea, IdeaReading, IdeaArticle, IdeaBlock, SpaceProps } from "../sdk";
 import { Clip, type Pick, type Segment } from "./Clip";
 import { source } from "./Poster";
@@ -157,9 +157,18 @@ function Photo({
   );
 }
 
-function richText(block: IdeaBlock, text: string) {
+function webUrl(raw?: string) {
+  if (!raw || !/^https?:\/\//i.test(raw)) return;
+  try {
+    const url = new URL(raw);
+    if (!url.username && !url.password) return url.href;
+  } catch {
+    return;
+  }
+}
+
+function richText(block: IdeaBlock, text: string, open: Api["open"]) {
   const breaks = [...text.matchAll(/\r?\n(?:[ \t]*\r?\n)+/g)];
-  if (!breaks.length && (!block.styles?.length || text !== block.text)) return text;
   const styles = (text === block.text ? (block.styles ?? []) : []).filter(
     (s) =>
       Number.isInteger(s.offset) &&
@@ -168,6 +177,52 @@ function richText(block: IdeaBlock, text: string) {
       Number.isInteger(s.length) &&
       s.length > 0,
   );
+  // Keep an author's named anchors ahead of bare URLs in the same text.
+  for (const m of text.matchAll(/(?:https?:\/\/|www\.)[^\s<>"“”‘’「」【】，。！？、；：）《》]+/gi)) {
+    let raw = m[0].replace(/[.,;:!?'…\]}]+$/g, "");
+    while (raw.endsWith(")") && raw.split(")").length > raw.split("(").length) raw = raw.slice(0, -1);
+    const href = webUrl(/^www\./i.test(raw) ? "https://" + raw : raw);
+    const offset = m.index!;
+    if (
+      href &&
+      !styles.some(
+        (s) =>
+          (s.style === "CODE" || s.style === "LINK") &&
+          offset < s.offset + s.length &&
+          offset + raw.length > s.offset,
+      )
+    )
+      styles.push({ style: "LINK", href, offset, length: raw.length });
+    if (styles.length > 512) break;
+  }
+  const anchor = (href: string, label: ReactNode) => (
+    <a
+      href={href}
+      title={href}
+      rel="noopener noreferrer"
+      onClick={(e) => {
+        e.preventDefault();
+        if (e.detail === 0 || !window.getSelection()?.toString()) open(href);
+      }}
+      onAuxClick={(e) => {
+        e.preventDefault();
+        if (e.button === 1) open(href);
+      }}
+    >
+      {label}
+    </a>
+  );
+  // Translation changes offsets. Preserve named targets alongside the translated paragraph.
+  const targets =
+    text === block.text
+      ? []
+      : (block.styles ?? []).flatMap((s) => {
+          const href = s.style === "LINK" && webUrl(s.href);
+          return href && !styles.some((t) => t.href === href)
+            ? [<span key={s.offset}> {anchor(href, block.text.slice(s.offset, s.offset + s.length) + " ↗")}</span>]
+            : [];
+        });
+  if (!breaks.length && !styles.length && !targets.length) return text;
   const cuts = [
     ...new Set([
       0,
@@ -176,8 +231,9 @@ function richText(block: IdeaBlock, text: string) {
       ...styles.flatMap((s) => [s.offset, Math.min(text.length, s.offset + s.length)]),
     ]),
   ].sort((a, b) => a - b);
-  return cuts.slice(0, -1).map((start, i) => {
-    const marks = styles.filter((s) => s.offset <= start && s.offset + s.length > start).map((s) => s.style);
+  const chunks = cuts.slice(0, -1).map((start, i) => {
+    const active = styles.filter((s) => s.offset <= start && s.offset + s.length > start);
+    const marks = active.map((s) => s.style);
     let value: ReactNode = text.slice(start, cuts[i + 1]);
     if (breaks.some((b) => b.index === start))
       return (
@@ -189,8 +245,16 @@ function richText(block: IdeaBlock, text: string) {
     if (marks.includes("ITALIC")) value = <em>{value}</em>;
     if (marks.includes("CODE")) value = <code>{value}</code>;
     if (marks.includes("STRIKETHROUGH")) value = <s>{value}</s>;
+    const href = webUrl(active.find((s) => s.style === "LINK")?.href);
+    if (href) value = anchor(href, value);
     return <span key={start}>{value}</span>;
   });
+  return (
+    <>
+      {chunks}
+      {targets}
+    </>
+  );
 }
 
 type Translations = Map<string, string>;
@@ -200,7 +264,7 @@ function Article({ article, page, translations }: { article: IdeaArticle; page: 
   const blocks = article.blocks;
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
-    const text = richText(block, translate(block.text));
+    const text = richText(block, translate(block.text), page.api.open);
     switch (block.kind) {
       case "header-one":
       case "header-two":
@@ -228,7 +292,7 @@ function Article({ article, page, translations }: { article: IdeaArticle; page: 
         elements.push(
           <List key={start}>
             {blocks.slice(start, i + 1).map((b, n) => (
-              <li key={n}>{richText(b, translate(b.text))}</li>
+              <li key={n}>{richText(b, translate(b.text), page.api.open)}</li>
             ))}
           </List>,
         );
@@ -268,7 +332,9 @@ function Article({ article, page, translations }: { article: IdeaArticle; page: 
   return (
     <>
       <div className="reading-by">{[article.author, article.kind].filter(Boolean).join(" · ")}</div>
-      {article.title && <h2>{translate(article.title)}</h2>}
+      {article.title && (
+        <h2>{richText({ kind: "title", text: article.title }, translate(article.title), page.api.open)}</h2>
+      )}
       {elements}
       {article.truncated && <small>内容过长，剩余部分请打开原帖阅读。</small>}
     </>
@@ -335,7 +401,11 @@ function ReadingPage(props: Omit<Page, "add">) {
     select(undefined);
     window.getSelection()?.removeAllRanges();
   }
-  const page = { ...props, add };
+  const open = (url: string) => {
+    notify("");
+    api.open(url, () => notify("无法打开链接，请检查默认浏览器后重试。"));
+  };
+  const page = { ...props, api: { ...api, open }, add };
   const key = [item.id, index, item.links[index]].join("|");
   const [result, setResult] = useState<IdeaReading | null>();
   const [refresh, setRefresh] = useState(0);
@@ -347,6 +417,41 @@ function ReadingPage(props: Omit<Page, "add">) {
   const [complete, setComplete] = useState(false);
   const generation = useRef(0);
   const plan = useMemo(() => result && batches(result), [result]);
+  const touched = useRef(false);
+  const measured = useRef(false);
+  useLayoutEffect(() => {
+    if (result === undefined || !article.current || measured.current) return;
+    const body = article.current;
+    const dialog = body.closest("dialog")!;
+    const sheet = body.querySelector<HTMLElement>(".reading-sheet")!;
+    const photos = sheet.querySelectorAll("figure").length;
+    const width = photos || sheet.innerText.length > 450 || item.links.length > 1 ? 788 : 680;
+    dialog.style.setProperty("--reader-width", width + "px");
+    const measure = () => {
+      measured.current = true;
+      const padding = getComputedStyle(body);
+      const chrome =
+        dialog.offsetHeight -
+        body.offsetHeight +
+        parseFloat(padding.paddingTop) +
+        parseFloat(padding.paddingBottom) +
+        6;
+      sheet.style.maxWidth = Math.min(width - 64, 760) + "px";
+      const natural = sheet.offsetHeight;
+      sheet.style.removeProperty("max-width");
+      const waiting = !!sheet.querySelector(".reading-photo > span");
+      const height = Math.max(282, Math.ceil(chrome + natural), waiting ? Math.max(900, photos * 550) : 0);
+      dialog.style.setProperty("--reader-height", height + "px");
+      api.fitReader?.(width, height);
+    };
+    if (!photos || photos > 1) {
+      measure();
+      return;
+    }
+    // Give a cached photo one brief decode window. Never resize on scroll or zoom.
+    const timer = setTimeout(measure, 90);
+    return () => clearTimeout(timer);
+  }, [result]);
   useEffect(() => {
     let current = true;
     setLoading(true);
@@ -362,6 +467,17 @@ function ReadingPage(props: Omit<Page, "add">) {
         (data) => {
           if (!current) return;
           setResult(data);
+          if (data.upgradeLinks && api.read && !refresh) {
+            api.read(item.id, index, true).then(
+              (next) => {
+                if (cache.get(key) === pending) cache.set(key, Promise.resolve(next));
+                if (current && !touched.current) setResult(next);
+              },
+              () => {
+                if (cache.get(key) === pending) cache.delete(key);
+              },
+            );
+          }
           setTranslated(new Map());
           setComplete(false);
           setChinese(false);
@@ -384,6 +500,7 @@ function ReadingPage(props: Omit<Page, "add">) {
   }, [key, refresh]);
 
   async function translate() {
+    touched.current = true;
     if (!api.translate || !plan) return;
     setChinese(true);
     if (complete || progress) return;
@@ -543,6 +660,7 @@ function ReadingPage(props: Omit<Page, "add">) {
           disabled={loading || !!progress || sending}
           onClick={() => {
             if (leave()) {
+              measured.current = false;
               setPicks([]);
               cache.delete(key);
               setRefresh((n) => n + 1);
@@ -551,7 +669,7 @@ function ReadingPage(props: Omit<Page, "add">) {
         >
           {loading ? "读取中…" : "刷新"}
         </button>
-        <button className="btn sm gh" title={item.links[index]} onClick={() => api.open(item.links[index])}>
+        <button className="btn sm gh" title={item.links[index]} onClick={() => open(item.links[index])}>
           打开原帖 ↗
         </button>
         {props.children}
@@ -563,9 +681,17 @@ function ReadingPage(props: Omit<Page, "add">) {
         ref={article}
         onPointerUp={selected}
         onKeyUp={selected}
-        onScroll={() => select(undefined)}
+        onScroll={() => {
+          touched.current = true;
+          select(undefined);
+        }}
       >
-        <div className="reading-sheet">
+        <div
+          className="reading-sheet"
+          onPointerDown={() => {
+            touched.current = true;
+          }}
+        >
           {error && (
             <div className="reading-error" role="alert">
               {error}
@@ -592,9 +718,14 @@ function ReadingPage(props: Omit<Page, "add">) {
           {result ? (
             <>
               {!result.total && !index && item.cover && <Photo page={page} alt="封面" fallback={item.cover} />}
-              <Article key={refresh} article={result.content} page={page} translations={texts} />
+              <Article
+                key={refresh + "-" + !!result.upgradeLinks}
+                article={result.content}
+                page={page}
+                translations={texts}
+              />
               {result.quote && (
-                <section key={"quote" + refresh} className="reading-quote">
+                <section key={"quote" + refresh + "-" + !!result.upgradeLinks} className="reading-quote">
                   <div className="reading-label">引用内容</div>
                   <Article article={result.quote} page={page} translations={texts} />
                 </section>
@@ -602,7 +733,9 @@ function ReadingPage(props: Omit<Page, "add">) {
             </>
           ) : (
             <>
-              {!index && item.info?.title && <p>{item.info.title}</p>}
+              {!index && item.info?.title && (
+                <p>{richText({ kind: "title", text: item.info.title }, item.info.title, open)}</p>
+              )}
               {!index && item.cover && <Photo page={page} alt="封面" fallback={item.cover} />}
               {loading && <small role="status">正在读取公开内容…</small>}
             </>

@@ -6,6 +6,7 @@ import {AppIcon,platformName} from "../ui/Platform";
 import {Sheet} from "../ui/Sheet";
 import {LoginPanel} from "./LoginPanel";
 import "./browsers.css";
+import {WebTaskForm, ResearchForm} from "../ui/WebWork";
 
 type Run = (fn:()=>Promise<string|void>)=>void;
 const colors:Record<string,string>={
@@ -76,6 +77,7 @@ export function Browsers({ctx,focus,accountId,query="",onDismiss,adding}:{adding
       <button className="btn sm" onClick={()=>setNetwork(true)}>网络设置 · {data.proxy?"海外代理已配置":"海外待配置"}</button>
       <button className="btn gh sm" onClick={ctx.refresh}>刷新列表</button>
     </div>
+    {data.installed && <ResearchForm ctx={ctx}/>}
     {!data.installed && <p role="alert">未找到 Chrome 或 Edge。安装后请刷新，手机任务不受影响。</p>}
     {!sections.length&&<p className="dim">没有匹配的平台或账号，请更换筛选条件。</p>}
     {sections.map(({label,rows})=><section key={label} className="web-collection" aria-label={label}>
@@ -128,6 +130,7 @@ export function Browsers({ctx,focus,accountId,query="",onDismiss,adding}:{adding
             <option value={next}>＋ 添加其他账号</option>
           </select></label>
         </div>}
+        {binding?.valid && <WebTaskForm key={binding.id} ctx={ctx} binding={binding} enabled={data.installed&&(!active.global||!!data.proxy)}/>}
         <SiteDetail profile={profile} onSaved={()=>choose(profile)} key={active.id+":"+profile+":"+binding?.id} site={active} ctx={ctx} binding={binding} enabled={data.installed&&(!active.global||!!data.proxy)} initial={focus===active.id&&!target?accountId:undefined} run={run}/>
       </fieldset>
     </Sheet>}

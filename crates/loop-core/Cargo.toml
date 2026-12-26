@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
 loop-protocol.workspace = true
 loop-storage.workspace = true
 loop-assets.workspace = true

@@ -93,6 +93,7 @@ pub fn check_phone_in(store: &Store, orch: &Orchestrator<AgentSlot>, phone: &str
     {
         bail!("没有这部手机");
     }
+    loop_core::device_events::allowed(store, phone)?;
     if orch.is_reserved(phone) {
         bail!("这部手机正在做另一件交代的事，等它做完再开始");
     }
@@ -233,7 +234,10 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         .get("explore")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if explore {
+    let account_read = explore && account.is_some() && args["accountRead"] == true;
+    if account_read {
+        brief = format!("只读核对当前账号的实际数据。先确认账号与目标一致，给出可见指标、单位、时间范围和缺失项。不得切换账号、互动、提交或修改任何内容。账号不符或需验证时停下交还用户。\n{brief}");
+    } else if explore {
         brief = format!(
             "这是摸索，不是办事：只读，目的是摸清「这类事在这个 App 里怎么走」。能搜索、浏览、进详情、选规格、加入购物车；不付款、不提交订单、不发送、不关注点赞。走到收不回的那一步（提交订单、支付、发送、发布）之前停下，把沿途页面的特点和那一步的位置读出来，然后 done。步数有限，别被推荐流带走。\n{brief}"
         );
@@ -259,7 +263,9 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         "explore": explore,
         "research": false,
         "researchNote": asked_research.then_some("操作教程由对话查阅，手机执行者只核对现场。"),
-        "note": if explore {
+        "note": if account_read {
+            "已登记手机只读任务，结果会返回本话题。尚未取得数据，不重复安排。"
+        } else if explore {
             "已经登记，你的回复发出后 Loop 就在手机上开始摸索（只读，不会点付款、发送这类按钮），完成后会返回现场观察。回复里说「我先去摸一遍，摸完告诉你」，不要编结果，也不用等。"
         } else {
             "已经登记，你的回复发出后 Loop 就在手机上开始做，跑完会回到这个话题。回复里说「我去做了，做完告诉你」，不要编结果，也不用等。"

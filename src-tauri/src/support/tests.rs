@@ -74,6 +74,30 @@ async fn roundtrip() -> Result<()> {
             .to_string()
             .contains("手动调取")
     );
+    let mut req = json!({});
+    let started = trace::start(&s.store, &mut req).unwrap();
+    let ticket = &req["liveTrace"];
+    trace::event(
+        &s.store,
+        &json!({"run":ticket["run"],"capture":ticket["id"],"parent":"root","span":"s1","kind":"tool","order":1,"state":"called","name":"computer_task","link":"private-id","at":now(),"preview":"private-preview"}),
+    )?;
+    let time = now();
+    {
+        let db = s.store.conn();
+        db.execute(r#"INSERT INTO computer_task_event(task_id,seq,kind,payload,created_at) VALUES('private-id',1,'plugin_done','{"tool":"render_motion"}',?1)"#,[time])?;
+        db.execute(
+            "INSERT INTO phone(id,name,region,endpoint) VALUES ('B','B','cn','adb')",
+            [],
+        )?;
+        db.execute("INSERT INTO run(id,phone_id,skill_id,skill_version,priority,status,started_at,ended_at) VALUES('R','B','test',1,1,'done',?1,?1)",[time])?;
+        db.execute("INSERT INTO run_step(run_id,seq,at,step_path,method,result,reason) VALUES('R',1,?1,'private-step','vision','retry','private-error')",[time])?;
+        db.execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,run_id,status,created_at,ended_at) SELECT 'private-phone',thread_id,'','B','private-goal','R','done',?1,?1 FROM computer_task WHERE id='private-id'",[time])?;
+    }
+    trace::event(
+        &s.store,
+        &json!({"run":ticket["run"],"capture":ticket["id"],"parent":"root","span":"s2","kind":"tool","order":2,"state":"called","name":"phone_task","link":"private-phone","at":now()}),
+    )?;
+    trace::finish(&s.store, Some(started), "done");
     // Simulate events while the center was offline. Auto mode sends only failures.
     temp.cursor = now() - 20000;
     ensure!(s.sync(&mut temp, &http, &mut at).await?);
@@ -83,6 +107,7 @@ async fn roundtrip() -> Result<()> {
         [now() + 2],
     )?;
     tokio::time::sleep(Duration::from_millis(10)).await;
+    at = now() - 4000;
     ensure!(s.sync(&mut temp, &http, &mut at).await?);
     let audit = s.session.lock().await.state()?["audit"].to_string();
     ensure!(audit.contains("自动上报") && audit.contains("实时诊断 ·"));

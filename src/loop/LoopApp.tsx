@@ -1,3 +1,4 @@
+import {blocked} from "./ui/DeviceHealth";
 import { ViewState } from "../../spaces/sdk";
 import { useNavigation, isManagement } from "./navigation";
 import "./journeys.css";
@@ -15,6 +16,7 @@ import "./conversation.css";
 import { participation, related, views, type View, type Selection, type Discussion } from "./operations";
 import { Management } from "./pages/Management";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen as listenDevice } from "./transport";
 import { loop, onChanged, PhoneView, setSkillNames, setSmaSpecs, SpaceDef, TodayView } from "./api";
 import { Pip } from "./ui/PhoneWindow";
 import { Trace } from "./ui/Trace";
@@ -45,7 +47,8 @@ export type TaskTarget = {kind:"run"|"job"|"schedule"|"work"|"content"; id:strin
 export type Nav = { reviewResult?: "done" | "failed"; task?:TaskTarget; workId?:string; draftId?:string; sourceAccountId?:string; sourceRevision?:number; chatDraft?: NonNullable<import("../../spaces/sdk").SpaceProps["adapt"]>["chatDraft"]; page: "today" | "browser" | "apps" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string; phoneId?: string; accountId?: string; focus?: string };
 
 export interface FilesOptions {
-  mode?: "recent"|"inbox"|"album"|"history"|"qr"|"send"|"favorites";
+  preview?: boolean;
+  mode?: "home"|"recent"|"inbox"|"album"|"history"|"qr"|"send"|"favorites";
   paths?: string[];
 }
 type SheetState = { kind:"memory"; accountId?:string; seed?:string; accountView?:boolean } | { kind: "sma" } | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string; browserPlatform?:string } | { kind: "spaces"; resume?:Nav } | null;
@@ -62,7 +65,7 @@ export interface Ctx {
   identities: {id:string; handle:string; platform:string; standalone?:boolean; valid:boolean}[];
   businessCount?:number;
   openLoopAccount: () => void;
-  pip: (phoneId: string) => void;
+  pip: (phoneId: string, onReturn?: () => void) => void;
   trace: (runId: string) => void;
   toast: (msg: string, err?: boolean) => void;
   phones: PhoneView[];
@@ -128,6 +131,7 @@ export default function LoopApp() {
   const [remoteControl,setRemoteControl]=useState<Record<string,string>>({});
   const [taken, setTaken] = useState<string[]>([]);
   const [today, setToday] = useState<TodayView | null>(null);
+  const returnFromPip = React.useRef<(() => void) | undefined>(undefined);
   const [pip, setPip] = useState<string | null>(null);
   const [pipReveal,revealPhone] = useState(0);
   const [canvasActive,setCanvasActive] = useState(false);
@@ -220,6 +224,22 @@ export default function LoopApp() {
     return () => { stop(); clearTimeout(timer); document.removeEventListener("visibilitychange", resume); };
 
   }, [refresh, floatingPhone, canvasActive]);
+  useEffect(()=>{
+    const un=listenDevice<{kind:string;phoneId:string}[]>("loop://changed",({payload})=>{
+      if(!Array.isArray(payload))return;
+      const phones=new Set(payload.filter(e=>e.kind==="notice").map(e=>e.phoneId));
+      for(const phoneId of phones){
+        void loop.deviceEvents({phoneId,kind:"business.lead"}).then(({items})=>{
+          const lead=items[0];
+          const key="loop.business.lead."+phoneId;
+          if(!lead||lead.kind!=="business.lead"||Date.now()-lead.at>60_000||Number(localStorage.getItem(key))>=lead.seq)return;
+          localStorage.setItem(key,String(lead.seq));
+          setToast({msg:"可能有新的商务咨询，请在「今天」查看并核对原应用"});
+        }).catch(()=>{});
+      }
+    });
+    return ()=>{void un.then(off=>off())};
+  },[]);
   // Resolve the initial route before mounting workspace chrome or a pinned phone dock.
   const web=useBrowser(tick,true,routes.current.key);
   const [skipped,skip]=useState(()=>localStorage.getItem("loop.setup.skipped")==="1");
@@ -234,6 +254,9 @@ export default function LoopApp() {
   const closePip=()=>{
     if(pip&&taken.includes(pip)&&!remoteControl[pip])setToast({msg:"画面已关闭，你仍在接管 "+(phones.find(p=>p.id===pip)?.name??pip)+"。完成后请在顶栏交还。"});
     setPip(null);
+    const back=returnFromPip.current;
+    returnFromPip.current=undefined;
+    back?.();
   };
   const navigate = (target:Nav, intent:"link"|"rail"|"back"|"reset"="link") => {
     if(document.querySelector("[data-active-hosting]")&&!confirm("离开商务会停止当前托管。返回后需要重新核对并开启，继续离开？"))return;
@@ -346,7 +369,7 @@ export default function LoopApp() {
       else setSheet({kind:"spaces",resume:n});
     },
     // A phone already shown big on this page flashes instead of opening a second mirror.
-    pip: (id: string) => { if (!flashStage(id)) showPhone(id); },
+    pip: (id: string, onReturn?:()=>void) => { if(onReturn) returnFromPip.current=onReturn; if (onReturn || !flashStage(id)) showPhone(id); },
     trace: setTrace,
     toast: (msg, err) => setToast({ msg, err }),
     today,
@@ -509,7 +532,7 @@ export default function LoopApp() {
               return (
                 <div key={p.id} data-file-target={p.id} className="dock-phone">
                 <button className={`ph ${pip === p.id ? "on" : ""} ${need ? "need" : ""} ${p.waitingBack ? "lost" : ""}`} onClick={() => ctx.pip(p.id)} title={p.name}>
-                  <div className="mini"><Screen serial={p.serial} thumb={3000} /></div>
+                  <div className="mini">{!blocked(p)&&<Screen serial={p.serial} thumb={3000} />}</div>
                   <span className="st2" />
                   <span className="lbl"><b>{String.fromCharCode(65 + i)}</b></span>
                 </button>
@@ -533,7 +556,7 @@ export default function LoopApp() {
       {sheet?.kind === "sma" && <SmaEnvSheet ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "adb" && <AdbSheet onClose={() => setSheet(null)} onToast={(msg, err) => setToast({ msg, err })} />}
       <FileBridge ctx={ctx}/>
-      {sheet?.kind === "files" && <FilesSheet key={sheet.phoneId+sheet.options?.mode} ctx={ctx} phoneId={sheet.phoneId} options={sheet.options} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "files" && <FilesSheet key={JSON.stringify([sheet.phoneId,sheet.options])} ctx={ctx} phoneId={sheet.phoneId} options={sheet.options} onClose={() => setSheet(null)} />}
       {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} browserPlatform={sheet.browserPlatform} onClose={() => setSheet(null)} />}
       {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} resume={sheet.resume} catalog={spaces.catalog} installed={spaces.installed}

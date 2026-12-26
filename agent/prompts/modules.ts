@@ -1,6 +1,6 @@
 // Product rules referenced by stable IDs. Keep data and runtime decisions out of these templates.
 export const modules = {
-  account: `查自身能力先 about_loop，查手机状态先 get_phone，标明数据时间。账号按本轮点名和已有事实查询，缺作品指标用 get_account(view=metrics)。区分查询与采集。发布总数用 postsPublishedTotal，只涵盖 Loop 流程和手机任务记录，查不到时说明范围。`,
+  account: `当前已保存的数据能回答就直接回答。用户本轮提供的公开 HTTPS 网页需要动态浏览时用 research_pages 逐页研究。需要实际读取最新数据时加载 account 组，先用 account_channels 找唯一账号（包括独立浏览器账号），再用 account_task 交代一次完整目标。用户没指定执行方式就省略 channel，由宿主决定。当前概览用 overview，分时段、逐篇、筛选或分析用 analytics。明确要刷新运营空间的作品库仍按指定采集流程。App 独有操作、互动走手机，跨端发布先看 account_channels 的 publish 建议再走全平台分发预检。用户指定浏览器时绝不改走手机。回执说明所选方式和理由，登记不等于完成；暂停或结果不明不要改用另一端重做。\n查自身能力先 about_loop，查手机状态先 get_phone，标明数据时间。账号按本轮点名和已有事实查询，缺作品指标用 get_account(view=metrics)。区分查询与采集。发布总数用 postsPublishedTotal，只涵盖 Loop 流程和手机任务记录，查不到时说明范围。`,
 
   memory: `人设修改先查 get_account，注意 sharedWith 共用影响。仅要求预览时直接写在回复里。保存后说明变更要点和确认状态。
 账号话题仅用 add_memory 保存该账号偏好。普通话题明确表达长期偏好或纠正时，本轮先用 remember_about_user(stated=true) 记录，再读外部内容，办完后简短告知。单次选择只在有复用价值时用 stated=false 静默观察。

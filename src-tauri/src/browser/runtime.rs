@@ -3,7 +3,7 @@ use anyhow::{Result, anyhow, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -77,6 +77,9 @@ pub struct Browser {
     socket: Socket,
     seq: u64,
     tabs: HashMap<String, String>,
+    // Only targets created for unattended account reads can be auto-closed.
+    unattended: HashSet<String>,
+    research: HashMap<String, String>,
     pub owner: String,
     pub network: String,
 }
@@ -161,6 +164,8 @@ impl Browser {
                     socket,
                     seq: 0,
                     tabs: HashMap::new(),
+                    unattended: HashSet::new(),
+                    research: HashMap::new(),
                     owner: owner.into(),
                     network: network.into(),
                 });
@@ -332,6 +337,28 @@ impl Browser {
         }
         self.open(key, url).await
     }
+    /// Only focus a tab already owned by this task. A transport timeout is
+    /// ambiguous and must not lead to creation of a duplicate draft.
+    pub async fn focus(&mut self, key: &str) -> Result<bool> {
+        let Some(id) = self.tabs.get(key).cloned() else {
+            return Ok(false);
+        };
+        let targets = self.call(None, "Target.getTargets", json!({})).await?;
+        let infos = targets["targetInfos"]
+            .as_array()
+            .ok_or_else(|| anyhow!("无法核对原页面"))?;
+        if !infos
+            .iter()
+            .any(|t| t["targetId"] == id && t["type"] == "page")
+        {
+            self.tabs.remove(key);
+            return Ok(false);
+        }
+        self.call(None, "Target.activateTarget", json!({"targetId":id}))
+            .await?;
+        self.unattended.remove(key);
+        Ok(true)
+    }
     pub async fn open(&mut self, key: &str, url: &str) -> Result<()> {
         let result = self
             .call(None, "Target.createTarget", json!({"url":url}))
@@ -341,6 +368,106 @@ impl Browser {
             .ok_or_else(|| anyhow!("无法打开页面"))?;
         self.tabs.insert(key.into(), id.into());
         Ok(())
+    }
+    /// Research runs in an off-the-record browser context per task. No
+    /// account profile, user-opened tab or previous research login is used.
+    pub async fn research_page(&mut self, key: &str, url: &str, create: bool) -> Result<()> {
+        if !self.research.contains_key(key) {
+            ensure!(create, "原研究页面已关闭");
+            let context = self
+                .call(
+                    None,
+                    "Target.createBrowserContext",
+                    json!({"disposeOnDetach":true}),
+                )
+                .await?;
+            let id = context["browserContextId"]
+                .as_str()
+                .ok_or_else(|| anyhow!("无法创建独立研究环境"))?;
+            self.research.insert(key.into(), id.into());
+        }
+        self.work_page(key, url, create).await
+    }
+    pub async fn finish_research(&mut self, key: &str) -> Result<()> {
+        if let Some(context) = self.research.get(key).cloned() {
+            self.call(
+                None,
+                "Target.disposeBrowserContext",
+                json!({"browserContextId":context}),
+            )
+            .await?;
+            self.research.remove(key);
+            self.tabs.remove(key);
+        }
+        Ok(())
+    }
+    pub async fn work_page(&mut self, key: &str, url: &str, create: bool) -> Result<()> {
+        if self.tabs.contains_key(key) {
+            let targets = self.call(None, "Target.getTargets", json!({})).await?;
+            let id = &self.tabs[key];
+            if targets["targetInfos"].as_array().is_some_and(|list| {
+                list.iter()
+                    .any(|t| t["targetId"] == *id && t["type"] == "page")
+            }) {
+                return Ok(());
+            }
+            self.tabs.remove(key);
+        }
+        ensure!(create, "原网页已关闭，请重新打开并核对当前进度");
+        let mut target = json!({"url":url,"background":true});
+        if let Some(context) = self.research.get(key) {
+            target["browserContextId"] = json!(context);
+        }
+        let result = self.call(None, "Target.createTarget", target).await?;
+        if !self.research.contains_key(key) {
+            self.unattended.insert(key.into());
+        }
+        self.tabs.insert(
+            key.into(),
+            result["targetId"]
+                .as_str()
+                .ok_or_else(|| anyhow!("无法打开工作页"))?
+                .into(),
+        );
+        Ok(())
+    }
+    pub async fn finish_read(&mut self, key: &str) {
+        if self.unattended.remove(key)
+            && let Some(id) = self.tabs.remove(key)
+        {
+            let _ = self
+                .call(None, "Target.closeTarget", json!({"targetId":id}))
+                .await;
+        }
+    }
+    pub async fn isolated(&mut self, s: &str, key: &str, script: &str) -> Result<Value> {
+        let tree = self.call(Some(s), "Page.getFrameTree", json!({})).await?;
+        let frame = tree["frameTree"]["frame"]["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("页面正在切换"))?;
+        let world = self
+            .call(
+                Some(s),
+                "Page.createIsolatedWorld",
+                json!({"frameId":frame,"worldName":format!("loop-{key}")}),
+            )
+            .await?;
+        let context = world["executionContextId"]
+            .as_i64()
+            .ok_or_else(|| anyhow!("网页上下文不可用"))?;
+        let result = self
+            .call(
+                Some(s),
+                "Runtime.evaluate",
+                json!({"expression":script,"contextId":context,
+            "returnByValue":true,"awaitPromise":true}),
+            )
+            .await?;
+        ensure!(
+            result.get("exceptionDetails").is_none(),
+            "页面结构已变化，请重新核对"
+        );
+        Ok(result["result"]["value"].clone())
     }
     pub async fn background(&mut self, url: &str) -> Result<String> {
         let result = self

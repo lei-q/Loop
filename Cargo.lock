@@ -1457,7 +1457,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "echo-hand"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3031,7 +3031,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loop-assets"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "loop-storage",
@@ -3042,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "loop-core"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3065,6 +3065,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "sha2 0.10.9",
  "tokio",
  "urlencoding",
  "windows 0.62.2",
@@ -3073,7 +3074,7 @@ dependencies = [
 
 [[package]]
 name = "loop-device"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3099,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "loop-e2e"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3116,7 +3117,7 @@ dependencies = [
 
 [[package]]
 name = "loop-memory"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "loop-storage",
@@ -3127,7 +3128,7 @@ dependencies = [
 
 [[package]]
 name = "loop-mobile"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3139,6 +3140,7 @@ dependencies = [
  "rand 0.9.5",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tokio",
@@ -3146,7 +3148,7 @@ dependencies = [
 
 [[package]]
 name = "loop-policy"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "loop-device",
@@ -3158,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "loop-protocol"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3171,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "loop-relay"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3186,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "loop-rtc"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3206,7 +3208,7 @@ dependencies = [
 
 [[package]]
 name = "loop-scheduler"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "log",
@@ -3218,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "loop-storage"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "log",
@@ -3228,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "loopd"
-version = "0.2.41"
+version = "0.2.42"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

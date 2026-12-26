@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {observer} from "./live-trace";
 import type { ChatRequest } from "./chat";
 import type { Mode } from "./chat-context";
 import type { assemble } from "../prompts/assemble";
@@ -17,6 +18,7 @@ const obj=(o:unknown):Record<string,unknown>=>o&&typeof o==="object"?o as Record
 
 // Operational evidence only. Never retain prompts, arguments, results, file paths or reasoning.
 export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof assemble>) {
+  const live=observer(req);
   const steps:Step[]=[];
   let catalogShown = false;
   function include(parts:typeof policy.parts, phase:"initial"|"expanded") {
@@ -37,11 +39,13 @@ export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof ass
       // Never fingerprint or store the user's dynamic catalog text.
       if (p.id === "catalog" && !p.selected) {
         catalogShown = true;
+        live?.catalog((req.skillCatalog??[]).filter(k=>p.text.includes("- "+k.id+"「")).map(k=>k.id));
         continue;
       }
       const body=p.selected ? req.aiSkills?.find(k=>k.id===p.id)?.instructions ?? p.text : p.text;
       steps.push({kind:p.selected?"selected":"policy",id:identifier(p.id)??"unknown",
         rev:version(body),chars:p.text.length,phase});
+      live?.policy(steps.at(-1)!,body,p.reason);
     }
   }
   include(policy.parts,"initial");
@@ -51,7 +55,7 @@ export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof ass
     for (const p of fresh) expanded.add(p);
     include(fresh, "expanded");
   }
-  function record(name:string,args:unknown,result:unknown,failed:boolean){
+  function record(name:string,args:unknown,result:unknown,failed:boolean,key=""){
     const a=obj(args),r=obj(result);
     const bad=failed||!!r.error||r.ok===false||r.status==="failed"||r.status==="blocked";
     const status=bad?"failed":r.status==="asking"||r.pending===true?"pending":"called";
@@ -70,6 +74,7 @@ export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof ass
     }else{
       steps.push({kind:"tool",id:tool,status});
     }
+    live?.end(key,name,result,steps.at(-1)!);
   }
   function finish(initialTools:string[],pi:boolean):SkillTrace{
     const all=steps;
@@ -79,5 +84,5 @@ export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof ass
     const partial=all.length>120||catalog.length!==offered.length||initial.length!==initialTools.length;
     return {v:1,mode,steps:all.slice(0,120),catalog,initialTools:initial,...(partial?{partial:true}:{})};
   }
-  return {record,finish,includeExpanded};
+  return {record,finish,includeExpanded,live};
 }

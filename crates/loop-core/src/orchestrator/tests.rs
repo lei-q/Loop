@@ -381,6 +381,28 @@ async fn jobs_schedule_runs_and_recover_after_crash() {
 }
 
 #[test]
+fn only_a_matching_receipt_unblocks_recovery() {
+    let e = env(("00:00","00:00"));
+    e.store.conn().execute("INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status,checkpoint) VALUES ('receipt', 'B', 't.quick', 1, 30, 'running','{\"progress\":42}')", []).unwrap();
+    let log = RunLog::resume(&e.store,"receipt",None).unwrap();
+    log.begin_submit("c","publish","post").unwrap();
+    assert!(log.finish_submit("old","post",&json!({})).is_err());
+    assert!(log.begin_submit("c2","publish","post").is_err());
+    assert!(log.finish_submit("c","wrong",&json!({})).is_err());
+    log.finish_submit("c","post",&json!({})).unwrap();
+    assert!(!log.unresolved_submit().unwrap());
+    assert_eq!(e.store.conn().query_row("SELECT json_extract(checkpoint,'$.progress') FROM run WHERE id='receipt'",[], |r|r.get::<_,i64>(0)).unwrap(),42);
+    log.begin_submit("c3","reply","comment").unwrap();
+    assert_eq!(e.orch.recover().unwrap(),0);
+    assert_eq!(status(&e.store,"receipt"),"failed");
+    e.store.conn().execute("INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status) VALUES ('next','B','t.quick',1,30,'running')", []).unwrap();
+    let next=RunLog::resume(&e.store,"next",None).unwrap();
+    assert!(next.begin_submit("c4","reply","comment").is_err());
+    assert!(next.begin_submit("c4","reply","").is_err());
+    next.begin_submit("c4","reply","unrelated").unwrap();
+}
+
+#[test]
 fn priorities_by_skill() {
     assert_eq!(default_priority("xhs.publish"), PRIO_PUBLISH);
     assert_eq!(default_priority("xhs.reply_comments"), PRIO_REPLY);
@@ -1207,4 +1229,17 @@ fn sma_assignment_preserves_custom_rhythm_without_duplicate_jobs() {
             .iter()
             .any(|j| j.id == keyword && j.params["topics"][0] == "骑行")
     );
+}
+
+#[tokio::test]
+async fn retained_handle_rejects_pause_and_old_endpoint() -> Result<()> {
+    let e=env(("00:00","00:00"));
+    let device=e.orch.phone_handle("B")?;
+    e.store.conn().execute("INSERT INTO phone_link(phone_id,mode,state) VALUES('B','paused','paused')",[])?;
+    assert!(e.orch.phone_handle("B").is_err());
+    assert!(device.wake().await.is_err());
+    e.store.conn().execute_batch("UPDATE phone SET endpoint='adb:new';UPDATE phone_link SET mode='auto',state='online';")?;
+    assert!(device.act(&loop_device::device::Action::Key{code:66}).await.is_err());
+    assert!(e.orch.phone_handle("B")?.wake().await.is_ok());
+    Ok(())
 }

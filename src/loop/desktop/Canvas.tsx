@@ -353,7 +353,7 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
         return;
       case "files":
         main();
-        ctx.files("", { mode: "recent" });
+        ctx.files("", { mode: "home" });
         return;
       case "item": {
         const t = find(a.key);

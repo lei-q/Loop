@@ -1,0 +1,23 @@
+.ww,.ww-form {min-width:0; max-width:100%; padding:12px; background:var(--panel); border:1px solid var(--line2); border-radius:12px; color:var(--fg);font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.ww.ww-receipt {background:none;border:0;padding:0;margin:6px 0}
+.ww-form summary {cursor:pointer;font-weight:600}
+.ww-research {display:grid;gap:8px;margin-bottom:16px}
+.ww-form fieldset {min-width:0;border:0;padding:0;margin:0}
+.ww-form textarea {width:100%;resize:vertical;margin:10px 0}
+.ww-form small,.ww small,.ww time {color:var(--fg2);font-size:12px}
+.ww-form small {display:block;margin-bottom:8px}
+.ww-row {margin-top:10px;padding-top:10px;border-top:1px solid var(--line2)}
+.ww-row header,.ww-controls {display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
+.ww-row header {margin-bottom:4px}
+.ww-row header time {margin-left:auto}
+.ww-controls {margin-top:8px}
+.ww .ww-result {white-space:pre-wrap;font-weight:500;max-height:15em;overflow:auto}
+.ww-replay {padding:6px 12px 10px;margin-top:8px;background:var(--panel2);border-radius:var(--radius-control)}
+.ww-replay input[type=range] {width:100%;margin:10px 0;accent-color:var(--blue)}
+.ww-replay [aria-live] {max-height:10em;overflow:auto;white-space:pre-wrap}
+.ww li[aria-current=step] {background:var(--panel2)}
+.ww li .plain {white-space:normal;text-align:left;overflow-wrap:anywhere}
+.ww .ww-needed {color:var(--amber);font-weight:600}
+.ww ol {padding:0;list-style:none;max-height:20em;overflow:auto;margin:8px 0 0}
+.ww li {display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;padding:6px 0;border-top:1px solid var(--line2)}
+.ww [role=alert],.ww-form [role=alert] {color:var(--red)}

@@ -65,8 +65,13 @@ pub fn clock(secs: f64) -> String {
 
 /// Run a program, wait at most [`RUN_LIMIT`], and take what it printed to stdout.
 fn run(program: &Path, args: &[String]) -> Result<Vec<u8>> {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // Avoid console flashes while loading poster grids.
+    }
+    let mut child = command.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

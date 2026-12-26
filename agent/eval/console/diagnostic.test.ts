@@ -125,7 +125,7 @@ test.skipIf(!process.env.LOOP_DIAG_BIN)(
         invite: (await h.act({ op: "invite" })).invite,
         days: 1,
         history: 30,
-        policy: { modules, ai: false, auto: true, live: true, detail: true },
+        policy: { modules, ai: false, auto: true, live: true, detail: true, level: "trace" },
       };
       const p = Bun.spawn([process.env.LOOP_DIAG_BIN!, "support::tests::roundtrip", "--ignored", "--nocapture"], {
         env: { ...process.env, LOOP_DIAG_TEST: JSON.stringify(data) },
@@ -136,11 +136,24 @@ test.skipIf(!process.env.LOOP_DIAG_BIN)(
         for (let i = 0; i < 200 && !h.list()[0]?.last && p.exitCode === null; i++) await Bun.sleep(50);
         const id = h.list()[0]?.id;
         if (id) {
+          await h.trace({ op: "start", id });
           await h.act({ op: "live", id });
           await h.act({ op: "pull", id });
         }
         expect(await p.exited).toBe(0);
         const v = await h.act({ op: "state", id });
+        const traced = await h.trace({ op: "state", id });
+        expect(traced.events.filter((e) => e.kind === "pc").map((x) => x.state)).toEqual(["start", "failed"]);
+        expect(traced.events.some((x) => x.parent === "s1")).toBe(true);
+        expect(traced.events.filter((x) => x.kind === "phone").map((x) => x.state)).toEqual([
+          "start",
+          "retry",
+          "done",
+        ]);
+        expect(
+          traced.events.some((x) => x.kind === "plugin" && x.name === "render_motion" && x.state === "done"),
+        ).toBe(true);
+        expect(JSON.stringify(traced)).not.toContain("private-");
         expect(new Set(v.reports.map((x) => x.mode))).toEqual(new Set(["live", "manual", "auto"]));
         const report = v.reports.find((r) => r.mode === "manual")!;
         const rows = await h.act({ op: "state", id, report: report.id });
@@ -214,3 +227,77 @@ test(
     }),
   30000,
 );
+
+test("live trace: consent, per-device and capture isolation, deep snippets, marks and bounded retention", () =>
+  fixture(async (h) => {
+    h.start("127.0.0.1", 0);
+    const post = async (path: string, token: string, body: string, cap = "") =>
+      fetch("https://" + h.listening + "/v1/" + path, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token, "x-capture": cap },
+        body,
+        tls: { rejectUnauthorized: false },
+      });
+    const enroll = async (level?: string) => {
+      const invite = (await h.act({ op: "invite" })).invite!.split(".")[2];
+      const t = Date.now();
+      const resp = await post(
+        "pair",
+        invite,
+        JSON.stringify({
+          alias: "QA",
+          os: "macos",
+          version: "0.2.41",
+          since: t - 1000,
+          expires: t + day,
+          policy: { modules, detail: true, auto: false, ai: true, live: true, level },
+        }),
+      );
+      const d = h.list().at(-1)!;
+      d.last = Date.now();
+      h.save(d);
+      return { id: d.id, token: ((await resp.json()) as { token: string }).token };
+    };
+    const base = await enroll();
+    await expect(h.trace({ op: "start", id: base.id })).rejects.toThrow();
+    const basic = await enroll("trace");
+    await expect(h.trace({ op: "start", id: basic.id, level: "deep" })).rejects.toThrow();
+    const cap = (await h.trace({ op: "start", id: basic.id })).devices.find((d) => d.id === basic.id)!.capture!.id;
+    const a = {
+      run: random(),
+      span: "s1",
+      parent: "root",
+      order: 1,
+      at: Date.now(),
+      kind: "skill",
+      name: "video-production",
+      state: "loaded",
+    };
+    const deep = JSON.stringify({ ...a, preview: "private excerpt" });
+    expect((await post("trace", basic.token, deep, cap)).status).toBe(422);
+    expect((await post("trace", basic.token, JSON.stringify({ ...a, raw: "private" }), cap)).status).toBe(422);
+    expect((await post("trace", base.token, JSON.stringify(a), cap)).status).toBe(422);
+    for (let n = 0; n < 2; n++)
+      expect((await post("trace", basic.token, JSON.stringify(a), cap)).status).toBe(204);
+    expect((await h.trace({ op: "state", id: basic.id })).events).toHaveLength(1);
+    await h.trace({ op: "stop", id: basic.id });
+    expect((await post("trace", basic.token, JSON.stringify(a), cap)).status).toBe(422);
+    const { id, token } = await enroll("deep");
+    const grant = (await h.trace({ op: "start", level: "deep", id })).devices.find((d) => d.id === id)!.capture!;
+    expect((await post("trace", token, deep, grant.id)).status).toBe(204);
+    const mark = { verdict: "match" as const, expected: a.name, note: "local only" };
+    const v = await h.trace({ op: "mark", id, run: a.run, mark });
+    expect(v.runs[0].mark).toEqual(mark);
+    expect(v.events[0].preview).toBe("private excerpt");
+    const output = (await h.trace({ op: "analyze", id, run: a.run })).analysis!;
+    expect(output).toContain(a.name);
+    expect(output).not.toMatch(/private excerpt|local only/);
+    expect((await h.trace({ op: "state", id: basic.id })).runs[0].mark).toBeUndefined();
+    h.clean(grant.until + 1);
+    expect((await post("trace", token, deep, grant.id)).status).toBe(422);
+    expect((await h.trace({ op: "state", id })).events).toHaveLength(1);
+    await h.act({ op: "remove", id });
+    expect(h.q("SELECT * FROM trace_marks").all()).toHaveLength(0);
+    h.clean(Date.now() + day * 7 + 1);
+    expect(h.q("SELECT * FROM spans").all()).toHaveLength(0);
+  }));

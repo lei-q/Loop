@@ -23,7 +23,17 @@ export interface AccountView {
   trend: (number | null)[]; needsYou: number; replyTrust: string | null;
   profileBio?: string; avatarData?: string | null; profileUpdatedAt?: number | null; profileStatus?: "pending" | "ok" | "error" | string; profileError?: string | null;
 }
+export interface DeviceEvent {
+  seq: number; kind: string; phoneId?: string; app?: string; accountId?: string; objectId: string; at: number; seen: boolean;
+}
+export interface DeviceHealth {
+  connection: {state:string; paused:boolean; reason:string; failures:number; checkedAt:number; lastSeen?:number};
+  jobs:{id:string;status:string;skill:string;accountId?:string;pending?:string}[];
+  login:string[]; storageFree?:number;storageTotal?:number;measured?:number;
+  sources:{app:string;business:boolean;at?:number;available?:boolean}[];
+}
 export interface PhoneView {
+  linkState?: string | null;
   timezoneOffsetMin?:number;
   id: string; name: string; region: "cn" | "gl"; serial: string; city: string | null; exitIp: string | null; timezone: string;
   quietFrom: string; quietTo: string; persona: string | null; accounts: string[]; running: string | null; next: string | null; needsYou: number;
@@ -91,7 +101,7 @@ export interface ChatAction {
   submissions?: { stepId: string; id: string; at: number; once: boolean }[];
   runSeconds?: number;
   guidedDetail?: string;
-  kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
+  kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run" | "webWork"; id?: string; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
   /** plan: the skills handed over together, one per step */
   steps?: { skillId: string; accountId: string; guidedDetail?: string; schedule?: string | null; runSeconds?: number }[] | null;
   /** do: a task card (手机任务); errandId once started */
@@ -165,7 +175,7 @@ export interface Transfer {
   status: "queued" | "running" | "done" | "failed" | "cancelled"; error: string;
   createdAt: number; startedAt: number | null; endedAt: number | null;
   /** A whole folder; `files` is how many files it holds. */
-  folder: boolean; files: number;
+  folder: boolean; files: number; integrity?: string; attempt?: number;
 }
 /** One entry of a phone folder (手机 → 电脑 browser). */
 export interface PhoneEntry { path: string; name: string; dir: boolean; size: number; modified: number; kind: "image" | "video" | "doc" | "folder" }
@@ -407,11 +417,16 @@ export const loop = {
   transferSend: (phoneId: string, files: string[]) => invoke<Transfer[]>("loop_transfer_send", { phoneId, files }),
   transferPull: (phoneId: string, files: { path: string; size: number; dir?: boolean }[], stage=false) => invoke<Transfer[]>("loop_transfer_pull", { phoneId, files, stage }),
   transfers: (limit?: number, phoneId?: string) => invoke<Transfer[]>("loop_transfers", { limit, phoneId }),
+  transferRetry: (id: string) => invoke<Transfer>("loop_transfer_retry", { id }),
   transferCancel: (id: string) => invoke("loop_transfer_cancel", { id }),
   /** Clears one phone's finished records. */
   transferClear: (phoneId: string) => invoke<number>("loop_transfer_clear", { phoneId }),
   phoneLs: (phoneId: string, path: string) => invoke<PhoneEntry[]>("loop_phone_ls", { phoneId, path }),
   phoneInfo: (phoneId: string) => invoke<DeviceInfo>("loop_phone_info", { phoneId }),
+  deviceHealth: (phoneId:string,action="status",app?:string) => invoke<DeviceHealth>("loop_device_health",{phoneId,action,app}),
+  deviceEvents: (filters:{kind?:string;phoneId?:string;accountId?:string;app?:string;since?:number}={}) =>
+    invoke<{items:DeviceEvent[];more:boolean;missed:boolean;next:number}>("loop_device_events",filters),
+  resolveSubmit: (phoneId:string,runId:string,done:boolean)=>invoke<void>("loop_review_submit",{phoneId,runId,done}),
   diagnose: (serial: string) => invoke<DiagCheck[]>("loop_diagnose", { serial }),
   rebootPhone: (phoneId: string) => invoke("loop_reboot_phone", { phoneId }),
   phoneApps: (phoneId: string) => invoke<PhoneApp[]>("loop_phone_apps", { phoneId }),

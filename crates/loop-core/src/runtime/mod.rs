@@ -209,7 +209,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     }
 
     pub async fn run(mut self) -> Outcome {
-        let flow = if let Some(path) = &self.skill.prompt {
+        let flow = if self.log.unresolved_submit().unwrap_or(true) {
+            Ok(Flow::Stop(Outcome::Failed { step: "提交".into(), reason: "上次提交结果未知，请先核对记录".into() }))
+        } else if let Some(path) = &self.skill.prompt {
             match self.run_prompt(path).await {
                 Ok(outcome) => Ok(Flow::Stop(outcome)),
                 Err(error) => Ok(self.on_gate_error(error, "skill").await),
@@ -228,6 +230,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 reason: format!("{e:#}"),
             },
         };
+        let outcome = if self.log.unresolved_submit().unwrap_or(true) {
+            Outcome::Failed {
+                step: "核实提交".into(),
+                reason: "提交结果未知，请核对原会话或已发布作品。未自动重试".into(),
+            }
+        } else { outcome };
         if self.keyboard_switched {
             // Bypass the takeover check: giving the user their keyboard back is always fine.
             if let Err(e) = self
@@ -2398,11 +2406,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 self.log.commit_status(&commit_id, "failed")?;
                 return Ok(self.fail(path, &c.intent, "提交控件已变化", el()).await);
             }
-            // A crash or a takeover between dispatch and receipt must never resend.
-            let mut checkpoint = self.opts.resume.clone().unwrap_or(json!({}));
-            checkpoint["inFlight"] = json!({"kind":c.kind,"target":target});
-            self.log.checkpoint(&checkpoint)?;
         }
+        self.log.begin_submit(&commit_id, &c.kind, &target)?;
         self.gw.grant(&c.kind);
         self.fresh = false;
         let tapped = self.gw.act(&Action::Tap { x, y }).await;
@@ -2421,8 +2426,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let gone = self.render_sel(gone);
                 self.wait_gone(&gone, timeout).await?
             } else {
+                // Once dispatched, a missing receipt is ambiguous. Only observe here.
                 self.wait_for(&refs, timeout).await?.is_some()
-                    || (self.skill.prompt.is_none() && self.recover(path, &c.intent, &refs, false).await?.is_some())
             };
             if !ok {
                 let _ = self.log.commit_status(&commit_id, "failed");
@@ -2431,12 +2436,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     .await);
             }
         }
-        let _ = self.log.commit_status(&commit_id, "done");
-        if !target.is_empty() {
-            self.log
-                .mark_done(&target, &payload)
-                .map_err(StepError::Other)?;
-        }
+        self.log.finish_submit(&commit_id, &target, &payload)?;
         self.record(step_record(
             path,
             &c.intent,

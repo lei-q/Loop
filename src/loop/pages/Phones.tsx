@@ -12,7 +12,7 @@ import { QualityPicker } from "../ui/Quality";
 import { PhoneTools, useClipKeys, useIdleRelease } from "../ui/Clip";
 import { I, Ico, Icon } from "../ui/icons";
 import { RemoveSheet, Rename } from "../ui/Manage";
-import { Diagnose } from "../ui/Diagnose";
+import { HealthPanel, blocked, linkLabel } from "../ui/DeviceHealth";
 import { fsize } from "../ui/Files";
 import { Sheet } from "../ui/Sheet";
 import { select } from "./chatStore";
@@ -185,19 +185,20 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
   const [reboot, setReboot] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => (p && stage.current ? registerStage(p.id, stage.current) : undefined), [p?.id]);
-  useClipKeys(ctx, p?.serial, taken);
+  useClipKeys(ctx, p?.serial, taken&&!!p&&!blocked(p));
   useIdleRelease(ctx, p?.id, taken);
 
+  const [mirrorRevision,resetMirror]=useState(0);
   const infoRequest = useRef(0);
   const loadInfo = () => {
     const request=++infoRequest.current;
-    if (!p) return;
+    if (!p || blocked(p)) return;
     setInfoErr(null);
     loop.phoneInfo(p.id).then(v=>{if(request===infoRequest.current)setInfo(v)}).catch((e) => { if(request!==infoRequest.current)return; setInfo(null); setInfoErr(String(e)); });
   };
-  useEffect(() => { setInfo(null); loadInfo(); }, [p?.id]);
+  useEffect(() => { setInfo(null); loadInfo(); }, [p?.id,p?.serial,p?.linkState]);
   const groups = (["cn", "gl"] as const).map((r) => [r, ctx.phones.filter((v) => v.region === r && visible.includes(v.id))] as const).filter(([, xs]) => xs.length);
-  const offline=!!p?.waitingBack || (!p?.cloud && ["离线","未授权"].includes(connection));
+  const offline=!!(p&&blocked(p)) || !!p?.waitingBack || (!p?.cloud && ["离线","未授权"].includes(connection));
   const status = !p ? "" : offline ? connection : owner ? "接管端 · "+owner+"，当前仅查看" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.needsYou ? "需要你处理" : p.next ? `待命 · 接下来：${p.next}` : "待命";
   return (
     <div className="pv">
@@ -210,7 +211,7 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
               const mine = accts.filter((a) => a.phoneId === v.id);
               return (
                 <div key={v.id} data-active-id={v.id===sel?v.id:undefined} className={`pi2 ${v.id === sel ? "on" : ""}`} onClick={() => setSel(v.id)}>
-                  <div className="mini2"><Screen serial={v.serial} thumb={3000} /></div>
+                  <div className="mini2">{!blocked(v)&&<Screen serial={v.serial} thumb={3000} />}</div>
                   <div style={{ minWidth: 0 }}>
                     <div className="t1">{letter(k)} · {v.name}</div>
                     <div className="t2">{[v.model, v.city].filter(Boolean).join(" · ") || v.serial}</div>
@@ -233,7 +234,7 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
             <div className="pc-h"><span className={`pd ${p.needsYou || taken ? "or" : ""}`} />{status}</div>
             <div className="phone-fit">
               <div data-file-target={p?.id} ref={stage} className={`phone ${taken ? "taken" : ""}`}>
-                <div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} onHelp={() => setTab("diag")} /></div>
+                <div className="scr">{blocked(p)?<div className="dh-blocked">{linkLabel(p.linkState)}</div>:<Screen key={mirrorRevision} serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} onHelp={() => setTab("diag")} />}</div>
               </div>
             </div>
             <div className="pc-ctl">
@@ -242,8 +243,8 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
                     {taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}
                   </button>
                 </div>
-              {taken && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
-              <PhoneTools ctx={ctx} serial={p.serial} name={p.name} phoneId={p.id} taken={taken} power onReboot={p.cloud ? undefined : () => setReboot(true)} />
+              {taken && !blocked(p) && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
+              {!blocked(p)&&<PhoneTools ctx={ctx} serial={p.serial} name={p.name} phoneId={p.id} taken={taken} power onReboot={p.cloud ? undefined : () => setReboot(true)} />}
             </div>
           </div>
           <div className="pd2">
@@ -262,7 +263,7 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
               )}
             </div>
             <div className="tabs" style={{ margin: "0 0 14px" }}>
-              {([["overview", "运行概况"], ["apps", "应用管理"], ["env", "网络与环境"], ["set", "设备设置"]] as [DevTab, string][]).map(([k, l]) => (
+              {([["overview", "运行概况"], ["apps", "应用管理"], ["env", "网络与环境"], ["set", "设备设置"], ["diag","设备健康"]] as [DevTab, string][]).map(([k, l]) => (
                 <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>
               ))}
             </div>
@@ -271,8 +272,8 @@ function Devices({ctx,sel,setSel,visible,initial,accountId,tick,connection}: {ti
                 offline={offline} status={status} connection={connection} setTab={setTab} />}
               {tab === "apps" && <AppsTab key={p.id} ctx={ctx} p={p} info={info} err={infoErr} reload={loadInfo} />}
               {tab === "env" && <EnvTab ctx={ctx} p={p} info={info} err={infoErr} reload={loadInfo} />}
-              {tab === "set" && <><SetTab ctx={ctx} p={p} /><button className="btn sm" onClick={()=>setTab("diag")}>连接排查</button></>}
-              {tab === "diag" && <><button className="plain" onClick={()=>setTab("overview")}>‹ 返回运行概况</button><Diagnose serial={p.serial} brand={info?.brand} /></>}
+              {tab === "set" && <SetTab ctx={ctx} p={p} />}
+              {tab === "diag" && <><button className="plain" onClick={()=>setTab("overview")}>‹ 返回运行概况</button><HealthPanel key={p.id} ctx={ctx} p={p} tick={tick} onMirror={()=>resetMirror(n=>n+1)}/></>}
             </div>
           </div>
           {reboot && (

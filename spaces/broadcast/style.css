@@ -119,6 +119,7 @@
 .bc-status { display:flex; align-items:center; gap:5px; font-size:var(--text-xs); color:var(--mint); }
 .bc-status.blocked { color:var(--amber); }
 .bc-card-foot { padding:5px 11px; gap:6px; font-size:12px; color:var(--fg2); }
+.bc-card-foot .bc-route { flex:1 1 12em; line-height:1.5; overflow-wrap:anywhere; }
 .bc-card-foot .bc-link { font-size:var(--text-control); }
 .bc-card-foot .bc-link:first-child svg { opacity:0; }
 .bc-card:hover .bc-card-foot .bc-link svg,.bc-card-foot .bc-link:focus-visible svg { opacity:1; }

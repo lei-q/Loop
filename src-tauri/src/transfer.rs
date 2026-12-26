@@ -307,6 +307,12 @@ pub fn pull(
     Ok(rows)
 }
 
+pub fn retry(store: Arc<Store>, serial: &str, id: &str) -> anyhow::Result<Transfer> {
+    let t = tr::retry(&store, id)?;
+    run(store, serial.into(), vec![t.clone()]);
+    Ok(t)
+}
+
 fn run(store: Arc<Store>, serial: String, rows: Vec<Transfer>) {
     // Register first, so a cancel right after queueing finds them.
     for t in &rows {
@@ -377,6 +383,25 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
         }
         anyhow::bail!("手机离线，请重新连接后重试");
     }
+    stream::bound(store, t, serial).await?;
+    let mut reused = false;
+    let mut digest = String::new();
+    let upload = t.direction == "up";
+    let is_dir = if upload {
+        Path::new(&t.local_path).is_dir()
+    } else {
+        remote_is_dir(serial, &t.remote_path).await?
+    };
+    anyhow::ensure!(is_dir == t.folder, "源文件类型有变化，请重新选择");
+    tr::start(store, &t.id)?;
+    emit(store, &t.id);
+    if !is_dir {
+        digest = tokio::select! {
+            _=cancel.cancelled()=>return Ok(false),
+            r=async {if upload {stream::local_hash(Path::new(&t.local_path)).await} else {stream::remote_hash(serial,&t.remote_path).await}}=>r?,
+        };
+        tr::pin(store, &t.id, &digest)?;
+    }
     // Where it really goes: never overwrite something already there. A folder keeps its
     // name (a suffix when taken); its size is everything inside.
     let suffixed = |name: &str, n: usize, folder: bool| {
@@ -389,10 +414,19 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
     let (local, remote, size, files, folder) = if t.direction == "up" {
         let dir = t.remote_path.rsplit_once('/').unwrap().0;
         shell(serial, &format!("mkdir -p {}", sh_quote(dir))).await?;
-        let folder = Path::new(&t.local_path).is_dir();
+        let folder = is_dir;
         let mut remote = t.remote_path.clone();
         let mut n = 1;
         while remote_exists(serial, &remote).await? {
+            if !folder
+                && !remote_is_dir(serial, &remote).await?
+                && remote_size(serial, &remote).await
+                    == Some(std::fs::metadata(&t.local_path)?.len())
+                && stream::remote_hash(serial, &remote).await? == digest
+            {
+                reused = true;
+                break;
+            }
             remote = format!("{dir}/{}", suffixed(&t.name, n, folder));
             n += 1;
         }
@@ -400,7 +434,7 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
         anyhow::ensure!(folder || files == 1, "电脑上找不到这个文件了");
         (t.local_path.clone(), remote, size, files, folder)
     } else {
-        let folder = remote_is_dir(serial, &t.remote_path).await?;
+        let folder = is_dir;
         let (size, files) = if folder {
             remote_tree(serial, &t.remote_path).await?
         } else {
@@ -416,6 +450,15 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
         let mut local = dest.to_path_buf();
         let mut n = 1;
         while local.exists() {
+            if !folder
+                && local.is_file()
+                && !local.is_symlink()
+                && local.metadata()?.len() == size
+                && stream::local_hash(&local).await? == digest
+            {
+                reused = true;
+                break;
+            }
             local = dest.with_file_name(suffixed(&t.name, n, folder));
             n += 1;
         }
@@ -444,8 +487,13 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
         size,
         if folder { files } else { 0 },
     )?;
-    tr::start(store, &t.id)?;
-    emit(store, &t.id);
+    if cancel.is_cancelled() {
+        return Ok(false);
+    }
+    if reused {
+        tr::verified(store, &t.id, true)?;
+        return Ok(true);
+    }
 
     // Windows adb's recursive pull can split UTF-8 directory names. Build the tree using
     // native paths and give adb one file at a time. Never join unvalidated remote components.
@@ -454,10 +502,14 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
         if !matches!(result, Ok(true)) {
             remove_partial(serial, t, &local, &remote, true).await;
         }
+        if matches!(result, Ok(true)) {
+            stream::same_tree(serial, Path::new(&local), &remote).await?;
+            tr::verified(store, &t.id, false)?;
+        }
         return result;
     }
-    if !folder && size >= 32 * 1024 * 1024 {
-        if !stream::transfer(store, t, serial, &local, &remote, size, &cancel).await? {
+    if !folder {
+        if !stream::transfer(store, t, serial, &local, &remote, size, &digest, &cancel).await? {
             return Ok(false);
         }
     } else {
@@ -520,6 +572,10 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
                 }
             );
         }
+    }
+    if folder {
+        stream::same_tree(serial, Path::new(&local), &remote).await?;
+        tr::verified(store, &t.id, false)?;
     }
     if t.direction == "up" {
         // Index it so the gallery and file pickers see it right away (a folder: its pictures
@@ -634,6 +690,13 @@ mod tests {
     async fn transfer_real_phone() {
         let serial = std::env::var("LOOP_TEST_SERIAL").expect("LOOP_TEST_SERIAL");
         let store = Arc::new(Store::memory().unwrap());
+        store
+            .conn()
+            .execute(
+                "INSERT INTO phone(id,name,region,endpoint) VALUES('P','测试机','cn',?1)",
+                [format!("adb:{serial}")],
+            )
+            .unwrap();
         let dir = std::env::temp_dir().join(format!("loop-xfer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wait = |id: String| {
@@ -685,6 +748,66 @@ mod tests {
             std::fs::read(&b.local_path).unwrap(),
             std::fs::read(&small).unwrap()
         );
+        assert_eq!(b.integrity, "verified");
+        let dup = pull(
+            store.clone(),
+            "P",
+            "测试机",
+            &serial,
+            &[(t.remote_path.clone(), 0, false)],
+            &dir.join("back"),
+        )
+        .unwrap();
+        let reused = wait(dup[0].id.clone()).await;
+        assert_eq!(reused.integrity, "reused");
+        assert_eq!(reused.local_path, b.local_path);
+        // Recreate the persisted state at process exit. A partial must retain its identity,
+        // be checked against the source, and never become visible if a byte changes.
+        for corrupt in [true, false] {
+            let target = dir.join(if corrupt {
+                "damaged.bin"
+            } else {
+                "resumed.bin"
+            });
+            let row = tr::queue(
+                &store,
+                "P",
+                "测试机",
+                "down",
+                &[NewFile {
+                    local: target.to_string_lossy().into_owned(),
+                    remote: t.remote_path.clone(),
+                    name: "test.bin".into(),
+                    size: t.size,
+                    folder: false,
+                }],
+            )
+            .unwrap()
+            .remove(0);
+            tr::start(&store, &row.id).unwrap();
+            let mut prefix = std::fs::read(&small).unwrap();
+            prefix.truncate(1_000_000);
+            if corrupt {
+                prefix[9] ^= 1;
+            }
+            let hidden = dir.join(stream::stage(&row.id));
+            std::fs::write(&hidden, prefix).unwrap();
+            tr::interrupt_stale(&store).unwrap();
+            retry(store.clone(), &serial, &row.id).unwrap();
+            let result = wait(row.id).await;
+            if corrupt {
+                assert_eq!(result.status, "failed");
+                assert!(result.error.contains("校验失败"));
+                assert!(!target.exists());
+            } else {
+                assert_eq!(result.integrity, "verified");
+                assert_eq!(
+                    std::fs::read(target).unwrap(),
+                    std::fs::read(&small).unwrap()
+                );
+            }
+            assert!(!hidden.exists());
+        }
         // 2. a big one, cancelled half way: nothing left on the phone
         let big = dir.join(format!("loop-test-{:032x}.bin", rand::random::<u128>()));
         // Random bytes: adb compresses, so anything regular would be copied before the first poll.

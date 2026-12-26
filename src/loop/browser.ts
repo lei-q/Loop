@@ -9,9 +9,20 @@ export type Binding = {
   health:string; detail:string; intervalMin:number; nextCheck:number;
   alert:string|null; sampleNote:string; lastSample:number|null; samples:BrowserSample[];
 };
-export type BrowserState = { running?:{global:boolean;cn:boolean}; installed:boolean; sites:Site[]; bindings:Binding[]; jobs:BrowserJob[]; results:BrowserResult[]; proxy:string };
+export type WebWork = {
+  id:string; account:string; binding:string; platform:string; handle:string; goal:string;
+  state:"queued"|"running"|"waiting"|"held"|"paused"|"done"|"stopped"|"failed";
+  revision:number; updated:number; created:number; activeMs:number; cost:number; reason:string;
+  summary:string; thread?:string; lastStep?:string; stepCount:number;
+};
+export type WebControl = "view"|"pause"|"hold"|"resume"|"stop";
+export type BrowserState = { work?:WebWork[]; publishRoutes?:Record<string,{channel:"phone"|"browser"|null;reason:string;binding:string|null}>; running?:{global:boolean;cn:boolean}; installed:boolean; sites:Site[]; bindings:Binding[]; jobs:BrowserJob[]; results:BrowserResult[]; proxy:string };
 type Action =
   | {op:"list"|"testProxy"|"alerts"}
+  | {op:"research";goal:string;urls:string[];overseas:boolean}
+  | {op:"workStart";request:{account:string;goal:string;purpose:"overview"|"analytics"|"research";channel:"browser"}}
+  | {op:"workSteps";id:string}
+  | {op:"workControl";id:string;revision:number;control:WebControl}
   | {op:"acknowledge";id:string;alert:string}
   | {op:"schedule";id:string;minutes:number}
   | {op:"check"|"collect";id:string}
