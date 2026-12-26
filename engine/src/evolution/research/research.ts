@@ -209,7 +209,8 @@ export function unprocessedFailedRuns(
   for (const scope of listScopes(trajectoryRoot)) {
     for (const runId of listRuns(trajectoryRoot, scope)) {
       if (out.length >= limit) return out;
-      if (ledger.has(runId)) continue;
+      // A desktop job is pinned to its original account, model and consent.
+      if (ledger.has(runId) || ledger.deferred(runId)?.route) continue;
       const { events, corruptLines } = readRun(trajectoryRoot, scope, runId);
       if (corruptLines) continue;
       const fin = events.find((e) => e.type === "RunFinished");

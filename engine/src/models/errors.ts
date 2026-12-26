@@ -1,4 +1,5 @@
-import { QUOTA_EXHAUSTED } from "../shared/model-errors.ts";
+import { QUOTA_EXHAUSTED, parseRetryAfterMs } from "../../../shared/model-retry.ts";
+export { parseRetryAfterMs };
 import type { ModelRole } from "../trajectory/events.ts";
 
 /**
@@ -56,28 +57,6 @@ export function retryPolicy(role: ModelRole): RetryPolicy {
     default:
       return { maxRetries: 2, baseMs: 500, capMs: 6_000 };
   }
-}
-
-/** 解析报错里的等待时间：`Retry-After: 30` / `retry after 2s` / `try again in 6m0s` / `resets in 4hr 5min`。 */
-export function parseRetryAfterMs(error: string): number | undefined {
-  const text = error ?? "";
-  const simple = /retry[-_ ]?after\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|s)?/i.exec(text);
-  if (simple) {
-    const n = Number(simple[1]);
-    if (Number.isFinite(n) && n >= 0) return simple[2]?.toLowerCase() === "ms" ? Math.round(n) : Math.round(n * 1000);
-  }
-  const phrased = /(?:resets?|try again|retry|available(?:\s+again)?)\s+(?:in|after)\s+((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\s*)+)/i.exec(text);
-  if (phrased) {
-    let totalMs = 0;
-    for (const m of phrased[1]!.matchAll(/(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)/gi)) {
-      const v = Number(m[1]);
-      const u = m[2]!.toLowerCase();
-      const factor = u.startsWith("d") ? 86_400_000 : u.startsWith("h") ? 3_600_000 : u.startsWith("m") ? 60_000 : 1000;
-      totalMs += v * factor;
-    }
-    if (totalMs > 0) return Math.round(totalMs);
-  }
-  return undefined;
 }
 
 /** 把一句模型报错分成类别，并给出是否该重试。 */

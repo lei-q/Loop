@@ -416,6 +416,19 @@ test("explore prompt and action parsing", () => {
   expect(() => parseAction('{"kind":"pay","node":null,"dir":null,"text":null,"reason":"","observation":"","skillYaml":null}')).toThrow();
 });
 
+test("长时间限流、额度耗尽或取消时不继续请求", async () => {
+  for (const message of ["429 Retry-After: 3600", "429 insufficient_quota"]) {
+    let calls = 0;
+    await expect(withRetry(async () => {
+      calls++;
+      throw Object.assign(Error(message), {statusCode:429});
+    }, 3, 1)).rejects.toThrow(message);
+    expect(calls).toBe(1);
+  }
+  const signal = AbortSignal.abort(Error("已停止"));
+  await expect(withRetry(async () => 7, 3, 1, signal)).rejects.toThrow("已停止");
+});
+
 test("withRetry retries 5xx and gives up on 4xx", async () => {
   let n = 0;
   const v = await withRetry(async () => { if (++n < 3) throw Object.assign(new Error("x"), { statusCode: 503 }); return 7; }, 4, 1);
@@ -1115,10 +1128,12 @@ describe("对话 on pi-agent-core", () => {
     const empty = faux();
     empty.core.setResponses([
       fauxAssistantMessage([fauxToolCall("goal_status", {status:"done",evidence:"完成"})], {stopReason:"toolUse"}),
-      fauxAssistantMessage("没有执行"),
+      fauxAssistantMessage("微信消息已全部查看"),
     ]);
     const noReceipt = await chatPi({} as never, req("打开微信，查看消息", {goalMode:true}), "chat", undefined, undefined, empty.route);
     expect("goalStatus" in noReceipt && noReceipt.goalStatus).toBe("continue");
+    expect(noReceipt.text).toContain("缺少本次手机任务");
+    expect(noReceipt.text).not.toContain("已全部查看");
     for (const [evidence, plan, expected] of [
       [" ", "", "continue"],
       ["已查手机电量", "1. [待做] 导出记录", "continue"],
@@ -1731,6 +1746,18 @@ describe("交代一件事 on pi: each step one request with tools", () => {
     core.setResponses([fauxAssistantMessage('{"kind":"back","reason":"走错了","observation":"详情页"}')]);
     const r = await errandStepPi({} as any, req(), route);
     expect(r.action).toMatchObject({ kind: "back", reason: "走错了" });
+  });
+
+  test("兼容手机入口丢弃截断的工具参数和文字动作，重新决策一次", async () => {
+    for (const partial of [[fauxToolCall("back", {observation:"", reason:""})], '{"kind":"back"}']) {
+      const { core, route } = faux();
+      core.setResponses([
+        fauxAssistantMessage(partial,{stopReason:"length"}),
+        fauxAssistantMessage([fauxToolCall("wait", {observation:"加载中", reason:"等待刷新"})], {stopReason:"toolUse"}),
+      ]);
+      const result = await errandStepPi({} as never, req(), route);
+      expect(result.action.kind).toBe("wait");
+    }
   });
 
   test("an empty answer is asked once more, with the reason, and both requests are paid for", async () => {

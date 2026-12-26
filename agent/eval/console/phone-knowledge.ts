@@ -445,6 +445,7 @@ function example(now: number) {
         screenshots: 0,
         decisionCalls: 1,
         reviewCalls: 1,
+        retries: 0,
         tokens: { input: 0, output: 0 },
         missingCost: true,
         verification: "passed",

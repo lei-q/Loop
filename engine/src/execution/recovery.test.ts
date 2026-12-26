@@ -189,6 +189,36 @@ describe("恢复中断的运行", () => {
     assert.deepEqual(started, ["s", "pay", "pay#r1"], "已验收的 s 不重做；中断的 pay 换新 ID 重新开始");
   });
 
+  test("中断后从本次手机任务的控件树恢复首见清单，屏幕换页后仍只补缺项", async () => {
+    const runId = "ranked";
+    const app = "com.xingin.xhs";
+    const goal = "读取前两篇笔记的标题、作者和点赞数";
+    const rec = RunRecorder.start(writer, {
+      type:"RunStarted",run_id:runId,scope:ACC,device_id:"dev-1",source:"execution",causation_id:null,subgoal_id:null,
+      payload:{trigger:"user",task_template:null,task_text:goal,target_app:app,mode:"execution",playbook_id:null,pending_action_id:null},
+    });
+    rec.record({type:"SubgoalStarted",source:"execution",causation_id:null,subgoal_id:"s",payload:{subgoal_id:"s",description:goal,acceptance_rules:[]}});
+    const tree = rec.putBlob(new TextEncoder().encode('<hierarchy><node text="搜索" bounds="[0,0][100,50]"/><node content-desc="笔记 山 来自甲 10" bounds="[0,100][500,900]"/></hierarchy>'),"xml");
+    const prior = rec.record({type:"ObservationTaken",source:"execution",causation_id:null,subgoal_id:"s",payload:{frame:null,frame_source:"adb",frame_age_ms:0,tree,tree_frame_skew_ms:null,package:app,activity:"SearchResultActivity",fingerprint:null,node_id:null,temp_page_id:null,screen_visible:true,screen:{width:1080,height:2400}}});
+    const phone = new Phone();
+    const d = recoveryDeps(phone);
+    const observer = { observe: async (): Promise<Observation> => ({
+      ...await phone.observe(),package:app,activity:"SearchResultActivity",
+      rankedScreen:{kind:"笔记",rows:[{title:"水",author:"乙",likes:"2万"}]},
+    }) };
+    const planner: Planner = {next: async view => {
+      assert.equal(view.ranked?.evidence,"1. 山 · 甲 · 10\n2. 水 · 乙 · 2万");
+      assert.equal(view.ranked?.sources[0]?.title,prior.seq);
+      return {kind:"claim_done",evidence:view.ranked!.evidence!};
+    }};
+    const loop: LoopDeps = { writer, gateway:d.gateway, rulebook:new RuleBook(), pending:d.pending, observer, planner,
+      notifier:{leak:async()=>true}, now:()=>clock, newId:()=>"pa", autonomy:null,socialQuotaRemaining:0 };
+    const interrupted = {...task(runId),targetApp:app,taskText:goal,subgoals:[{id:"s",description:goal,acceptanceRules:[],plannerMayAccept:true,accept:()=>false}]};
+    const result = await recoverRun(d,ACC,runId,{task:interrupted,loop});
+    assert.equal(result?.resumed?.outcome,"success");
+    assert.deepEqual(phone.calls,[]);
+  });
+
   test("超出续做窗口：结束并告知已完成的子目标", async () => {
     executionRunWithFirstAccepted("r4");
     clock = later();

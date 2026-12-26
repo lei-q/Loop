@@ -7,6 +7,8 @@ use serde_json::Value;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComputerTask {
+    #[serde(skip)]
+    pub source_tasks: Vec<String>,
     pub id: String,
     pub thread_id: String,
     pub message_id: String,
@@ -32,8 +34,10 @@ pub struct ComputerTask {
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ComputerTask> {
     let steps: String = r.get(11)?;
     let mut output_files = Vec::new();
+    let mut source_tasks = Vec::new();
     if let Some(receipt) = r.get::<_, Option<String>>(18)? {
         let payload = serde_json::from_str::<Value>(&receipt).unwrap_or_default();
+        source_tasks = serde_json::from_value(payload["sourceTasks"].clone()).unwrap_or_default();
         if let Some(path) = payload["video"]["path"].as_str() {
             output_files.push(path.to_owned());
         }
@@ -42,6 +46,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ComputerTask> {
         }
     }
     Ok(ComputerTask {
+        source_tasks,
         output_files,
         id: r.get(0)?,
         thread_id: r.get(1)?,

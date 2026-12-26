@@ -231,6 +231,25 @@ test("用户在读过手机结果的历史话题里明确确认后，run_sma 不
 });
 
 describe("SMA 可选执行器", () => {
+  test("跨设备工作单将已核对的手机清单绑定到表格，电脑回执到达后才允许完成", async () => {
+    const {core,route} = faux();
+    const instruction = "在抖音搜索猫咪，读取前两条视频的标题、作者、点赞数，导出 CSV";
+    const result = "1. 甲 · 一 · 1\n2. 乙 · 二 · 2";
+    const request: ChatRequest = {...base,goalMode:true,messages:[{role:"user",text:instruction},{role:"user",text:NOTICE}],
+      latestTask:{id:"p1",status:"done",result,goal:instruction,phone:"P1",mode:"do",at:0},
+      wake:{last:false,depth:1,completed:["p1"]}};
+    const done = () => fauxAssistantMessage([fauxToolCall("goal_status",{status:"done",evidence:"表格已经核对"})],{stopReason:"toolUse"});
+    core.setResponses([fauxAssistantMessage([fauxToolCall("computer_task",{goal:"导出 CSV",deliverables:[{path:"表格.csv"}]})],{stopReason:"toolUse"}),done(),fauxAssistantMessage("等待表格")]);
+    let args;
+    const pending = await chatPi({} as never,request,"chat",async (_name,input)=>{args=input;return {ok:true,status:"queued",computerTaskId:"c1"}},undefined,route);
+    expect(args).toMatchObject({deliverables:[{path:"表格.csv",sourceTaskId:"p1"}]});
+    expect(pending).toMatchObject({goalStatus:"waiting"});
+    core.setResponses([done(),fauxAssistantMessage("已完成")]);
+    request.latestComputer = {id:"c1",status:"done",goal:"导出 CSV",at:2};
+    request.wake = {last:false,depth:2,completedFiles:["c1"],sourceTasks:["p1"]};
+    const finished = await chatPi({} as never,request,"chat",async()=>({}),undefined,route);
+    expect(finished).toMatchObject({goalStatus:"done"});
+  });
   test("纯浏览的否定要求不会触发点赞授权", async () => {
     const { core, route } = faux();
     const input = { script: "xhs/base/xhs_ces_nurturing", account: "a1", params: { run_seconds: 60 } };

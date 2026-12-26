@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexAppServer, codexProviderConfig, probeCodex } from "./app-server";
@@ -32,15 +32,22 @@ function fakeServer(failure?: string, answer?: string) {
     const failure = ${JSON.stringify(failure)};
     if (failure) { console.error(failure); process.exit(1); }
     createInterface({ input: process.stdin }).on("line", (line) => {
-      const {id, method} = JSON.parse(line);
+      const {id, method, params} = JSON.parse(line);
       if (id == null) return;
       if (method === "thread/start" && ${answer !== undefined}) {
         console.log(JSON.stringify({id, result:{thread:{id:"mock-thread"}}}));
         return;
       }
       if (method === "turn/start") {
-        console.log(JSON.stringify({id, result:{turn:{id:"mock-turn"}}}));
-        console.log(JSON.stringify({method:"turn/completed",params:{turn:{id:"mock-turn",status:"completed",summary:${JSON.stringify(answer)}}}}));
+        const fs = require("node:fs");
+        fs.appendFileSync("requests.jsonl", line + "\\n");
+        if (params.threadId === "mock-thread" && params.input[0].text.includes("缺少必要列")) {
+          fs.writeFileSync("sales.csv", "标题,销量\\n甲,1");
+        } else if (params.input[0].text.includes("sales.csv")) {
+          fs.writeFileSync("sales.csv", "标题,价格\\n甲,1");
+        }
+        console.log(JSON.stringify({id, result:{turn:{id:"mock-turn-" + id}}}));
+        console.log(JSON.stringify({method:"turn/completed",params:{turn:{id:"mock-turn-" + id,status:"completed",summary:${JSON.stringify(answer)}}}}));
         return;
       }
       const result = method === "initialize"
@@ -54,6 +61,16 @@ function fakeServer(failure?: string, answer?: string) {
 }
 
 describe("CodexAppServer", () => {
+  test("只在原会话补作一次未通过验收的本地文件，二次回读通过才完成", async () => {
+    const executable = fakeServer(undefined, "已生成表格");
+    const events: ComputerEvent[] = [];
+    await runComputerTask({taskId:"report",goal:"生成销量表格",workdir:fixture!,executable,
+      deliverables:[{path:"./sales.csv",fields:["标题","销量"]}],
+      model:"mock",baseUrl:"https://example.invalid",apiKey:"mock"}, e => events.push(e), {CODEX_HOME:fixture!});
+    expect(events.filter(e=>e.kind==="finished").map(e=>e.payload)).toMatchObject([{status:"done"}]);
+    expect(events.filter(e=>e.kind==="started")).toHaveLength(1);
+    expect(readFileSync(join(fixture!,"requests.jsonl"),"utf8").trim().split("\n")).toHaveLength(2);
+  });
   test("回合已结束但销量表格缺失时返回失败，保留原始阻碍", async () => {
     const executable = fakeServer(undefined, "缺少原始数据，无法导出表格");
     const events: ComputerEvent[] = [];
@@ -62,6 +79,7 @@ describe("CodexAppServer", () => {
     expect(events.find(e => e.kind === "finished")?.payload).toMatchObject({
       status:"failed",error:expect.stringContaining("缺少原始数据"),
     });
+    expect(events.filter(e => e.kind === "turn/completed")).toHaveLength(1);
   });
   test("initializes the app-server and reports its version", async () => {
     const executable = fakeServer();

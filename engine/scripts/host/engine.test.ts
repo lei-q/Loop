@@ -621,6 +621,28 @@ async function publishFlow(origin = "shadow"): Promise<Conn & { pendingActionId:
 }
 
 describe("假宿主 × 引擎：续跑与待确认", () => {
+  test("桌面在自报完成后中断，续做保留用量与声明，再次读屏核验而不重复点击", async t => {
+    for (const limit of [0.02,0.01]) {
+      const d = desktop(t);
+      const conn = await connect({dataDir:d.dataDir,modelRoutes:d.modelRoutes,useModel:true});
+      const writer = new TrajectoryWriter({root:join(d.dataDir,"trajectory"),fsync:false});
+      const scope: Scope = {kind:"account",account_id:"fake"};
+      const runId = "interrupted";
+      const common = {run_id:runId,device_id:"fake-device",scope,source:"execution" as const,causation_id:null,subgoal_id:"task"};
+      writer.append({...common,subgoal_id:null,type:"RunStarted",payload:{trigger:"user",origin:"chat",read_only:true,task_template:null,task_text:"打开设置",mode:"execution",playbook_id:null,pending_action_id:null,budget:{maxSteps:5,maxCostCny:limit}}});
+      writer.append({...common,type:"SubgoalStarted",payload:{subgoal_id:"task",description:"打开设置",acceptance_rules:[]}});
+      writer.append({...common,type:"ModelCalled",payload:{role:"execution_decision",model:"test-model",tokens:{input:1,output:1},input_refs:[],input_summary:"",output:"done",latency_ms:1,timed_out:false,cost:0.01}});
+      writer.append({...common,type:"SubgoalAccepted",payload:{subgoal_id:"task",rule_results:{planner_claimed:true},claim:"已到设置"}});
+      d.answers.push({verdict:"fail",reason:"当前仍在首页"});
+      await conn.host.request("run.resume",{runId});
+      const fin = await conn.nextFinished();
+      assert.equal(fin["outcome"],limit === 0.01 ? "aborted" : "fail");
+      assert.equal(conn.actRequests.length,0);
+      assert.equal(d.requests.length,limit === 0.01 ? 0 : 1);
+      assert.equal(fin["cost"],limit === 0.01 ? 0.01 : 0.011);
+    }
+  });
+
   test("中断的运行能续上：RunResumed 之后跑到结束", async () => {
     const conn = await connect();
     const scope: Scope = { kind: "account", account_id: "fake" };
@@ -1167,6 +1189,44 @@ describe("桌面对话：核验与学习", () => {
     assert.equal((await consume()).calls.length,0);
     assert.equal(d.requests.length,4);
     assert.equal(MemoryStore.open(join(d.dataDir,"memory")).list()[0]?.text,"搜索入口在顶部");
+  });
+
+  test("桌面执行失败后后台先复盘再做失败研究，分别记费且不重复研究", async t => {
+    const d = desktop(t);
+    const roles = d.modelRoutes.roles as Record<string,unknown>;
+    roles.learning = roles.execution_decision;
+    const conn = await connect({dataDir:d.dataDir,modelRoutes:d.modelRoutes,useModel:true,deferred:true});
+    const failure = {action:"fail",reason:"页面缺少入口"};
+    d.answers.push(failure,failure,{operations:[]},{summary:"需要核对页面",rootCause:{layer:"page"}});
+    await conn.host.request("run.start",{runId:"research",deviceId:"fake-device",scope:{kind:"account",account_id:"fake"},
+      taskText:"打开设置",targetApp:"com.demo.app",origin:"chat",budget:{maxSteps:6}});
+    const fin = await conn.nextFinished();
+    assert.equal(fin["outcome"],"fail");
+    assert.equal(d.requests.length,2);
+    const consume = () => conn.host.request("memory.reflectPending",{account:"fake"}) as Promise<{calls:{kind:string;cost:number}[]}>;
+    const first = await consume();
+    const second = await consume();
+    assert.deepEqual([...first.calls,...second.calls].map(c=>[c.kind,c.cost]),[["reflection",0.001],["research",0.001]]);
+    assert.equal((await consume()).calls.length,0);
+    assert.equal(d.requests.length,4);
+  });
+
+  test("后台失败研究连续两次缺少结论后结束，空闲轮询不会继续扣费", async t => {
+    const d = desktop(t);
+    const roles = d.modelRoutes.roles as Record<string,unknown>;
+    roles.learning = roles.execution_decision;
+    const conn = await connect({dataDir:d.dataDir,modelRoutes:d.modelRoutes,useModel:true,deferred:true});
+    const failure = {action:"fail",reason:"页面缺少入口"};
+    d.answers.push(failure,failure,{operations:[]},{},{},{});
+    await conn.host.request("run.start",{runId:"research-limit",deviceId:"fake-device",scope:{kind:"account",account_id:"fake"},
+      taskText:"打开设置",targetApp:"com.demo.app",origin:"chat",budget:{maxSteps:6}});
+    await conn.nextFinished();
+    const jobs = [];
+    for (let i = 0; i < 4; i++) {
+      const result = await conn.host.request("memory.reflectPending",{account:"fake"}) as {calls:{kind:string}[]};
+      jobs.push(...result.calls.map(call => call.kind));
+    }
+    assert.deepEqual(jobs,["reflection","research","research"]);
   });
 
   test("配置了 learning 角色：运行后反思把记忆写进 dataDir/memory；没配就不反思", async (t) => {

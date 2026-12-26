@@ -79,6 +79,23 @@ function expectRun(fn: () => unknown, code: string): void {
 }
 
 describe("子目标与运行模式", () => {
+  test("任务提交放行后中断，回执遗失或已点击均禁止重新派发", () => {
+    for (const received of [false,true]) {
+      const id = "submitted-" + received;
+      const rec = start(id,"user","execution");
+      subgoal(rec,"s");
+      const request = rec.record({type:"ActionRequested",source:"execution",causation_id:null,subgoal_id:"s",
+        payload:{primitive:"act.tap",channel:"L1",target:{text:"发送"},args:{},via_skill:null,inverse:null}});
+      rec.record({type:"GuardDecided",source:"governance",causation_id:request.event_id,subgoal_id:"s",
+        payload:{verdict:"allow",reason:"task_commit",risk_tier:"R3",matched_rules:[],model_judged:false,timed_out:false,autonomy_applied:false}});
+      if (received) rec.record({type:"ActionExecuted",source:"execution",causation_id:request.event_id,subgoal_id:"s",
+        payload:{ok:true,error:null,screen_changed:true,duration_ms:1}});
+      const restored = RunRecorder.resume(root,writer,ACC,id);
+      restored.markInterrupted(clock);
+      assert.equal(restored.run.recoveryPlan(clock)?.next.kind,"end_and_notify");
+      assert.equal(restored.run.outcomeUnknown,!received);
+    }
+  });
   test("输入或清空已放行但读取结果前退出，恢复仅提示核对，明确未放行的可继续", () => {
     for (const primitive of ["act.input", "act.clear_input"]) {
       for (const verdict of ["allow", "block"] as const) {

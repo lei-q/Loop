@@ -44,7 +44,7 @@ const VALID: Record<string, unknown> = {
   "skills.curator": { dryRun: false, merge: false },
   "evolution.research": { limit: 3, dryRun: false },
   "memory.reflectPending": {account:"fake"},
-  "memory.reflectPending.reply": { calls:[{runId:"r",model:"learner",cost:0.01,input:100,output:10,ms:30,ok:true}] },
+  "memory.reflectPending.reply": { calls:[{kind:"reflection",runId:"r",model:"learner",cost:0.01,input:100,output:10,ms:30,ok:true}] },
   "evolution.cycle": { dryRun: false, rebuild: false, maxRuns: 50 },
   "evolution.cycle.reply": { report: { cycleId: "cyc-1", processed: 0 } },
   "feedback.evolution": { packageId: "pkg-0123456789abcdef0123", createdAt: "2026-12-17T02:00:00.000Z", schema: 1, package: { schema: 1 } },

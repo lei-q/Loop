@@ -1,5 +1,5 @@
 import type { AnyTrajectoryEvent, FailureTag } from "../trajectory/events.ts";
-import { QUOTA_EXHAUSTED } from "../shared/model-errors.ts";
+import { QUOTA_EXHAUSTED } from "../../../shared/model-retry.ts";
 import { environmentIssues } from "./abstraction.ts";
 
 /**

@@ -10,6 +10,7 @@ pub(super) struct Metrics {
     decisions: u64,
     reviews: u64,
     model_calls: u64,
+    retries: u64,
     input_tokens: u64,
     output_tokens: u64,
     missing_cost: bool,
@@ -114,6 +115,8 @@ impl Metrics {
             }
             "ModelCalled" => {
                 self.model_calls += 1;
+                self.retries = self.retries.saturating_add(p["attempts"].as_u64().unwrap_or(1).saturating_sub(1));
+                self.missing_cost |= p["incomplete_usage"] == true;
                 if let Some(cost) = p["cost"].as_f64().filter(|v| v.is_finite() && *v >= 0.) {
                     self.cost_usd += cost;
                 } else {
@@ -127,7 +130,7 @@ impl Metrics {
                         && (!price["input"].is_number()
                             || !price["output"].is_number()
                             || p["tokens"]["input"].as_u64().unwrap_or(0) == 0));
-                if role == "execution_decision" {
+                if matches!(role, "execution_decision" | "advisor" | "fallback") {
                     self.decisions += 1;
                     self.model_takeover |= self.replay_deviations > 0;
                 }
@@ -292,6 +295,15 @@ mod tests {
             );
             assert_eq!(metrics.report()["allReplayStepsPassed"], i == 2);
         }
+    }
+
+    #[test]
+    fn retries_are_separate_from_decisions_and_missing_usage_is_reported() {
+        let mut metrics = Metrics::default();
+        metrics.add(&json!({"type":"ModelCalled","payload":{"role":"advisor","cost":0.01,"attempts":3,"incomplete_usage":true}}), &Value::Null);
+        assert_eq!(metrics.report()["decisions"],1);
+        assert_eq!(metrics.report()["retries"],2);
+        assert_eq!(metrics.report()["missingCost"],true);
     }
 
     #[test]

@@ -1,8 +1,11 @@
+import { parseRetryAfterMs, QUOTA_EXHAUSTED } from "../../shared/model-retry";
+
 /** A provider failure worth trying again: 5xx, 429, network trouble. */
 export function isTransient(e: any): boolean {
   if (e?.final) return false;
   const status: number | undefined = e?.statusCode ?? e?.lastError?.statusCode ?? e?.cause?.statusCode;
   const msg = String(e?.message ?? e);
+  if (QUOTA_EXHAUSTED.test(msg)) return false;
   return (status !== undefined && (status >= 500 || status === 429)) || /temporarily unavailable|ECONNRESET|ETIMEDOUT|fetch failed|socket/i.test(msg);
 }
 
@@ -10,12 +13,16 @@ export function isTransient(e: any): boolean {
 export async function withRetry<T>(fn: () => Promise<T>, attempts = 4, baseMs = 1500, signal?: AbortSignal): Promise<T> {
   let last: unknown;
   for (let i = 0; i < attempts; i++) {
+    signal?.throwIfAborted();
     try {
       return await fn();
     } catch (e: any) {
       last = e;
       if (!isTransient(e) || i === attempts - 1) throw e;
-      const wait = baseMs * 2 ** i;
+      const header = e?.responseHeaders?.["retry-after"] ?? e?.headers?.get?.("retry-after");
+      const advised = parseRetryAfterMs(header ? "Retry-After: " + header : String(e?.message ?? e));
+      if (advised !== undefined && advised > 30_000) throw e;
+      const wait = Math.max(advised ?? 0, baseMs * 2 ** i);
       console.error(`[loop-agent] transient error (${e?.statusCode ?? String(e?.message ?? e).slice(0, 60)}), retry ${i + 1} in ${wait}ms`);
       await new Promise<void>((resolve, reject) => {
         signal?.throwIfAborted();

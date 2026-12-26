@@ -1,6 +1,6 @@
 import type { EndpointConfig, RoleConfig } from "./config.ts";
 import type { ModelClient, ModelRequest, ModelResponse, ModelRole } from "./client.ts";
-import { QUOTA_EXHAUSTED } from "../shared/model-errors.ts";
+import { QUOTA_EXHAUSTED } from "../../../shared/model-retry.ts";
 import { resolveRole, type ModelsConfig } from "./config.ts";
 import { TRUNCATED, classifyModelError, retryDelayMs, retryPolicy, type RetryOptions } from "./errors.ts";
 
@@ -77,6 +77,7 @@ export class ModelRouter {
       const merged = (x: ModelResponse): ModelResponse => ({
         ...x,
         tokens,
+        attempts: 1 + retryIndex + truncationRetries,
         ...(incompleteUsage && retried ? { incompleteUsage: true } : {}),
         cost: totalCost,
         latencyMs: totalLatency,

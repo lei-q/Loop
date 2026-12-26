@@ -37,6 +37,7 @@ interface RunUsage {
   screenshots: number;
   decisionCalls: number;
   reviewCalls: number;
+  retries: number;
   tokens: { input: number; output: number };
   missingCost: boolean;
   verification: "passed" | "failed" | "unknown";
@@ -64,7 +65,7 @@ function runUsage(events: readonly AnyTrajectoryEvent[]): RunUsage {
   const duration = Date.parse(end?.ts ?? "") - Date.parse(start?.ts ?? "");
   const usage: RunUsage = {
     durationMs: Number.isFinite(duration) && duration >= 0 ? duration : null,
-    screenshots: 0, decisionCalls: 0, reviewCalls: 0, tokens: { input: 0, output: 0 },
+    screenshots: 0, decisionCalls: 0, reviewCalls: 0, retries: 0, tokens: { input: 0, output: 0 },
     missingCost: false, verification: end?.payload.verification ?? "unknown", human: false, uncertain: false, replays: [],
   };
   type Entry = RunUsage["replays"][number];
@@ -106,7 +107,8 @@ function runUsage(events: readonly AnyTrajectoryEvent[]): RunUsage {
         if (event.payload.role === "judging") usage.reviewCalls++;
         usage.tokens.input += event.payload.tokens?.input ?? 0;
         usage.tokens.output += event.payload.tokens?.output ?? 0;
-        if (!event.payload.cost) usage.missingCost = true;
+        usage.retries += Math.max(0, (event.payload.attempts ?? 1) - 1);
+        if (!event.payload.cost || event.payload.incomplete_usage) usage.missingCost = true;
         break;
       case "TakeoverStarted":
       case "HumanActionObserved":

@@ -8,6 +8,30 @@ use std::{
 
 type R<T> = Result<T, String>;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_verified_phone_rows_from_this_topic_can_be_exported() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        store.ensure_dev_phone("usb")?;
+        let topic = loop_core::chat::new_thread(&store,"采集",&[])?;
+        let id = loop_core::phone_task::create_from_chat(&store,&topic,None,"usb","读取标题",None,"",false)?;
+        let files = json!([{"sourceTaskId":id,"path":"a.csv"}]);
+        assert!(source_receipts(&store,&topic,&files).is_err());
+        let rows = "1. 标题 · 作者 · 100";
+        loop_core::phone_task::record_engine_run(&store,&id,&[],"done",Some(rows.into()),None,0.)?;
+        assert!(source_receipts(&store,&topic,&files).is_err());
+        loop_core::chat::add_message(&store,&topic,"user","不要导出 CSV",&Value::Null)?;
+        assert!(source_receipts(&store,&topic,&files).is_err());
+        loop_core::chat::add_message(&store,&topic,"user","把手机清单导出 CSV",&Value::Null)?;
+        assert!(source_receipts(&store,"another",&files).is_err());
+        assert_eq!(source_receipts(&store,&topic,&files)?[&id],rows);
+        Ok(())
+    }
+}
+
 /// Tell chat whether the managed program and route exist, without disclosing
 /// settings, file paths or credentials. No model is called by this check.
 pub fn readiness(path: &Path) -> anyhow::Result<Value> {
@@ -18,6 +42,26 @@ pub fn readiness(path: &Path) -> anyhow::Result<Value> {
     });
     let runtime = crate::codex_setup::current();
     Ok(json!({"installed": runtime.path.is_some() && runtime.phase == "ready", "configured":configured}))
+}
+
+fn source_receipts(store: &loop_core::Store, thread: &str, files: &Value) -> anyhow::Result<Value> {
+    let mut sources = json!({});
+    for file in files.as_array().into_iter().flatten() {
+        let Some(id) = file["sourceTaskId"].as_str() else { continue };
+        let messages = loop_core::chat::recent_user_texts(store, thread)?;
+        let instruction = messages.first().map(String::as_str).unwrap_or_default();
+        let table = regex::Regex::new(r"(?i)表格|excel|xlsx|csv|tsv")?;
+        let decline = regex::Regex::new(r"(?i)(?:不要|不用|无需|禁止|别|不必|不需要|do not|don't).{0,8}(?:导出|生成|保存|写入|表格|excel|csv|tsv|export)")?;
+        anyhow::ensure!(table.is_match(instruction) && !decline.is_match(instruction), "请核对本次手机清单的导出要求");
+        let task = loop_core::phone_task::get(store, id)?;
+        let account = loop_core::chat::memory_account(store, thread)?;
+        anyhow::ensure!(task.thread_id == thread && task.status == "done" && task.origin == "chat"
+            && task.account_id == account && loop_core::phone_task::latest_in(store, thread)?.is_some_and(|t| t.id == id),
+            "请使用本话题中已完成的手机清单");
+        let result = task.result.filter(|s| !s.trim().is_empty()).ok_or_else(|| anyhow::anyhow!("手机清单缺少结果"))?;
+        sources[id] = json!(result);
+    }
+    Ok(sources)
 }
 
 pub fn create_and_start(
@@ -67,6 +111,7 @@ pub fn create_and_start(
         let reason = runtime.error.as_deref().unwrap_or("Loop 专用的 Codex 尚未安装");
         anyhow::anyhow!("{reason}。请在桌面端「设置 → 常用设置 → 电脑任务运行环境」安装 Codex。")
     })?;
+    let sources = source_receipts(&store, thread, &deliverables)?;
     let id = computer_task::create(
         &store,
         thread,
@@ -105,7 +150,7 @@ pub fn create_and_start(
     let task_store = store.clone();
     let task_bus = bus.clone();
     tauri::async_runtime::spawn(async move {
-        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"localLlama":local,"contextWindow":ctx,"video":video && !read_only,"readOnly":read_only,"network":network,"webResearch":web_research,"deliverables":deliverables});
+        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"localLlama":local,"contextWindow":ctx,"video":video && !read_only,"readOnly":read_only,"network":network,"webResearch":web_research,"deliverables":deliverables,"sources":sources});
         if let Err(err) = agent.call("computer_task_start", params).await {
             let _ = computer_task::set_status(
                 &task_store,

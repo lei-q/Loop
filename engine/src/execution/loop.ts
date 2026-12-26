@@ -337,16 +337,19 @@ interface Stats {
  * 重试前回到子目标起点；安全关口与重试用尽时可请人协助。
  * 尚未包含：重新规划，以及模型调用事件。
  */
-export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: RunRecorder } = {}): Promise<RunResult> {
+export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
+  resume?: RunRecorder;
+  lists?: ReadonlyMap<string, RankedResults>;
+} = {}): Promise<RunResult> {
   const maxSteps = deps.maxStepsPerAttempt ?? 10;
   const maxAttempts = deps.maxAttempts ?? 2;
   const budget = deps.budget ?? null;
-  const runStartedAt = deps.now();
+  const runStartedAt = opts.resume?.run.startedAt ?? deps.now();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   /** 整条运行实际执行的设备动作数（含各子目标、各尝试）。 */
   let actionsTaken = opts.resume?.run.executedSteps ?? 0;
   const submitted = new Set<string>();
-  const stats: Stats = { leaks: 0, assisted: 0, claims: [], cost: 0 };
+  const stats: Stats = { leaks: 0, assisted: 0, claims: [...(opts.resume?.run.claims ?? [])], cost: opts.resume?.run.modelCost ?? 0 };
   /** 超出硬预算时返回原因；没超返回 null。 */
   const actionsExhausted = () => budget?.maxSteps !== undefined && actionsTaken >= budget.maxSteps;
   const budgetHit = (includeActions = true): string | null => {
@@ -370,6 +373,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       trigger: task.trigger,
       task_template: null,
       task_text: task.taskText,
+      ...(budget ? {budget} : {}),
+      ...(task.brief ? {brief:task.brief} : {}),
       knowledge_version: knowledgeBaseline(task.targetApp),
       ...(task.loopVersion ? { loop_version: task.loopVersion } : {}),
       ...(task.targetApp ? { target_app: task.targetApp } : {}),
@@ -444,7 +449,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     let editWarnings = 0;
     let consecutiveClears = 0;
     const request = spec.plannerMayAccept && rankedRequest(spec.description);
-    const ranked = request ? new RankedResults(request) : undefined;
+    const ranked = request ? opts.lists?.get(spec.id) ?? new RankedResults(request) : undefined;
     /** 各屏见过的文字（去重，保持首次出现的顺序）。 */
     const seen = new Set<string>();
     /** 按页面分开合并的列表条目（真机：不分页面时，首页、“我”页的条目会混进设置页的清单）。 */
@@ -533,7 +538,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           if (inFeed && previousFeedAt !== undefined) feedElapsed += Math.max(0, now - previousFeedAt);
           previousFeedAt = inFeed ? now : undefined;
         }
-        ranked?.observe(obs, lastExecution?.primitive, lastObsSeq);
+        if (!task.targetApp || task.targetApp === obs.package) ranked?.observe(obs, lastExecution?.primitive, lastObsSeq);
         if (spec.rememberScreens) {
           for (const t of obs.texts) if (seen.size < MAX_SEEN_TEXTS) seen.add(t);
           if (obs.list) {
@@ -1155,6 +1160,10 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     const stopped = () => !!deps.signal?.aborted || budgetHit(false) !== null;
     const stop = () => finish(deps, rec, "aborted", deps.signal?.aborted ? "cancelled" : "budget_exceeded", null, stats);
     if (stopped()) return stop();
+    if (opts.resume && lastObsSeq === undefined) {
+      if (isCaptureScreen(await observe(null))) return finish(deps, rec, "fail", "capture_screen_blocked", null, stats);
+      if (stopped()) return stop();
+    }
     const record: PlannerView["recordModelCall"] = p => {
       stats.cost += p.cost;
       rec.record({ type: "ModelCalled", source: "execution", causation_id: null, subgoal_id: null, payload: { ...p, input_refs: lastObsRefs } });

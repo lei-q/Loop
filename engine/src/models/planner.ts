@@ -154,6 +154,8 @@ export class ModelPlanner implements Planner {
         cost: res.cost,
         latency_ms: res.latencyMs,
         timed_out: res.timedOut,
+        attempts: res.attempts,
+        incomplete_usage: res.incompleteUsage,
       });
       if (!res.ok) {
         const kind = res.errorKind ?? classifyModelError(res.error ?? "", { timedOut: res.timedOut }).kind;

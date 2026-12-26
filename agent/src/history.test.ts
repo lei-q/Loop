@@ -13,6 +13,55 @@ const run = (route: never, extra: Partial<Parameters<typeof runAgent>[0]> = {}) 
   runAgent({ system: "s", history: [], prompt: { role: "user", text: "再说一遍" }, tools: [], route, maxTurns: 4, ...extra });
 
 describe("what an earlier answer looked up", () => {
+  test("模型接续失败也保留两次独立写入的回执和实际调用次数", async () => {
+    const { core, route } = faux();
+    const writes: number[] = [];
+    const write = (record: number) => fauxAssistantMessage([fauxToolCall("write", {record})], {stopReason:"toolUse"});
+    const fail = () => fauxAssistantMessage("", {stopReason:"error",errorMessage:"429 rate limit"});
+    core.setResponses([write(1), fail(), write(2), fail(), fail()]);
+    const result = await run(route, {maxTurns:8,retryBaseMs:0,tools:[{
+      ...tool("write",null),execute:async ({record}) => {
+        writes.push(record);
+        return {id:record};
+      },
+    }]});
+    expect(writes).toEqual([1,2]);
+    expect(result.turns).toBe(5);
+    expect(result.incomplete).toBe("provider");
+    expect(result.log.map(item => JSON.parse(item.result).id)).toEqual([1,2]);
+    expect(result.text).toContain("回执");
+  });
+  test("连续三次同参读取无新证据会收到纠偏，返回值更新则保留正常查询", async () => {
+    for (const changed of [false,true]) {
+      const {core,route} = faux();
+      let hint = false;
+      let reads = 0;
+      const lookup = {...tool("lookup",null),independentRead:true,execute:async()=>({count:changed ? ++reads : 1})};
+      const call = () => fauxAssistantMessage([fauxToolCall("lookup",{})],{stopReason:"toolUse"});
+      core.setResponses([call(),call(),call(),ctx=>{
+        hint = JSON.stringify(ctx.messages).includes("相同查询");
+        return fauxAssistantMessage("已核对");
+      }]);
+      await run(route,{maxTurns:6, tools:[lookup],isReadOnly:()=>true});
+      expect(hint).toBe(!changed);
+    }
+  });
+
+  test("独立查询同批并行，混有写入的批次严格按顺序执行", async () => {
+    for (const write of [false,true]) {
+      const {core,route} = faux();
+      const order:string[] = [];
+      const make = (name:string, independentRead:boolean) => ({...tool(name,{}),independentRead, execute:async()=>{
+        order.push(name);
+        if(name === "read") await Bun.sleep(15);
+        order.push(name+"-done");
+        return {ok:true};
+      }});
+      core.setResponses([fauxAssistantMessage([fauxToolCall("read",{}),fauxToolCall("next",{})],{stopReason:"toolUse"}),fauxAssistantMessage("完成")]);
+      await run(route,{tools:[make("read",true),make("next",!write)]});
+      expect(order).toEqual(write ? ["read","read-done","next","next-done"] : ["read","next","next-done","read-done"]);
+    }
+  });
   test("外部写入回执超时后只允许核对，拒绝重发", async () => {
     const {core,route} = faux();
     let writes = 0;

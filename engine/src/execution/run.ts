@@ -111,6 +111,13 @@ export class Run {
   readonly scope: Scope;
   readonly deviceId: string | null;
   readonly trigger: Trigger;
+  readonly taskText: string;
+  readonly targetApp?: string;
+  readonly startedAt: number;
+  readonly claims: {subgoalId:string;evidence:string}[] = [];
+  modelCost = 0;
+  private readonly commits = new Set<string>();
+  private submitted = false;
   readonly pendingActionId: string | null;
   private _mode: Mode;
   private _status: RunStatus = "running";
@@ -137,6 +144,9 @@ export class Run {
     this.scope = started.scope;
     this.deviceId = started.device_id;
     this.trigger = started.payload.trigger;
+    this.taskText = started.payload.task_text;
+    this.targetApp = started.payload.target_app;
+    this.startedAt = Date.parse(started.ts);
     this.pendingActionId = started.payload.pending_action_id;
     this._mode = started.payload.mode;
     this._lastSeq = started.seq ?? 1;
@@ -150,8 +160,8 @@ export class Run {
     const run = new Run(first);
     for (const e of rest) run.apply(e);
     // 宿主派发后、读回输入框前进程可能退出。已放行但无最终回执的编辑不能自动续写。
-    if (run.status !== "finished" && [...run.requests.values()].some(r =>
-      r.allowed && !r.executed && (r.primitive === "act.input" || r.primitive === "act.clear_input"))) {
+    if (run.status !== "finished" && [...run.requests].some(([id,r]) =>
+      r.allowed && !r.executed && (run.commits.has(id) || r.primitive === "act.input" || r.primitive === "act.clear_input"))) {
       run.uncertain = true;
     }
     return run;
@@ -172,6 +182,10 @@ export class Run {
     let count = 0;
     for (const request of this.requests.values()) if (request.executed) count++;
     return count;
+  }
+
+  get committedBeforeInterruption(): boolean {
+    return this.submitted;
   }
 
   get lastSeq(): number {
@@ -284,11 +298,17 @@ export class Run {
     if (e.type !== "RunInterrupted") this._lastEventAt = Date.parse(e.ts);
 
     switch (e.type) {
+      case "ModelCalled":
+        this.modelCost += e.payload.cost;
+        break;
       case "SubgoalStarted":
         this.subgoals.set(e.payload.subgoal_id, { id: e.payload.subgoal_id, status: "active" });
         this.activeSubgoal = e.payload.subgoal_id;
         break;
       case "SubgoalAccepted":
+        if (e.payload.rule_results.planner_claimed && e.payload.claim) {
+          this.claims.push({subgoalId:e.payload.subgoal_id,evidence:e.payload.claim});
+        }
         this.subgoals.get(e.payload.subgoal_id)!.status = "accepted";
         this.acceptedOrder.push(e.payload.subgoal_id);
         this.activeSubgoal = null;
@@ -307,12 +327,14 @@ export class Run {
         const r = this.requests.get(e.causation_id!)!;
         // 宿主底线的判定单独记一笔：它不改变「引擎放行过」这个事实，否则后面那条执行事件会被判成越权
         const hostFloor = e.payload.matched_rules.includes("host_floor");
+        if (e.payload.reason === "task_commit" && e.payload.verdict === "allow") this.commits.add(e.causation_id!);
         if (!hostFloor) r.allowed = e.payload.verdict === "allow";
         break;
       }
       case "ActionExecuted": {
         const r = this.requests.get(e.causation_id!)!;
         r.executed = true;
+        if (e.payload.ok && this.commits.has(e.causation_id!)) this.submitted = true;
         if (e.payload.outcome_unknown) this.uncertain = true;
         if (e.payload.ok && r.primitive === "act.swipe" && r.subgoalId) {
           const id = r.subgoalId.split("#")[0]!;
@@ -393,7 +415,7 @@ export class Run {
     if (this._status === "finished") return null;
     // 中断时进行中的子目标视为未验收，它的副作用也属于要补偿的弯路
     const compensations = this.compensationsDue();
-    if (this.uncertain) return { compensations, next: { kind: "end_and_notify", acceptedSubgoals: [...this.acceptedOrder] } };
+    if (this.uncertain || this.submitted) return { compensations, next: { kind: "end_and_notify", acceptedSubgoals: [...this.acceptedOrder] } };
     if (this.trigger === "submission") return { compensations, next: { kind: "return_pending", pendingActionId: this.pendingActionId } };
     if (this._mode === "learning" || this.trigger === "revalidation" || this.trigger === "compensation") {
       return { compensations, next: { kind: "end", outcome: "aborted" } };

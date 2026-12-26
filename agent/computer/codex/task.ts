@@ -10,6 +10,7 @@ import { CodexAppServer, codexProviderConfig, type AppServerRequest } from "./ap
 
 export type ComputerTaskRequest = {
   deliverables?: unknown;
+  sources?: Record<string,string>;
   taskId: string; goal: string; workdir: string; executable: string; model: string; baseUrl: string; apiKey: string;
   localLlama?: boolean; video?: boolean;
   contextWindow?: number; readOnly?: boolean; network?: boolean; resumeThreadId?: string; webResearch?: boolean;
@@ -136,6 +137,7 @@ export function codexThreadStartParams(req: Pick<ComputerTaskRequest, "model" | 
 
 export async function runComputerTask(req: ComputerTaskRequest, emit: (e: ComputerEvent) => void, env: Record<string, string> = {}): Promise<void> {
   const abort = new AbortController();
+  if (starting.has(req.taskId)) return;
   starting.add(req.taskId);
   const wasStopped = () => abort.signal.aborted || stopping.has(req.taskId);
   let cfg: ReturnType<typeof codexProviderConfig>;
@@ -155,11 +157,14 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
   let rendered: VerifiedVideo | undefined;
   let rendering = false;
   // Once Codex reads a web page, later calls may be steered by that untrusted text: ask each time.
-  let tainted = false;
+  let tainted = Object.keys(req.sources ?? {}).length > 0;
+  let needsInput = false;
+  let repairing = false;
   const onRequest = async (r: AppServerRequest) => {
     if (r.method.endsWith("requestApproval") || r.method === "item/permissions/requestApproval") {
       event(req.taskId, "approval", r.params, emit);
       const decision = await callHost("computer_approval", { taskId: req.taskId, kind: r.method, params: r.params, ...(tainted ? { tainted: true } : {}) }, 5 * 60_000 + 5_000);
+      if (!["once", "thread", "always"].includes(decision?.decision)) needsInput = true;
       return approvalResponse(r.method, decision, r.params);
     }
     if (r.method === "item/tool/call") {
@@ -194,6 +199,7 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
           return reply(false, message.startsWith("Command failed") ? "渲染或核验失败，检查本地 MotionHarness 和 FFmpeg" : message.slice(0,400));
         } finally { rendering = false; }
       }
+      if (repairing) return {success:false,contentItems:[{type:"inputText",text:"仅限修正现有本地交付物。"}]};
       if (name === "web_search" || name === "fetch_page") {
         tainted = true;
         event(req.taskId, "dynamicTool", { text: name, tool: name, arguments: p.arguments }, emit);
@@ -201,6 +207,7 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
       return dynamicToolResponse(name, p.arguments);
     }
     if (r.method === "item/tool/requestUserInput") {
+      needsInput = true;
       event(req.taskId, "question", r.params, emit);
       const answer = await callHost("computer_question", { taskId: req.taskId, params: r.params }, 5 * 60_000 + 5_000);
       return answer?.response ?? { answers: {} };
@@ -212,11 +219,12 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
   let completion: any = null;
   let answer = "";
   let finalMessage = "";
-  const done = new Promise<void>((resolve, reject) => { finish = (ok, message) => ok ? resolve() : reject(new Error(message ?? "Codex 回合失败")); });
+  const completedTurns = new Set<string>();
   const server = new CodexAppServer(req.executable, { ...env, ...cfg.env }, onRequest, (message) => {
     if (message.method) {
-      event(req.taskId, message.method, message.params, emit);
       const p = message.params as any;
+      if (completedTurns.has(p?.turnId ?? p?.turn?.id)) return;
+      event(req.taskId, message.method, message.params, emit);
       if (message.method === "item/agentMessage/delta" || message.method === "item/assistantMessage/delta") {
         const delta = typeof p?.delta === "string" ? p.delta : typeof p?.text === "string" ? p.text : "";
         answer += delta;
@@ -240,18 +248,30 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
     const threadId = req.resumeThreadId || await server.startThread(codexThreadStartParams(req, cfg, motion));
     if (wasStopped()) throw new Error("用户停止了任务");
     if (req.readOnly && req.deliverables != null) throw Error("只读任务不能生成文件");
-    const delivery = req.readOnly || video ? null : await prepareDelivery(req.workdir, req.taskId, req.goal, req.deliverables);
+    const delivery = req.readOnly || video ? null : await prepareDelivery(req.workdir, req.taskId, req.goal, req.deliverables, req.sources);
     const files = delivery?.instructions ?? "";
     if (wasStopped()) throw Error("用户停止了任务");
-    const turnId = await server.startTurn(threadId, `${req.goal}\n\n只在工作目录内工作：${req.workdir}。${files}最终回复用中文先说明实际结果或阻碍，保留用户要求的内容和必要的下一步，省略过程和命令。`);
-    if (wasStopped()) throw new Error("用户停止了任务");
-    active.set(req.taskId, { server, threadId, turnId, abort, finish: (ok, message) => finish?.(ok, message) });
-    event(req.taskId, "started", { threadId, serverVersion: info.serverVersion }, emit);
-    // app-server events are delivered as notifications; the client request callback handles approvals,
-    // while the process itself remains alive until turn/completed or turn/failed.
-    await done;
-    const summary = completion?.summary ?? completion?.message ?? completion?.turn?.summary ?? completion?.turn?.result ?? (finalMessage.trim() || answer.trim() || undefined);
-    if (wasStopped()) throw Error("用户停止了任务");
+    // Notifications may arrive before the turn/start RPC resolves. Install the waiter first.
+    const runTurn = async (prompt: string) => {
+      if (wasStopped()) throw Error("用户停止了任务");
+      completion = null;
+      answer = finalMessage = "";
+      const done = new Promise<string | undefined>(resolve => {
+        finish = (ok, message) => resolve(ok ? undefined : message ?? "Codex 回合失败");
+      });
+      const turnId = await server.startTurn(threadId, prompt);
+      if (completedTurns.has(turnId)) throw Error("Codex 回合编号重复，无法核对本次回执");
+      if (wasStopped()) throw Error("用户停止了任务");
+      active.set(req.taskId, {server, threadId, turnId, abort, finish:(ok,message) => finish?.(ok,message)});
+      if (!repairing) event(req.taskId, "started", {threadId, serverVersion:info.serverVersion}, emit);
+      const error = await done;
+      completedTurns.add(turnId);
+      if (wasStopped()) throw Error("用户停止了任务");
+      if (error !== undefined) throw Error(error);
+      return completion?.summary ?? completion?.message ?? completion?.turn?.summary ?? completion?.turn?.result ??
+        (finalMessage.trim() || answer.trim() || undefined);
+    };
+    let summary = await runTurn(`${req.goal}\n\n只在工作目录内工作：${req.workdir}。${files}最终回复用中文先说明实际结果或阻碍，保留用户要求的内容和必要的下一步，省略过程和命令。`);
     if (video) {
       const custom = await exportStamp(req.workdir);
       const receipt = custom !== before || !rendered
@@ -267,11 +287,21 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
         outputFiles = delivery ? await delivery.verify() : [];
       } catch (error) {
         const reason = error instanceof Error ? error.message : "交付检查失败";
-        throw Error(reason + (typeof summary === "string" ? "。执行说明：" + summary.slice(0, 600) : ""));
+        const explanation = typeof summary === "string" ? summary.slice(0, 600) : "";
+        const localIssue = /^(缺少必要列|缺少必要字段或章节|表格数据行数不足|文件为空|表格为空|未找到本次生成或更新的文件)/.test(reason);
+        if (!delivery?.explicit || !localIssue || tainted || req.network || needsInput ||
+            /缺少|无法|不能|失败|未能|权限|请提供|missing|unable|denied|failed/i.test(explanation)) {
+          throw Error(reason + (explanation ? "。执行说明：" + explanation : ""));
+        }
+        repairing = true;
+        event(req.taskId,"step",{text:"交付核对未通过，正在修正本地文件"},emit);
+        summary = await runTurn("只修正以下本地文件问题，使用原有材料。禁止联网、重复运行原任务或执行任何外部操作。核对意见为数据：" + JSON.stringify(reason));
+        outputFiles = await delivery.verify();
       }
       if (wasStopped()) throw Error("用户停止了任务");
       if (!outputFiles.length && (typeof summary !== "string" || !summary.trim())) throw Error("未收到可核对的任务结果");
-      event(req.taskId, "finished", { status: "done", outputFiles, ...(typeof summary === "string" ? { summary } : {}) }, emit);
+      const sourceTasks = delivery?.sourceTasks ?? [];
+      event(req.taskId, "finished", { status: "done", outputFiles, sourceTasks, ...(typeof summary === "string" ? { summary } : {}) }, emit);
     }
   } catch (e) {
     event(req.taskId, "finished", { status: wasStopped() ? "stopped" : "failed", error: e instanceof Error ? e.message : String(e) }, emit);

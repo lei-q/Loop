@@ -78,6 +78,7 @@ interface ScriptDescription {
 }
 export interface TurnContext {
   completed?: string[];
+  rankedSource?: string;
   smaEnabled?: boolean;
   sma?: SmaMatch | null;
   target?: Target;
@@ -461,6 +462,19 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (args.video && args.readOnly) return {error:"只读任务不能导出成片"};
         const video = !args.readOnly && (args.video ?? videoRequest(args.goal));
         if (args.deliverables && (args.readOnly || video)) return {error:"文件清单只用于可写的普通文件任务"};
+        if (args.deliverables?.some(file => file.sourceTaskId && file.sourceTaskId !== ctx.rankedSource)) {
+          return {error:"请核对本话题最近完成的手机清单及用户的导出要求。"};
+        }
+        if (ctx.rankedSource && !args.readOnly && !video) {
+          const tables = args.deliverables?.filter(item => /\.(xlsx|csv|tsv)$/i.test(item.path)) ?? [];
+          if (tables.length === 1 && !tables[0].sourceTaskId) {
+            args = {...args,deliverables:args.deliverables?.map(file => file === tables[0] ? {...file,sourceTaskId:ctx.rankedSource} : file)};
+          }
+          if (!args.deliverables && /excel|xlsx|csv|tsv|表格/i.test(args.goal)) {
+            const ext = /csv/i.test(args.goal) ? "csv" : /tsv/i.test(args.goal) ? "tsv" : "xlsx";
+            args = {...args,deliverables:[{path:"清单." + ext,sourceTaskId:ctx.rankedSource}]};
+          }
+        }
         return run("computer_task", { ...args, ...(video ? {video:true} : {}), _thread: ctx.threadId ?? null }, `交给 Codex 做：${args.goal.slice(0, 20)}`);
       },
     }),

@@ -26,6 +26,7 @@ export interface ModelResponse {
   tokens: { input: number; output: number };
   /** 重试过程中有请求未返回用量。 */
   incompleteUsage?: boolean;
+  attempts?: number;
   /** 按配置的单价算出的费用（美元）；未配置单价时为 0。 */
   cost: number;
   latencyMs: number;

@@ -195,6 +195,17 @@ interface Prepared {
 
 type PlaybookHit = ReturnType<KnowledgeStore["findPlaybooks"]>[number] | null;
 
+interface BackgroundCall {
+  kind: "research" | "reflection";
+  runId: string;
+  model: string;
+  cost: number;
+  input: number;
+  output: number;
+  ms: number;
+  ok: boolean;
+}
+
 interface FoundRun {
   scope: Scope;
   started: Payloads["RunStarted"];
@@ -395,7 +406,8 @@ export class Engine {
       const manager = SkillManager.open(root);
       const now = Date.now();
       const report: Record<string, unknown> = { ...runCurator(manager, root, { now, dryRun }) };
-      report["learningPending"] = ProcessedLedger.open(join(this.hello.dataDir,"evolution","reflections.json")).hasPendingReflection();
+      report["learningPending"] = ["reflections.json", "research-processed.json"].some(file =>
+        ProcessedLedger.open(join(this.hello!.dataDir, "evolution", file)).hasQueuedWork());
       if (merge === true) {
         const models = this.models;
         const role = models?.roles.learning ?? models?.roles.evolution;
@@ -593,21 +605,7 @@ export class Engine {
       .filter(t => (manual ? t.skill.version === req.manualTrialVersion : !t.ready) && t.playbook.app === req.targetApp);
   }
 
-  private async run(req: RunStartRequest, signal: AbortSignal, trial?: SkillTrial): Promise<void> {
-    const prep = this.prepare(req.runId, req.deviceId, req.origin);
-    const { task, hit } = this.buildTask(req, prep.knowledge);
-    const recall = this.recallFor(req, hit);
-    const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(req.targetApp ?? hit?.playbook.app ?? null, task);
-    if (skills) task.recommendedSkills = skills.refs;
-    if (trial) {
-      task.playbookId = null;
-      task.subgoals = [{id:"task",description:"严格只读复验",acceptanceRules:["页面指纹逐步一致"],accept:()=>false,plannerMayAccept:true,maxAttempts:1}];
-    }
-    const planner = trial ? trialPlanner(trial,prep.knowledge) : this.buildPlanner(task, prep, req, hit, recall, skills);
-
-    const deps = this.loopDeps(prep, planner, req, signal);
-    if (trial) {deps.strictTrial=true; delete deps.human;}
-    if (trial?.pages) deps.pages = trial.pages;
+  private attachVerifier(prep: Prepared, req: RunStartRequest, deps: LoopDeps, resumed = false) {
     let review: Awaited<ReturnType<ModelJudge["review"]>> | undefined;
     if (req.origin === "chat") {
       const models = this.models!;
@@ -616,7 +614,7 @@ export class Engine {
       const router = new ModelRouter({ ...models, roles: { ...models.roles, judging } }, piClient);
       deps.verifyCompletion = async (record, stopped, missing) => {
         const { events, corruptLines } = readRun(prep.root, req.scope, req.runId);
-        const rule = checkAcceptance(events);
+        const rule = checkAcceptance(resumed ? events.filter(e => e.type !== "RunInterrupted") : events);
         if (corruptLines || !rule.pass) return { pass: false, reason: rule.reasons.join("；") || "轨迹不完整" };
         if (events.some((e) => e.type === "GuardDecided" && e.payload.matched_rules.includes("host_floor") && e.payload.reason !== "host_optional_skipped")) {
           return { pass: false, reason: "宿主安全底线已拒绝动作" };
@@ -634,11 +632,31 @@ export class Engine {
             role: "judging", model: res.model, input_summary: `完成核验；${vision ? "截图" : "仅界面文字"}`,
             output: res.ok ? res.text : `错误：${res.error}`, tokens: res.tokens, cost: res.cost,
             latency_ms: res.latencyMs, timed_out: res.timedOut,
+            attempts: res.attempts, incomplete_usage: res.incompleteUsage,
           }),
         });
         return review;
       };
     }
+    return () => review;
+  }
+
+  private async run(req: RunStartRequest, signal: AbortSignal, trial?: SkillTrial): Promise<void> {
+    const prep = this.prepare(req.runId, req.deviceId, req.origin);
+    const { task, hit } = this.buildTask(req, prep.knowledge);
+    const recall = this.recallFor(req, hit);
+    const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(req.targetApp ?? hit?.playbook.app ?? null, task);
+    if (skills) task.recommendedSkills = skills.refs;
+    if (trial) {
+      task.playbookId = null;
+      task.subgoals = [{id:"task",description:"严格只读复验",acceptanceRules:["页面指纹逐步一致"],accept:()=>false,plannerMayAccept:true,maxAttempts:1}];
+    }
+    const planner = trial ? trialPlanner(trial,prep.knowledge) : this.buildPlanner(task, prep, req, hit, recall, skills);
+
+    const deps = this.loopDeps(prep, planner, req, signal);
+    if (trial) {deps.strictTrial=true; delete deps.human;}
+    if (trial?.pages) deps.pages = trial.pages;
+    const reviewResult = this.attachVerifier(prep, req, deps);
     let result: Awaited<ReturnType<typeof runTask>> | null = null;
     let failure: string | null = null;
     try {
@@ -646,6 +664,7 @@ export class Engine {
     } catch (e) {
       failure = failureText(e);
     }
+    const review = reviewResult();
     if (req.origin === "chat" || trial) {
       try {
         const events = readRun(prep.root, req.scope, req.runId).events;
@@ -857,6 +876,7 @@ export class Engine {
         const queue = this.reflectionQueue(req.scope.account_id);
         if (!queue) return false;
         queue.ledger.defer([req.runId], "reflection", "queued", Date.now(), queue.route);
+        if (result.outcome === "fail") queue.failures.defer([req.runId], "research", "queued", Date.now(), queue.route);
         return true;
       }
       const router = new ModelRouter({ ...models, roles: { ...models.roles, learning } }, piClient);
@@ -880,17 +900,19 @@ export class Engine {
       models.endpoints[research.endpoint]?.baseUrl, research.model,
     ])).digest("hex");
     const ledger = ProcessedLedger.open(join(this.hello.dataDir,"evolution","reflections.json"));
-    return {ledger, route, learning, models, dir:this.hello.dataDir};
+    const failures = ProcessedLedger.open(join(this.hello.dataDir,"evolution","research-processed.json"));
+    return {ledger, failures, route, learning, models, dir:this.hello.dataDir};
   }
 
   private async reflectPending(account: string) {
     const queue = this.reflectionQueue(account);
     if (!queue) return [];
-    const {ledger,route,learning,models,dir} = queue;
+    const {ledger,failures,route,learning,models,dir} = queue;
     const root = join(dir,"trajectory");
-    const runId = ledger.pendingFor(route)[0];
+    const reflection = ledger.pendingFor(route)[0];
+    const runId = reflection ?? failures.pendingFor(route,"research")[0];
     if (!runId) return [];
-    const release = ledger.claim(runId);
+    const release = reflection ? ledger.claim(runId) : failures.claim(runId);
     if (!release) return [];
     try {
       const run = readRun(root,{kind:"account",account_id:account},runId);
@@ -898,16 +920,21 @@ export class Engine {
       if (run.corruptLines || first?.type !== "RunStarted" || first.payload.origin !== "chat" ||
           first.scope.kind !== "account" || first.scope.account_id !== account || first.run_id !== runId || inconclusive(run.events) ||
           !run.events.some(e => e.type === "RunFinished") || run.events.some(e => e.type === "ObservationTaken" && isCaptureScreen(e.payload))) {
-        ledger.add(runId,false,Date.now());
+        (reflection ? ledger : failures).add(runId,false,Date.now());
         return [];
       }
+      if (!reflection) {
+        const calls: BackgroundCall[] = [];
+        await this.researchFailure(runId,run.events,false,null,{ledger:failures,calls});
+        return calls;
+      }
       const router = new ModelRouter({...models, roles:{...models.roles,learning}},piClient);
-      const calls: {runId:string; model:string; cost:number; input:number; output:number; ms:number; ok:boolean}[] = [];
+      const calls: BackgroundCall[] = [];
       const memory = MemoryStore.open(join(dir,"memory"));
       const outcome = await reflectOnRun({events:run.events,memory,now:Date.now(),runId,app:appOf(run.events),
         model:{call:async (role,request) => {
           const response = await router.call(role,request);
-          calls.push({runId,model:response.model,cost:response.cost,...response.tokens,ms:response.latencyMs,ok:response.ok});
+          calls.push({kind:"reflection",runId,model:response.model,cost:response.cost,...response.tokens,ms:response.latencyMs,ok:response.ok});
           return response;
         }},
       });
@@ -918,21 +945,28 @@ export class Engine {
   }
 
   /** 研究一次失败运行（P4）：调用研究 worker，补丁/提案落盘；按 runId 记台账保证只研究一次。 */
-  private async researchFailure(runId: string, events: readonly AnyTrajectoryEvent[], dryRun = false, clusterNote: string | null = null): Promise<ResearchResult | null> {
+  private async researchFailure(
+    runId: string, events: readonly AnyTrajectoryEvent[], dryRun = false, clusterNote: string | null = null,
+    claimed?: {ledger: ProcessedLedger; calls: BackgroundCall[]},
+  ): Promise<ResearchResult | null> {
     if (!this.hello) return null;
     const models = this.models;
     const role = models?.roles.evolution ?? models?.roles.learning;
     if (!models || !role) return null;
     const dir = join(this.hello.dataDir, "evolution");
-    const ledger = ProcessedLedger.open(join(dir, "research-processed.json"));
-    const release = dryRun ? undefined : ledger.claim(runId);
-    if (!dryRun && !release) return null;
+    const ledger = claimed?.ledger ?? ProcessedLedger.open(join(dir, "research-processed.json"));
+    const release = dryRun || claimed ? undefined : ledger.claim(runId);
+    if (!dryRun && !claimed && !release) return null;
     try {
       const router = new ModelRouter({ ...models, roles: { ...models.roles, evolution: role } }, piClient);
       const skills = SkillManager.open(join(this.hello.dataDir, "skills"));
       const proposalFile = join(dir, "proposals.json");
       const r = await researchRun({
-        model: router,
+        model: {call: async (role,request) => {
+          const response = await router.call(role,request);
+          claimed?.calls.push({kind:"research",runId,model:response.model,cost:response.cost,...response.tokens,ms:response.latencyMs,ok:response.ok});
+          return response;
+        }},
         events,
         now: Date.now(),
         runId,
@@ -943,7 +977,9 @@ export class Engine {
       });
       if (!dryRun) {
         if (r.ok && !r.proposalError) ledger.add(runId, true, Date.now());
-        else ledger.defer([runId], "research", "unavailable", Date.now());
+        else if (claimed && (r.skillPatch === "applied" || ledger.deferred(runId)?.reason === "unavailable")) {
+          ledger.add(runId, false, Date.now());
+        } else ledger.defer([runId], "research", "unavailable", Date.now(), ledger.deferred(runId)?.route);
       }
       return r;
     } finally {
@@ -1120,9 +1156,10 @@ export class Engine {
       taskText: started.task_text,
       targetApp: started.target_app,
       appEnvironment: started.app_environment,
-      origin: started.trigger === "revalidation" ? "revalidation" : started.execute_task ? "chat" : "shadow",
+      origin: started.origin ?? (started.trigger === "revalidation" ? "revalidation" : started.execute_task ? "chat" : "shadow"),
+      brief: started.brief,
       readOnly: started.read_only,
-      budget: { maxSteps: 15 },
+      budget: started.budget ?? { maxSteps: 15 },
       playbookId: started.playbook_id,
       pendingActionId: started.pending_action_id,
       demonstrationRunId: null,
@@ -1133,6 +1170,8 @@ export class Engine {
     task.mode = started.mode;
     task.trigger = started.trigger;
     const planner = this.buildPlanner(task, prep, req, hit);
+    const loop = this.loopDeps(prep,planner,req,signal);
+    this.attachVerifier(prep,req,loop,true);
 
     let result: Awaited<ReturnType<typeof runTask>> | null = null;
     let failure: string | null = null;
@@ -1143,7 +1182,7 @@ export class Engine {
         { root, writer: prep.tee, gateway: prep.gateway, observer: prep.observer, pending: prep.pending, now: () => Date.now(), pages: prep.knowledge },
         scope,
         runId,
-        { task, loop: this.loopDeps(prep, planner, req, signal) },
+        { task, loop },
       );
       if (!rec) {
         this.reportFinished(prep, runId, scope, null, `运行 ${runId} 已经结束，不需要续跑`);
@@ -1155,8 +1194,7 @@ export class Engine {
     } catch (e) {
       failure = failureText(e);
     }
-    if (result) await this.recordReuse(prep, req, result);
-    if (result) await this.learnFromRun(prep, req, result);
+    // An interrupted trajectory may be verified for delivery but is ineligible for learning.
     this.reportFinished(prep, runId, scope, result, failure, pendingActionId);
   }
 

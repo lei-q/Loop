@@ -100,6 +100,7 @@ export class RankedResults {
     this.currentTab = undefined;
     // 笔记详情页：列表卡片上没有的字段（常见是点赞数只有「赞」），从这条笔记的详情补。
     if (/NoteDetail/i.test(obs.activity ?? "")) {
+      if (!this.page?.startsWith(obs.package + "/")) return;
       this.fillFromDetail(obs);
       return;
     }

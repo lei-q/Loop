@@ -105,6 +105,14 @@ describe("进化周期遥测摘要（Task 1）", () => {
     assert.match(s!.scopeKey, /^account:[0-9a-f]{12}$/);
   });
 
+  test("单次纠偏决策的内部重试与独立验收分别计量，缺失用量有标志", () => {
+    const events = successRun("r1");
+    events.splice(-1,0,ev("ModelCalled",{role:"advisor",attempts:3,incomplete_usage:true,cost:0.01}),
+      ev("ModelCalled",{role:"judging",cost:0.01}));
+    const usage = summarizeRun({runId:"r1", events})!.usage!;
+    assert.deepEqual([usage.decisionCalls,usage.reviewCalls,usage.retries,usage.missingCost],[2,1,2,true]);
+  });
+
   test("失败运行：失败标签、超时、动作失败、守卫拦截、协助次数都被保留", () => {
     const s = summarizeRun({ runId: "r2", events: failedRun("r2", "com.xingin.xhs", "perception") });
     assert.ok(s);

@@ -368,10 +368,12 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
   // No tool called and nothing readable said (an empty answer, seen on DeepSeek): the same
   // request would get the same answer, so ask once more, saying what is missing.
   if (!call && !looksLikeAction(res.text)) {
+    const feedback = res.truncated ? "上一轮输出被截断，所有操作均未执行。请精简参数，只调用一个完整工具。"
+      : "你上一轮没有调用任何工具。这一步必须调用一个工具：做下一个动作，办完了就 done，办不到就 give_up。";
     const again = await withRetry(() =>
       step({
         system,
-        messages: [...errandMessages(req), { role: "call", id: "none", name: "wait", args: { observation: "", reason: res.text.slice(0, 200) || "（没有调用工具）" } }, { role: "result", id: "none", name: "wait", text: "你上一轮没有调用任何工具。这一步必须调用一个工具：做下一个动作，办完了就 done，办不到就 give_up。" }],
+        messages: [...errandMessages(req), { role: "user", text: feedback }],
         tools,
         route,
         requireTool: true,
@@ -380,6 +382,7 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
       }),
     );
     usage = { inputTokens: (usage.inputTokens ?? 0) + (again.usage.inputTokens ?? 0), cachedTokens: (usage.cachedTokens ?? 0) + (again.usage.cachedTokens ?? 0), outputTokens: (usage.outputTokens ?? 0) + (again.usage.outputTokens ?? 0) };
+    if (again.truncated) throw new Error("模型输出再次被截断，本次没有执行操作");
     call = again.calls.find((c) => names.has(c.name));
     if (!call) res.text = again.text;
   }

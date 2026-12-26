@@ -146,10 +146,10 @@ export class McpManager {
     try {
       return await c.client.callTool(tool, args, { signal, timeoutMs: CALL_MS });
     } catch (e) {
-      if (e instanceof McpTimeoutError) throw new Error(`「${name}」的「${tool}」超过 ${CALL_MS / 1000} 秒没有结果，已放弃`);
+      if (e instanceof McpTimeoutError) throw Object.assign(new Error(`「${name}」的「${tool}」超过 ${CALL_MS / 1000} 秒没有结果，已放弃`), {outcomeUnknown:true});
       if (e instanceof McpConnectionClosedError) {
         this.conns.delete(name);
-        throw new Error(`「${name}」中途断开了，再试一次会重新连接`);
+        throw Object.assign(new Error(`「${name}」中途断开了，请先核对执行结果`), {outcomeUnknown:true});
       }
       throw e;
     }

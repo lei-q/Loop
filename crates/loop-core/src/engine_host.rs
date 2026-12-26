@@ -1771,7 +1771,15 @@ fn supports_android_plan(hello: &Value, params: &Value) -> bool {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LearningKind {
+    Reflection,
+    Research,
+}
+
+#[derive(serde::Deserialize)]
 pub struct ReflectionCall {
+    pub kind: LearningKind,
     pub model: String,
     pub cost: f64,
     pub input: u64,
@@ -4772,11 +4780,12 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1,"capabilities
 read -r req
 case "$req" in *'"method":"memory.reflectPending"'*) ;; *) exit 3;; esac
 case "$req" in *'"account":"fixture"'*) ;; *) exit 4;; esac
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"calls":[{"runId":"r","model":"learner","cost":0.02,"input":10,"output":5,"ms":20,"ok":true}]}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"calls":[{"kind":"reflection","runId":"r","model":"learner","cost":0.02,"input":10,"output":5,"ms":20,"ok":true}]}}'
 "##)?;
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
         let calls = reflect_pending(&dir.0, &json!({}), &dir.0, "fixture").await?;
         assert_eq!(calls.len(), 1);
+        assert!(matches!(calls[0].kind, LearningKind::Reflection));
         assert_eq!((calls[0].cost, calls[0].input, calls[0].output), (0.02, 10, 5));
         Ok(())
     }

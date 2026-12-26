@@ -94,7 +94,7 @@ export interface RunOptions {
 }
 
 export interface RunResult {
-  incomplete?: "turn_limit" | "length" | "verification";
+  incomplete?: "turn_limit" | "length" | "verification" | "provider";
   /** The last thing the model said to the user. */
   text: string;
   toolCalls: { name: string; args: unknown }[];
@@ -128,7 +128,8 @@ function toAgentTool(t: HarnessTool, answered: () => boolean): AgentTool<any> {
         out = await t.execute(params, signal);
       } catch (error) {
         const reason = String(error instanceof Error ? error.message : error);
-        if (!/timed?\s*out|ETIMEDOUT|EPIPE|ECONNRESET|disconnected|connection closed|socket|断开|断连|超时/i.test(reason)) throw error;
+        const uncertain = error instanceof Error && "outcomeUnknown" in error && error.outcomeUnknown;
+        if (!uncertain && !/timed?\s*out|ETIMEDOUT|EPIPE|ECONNRESET|disconnected|connection closed|socket|断开|断连|超时/i.test(reason)) throw error;
         const details = {outcomeUnknown:true, error:"未收到执行回执，请只读核实结果，避免重复操作。"};
         return {content:[{type:"text",text:JSON.stringify(details)}],details,isError:true};
       }
@@ -161,12 +162,12 @@ function assistantMessage(m: HarnessMessage, route: PiRoute): AgentMessage {
 }
 
 /** The answer text of an earlier turn, with the tools it used before it as real calls and results (so they are not looked up again). */
-function historyMessages(m: HarnessMessage, route: PiRoute): AgentMessage[] {
+function historyMessages(m: HarnessMessage, route: PiRoute, index: number): AgentMessage[] {
   if (m.role === "user") return [userMessage(m)];
   const calls = m.calls ?? [];
   if (!calls.length) return [assistantMessage(m, route)];
   const stamp = Date.now();
-  const ids = calls.map((_, i) => `hist${stamp}_${i}`);
+  const ids = calls.map((_, i) => `hist${index}_${i}`);
   return [
     {
       role: "assistant",
@@ -229,6 +230,7 @@ export interface StepOptions {
 }
 
 export interface StepResult {
+  truncated?: boolean;
   calls: { id: string; name: string; args: Record<string, unknown> }[];
   text: string;
   usage: Usage;
@@ -290,10 +292,12 @@ export async function step(o: StepOptions): Promise<StepResult> {
   if (msg.stopReason === "error" || msg.stopReason === "aborted") throw providerError(msg.errorMessage || (msg.stopReason === "aborted" ? "已取消" : "模型出错了"));
   const u = msg.usage ?? EMPTY;
   if (process.env.LOOP_DEBUG) console.error(`[loop-agent] step: in ${u.input} cache ${u.cacheRead}/${u.cacheWrite} out ${u.output} stop ${msg.stopReason}`);
+  const usage = { inputTokens: u.input + u.cacheRead + u.cacheWrite, cachedTokens: u.cacheRead, outputTokens: u.output };
+  if (msg.stopReason === "length") return { calls: [], text: "", truncated: true, usage };
   const calls = msg.content
     .filter((c): c is ToolCall => c.type === "toolCall")
     .map((c) => ({ id: c.id, name: c.name, args: (c.arguments ?? {}) as Record<string, unknown> }));
-  return { calls, text: textOf(msg), usage: { inputTokens: u.input + u.cacheRead + u.cacheWrite, cachedTokens: u.cacheRead, outputTokens: u.output } };
+  return { calls, text: textOf(msg), usage };
 }
 
 // Preserve system/tool declarations, current user constraints and call/result pairing.
@@ -325,6 +329,8 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
   const dispatched = new Set<string>();
   const protectedCalls = new Set<string>();
   const permitted = new Map<string,string>();
+  const queries = new Map<string,{fingerprint:string; repeats:number}>();
+  let redirect = false;
   let turns = 0;
   const toolCalls: { name: string; args: unknown }[] = [];
   const tools: RunResult["tools"] = [];
@@ -354,7 +360,7 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
       model: route.model,
       thinkingLevel: o.thinking ?? "off",
       tools: o.tools.map((t) => toAgentTool(t, answered)),
-      messages: o.history.flatMap((m) => historyMessages(m, route)),
+      messages: o.history.flatMap((m, index) => historyMessages(m, route, index)),
     },
     streamFn: (model, context, options) =>
       piStream(route.api, model, context, {
@@ -383,13 +389,20 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
       if (!o.isReadOnly?.(name)) dispatched.add(key);
       permitted.set(id,key);
     },
-    afterToolCall: o.guard?.after
-      ? async ({ toolCall, args, result, isError }) => {
-          const text = (result.content ?? []).map((c) => (c.type === "text" ? c.text : "")).join("");
-          const r = await o.guard!.after!({ id: toolCall.id, name: toolCall.name, args, isError, bytes: text.length, output: text.slice(0, 4000) });
-          return r && r.feedback ? { content: [...(result.content ?? []), { type: "text" as const, text: `\n（你设置的 hook 说：${r.feedback}）` }] } : undefined;
-        }
-      : undefined,
+    afterToolCall: async ({ toolCall, args, result, isError }) => {
+      const {id,name} = toolCall;
+      const key = permitted.get(id);
+      if (key && o.isReadOnly?.(name)) {
+        const previous = queries.get(key);
+        const fingerprint = Bun.hash(JSON.stringify(result.content)).toString();
+        const repeats = previous?.fingerprint === fingerprint ? previous.repeats + 1 : 1;
+        queries.set(key, {fingerprint,repeats});
+        if (repeats === 3) redirect = true;
+      } else queries.clear();
+      const text = result.content.map(c => c.type === "text" ? c.text : "").join("");
+      const hook = await o.guard?.after?.({id, name, args, isError, bytes:text.length, output:text.slice(0,4000)});
+      if (hook?.feedback) return {content:[...result.content, {type:"text" as const,text:"\n（你设置的 hook 说：" + hook.feedback + "）"}]};
+    },
     finishTurn: ({message, toolResults}) => {
       turns++;
       const {input, cacheRead, cacheWrite, output} = message.usage ?? EMPTY;
@@ -412,11 +425,16 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
         return { context: { ...context, tools: [] }, messages: [{ role: "system", content: summaryInstruction(), timestamp: Date.now() }] };
       }
       const late = (o.lateTools ?? []).splice(0);
+      const messages: AgentMessage[] = [];
+      if (redirect) {
+        messages.push({role:"system",content:"连续三次相同查询未得到新证据。请根据已有结果核对缺项，换一种方法，或如实报告阻碍。",timestamp:Date.now()});
+        redirect = false;
+      }
       const have = new Set((context.tools ?? []).map((t) => t.name));
       const add = late.filter((t) => !have.has(t.name)).map((t) => toAgentTool(t, answered));
-      if (!add.length) return;
+      if (!add.length) return messages.length ? {messages} : undefined;
       agent.state.tools = [...(context.tools ?? []), ...add];
-      return { context: { ...context, tools: agent.state.tools } };
+      return { context: { ...context, tools: agent.state.tools }, messages };
     },
   });
   agent.subscribe((ev) => {
@@ -509,6 +527,9 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
         throw error;
       }
     }, 3, o.retryBaseMs, o.signal);
+  } catch (error) {
+    if (!log.length || o.signal?.aborted || said.at(-1)?.stopReason !== "error") throw error;
+    incomplete = "provider";
   } finally {
     o.signal?.removeEventListener("abort", abort);
   }
@@ -517,5 +538,10 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
   if (incomplete === "length") text = "回复超过长度上限，尚未得到完整结果。";
   if (incomplete === "turn_limit") text = "本轮已到操作上限，尚未核实完整结果。";
   if (incomplete === "verification") text = "结果核验未通过：" + blocked;
+  if (incomplete === "provider") {
+    const succeeded = tools.filter(t => t.outcome === "succeeded").length;
+    text = "模型请求中断，尚未核实完整结果。已保留 " + log.length + " 条工具记录，其中 " + succeeded + " 条收到成功回执。";
+    if (tools.some(t => t.outcome === "unknown")) text += "部分操作的结果未知，请先核对再继续。";
+  }
   return { text, toolCalls, tools, log, usage, turns, incomplete };
 }

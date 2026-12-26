@@ -78,13 +78,13 @@ export class ProcessedLedger {
     return Object.hasOwn(this.pending, runId) ? this.pending[runId] : undefined;
   }
 
-  pendingFor(route: string): string[] {
-    return Object.entries(this.pending).filter(([,item]) => item.route === route && item.kind === "reflection")
+  pendingFor(route: string, kind: DeferredReview["kind"] = "reflection"): string[] {
+    return Object.entries(this.pending).filter(([,item]) => item.route === route && item.kind === kind)
       .sort(([,a],[,b]) => a.at.localeCompare(b.at)).map(([id]) => id);
   }
 
-  hasPendingReflection(): boolean {
-    return Object.values(this.pending).some(item => item.kind === "reflection");
+  hasQueuedWork(): boolean {
+    return Object.values(this.pending).some(item => item.route !== undefined);
   }
 
   defer(runIds: string[], kind: DeferredReview["kind"], reason: DeferredReview["reason"], now: number, route?: string) {

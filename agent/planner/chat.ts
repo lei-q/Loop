@@ -123,7 +123,7 @@ export interface ChatRequest {
   /** Hooks that apply to this message (the user's and plugins'; already allowed). */
   hooks?: HookDef[];
   /** Set when this turn is Loop's own, after a phone task it started ended: `last` = the last turn its chain allows (the tools that start more work are not there). */
-  wake?: { last: boolean; depth: number; completed?: string[]; ended?: string[] } | null;
+  wake?: { last: boolean; depth: number; completed?: string[]; ended?: string[]; completedFiles?: string[]; sourceTasks?: string[] } | null;
   /** The topic's 工作单, one line a step, as Loop keeps it (empty: none yet). */
   plan?: string;
   planStates?: { seq:number; status:string }[];
@@ -548,7 +548,12 @@ export function turnContext(req: ChatRequest) {
     if (/^(?:停止|取消|算了|不用了|换个任务)/.test(user.text)) break;
   }
   const said = instructions.join("\n");
-  return { completed: req.wake?.completed, fullAccess: req.fullAccess, smaEnabled: req.smaEnabled, sma: req.wake ? null : req.sma, threadId: req.threadId, streamKey: req.streamKey, quote: latest.slice(0, 200), instructions, said, target, apps, flows: req.skills };
+  const receipt = req.latestTask;
+  const rankedSource = receipt?.status === "done" && /表格|excel|xlsx|csv|tsv/i.test(latest) &&
+    (req.wake?.completed?.includes(receipt.id) || /(?:刚才|上述|刚刚|这份|手机|上面|上条).{0,12}(?:结果|清单|记录|数据)/.test(latest)) &&
+    /^1[.、）)] .+ · .+ · /u.test(receipt.result ?? "")
+    ? receipt.id : undefined;
+  return { completed: req.wake?.completed, rankedSource, fullAccess: req.fullAccess, smaEnabled: req.smaEnabled, sma: req.wake ? null : req.sma, threadId: req.threadId, streamKey: req.streamKey, quote: latest.slice(0, 200), instructions, said, target, apps, flows: req.skills };
 }
 
 /**
@@ -636,16 +641,20 @@ export function fallbackLoses(req: ChatRequest): string | null {
 function goalProgress(req: ChatRequest) {
   let status: string | undefined;
   let evidence: string | undefined;
+  let rejection: string | undefined;
   const unfinished = new Set<number>();
   const pending = new Set<string>();
   const failures = new Set<string>();
   const task = turnContext(req);
   const goal = task.instructions.at(-1) ?? "";
-  const needsPhone = task.target !== undefined && /打开|启动|进入|切换|搜索|发送|发给|发布|滑动|点击|查看消息/.test(goal);
-  const needsFile = requiresDelivery(goal);
+  const asksForAdvice = /^(?:请问|如何|怎么|怎样|解释|教我)|(?:怎么|如何|怎样)(?:才能|才可以)?(?:在|用|打开|制作|生成|导出)/.test(goal);
+  const needsPhone = !asksForAdvice && task.target !== undefined && /打开|启动|进入|切换|搜索|发送|发给|发布|滑动|点击|查看消息/.test(goal);
+  const needsFile = !asksForAdvice && requiresDelivery(goal);
   const successful = new Set<string>();
-  if (req.wake?.completed?.length) successful.add("phone_task");
-  if (req.wake && req.latestComputer?.status === "done" && req.latestComputer.goal === goal) successful.add("computer_task");
+  if (req.latestTask?.status === "done" && [req.wake?.completed, req.wake?.sourceTasks].some(ids => ids?.includes(req.latestTask!.id))) {
+    successful.add("phone_task");
+  }
+  if (req.latestComputer?.status === "done" && req.wake?.completedFiles?.includes(req.latestComputer.id)) successful.add("computer_task");
   function update(step: { seq: number; status: string }) {
     if (step.status === "done" || step.status === "skipped") unfinished.delete(step.seq);
     else unfinished.add(step.seq);
@@ -657,7 +666,12 @@ function goalProgress(req: ChatRequest) {
     if (task && req.wake?.ended?.includes(task.id) && task.status !== "done") failures.add(task.id);
   }
   function observe(name: string, result: unknown, failed: boolean) {
-    if (name === "goal_status" || name in BOOKKEEPING_TOOLS) return;
+    if (name === "goal_status") {
+      const reason = (result as {error?: unknown} | undefined)?.error;
+      rejection = typeof reason === "string" ? reason : failed ? "目标进度未能核实。" : undefined;
+      return;
+    }
+    if (name in BOOKKEEPING_TOOLS) return;
     if (status === "done") {
       status = "continue";
       evidence = undefined;
@@ -705,7 +719,7 @@ function goalProgress(req: ChatRequest) {
       },
     }),
   };
-  return { tools, observe, status: () => status, evidence: () => evidence };
+  return { tools, observe, status: () => status, evidence: () => evidence, rejection: () => rejection };
 }
 
 export async function chat(router: Router, req: ChatRequest, host?: LoopHost, stream?: Stream, signal?: AbortSignal) {
@@ -885,6 +899,11 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   if (!answer.text.trim()) {
     // Ran out of steps (or said nothing after its tools): still say what happened.
     answer = { ...answer, text: turn.webRegistered ? "网页任务已登记，进度和结果会返回当前话题。" : emptyAnswerText(req, turn.changes, turn.phoneRegistered || turn.smaRegistered) };
+  }
+  const rejected = progress?.rejection();
+  if (rejected && !turn.cancelled) {
+    answer = { ...answer, text: rejected, action: null };
+    widgetCode = null;
   }
   flow.live?.finish(usage,answer.text);
   const learned = learnFromTurn(modelKey(route), was, { asked, thought: thought.thought, refused, answerChars: (res.text ?? "").length });
@@ -1256,7 +1275,8 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
         stream?.("", true);
         return route.model;
       },
-      isReadOnly: name => independentReads.has(name) || metas.get(name)?.level === "read",
+      isReadOnly: name => independentReads.has(name) || metas.get(name)?.level === "read" ||
+        ["get_account","phone_screen","web_search","fetch_page","search_memory","recall","skill_file"].includes(name),
       system,
       onToolStart:flow.live?.start,
       onToolResult: (name, args, result, failed, key) => {
@@ -1283,12 +1303,16 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   } finally {
     stream?.flush?.();
   }
-  if (res.incomplete) proposed = null;
+  const rejected = progress?.rejection();
+  if (res.incomplete || rejected) {
+    proposed = null;
+    widgetCode = null;
+  }
   const parsed = Answer.safeParse({ text: res.text, action: normalizeAction(proposed), title });
   let answer: ChatAnswer = parsed.success ? parsed.data : { text: res.text, action: null, title };
   // What Loop repairs in the model's answer, kept apart so `loopd chat-stats` can say how often each is needed.
   const checked = checkAction(answer, req);
-  const ensured = ensureAction(checked, req);
+  const ensured = res.incomplete ? checked : ensureAction(checked, req);
   answer = { ...ensured, text: plainTerms(ensured.text) };
   const proposedKind = proposed && typeof proposed === "object" && "kind" in proposed ? proposed.kind : undefined;
   const patches = {
@@ -1305,6 +1329,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   if (!answer.text.trim()) {
     answer = { ...answer, text: turn.webRegistered ? "网页任务已登记，进度和结果会返回当前话题。" : emptyAnswerText(req, turn.changes, turn.phoneRegistered || turn.smaRegistered) };
   }
+  if (rejected && !turn.cancelled && !res.incomplete) answer = { ...answer, text: rejected, action: null };
   const usage = res.usage;
   const totalUsage = {
     inputTokens: (usage.inputTokens ?? 0),

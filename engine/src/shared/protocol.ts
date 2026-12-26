@@ -466,7 +466,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
   },
   {
     name: "memory.reflectPending.reply", direction: "engine->host",
-    fields: { calls: { type: arr(obj({ runId:{type:S()}, model:{type:S()}, cost:{type:N}, input:{type:N}, output:{type:N}, ms:{type:N}, ok:{type:B} })) } },
+    fields: { calls: { type: arr(obj({ kind:{type:S(["reflection","research"])}, runId:{type:S()}, model:{type:S()}, cost:{type:N}, input:{type:N}, output:{type:N}, ms:{type:N}, ok:{type:B} })) } },
   },
   {
     name: "run.finished",

@@ -190,8 +190,11 @@ async fn turn(
         .iter()
         .filter_map(|x| match x {
             Ended::Goal => Some(json!({"kind":"goal_check"})),
-            Ended::PhoneTask(id) => phone_task::get(s, id).ok().map(|e| wake::note(&e)),
-            Ended::ComputerTask(id) => loop_core::computer_task::get(s, id).ok().map(|e| json!({"computerTaskId":e.id,"status":e.status,"goal":e.goal,"result":e.result,"error":e.error,"steps":e.steps,"model":e.model})),
+            Ended::PhoneTask(id) => phone_task::get(s, id).ok().filter(|e| e.thread_id == tid).map(|e| wake::note(&e)),
+            Ended::ComputerTask(id) => loop_core::computer_task::get(s, id).ok().filter(|e| e.thread_id == tid).map(|e| json!({
+                "computerTaskId":e.id,"status":e.status,"goal":e.goal,"result":e.result,"error":e.error,
+                "steps":e.steps,"model":e.model,"filesVerified":!e.output_files.is_empty(),"sourceTasks":e.source_tasks
+            })),
             Ended::Run(id) => wake::run_end(s, id).ok().flatten().map(|r| r.note),
         })
         .collect();
@@ -230,7 +233,10 @@ async fn turn(
         .emit("chat-start", json!({ "key": key, "threadId": tid }));
     let completed: Vec<_> = notes.iter().filter(|n|n["status"]=="done" && n["result"].is_string())
         .filter_map(|n|n["errandId"].as_str()).collect();
-    let ended: Vec<_> = notes.iter().filter_map(|n| n["errandId"].as_str()).collect();
+    let ended: Vec<_> = notes.iter().filter_map(|n| n["errandId"].as_str().or_else(|| n["computerTaskId"].as_str())).collect();
+    let verified = notes.iter().filter(|n| n["status"] == "done" && n["filesVerified"] == true);
+    let files: Vec<_> = verified.clone().filter_map(|n| n["computerTaskId"].as_str()).collect();
+    let sources: Vec<_> = verified.filter_map(|n| n["sourceTasks"].as_array()).flatten().filter_map(Value::as_str).collect();
     let mut req = crate::loop_cmds::chat_request(
         engine,
         tid,
@@ -240,7 +246,8 @@ async fn turn(
         &[],
         Some(&key),
         None,
-        Some(json!({ "last": last, "depth": depth + 1, "completed":completed, "ended":ended })),
+        Some(json!({ "last": last, "depth": depth + 1, "completed":completed, "ended":ended,
+            "completedFiles":files,"sourceTasks":sources })),
         None,
     )
     .map_err(|x| format!("{x:#}"))?;

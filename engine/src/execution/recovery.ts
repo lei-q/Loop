@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
+import { Perception } from "../device/perception.ts";
+import { RankedResults, rankedRequest } from "./ranked-results.ts";
 import type { PrimitiveGateway } from "../governance/gateway.ts";
 import type { PendingActionRepository } from "../governance/pending-action.ts";
 import type { Payloads, Scope } from "../trajectory/events.ts";
-import { listRuns, listScopes, readRun, type TrajectoryWriter } from "../trajectory/writer.ts";
+import { listRuns, listScopes, readBlob, readRun, type TrajectoryWriter } from "../trajectory/writer.ts";
 import { compensateAndVerify, runTask, type LoopDeps, type Observer, type RunResult, type TaskSpec } from "./loop.ts";
 import type { PageIndex } from "./knowledge-adapters.ts";
 import type { NavigationKnowledge } from "./navigation.ts";
@@ -80,6 +83,38 @@ export interface RecoveryResult {
   resumed?: RunResult;
 }
 
+/** 只从原任务可校验的控件树重建清单。截图补录的缺项需要重新取证。 */
+function restoreLists(root: string, task: TaskSpec) {
+  const lists = new Map<string, RankedResults>();
+  if (!task.targetApp) return lists;
+  for (const spec of task.subgoals) {
+    const request = spec.plannerMayAccept && rankedRequest(spec.description);
+    if (request) lists.set(spec.id, new RankedResults(request));
+  }
+  if (!lists.size) return lists;
+  const {events, corruptLines} = readRun(root, task.scope, task.runId);
+  if (corruptLines) throw Error("清单轨迹不完整，请重新核对首屏");
+  const perception = new Perception();
+  let previous: string | undefined;
+  for (const event of events) {
+    const list = lists.get(event.subgoal_id?.split("#")[0] ?? "");
+    if (!list) continue;
+    if (event.type === "ActionRequested") previous = event.payload.primitive;
+    if (event.type !== "ObservationTaken") continue;
+    const frame = event.payload;
+    if (!frame.screen_visible || frame.package !== task.targetApp || !frame.tree) continue;
+    const bytes = readBlob(root, task.scope, frame.tree);
+    if (!bytes || createHash("sha256").update(bytes).digest("hex") !== frame.tree.sha256) {
+      throw Error("原清单缺少可核对的页面记录，请重新核对首屏");
+    }
+    const obs = perception.observe({treeXml:new TextDecoder().decode(bytes),pkg:frame.package,
+      activity:frame.activity,screen:frame.screen ?? null,png:null});
+    list.observe(obs, previous, event.seq ?? undefined);
+    previous = undefined;
+  }
+  return lists;
+}
+
 /**
  * 恢复一次中断的运行（还没标为中断的会先补写 RunInterrupted）。
  * 续做需要原来的任务定义（子目标的验收规则是代码，不在轨迹里）：给了 resume 就续做，没给就按“超出窗口”结束并告知。
@@ -92,6 +127,12 @@ export async function recoverRun(
 ): Promise<RecoveryResult | null> {
   const rec = RunRecorder.resume(deps.root, deps.writer, scope, runId);
   if (rec.run.status === "finished") return null;
+  if (resume && (resume.task.runId !== rec.run.runId || resume.task.deviceId !== rec.run.deviceId ||
+      resume.task.targetApp !== rec.run.targetApp || resume.task.taskText !== rec.run.taskText ||
+      resume.task.scope.kind !== rec.run.scope.kind || (resume.task.scope.kind === "account" &&
+        (rec.run.scope.kind !== "account" || resume.task.scope.account_id !== rec.run.scope.account_id)))) {
+    throw Error("续做的任务、账号或设备不匹配");
+  }
   rec.markInterrupted(deps.now());
   const plan = rec.run.recoveryPlan(deps.now())!;
   const accepted = rec.run.acceptedSubgoals;
@@ -127,7 +168,7 @@ export async function recoverRun(
       return { ...base, outcome: "ended" };
     case "end_and_notify":
       end();
-      return { ...base, outcome: "ended_notify" };
+      return { ...base, outcome: "ended_notify", ...(rec.run.committedBeforeInterruption ? {outcomeUnknown:true} : {}) };
     case "return_pending": {
       const pa = plan.next.pendingActionId ? deps.pending.get(plan.next.pendingActionId) : undefined;
       if (pa && pa.status === "confirmed") {
@@ -142,8 +183,9 @@ export async function recoverRun(
         end();
         return { ...base, outcome: "ended_notify" };
       }
+      const lists = restoreLists(deps.root, resume.task);
       rec.record({ type: "RunResumed", source: "execution", causation_id: null, subgoal_id: null, payload: { from_subgoal_id: plan.next.afterSubgoalId ?? "" } });
-      const resumed = await runTask(resume.loop, resume.task, { resume: rec });
+      const resumed = await runTask(resume.loop, resume.task, { resume: rec, lists });
       return { ...base, outcome: "resumed", resumed };
     }
   }

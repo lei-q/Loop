@@ -109,6 +109,8 @@ describe("模型路由：重试策略", () => {
     assert.equal(res.ok, true);
     assert.equal(client.requests.length, 2);
     assert.deepEqual(sleeps, [250]);
+    assert.equal(res.attempts,2);
+    assert.equal(res.incompleteUsage,true);
     assert.equal(res.retried, true);
     assert.ok(Math.abs(res.cost - 0.001) < 1e-12, "成功那次的花费照样记");
   });

@@ -181,25 +181,39 @@ fn reflection_owner(store: &loop_core::Store, data: &std::path::Path) -> anyhow:
 }
 
 pub(crate) async fn reflect(engine: &Engine, data: &std::path::Path) -> anyhow::Result<()> {
+    // A failed operation can have two separate jobs. Re-read permissions and
+    // charge the first call before considering another one.
+    for _ in 0..2 {
+        if !reflect_one(engine, data).await? { break; }
+    }
+    Ok(())
+}
+
+async fn reflect_one(engine: &Engine, data: &std::path::Path) -> anyhow::Result<bool> {
     let owner = reflection_owner(&engine.store, data)?;
     let account = owner.as_deref();
     let scope = account.or_else(|| data.file_name()?.to_str()).ok_or_else(|| anyhow::anyhow!("缺少学习分区"))?;
     loop_core::billing::check(&engine.store, account, crate::engine::BUDGET_TZ_MIN)?;
     let settings = crate::phone_engine_settings::load(&engine.paths.settings).map_err(anyhow::Error::msg)?;
     let Some(config) = crate::phone_engine_settings::resolve(&settings, &crate::phone_engine_settings::default_root())
-        .map_err(anyhow::Error::msg)? else { return Ok(()) };
+        .map_err(anyhow::Error::msg)? else { return Ok(false) };
     let rate = exchange_rate(&settings);
-    for call in engine_host::reflect_pending(&config.root, &config.routes, data, scope).await? {
+    if let Some(call) = engine_host::reflect_pending(&config.root, &config.routes, data, scope).await?.first() {
         let usage = loop_core::agent::Usage {
             input_tokens: Some(call.input as i64),
             output_tokens: Some(call.output as i64),
             cached_tokens: None,
         };
-        loop_core::runlog::record_call(&engine.store, account, None, None, "phone_reflection",
+        let cap = match call.kind {
+            engine_host::LearningKind::Reflection => "phone_reflection",
+            engine_host::LearningKind::Research => "evolution_research",
+        };
+        loop_core::runlog::record_call(&engine.store, account, None, None, cap,
             &call.model, Some(&usage), call.cost * rate, call.ms)?;
         if !call.ok { log::warn!("手机任务反思调用失败，费用已记录"); }
+        return Ok(call.ok && matches!(call.kind, engine_host::LearningKind::Reflection));
     }
-    Ok(())
+    Ok(false)
 }
 
 fn priced_decision(routes: &serde_json::Value) -> bool {

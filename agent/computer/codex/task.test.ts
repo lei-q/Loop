@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { approvalResponse, codexThreadConfig, codexThreadStartParams, dynamicToolResponse, execpolicyAmendment } from "./task";
 import { codexProviderConfig } from "./app-server";
 import { prepareDelivery } from "./delivery";
-import { mkdtemp, writeFile, rm, mkdir, realpath } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, mkdir, realpath, symlink } from "node:fs/promises";
 import { strToU8, zipSync } from "fflate";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,6 +37,37 @@ test("文件验收核对指定路径、表头和数据行，忽略历史产物",
     await mkdir(join(root,"交付-convert"));
     await writeFile(join(root,"交付-convert","output.csv"),"姓名,城市\n甲,杭州");
     expect(await convert.verify()).toHaveLength(1);
+    const source = "1. 营地 · 甲 · 100\n2. 咖啡 · 乙 · 2万";
+    const table = await prepareDelivery(root,"rows","把采集的标题、作者和点赞数整理成 CSV",[
+      {path:"结果.csv",sourceTaskId:"phone-1"},
+    ], {"phone-1":source});
+    expect(table.instructions).not.toContain("营地");
+    await mkdir(join(root,"交付-rows"));
+    const csv = join(root,"交付-rows","结果.csv");
+    await writeFile(csv,"标题,作者,点赞数\n营地,甲,100\n咖啡,乙,2");
+    await expect(table.verify()).rejects.toThrow("第 2 条");
+    await writeFile(csv,"作者,标题,点赞数\n甲,营地,100\n乙,咖啡,2万");
+    expect(await table.verify()).toHaveLength(1);
+    await writeFile(csv,"标题,作者,点赞数\nLOOP_R1C1,LOOP_R1C2,LOOP_R1C3\nLOOP_R2C1,LOOP_R2C2,LOOP_R2C3");
+    expect(await table.verify()).toHaveLength(1);
+    expect(await readFile(csv,"utf8")).toContain("营地");
+    await symlink(tmpdir(),join(root,"outside"),"junction");
+    await expect(prepareDelivery(root,"escape","生成文件",[{path:"outside/missing.csv"}])).rejects.toThrow();
+    await expect(prepareDelivery(root,"bad","生成 CSV",[{path:"a.csv",sourceTaskId:"missing"}],{})).rejects.toThrow("来源");
+    const localSheet = await prepareDelivery(root,"local","导出 Excel",[{path:"./local.xlsx",sourceTaskId:"p"}],{
+      p:"1. 山 & 水 · 甲 · 2万\n2. =1+1 · 乙 · 3",
+    });
+    const sheet = join(root,"local.xlsx");
+    const rows = [["标题","作者","点赞数"],["LOOP_R1C1","LOOP_R1C2","LOOP_R1C3"],["LOOP_R2C1","LOOP_R2C2","LOOP_R2C3"]];
+    const body = rows.map(row => "<row>" + row.map(v => '<c t="inlineStr"><is><t>' + v + '</t></is></c>').join("") + "</row>").join("");
+    await writeFile(sheet,zipSync({
+      "[Content_Types].xml":strToU8("<Types/>"),
+      "xl/workbook.xml":strToU8('<workbook><sheets><sheet name="数据"/></sheets></workbook>'),
+      "xl/worksheets/sheet1.xml":strToU8("<worksheet><sheetData>"+body+"</sheetData></worksheet>"),
+    }));
+    expect(await localSheet.verify()).toEqual([await realpath(sheet)]);
+    expect(await localSheet.verify()).toHaveLength(1);
+    expect(localSheet.instructions).not.toContain("=1+1");
     const excel = await prepareDelivery(root,"xlsx","生成 Excel 表格");
     await mkdir(join(root,"交付-xlsx"));
     await writeFile(join(root,"交付-xlsx","result.xlsx"),"pretend");

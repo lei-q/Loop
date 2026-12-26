@@ -10,6 +10,7 @@ pub struct TaskSession<'a> {
     log: RunLog<'a>,
     pending: Option<Value>,
     submitted_clicks: usize,
+    dispatched_steps: usize,
     submitting: bool,
     rate: f64,
     tz: i64,
@@ -74,6 +75,7 @@ impl<'a> TaskSession<'a> {
             log,
             pending: None,
             submitted_clicks: 0,
+            dispatched_steps: 0,
             submitting: false,
             rate,
             tz,
@@ -120,7 +122,8 @@ impl<'a> TaskSession<'a> {
         self.task.status = "running".into();
         save(self.store, &self.task)?;
         // A missing receipt must never be treated as permission to click again.
-        let uncertain = self.submitting || self.submitted_clicks > 0;
+        let uncertain = self.submitting || self.submitted_clicks > 0 || self.pending.as_ref().is_some_and(|action|
+            matches!(action["primitive"].as_str(),Some("act.input" | "act.clear_input" | "act.key")));
         let pending = self
             .pending
             .take()
@@ -129,7 +132,7 @@ impl<'a> TaskSession<'a> {
         let checkpoint = json!({"steps":self.task.steps,"pending":pending,
             "submitted":self.submitted_clicks,"verifyOnly":uncertain});
         self.submitting = false;
-        Ok((self.task.steps.len(), checkpoint))
+        Ok((self.dispatched_steps, checkpoint))
     }
 
     pub fn run_id(&self) -> &str {
@@ -176,7 +179,7 @@ impl<'a> TaskSession<'a> {
                 )?;
                 task.cost_cny += cost;
                 save(self.store, task)?;
-                crate::billing::check(self.store, None, self.tz)?;
+                crate::billing::check(self.store, task.account_id.as_deref(), self.tz)?;
                 return Ok(false);
             }
             Some("ActionRequested") => {
@@ -193,6 +196,7 @@ impl<'a> TaskSession<'a> {
                 let Some(action) = self.pending.take() else {
                     return Ok(false);
                 };
+                self.dispatched_steps += 1;
                 let label = crate::engine_host::action_summary(&action).or_else(|| {
                     (action["primitive"] == "act.wait" && p["ok"] == false).then(|| "等待页面就绪".to_owned())
                 });
@@ -383,6 +387,8 @@ mod tests {
         assert!(get(&s, &id)?.steps.is_empty());
         session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.tap","target":{"text":"主页"}}}))?;
         session.event(&json!({"type":"ActionExecuted","payload":{"ok":true}}))?;
+        session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.wait"}}))?;
+        session.event(&json!({"type":"ActionExecuted","payload":{"ok":true}}))?;
         held.take();
         held.wait_for(true).await;
         assert!(session.pause_for_takeover()?);
@@ -391,7 +397,7 @@ mod tests {
         held.release();
         held.wait_for(false).await;
         let (count, checkpoint) = session.resume_after_takeover()?;
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
         assert!(checkpoint["steps"][0].as_str().unwrap().contains("主页"));
         let task = get(&s, &id)?;
         assert_eq!(task.run_id.as_deref(), Some(session.run_id()));

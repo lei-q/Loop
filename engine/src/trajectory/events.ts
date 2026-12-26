@@ -91,6 +91,8 @@ export interface Payloads {
     trigger: "user" | "daily_plan" | "revalidation" | "submission" | "compensation";
     task_template: string | null;
     task_text: Sensitive<string>;
+    budget?: {maxSteps?:number;maxCostCny?:number;maxMinutes?:number};
+    brief?: Sensitive<string>;
     target_app?: string;
     loop_version?: string;
     knowledge_version?: string;
@@ -146,6 +148,8 @@ export interface Payloads {
   };
   TempPageRegistered: { temp_page_id: string; fingerprint: string; proposed_name: string };
   ModelCalled: {
+    attempts?: number;
+    incomplete_usage?: boolean;
     role: ModelRole;
     model: string;
     input_refs: BlobRef[];
