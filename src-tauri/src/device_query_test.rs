@@ -494,6 +494,131 @@ async fn android_meituan_scroll() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires LOOP_ANDROID_TEST_PHONE and LOOP_APP_SCENE on a prepared Meituan or WeChat page"]
+async fn android_app_page_acceptance() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use loop_core::{engine_host, gateway::Gateway};
+    use loop_device::{
+        device::{Device, ObserveMode},
+        uitree::Rect,
+    };
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::AsyncWriteExt;
+
+    let serial = std::env::var("LOOP_ANDROID_TEST_PHONE")?;
+    let scene = std::env::var("LOOP_APP_SCENE")?;
+    let app = match scene.as_str() {
+        "left" | "right" | "bottom" => "com.sankuai.meituan",
+        "search" | "chat" => "com.tencent.mm",
+        _ => anyhow::bail!("场景须为 left、right、bottom、search 或 chat"),
+    };
+    let (state, home, _) = isolated_phones().await?;
+    let result = async {
+        let phone = loop_core::view::phones(&state.store)?
+            .into_iter()
+            .find(|p| p.serial == serial)
+            .context("指定测试手机未连接")?
+            .id;
+        let device = Device::new(serial, state.mgr.clone());
+        let env = device.app_environment(app).await?;
+        let gw = Gateway::read_only(
+            engine_host::single_dispatch(device),
+            state.engine.orch.takeover(&phone),
+        );
+        let inspect = async || -> anyhow::Result<_> {
+            let frame = gw.observe(ObserveMode::Tree).await?;
+            ensure!(frame.is_in_foreground(app), "请先准备指定的应用页面");
+            let tree = frame.tree.context("读屏失败")?;
+            ensure!(!tree.nodes.iter().any(|n| n.password), "检测到密码控件");
+            let activity = frame
+                .foreground
+                .as_deref()
+                .and_then(|s| s.split_once('/'))
+                .map(|(_, activity)| activity);
+            let input = json!({"scene": scene, "frame": {"pkg": app, "activity": activity,
+                "treeXml": tree.raw_xml().context("缺少控件树")?, "png": null, "screen": null }});
+            let mut child = tokio::process::Command::new("node")
+                .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../engine/scripts/eval/app-page.ts"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()?;
+            child
+                .stdin
+                .take()
+                .context("无法输入测试帧")?
+                .write_all(&serde_json::to_vec(&input)?)
+                .await?;
+            let output =
+                tokio::time::timeout(Duration::from_secs(10), child.wait_with_output()).await??;
+            ensure!(output.status.success(), "引擎页面核验失败");
+            let check: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+            ensure!(
+                check["scene"] == scene,
+                "当前页面与指定场景不符或无法唯一定位"
+            );
+            let mut content = Vec::new();
+            let mut id = String::new();
+            if app == "com.sankuai.meituan" {
+                let [left, top, right, bottom]: [i32; 4] =
+                    serde_json::from_value(check["bounds"].clone())?;
+                let bounds = Rect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                };
+                let mut lists = tree.interesting().filter(|n| {
+                    n.package == app && n.enabled && n.scrollable && n.bounds == bounds
+                });
+                id = lists.next().context("滚动容器不属于目标应用")?.id.clone();
+                ensure!(lists.next().is_none(), "同一区域有多个列表");
+                for item in tree
+                    .interesting()
+                    .filter(|n| n.package == app && n.has_label() && !n.scrollable)
+                {
+                    let (x, y) = item.bounds.center();
+                    if (left..right).contains(&x) && (top..bottom).contains(&y) {
+                        content.push((item.text.clone(), item.desc.clone()));
+                    }
+                }
+                ensure!(!content.is_empty(), "容器内缺少可复查内容");
+            }
+            Ok((frame.foreground, check, id, content))
+        };
+        let (activity, check, id, before) = inspect().await?;
+        let (current, second, current_id, stable) = inspect().await?;
+        ensure!(
+            activity == current && check == second && id == current_id && before == stable,
+            "页面条件不稳定"
+        );
+        if app == "com.sankuai.meituan" {
+            crate::android_bridge::call(
+                &state,
+                json!({"tool":"scroll", "phoneId":phone,
+                "package":app,"bounds":check["bounds"],"direction":"up"}),
+            )
+            .await?;
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            let (next, checked, after_id, after) = inspect().await?;
+            ensure!(
+                activity == next && check == checked && id == after_id && before != after,
+                "目标容器内容未变化或发生了页面跳转"
+            );
+            eprintln!("items={}→{}", before.len(), after.len());
+        }
+        ensure!(!state.engine.orch.is_reserved(&phone), "占用未释放");
+        eprintln!("{app} {} {check} released=true", env.version);
+        Ok(())
+    }
+    .await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 #[ignore = "requires connected Android phones; read-only, isolated chat database"]
 async fn device_query_chat_acceptance() -> anyhow::Result<()> {
     use loop_core::Store;
