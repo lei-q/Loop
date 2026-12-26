@@ -11,6 +11,9 @@ export interface AppProfile {
   sectionTabs: string[];
 }
 
+/** 随客户端发布的页面语义基线。控件语义或受控特征表变化时独立递增。 */
+export const KNOWLEDGE_BASELINE = "kv-1";
+
 /** 随包发布的默认 profile：只放已经真机验证过的。 */
 export const DEFAULT_PROFILES: readonly AppProfile[] = [
   { app: "com.xingin.xhs", sectionTabs: ["笔记", "评论", "收藏", "赞过"] },

@@ -145,6 +145,7 @@ function prepare(root: string) {
       const pkg = buildCloudPackage({
         createdAt,
         stats: analysis.snapshot,
+        knowledgeVersion: trace.find(e => e.type === "RunStarted")?.payload.knowledge_version,
         failureClusters: analysis.failureClusters,
         cases: [{ runId: summary.runId, events: trace, outcome: "success" }],
         sampleWindow: { from: summary.at, to: summary.at, runCount: 1 },

@@ -1,7 +1,7 @@
 import { shortHash, type BuiltinBundle } from "./protocol.ts";
 import type { CloudStore } from "./store.ts";
 import type { AggregateResult } from "./aggregate.ts";
-import { type Effect, effectKey } from "../../engine/src/feedback/effect.ts";
+import { type Effect, effectKey, searchProfiles } from "../../engine/src/feedback/effect.ts";
 import { compare, validateEvaluation, type Evaluation } from "./evaluation.ts";
 
 export type Role = "viewer" | "reviewer" | "publisher";
@@ -21,6 +21,8 @@ export type Release = {
   published?: boolean;
   pauseReason?: string;
   pausedHealth?: ReturnType<typeof rolloutHealth>;
+  /** 全量阶段没有未领包人群，沿用最后一次扩量前冻结的同环境对照。 */
+  fullBaseline?: { revision: number; groups: ReturnType<typeof compareCohorts> };
 };
 export interface ReleaseAction {
   bundleId: string;
@@ -30,6 +32,7 @@ export interface ReleaseAction {
   evidence?: string;
 }
 export interface RolloutPolicy {
+  requireBaseline?: boolean;
   internal: string[];
   internalControl?: string[];
   minInstalls: number;
@@ -148,17 +151,67 @@ function stageMetrics(store: CloudStore, release: Release) {
   };
 }
 
+/** 同一包、同一批次的对照只比较整项通过率和费用。对照没有公共入口，不能比较命中率。 */
+interface ArmMetrics { installs: number; runs: number; rate: number; independent: number; cost: number | null }
+interface CohortComparison {
+  version: string;
+  layout: string;
+  language: string;
+  control: ArmMetrics | null;
+  update: ArmMetrics | null;
+  reason: string | null;
+  enough: boolean;
+  priced: boolean;
+}
+function compareCohorts(store: CloudStore, release: Release, policy: RolloutPolicy): CohortComparison[] {
+  const bundle = store.bundle(release.bundleId)?.bundle;
+  const profiles = searchProfiles(bundle?.candidates ?? []);
+  const records = releaseEffects(store, release.bundleId).filter(e => e.revision === release.revision);
+  return profiles.map(profile => {
+    const key = effectKey({ ...profile, revision: release.revision });
+    const arm = (name: "control" | "update") => {
+      const row = records.find(e => e.arm === name && effectKey(e) === key);
+      if (!row) return null;
+      return {
+        installs: row.installs,
+        runs: row.eligible,
+        rate: row.verified / row.eligible,
+        independent: row.independent / row.eligible,
+        cost: row.eligible === row.priced ? row.costMicros / row.eligible : null,
+      };
+    };
+    const frozen = release.percent === 100 && release.fullBaseline?.groups.find(g =>
+      g.version === profile.version && g.layout === profile.layout && g.language === profile.language);
+    const control = frozen ? frozen.control : arm("control");
+    const update = arm("update");
+    let reason: string | null = null;
+    const enough = !!update && !!control && Math.min(update.installs, control.installs) >= policy.minInstalls;
+    if (update && control && enough) {
+      if (update.independent < policy.minSuccessRate) reason = "分组独立成功率低于要求";
+      else if (update.rate + (policy.maxSuccessDrop ?? 0) < control.rate) reason = frozen ? "任务通过率低于全量前对照" : "任务通过率低于同批对照";
+      else if (control.cost !== null && update.cost !== null && update.cost > control.cost * (1 + policy.maxCostIncrease))
+        reason = frozen ? "平均费用超过全量前对照" : "平均费用超过同批对照";
+    }
+    return { ...profile, control, update, reason, enough, priced: update?.cost != null && control?.cost != null };
+  });
+}
+
 export function rolloutHealth(store: CloudStore, release: Release, now: number, policy: RolloutPolicy) {
   const metrics = stageMetrics(store, release);
-  const enough = now - Date.parse(release.at) >= policy.observationMs && metrics.used >= policy.minInstalls && metrics.runs > 0;
+  const observed = now - Date.parse(release.at) >= policy.observationMs;
+  const cohorts = policy.requireBaseline ? compareCohorts(store, release, policy) : [];
+  const missingBaseline = !!policy.requireBaseline && (!cohorts.length || cohorts.some(c => !c.enough));
+  const enough = observed && metrics.used >= policy.minInstalls && metrics.runs > 0;
   const floor = Math.max(policy.minSuccessRate, (policy.baselineSuccessRate ?? 0) - (policy.maxSuccessDrop ?? 0));
   const rate = metrics.runs ? metrics.success / metrics.runs : null;
-  const missingPrice = policy.baselineCostMicros !== undefined && metrics.priced !== metrics.runs;
-  let reason: string | null = null;
+  const missingPrice = (policy.baselineCostMicros !== undefined && metrics.priced !== metrics.runs) ||
+    cohorts.some(c => c.enough && !c.priced);
+  let reason: string | null = observed ? cohorts.find(c => c.reason)?.reason ?? null : null;
   if (enough && rate !== null && rate < floor) reason = "独立成功率低于要求";
   else if (enough && !missingPrice && policy.baselineCostMicros !== undefined && metrics.averageCostMicros !== null &&
     metrics.averageCostMicros > policy.baselineCostMicros * (1 + policy.maxCostIncrease)) reason = "平均费用超过要求";
-  return { metrics, enough, rate, floor, missingPrice, reason };
+  return { metrics, enough, rate, floor, missingPrice, missingBaseline, reason, cohorts,
+    minInstalls: policy.minInstalls, revision: release.revision, controlRevision: release.fullBaseline?.revision ?? release.revision };
 }
 
 export function pauseIfRegressed(store: CloudStore, release: Release, now: number, policy: RolloutPolicy) {
@@ -179,6 +232,7 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
   if (Date.parse(bundle.expiresAt) <= now && op.action !== "withdraw") return { error: "发布包已过期", status: 409 };
   const next: Release = { ...current, revision: current.revision + 1, at: new Date(now).toISOString() };
   const invalid = { error: "当前阶段无法执行此操作", status: 409 };
+  let comparison: ReturnType<typeof compareCohorts> | undefined;
   const needsReport = bundle.candidates.some(c => c.navigation);
   if (needsReport && ["approve", "publish", "expand", "resume"].includes(op.action)) {
     const latest = store.latestAggregate() as AggregateResult | null;
@@ -230,11 +284,14 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
       if (!["live", "internal"].includes(current.stage) || current.percent >= 100) return invalid;
       const health = rolloutHealth(store, current, now, policy);
       if (health.reason || health.missingPrice) return { status: 409, error: health.reason ?? "费用数据缺失" };
+      if (health.missingBaseline) return { status: 409, error: "缺少同批次、同环境的独立对照样本" };
       if (!health.enough || health.metrics.incident) {
         return { status: 409, error: "观察时间、独立使用数或成功率未达到灰度要求" };
       }
+      if (health.cohorts.length) comparison = health.cohorts;
       next.stage = "live";
       next.percent = [1, 10, 50, 100].find(n => n > current.percent)!;
+      if (next.percent === 100 && comparison) next.fullBaseline = { revision: current.revision, groups: comparison };
       break;
     }
     case "pause":
@@ -263,7 +320,8 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
   store.saveRelease(next);
   store.audit({ at: next.at, kind: "release", bundleId: op.bundleId,
     detail: { actor: actor.name, action: op.action, revision: next.revision, stage: next.stage, percent: next.percent,
-      evidence: next.evidence, reportId: next.reportId } });
+      evidence: next.evidence, reportId: next.reportId,
+      ...(comparison ? { comparison, fromRevision: current.revision } : {}) } });
   const { baseline: _baseline, baselineSince: _since, ...publicRelease } = next;
   return { status: 200, release: publicRelease };
 }

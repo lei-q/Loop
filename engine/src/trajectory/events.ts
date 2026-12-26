@@ -91,6 +91,7 @@ export interface Payloads {
     task_text: Sensitive<string>;
     target_app?: string;
     loop_version?: string;
+    knowledge_version?: string;
     app_environment?: import("../shared/page-features.ts").AppEnvironment;
     origin?: "chat" | "card" | "job" | "revalidation" | "shadow";
     execute_task?: boolean;

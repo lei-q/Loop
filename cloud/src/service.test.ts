@@ -17,7 +17,7 @@ import {
 } from "../../engine/src/feedback/cloud-contract.ts";
 import { buildTelemetryPackage, type TelemetryPackage } from "../../engine/src/feedback/telemetry.ts";
 import type { AnyTrajectoryEvent } from "../../engine/src/trajectory/events.ts";
-import { appHashOf, canonicalJson, packageDigest, signEd25519 } from "./protocol.ts";
+import { appHashOf, canonicalJson, packageDigest, shortHash, signEd25519 } from "./protocol.ts";
 import { EvolutionCloudService, type CloudServiceConfig } from "./service.ts";
 
 const AT = "2026-12-17T02:00:00.000Z";
@@ -585,6 +585,27 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.equal(result.releases.length, 0);
   });
 
+  test("客户端、应用与布局相同时，按知识基线隔离新旧入口证据和反例", (t) => {
+    const a = newInstall(),
+      b = newInstall(),
+      c = newInstall();
+    const service = makeService([a, b, c], { minCandidateRate: 0.95 });
+    t.after(() => service.close());
+    function submit(client: Install, version: string | null) {
+      const packet = searchPackage(client, ["entered"]);
+      packet.cases![0]!.knowledgeVersion = version;
+      assert.equal(ingest(service, resign(packet, client)).body.status, "accepted");
+    }
+    submit(a, "kv-1");
+    submit(b, null);
+    submit(c, "kv-2");
+    const buckets = service.status().aggregate!.skills;
+    assert.equal(buckets.length, 3);
+    assert.ok(buckets.every((row) => row.installs.length === 1 && row.status === "observing"));
+    assert.equal(service.status().bundles, 0);
+    assert.throws(() => makeService([], { minCandidateRate: 2 }), /候选成功率/);
+  });
+
   test("按观测日筛选近十四天正反例，完整统计仍保留，端云同时拒绝越界日期", (t) => {
     const a = newInstall(),
       b = newInstall(),
@@ -708,9 +729,11 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     const service = makeService([a, b, c, d], {
       now: () => now,
       members: [],
+      registration: true,
       rollout: {
         internal: [c.anonymousId],
         internalControl: [d.anonymousId],
+        requireBaseline: true,
         minInstalls: 1,
         observationMs: 1000,
         baselineCostMicros: 50,
@@ -819,6 +842,7 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.equal(current().health.metrics.verified, 4);
     assert.equal(service.manage({ bundleId, action: "resume", revision: 4 }, admin).status, 200);
     const next = start(c);
+    const nextControl = start(d);
     now += 1100;
     assert.ok(update(5).ok);
     assert.equal(current().health.metrics.runs, 0);
@@ -827,12 +851,41 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.equal(advance().status, 409);
     now++;
     assert.ok(next(1).ok);
+    assert.ok(current().health.missingBaseline);
+    assert.match(advance().error!, /同批次/);
+    assert.ok(nextControl(1, 0).ok);
+    assert.ok(current().health.missingPrice);
+    assert.equal(advance().status, 409);
+    now++;
+    assert.ok(nextControl(1).ok);
+    assert.equal(current().health.cohorts[0]?.control?.cost, 40);
+    assert.equal(current().health.cohorts[0]?.update?.independent, 1);
     assert.equal(advance().release?.percent, 1);
+    assert.equal(service.auditLog().at(-1)?.detail?.fromRevision, 5);
     assert.equal(current().health.rate, null);
     const live = start(c);
     now += 1100;
     assert.ok(live(1, 1, 60).ok);
     assert.match(current().pauseReason!, /平均费用/);
+    assert.equal(service.manage({ bundleId, action: "resume", revision: current().revision }, admin).status, 200);
+    const controlId = Array.from({ length: 256 }, (_, i) => "anon-" + i.toString(16).padStart(24, "0"))
+      .find(id => parseInt(shortHash(bundleId + ":" + id, 8), 16) % 100 >= 50)!;
+    const source = { ...newInstall(), anonymousId: controlId };
+    assert.ok(service.register("inst-" + controlId.slice(5), controlId, source.publicPem));
+    for (const percent of [10, 50, 100]) {
+      const base = start(source), changed = start(c);
+      now += 1100;
+      assert.ok(base(1).ok && changed(1).ok);
+      assert.equal(advance().release?.percent, percent);
+    }
+    const full = start(c);
+    const state = current();
+    assert.equal(state.health.controlRevision, state.revision - 1);
+    assert.equal(state.health.cohorts[0]?.control?.cost, 40);
+    now += 1100;
+    assert.ok(full(1, 1, 46).ok);
+    assert.equal(current().stage, "paused");
+    assert.match(current().pauseReason!, /全量前对照/);
   });
 
   test("发布按阶段核对样本和成本，重复回执幂等，事故触发撤回", () => {

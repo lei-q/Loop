@@ -22,7 +22,7 @@ function availableActions(r: ReleaseRow, role: Role): Action[] {
   if (r.stage === "approved") return r.published ? ["publish", "withdraw"] : ["publish"];
   if (r.stage === "paused") return ["resume", "withdraw"];
   if (["internal", "live"].includes(r.stage)) {
-    const canExpand = r.percent < 100 && r.health?.enough && !r.health.reason && !r.health.missingPrice && !r.health.metrics.incident;
+    const canExpand = r.percent < 100 && r.health?.enough && !r.health.reason && !r.health.missingBaseline && !r.health.missingPrice && !r.health.metrics.incident;
     return canExpand ? ["expand", "pause", "withdraw"] : ["pause", "withdraw"];
   }
   return [];
@@ -73,6 +73,21 @@ function ReleasePanel({ row, data, loading, submit }: {
       {row.health.rate === null ? " · 暂无样本" : "（" + (100 * row.health.rate).toFixed(1) + "%）"} · 最低要求 {(100 * row.health.floor).toFixed(1)}%
       {!row.health.enough && " · 等待样本或观察期"}{stage.runs > stage.priced && " · 费用缺测 " + (stage.runs - stage.priced) + " 次"}
       {row.health.missingPrice && " · 扩量要求费用完整"}</p>}
+    {row.health?.missingBaseline && ["internal", "live", "paused"].includes(row.stage) &&
+      <p role="status">R{row.health.revision} 同批基线不足 · 每种环境的对照组和更新组各需 {row.health.minInstalls} 个独立安装</p>}
+    {!!row.health?.cohorts?.length && ["internal", "live", "paused"].includes(row.stage) && <details className="cloudEntry">
+      <summary>核对{row.percent === 100 ? "全量前" : "同批"}基线 · R{row.health.controlRevision} · {row.health.cohorts.length} 种环境</summary>
+      {row.health.cohorts.map(group => <div key={[group.version,group.language,group.layout].join("/")}>
+        <b>{group.version} · {group.language} · {group.layout === "portrait" ? "竖屏" : group.layout === "landscape" ? "横屏" : "方屏"}</b>
+        {(["control","update"] as const).map(arm => {
+          const data = group[arm];
+          return <p key={arm}>{arm === "control" ? "对照" : "更新"} · {data ? <>
+            {data.installs} 个安装 · {data.runs} 次任务 · 通过率 {(100*data.rate).toFixed(1)}% ·
+            {data.cost === null ? " 费用缺测" : " 平均费用 $" + (data.cost/1e6).toFixed(6)}</> : "暂无任务"}</p>;
+        })}
+        {group.reason && <p className="warn">{group.reason}</p>}
+      </div>)}
+    </details>}
     {metrics.rejected > 0 && <p role="alert">{metrics.rejected} 个安装曾拒收此包</p>}
     {metrics.available > 0 && <p>可参与分组的安装 {metrics.available} 个，含对照组</p>}
     <div className="stats">{([

@@ -41,6 +41,7 @@ export interface CloudServiceConfig {
   dailyUploadLimit?: number;
   dailyByteLimit?: number;
   minInstalls?: number;
+  minCandidateRate?: number;
   researchMinCount?: number;
   bundleTtlDays?: number;
   proposalTtlDays?: number;
@@ -100,10 +101,14 @@ export class EvolutionCloudService {
   private readonly now: () => number;
 
   constructor(config: CloudServiceConfig) {
-    this.policy = { ...DEFAULT_ROLLOUT, ...config.rollout };
+    this.policy = { ...DEFAULT_ROLLOUT, ...config.rollout, requireBaseline: !!config.clientServiceToken || config.rollout?.requireBaseline === true };
+    if (config.minCandidateRate !== undefined && (!Number.isFinite(config.minCandidateRate) || config.minCandidateRate <= 0 || config.minCandidateRate > 1))
+      throw Error("无效的候选成功率");
+    if (config.minInstalls !== undefined && (!Number.isSafeInteger(config.minInstalls) || config.minInstalls < 2))
+      throw Error("候选至少需要两个独立来源");
     if (!Number.isSafeInteger(this.policy.minInstalls) || this.policy.minInstalls < 1 ||
         [this.policy.baselineSuccessRate, this.policy.maxSuccessDrop].some(n => n !== undefined && (!Number.isFinite(n) || n < 0 || n > 1)) ||
-        (this.policy.maxSuccessDrop !== undefined && this.policy.baselineSuccessRate === undefined) ||
+        (this.policy.maxSuccessDrop !== undefined && this.policy.baselineSuccessRate === undefined && !this.policy.requireBaseline) ||
         (this.policy.baselineCostMicros !== undefined && (!Number.isSafeInteger(this.policy.baselineCostMicros) || this.policy.baselineCostMicros < 0)) ||
         !Array.isArray(this.policy.internal) || this.policy.internal.some(id => typeof id !== "string" || !/^anon-[0-9a-f]{24}$/.test(id)) ||
         (this.policy.internalControl !== undefined && (!Array.isArray(this.policy.internalControl) ||
@@ -428,7 +433,7 @@ export class EvolutionCloudService {
     }));
     const minInstalls = this.cfg.minInstalls ?? DEFAULTS.minInstalls;
     const researchMinCount = this.cfg.researchMinCount ?? DEFAULTS.researchMinCount;
-    const aggregate = aggregatePackages(contributions, { generatedAt: at, minInstalls, researchMinCount });
+    const aggregate = aggregatePackages(contributions, { generatedAt: at, minInstalls, researchMinCount, minCandidateRate: this.cfg.minCandidateRate });
     this.store.saveAggregate(aggregate);
     const weakened = new Set(aggregate.skills.filter(s => s.navigation && s.failedInstalls && s.status === "observing").map(s => s.id));
     if (weakened.size) {
@@ -726,7 +731,7 @@ export class EvolutionCloudService {
       if (prior && (throughMs <= prior.throughMs! || sinceMs < prior.sinceMs!)) return { ok: true };
       if (throughMs > Date.parse(bundle.bundle.expiresAt)) return { ok: false, error: "bad_effect" };
       this.store.addReceipt({ installationId, status, bundleId, arm: offered.arm, effect, sinceMs, throughMs, at });
-      if (offered.arm === "update" && effect.revision === release.revision) {
+      if (effect.revision === release.revision) {
         pauseIfRegressed(this.store, release, this.now(), this.policy);
       }
       return { ok: true };

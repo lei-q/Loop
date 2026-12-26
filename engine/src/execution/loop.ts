@@ -18,6 +18,7 @@ import { isCaptureScreen } from "../shared/screen-privacy.ts";
 import { SEARCH_TAP_FEEDBACK, unsafeSearchTap } from "./search-tap.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import type { PageIndex } from "./knowledge-adapters.ts";
+import { KNOWLEDGE_BASELINE } from "../knowledge/app-profile.ts";
 import { navigateTo, searchLanding, type NavigationKnowledge } from "./navigation.ts";
 import { recordObservation } from "./observation-record.ts";
 import { actionOutcome, RunRecorder, UNKNOWN_OUTCOME, type Mode, type Trigger } from "./run.ts";
@@ -361,6 +362,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       trigger: task.trigger,
       task_template: null,
       task_text: task.taskText,
+      knowledge_version: KNOWLEDGE_BASELINE,
       ...(task.loopVersion ? { loop_version: task.loopVersion } : {}),
       ...(task.targetApp ? { target_app: task.targetApp } : {}),
       ...(task.appEnvironment ? { app_environment: task.appEnvironment } : {}),

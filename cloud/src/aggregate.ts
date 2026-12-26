@@ -167,6 +167,7 @@ export interface AggregateOptions {
   generatedAt: string;
   minInstalls: number;
   researchMinCount: number;
+  minCandidateRate?: number;
 }
 
 function searchPrefix(events: unknown[]): unknown[] | null {
@@ -467,7 +468,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
       draft.failedInstalls = failed.size;
       draft.failRuns = [...failed.values()].reduce((n, count) => n + count, 0);
       draft.installs = [...successes.keys()].sort();
-      if (successes.size >= opts.minInstalls && draft.successRate >= 0.8) draft.status = "candidate";
+      if (successes.size >= opts.minInstalls && draft.successRate >= (opts.minCandidateRate ?? 0.8)) draft.status = "candidate";
       return draft;
     })
     .sort((a, b) => Number(b.status === "candidate") - Number(a.status === "candidate") ||

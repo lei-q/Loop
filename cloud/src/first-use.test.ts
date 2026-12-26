@@ -128,6 +128,7 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
       installation: { anonymousId: i.anonymousId, clientVersion: version, engineVersion: version, platform: "darwin" },
       consent: { mode: "samples", policyVersion: "2026-12-16" } });
     assert.equal(pkg.cases?.[0]?.navigation?.operation, "open_search");
+    assert.equal(pkg.cases?.[0]?.knowledgeVersion, "kv-1");
     assert.ok(!JSON.stringify(pkg).includes(keyword));
     assert.doesNotMatch(JSON.stringify(pkg), /测试手机|com.xingin.xhs|app:id|GlobalSearchActivity|treeXml|<node|fixture/);
     const ingested = service.ingest({ headers: {}, rawBody: JSON.stringify(pkg) });

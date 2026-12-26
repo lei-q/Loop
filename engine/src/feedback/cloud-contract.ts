@@ -464,11 +464,15 @@ export function buildCloudPackageFromTelemetry(input: CloudPackageFromTelemetryI
   }).map((c) => {
     let failureTag: FailureTag | null = null;
     let playbookFingerprint: string | null = null;
+    let knowledgeVersion: string | null = null;
     for (const e of c.events) {
       if (e.type === "RunFinished") failureTag = e.payload.prelim_failure_tag ?? null;
-      if (e.type === "RunStarted") playbookFingerprint = e.payload.playbook_id ?? null;
+      if (e.type === "RunStarted") {
+        playbookFingerprint = e.payload.playbook_id ?? null;
+        knowledgeVersion = e.payload.knowledge_version ?? null;
+      }
     }
-    return { runId: c.runId, events: c.events, outcome: c.expected.outcome, failureTag, playbookFingerprint };
+    return { runId: c.runId, events: c.events, outcome: c.expected.outcome, failureTag, playbookFingerprint, knowledgeVersion };
   });
   return buildCloudPackage({
     createdAt,
