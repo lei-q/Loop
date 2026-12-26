@@ -398,6 +398,147 @@ test("模型评审先提取原话再看轨迹，实验保留两组输出并能�
     }
   }));
 
+test("固定快照只切模型，保护环境与工具结果，过期配置和中断报告拒绝通过", () =>
+  isolated(async () => {
+    const { lensApi } = await import("./lens-api");
+    const { lensPublicRoute, lensRequest, withLens } = await import("../../../shared/lens");
+    const previous = process.env.LOOP_SETTINGS;
+    const originalOrigin = process.env.LOOP_EVOLUTION_ORIGIN,
+      originalToken = process.env.LOOP_EVOLUTION_ADMIN_TOKEN;
+    const bundle = "bnd-0123456789abcdef",
+      candidate = "cloud.flow.0123456789ab";
+    let correlated = false;
+    const requests: any[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        if (req.method === "GET") {
+          expect(new URL(req.url).pathname).toBe("/v1/evolution/admin/overview");
+          expect(await req.text()).toBe("");
+          return Response.json({
+            actor: { role: "viewer" },
+            counts: {},
+            versions: [],
+            issues: [],
+            audit: [],
+            candidates: [],
+            releases: [
+              {
+                entries: [],
+                bundleId: bundle,
+                candidates: correlated ? [candidate] : [],
+                digest: "a".repeat(64),
+                comparison: {
+                  mode: "device",
+                  reportId: "eval-device-test",
+                  dataset: "set-0123456789abcdef",
+                  passed: true,
+                  failedChecks: [],
+                  baseline: { passed: 1 },
+                  candidate: { runs: 2, passed: 2 },
+                },
+              },
+            ],
+          });
+        }
+        const body = await req.json();
+        requests.push(body);
+        if (requests.length === 6) return new Response(null, { status: 503 });
+        return Response.json({
+          choices: [{ message: { content: body.model }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 100, completion_tokens: 10 },
+        });
+      },
+    });
+    try {
+      process.env.LOOP_SETTINGS = join(process.env.LOOP_LENS_DIR!, "settings.json");
+      const configure = async (baseUrl: string, protocol = "openai") => {
+        await Bun.write(
+          process.env.LOOP_SETTINGS!,
+          JSON.stringify({
+            providers: { mock: { baseUrl, apiKey: "test" } },
+            models: {
+              chat: { provider: "mock", model: "baseline", price: { input: 1, output: 2 } },
+              reply: { provider: "mock", model: "candidate", protocol },
+            },
+          }),
+        );
+        const list = await lensApi(false, { op: "list" });
+        if (!("targets" in list) || list.targets?.length !== 2) throw Error("缺少评测配置");
+        return { baseline: list.targets[0], candidate: list.targets[1] };
+      };
+      configureLens("deep");
+      const messages = [
+        { role: "user", content: question },
+        { role: "tool", tool_call_id: "id-1", content: "原工具结果" },
+      ];
+      await withLens(
+        "engine",
+        { trace: "test-run", environment: { device: "private-device", version: "9.49.0" } },
+        async () => {
+          lensRequest({ model: "original", messages, temperature: 0.2 }, "openai-completions")!.finish("stop", "done");
+          lensPublicRoute(bundle, candidate);
+          lensPublicRoute(bundle, candidate);
+          lensPublicRoute(bundle, "private-id");
+        },
+      );
+      const { id } = readLens()[0];
+      const pair = { op: "freeze", ids: [id], index: 0, repeats: 2, ...(await configure(server.url.origin)) };
+      const frozen = await lensApi(false, pair);
+      if (!("snapshots" in frozen) || !frozen.snapshots) throw Error("无法预览");
+      expect(frozen.snapshots[0].environment).toMatch(/^[a-f0-9]{16}$/);
+      expect(JSON.stringify(frozen)).not.toContain("private-device");
+      const run = { ...pair, op: "models", dataset: frozen.dataset };
+      await expect(lensApi(false, { ...run, repeats: 1 })).rejects.toThrow("重新预览");
+      await expect(lensApi(false, { ...run, change: { remove: ["tool"] } })).rejects.toThrow("无效");
+      await expect(lensApi(false, { ...run, ids: [id, id] })).rejects.toThrow("重复");
+      await expect(lensApi(true, run)).rejects.toThrow("示例");
+      await expect(lensApi(false, { ...pair, ...(await configure(server.url.origin, "anthropic")) })).rejects.toThrow(
+        "同协议",
+      );
+      await configure(server.url.origin + "/other");
+      await expect(lensApi(false, run)).rejects.toThrow("配置已变化");
+      expect(requests).toHaveLength(0);
+      await configure(server.url.origin);
+      const response = await lensApi(false, run);
+      if (!("results" in response) || !response.results) throw Error("缺少对照");
+      expect(requests.map((req) => req.model)).toEqual(["baseline", "candidate", "candidate", "baseline"]);
+      for (const { model, ...payload } of requests)
+        expect(payload).toEqual({ messages, temperature: 0.2, stream: false });
+      expect(response.results[0].baseline.costCny).toBeCloseTo(0.00024, 7);
+      expect(response.results[0].variant.missingCost).toBe(2);
+      expect(readLens()[0].experiments?.[0]).toMatchObject({
+        dataset: run.dataset,
+        model: "baseline",
+        candidate: { model: "candidate" },
+        snapshot: frozen.snapshots[0].snapshot,
+      });
+      expect(readLens()[0].publicRoutes).toEqual([{ bundle, candidate }]);
+      process.env.LOOP_EVOLUTION_ORIGIN = server.url.origin;
+      process.env.LOOP_EVOLUTION_ADMIN_TOKEN = crypto.randomUUID();
+      const link = { op: "regression", id, trial: response.results[0].trial };
+      await expect(lensApi(false, link)).rejects.toThrow("尚无匹配");
+      correlated = true;
+      await lensApi(false, link);
+      expect(readLens()[0].experiments?.[0].regression).toMatchObject({ bundle, candidate, pairs: 2, passed: true });
+      await expect(lensApi(false, run)).rejects.toThrow("503");
+      const partial = readLens()[0].experiments!.at(-1)!;
+      expect(partial.results).toMatchObject({ incomplete: true, steps: [{ side: "baseline" }] });
+      await expect(
+        lensApi(false, { op: "review", id, trial: partial.trial, status: "通过", note: "失败的实验" }),
+      ).rejects.toThrow("未完成");
+    } finally {
+      if (originalOrigin) process.env.LOOP_EVOLUTION_ORIGIN = originalOrigin;
+      else delete process.env.LOOP_EVOLUTION_ORIGIN;
+      if (originalToken) process.env.LOOP_EVOLUTION_ADMIN_TOKEN = originalToken;
+      else delete process.env.LOOP_EVOLUTION_ADMIN_TOKEN;
+      server.stop(true);
+      if (previous) process.env.LOOP_SETTINGS = previous;
+      else delete process.env.LOOP_SETTINGS;
+    }
+  }));
+
 test("AI SDK 多步流保持每轮用量、工具结果与最终正文对应", () =>
   isolated(async () => {
     const { collectStream } = await import("../../models/model-stream");

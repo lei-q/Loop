@@ -62,9 +62,27 @@ export type LensRun = {
   trace?: string;
   costCny?: number;
   experiments?: Experiment[];
+  environment?: string;
+  publicRoutes?: { bundle: string; candidate: string }[];
+};
+export type DeviceRegression = {
+  bundle: string;
+  candidate: string;
+  digest: string;
+  reportId: string;
+  dataset: string;
+  passed: boolean;
+  checksFailed: string[];
+  pairs: number;
+  baselinePassed: number;
+  candidatePassed: number;
 };
 export type Experiment = {
   trial: string;
+  candidate?: { model: string; provider: string };
+  snapshot?: string;
+  dataset?: string;
+  regression?: DeviceRegression;
   at: number;
   model: string;
   provider: string;
@@ -133,7 +151,7 @@ export function readLens(): LensRun[] {
       const run: LensRun = JSON.parse(lines.shift()!);
       const calls = new Map<string, LensCall>();
       for (const line of lines) {
-        const { call, update, event, meta, experiment, review } = JSON.parse(line);
+        const { call, update, event, meta, experiment, review, regression } = JSON.parse(line);
         if (call) calls.set(call.id, call);
         if (update && calls.has(update.id)) Object.assign(calls.get(update.id)!, update);
         if (event) run.events.push(event);
@@ -147,6 +165,10 @@ export function readLens(): LensRun[] {
           } else if (experiment.results?.incomplete && experiment.results?.side) {
             (run.experiments ??= []).push({ ...experiment, results: { incomplete: true, steps: [experiment.results] } });
           } else (run.experiments ??= []).push(experiment);
+        }
+        if (regression) {
+          const item = run.experiments?.find(e => e.trial === regression.trial);
+          if (item) item.regression = regression.report;
         }
         if (review) {
           const item = run.experiments?.find((e) => e.trial === review.trial);
@@ -165,7 +187,7 @@ export function readLens(): LensRun[] {
 // Append annotations to the same local record so retention and deletion are shared.
 export function annotate(
   run: LensRun,
-  data: { experiment: Experiment } | { review: Pick<Experiment, "trial" | "status" | "note"> },
+  data: { experiment: Experiment } | { regression: {trial:string;report:DeviceRegression} } | { review: Pick<Experiment, "trial" | "status" | "note"> },
 ) {
   const path = requireSnapshot(run);
   const line = JSON.stringify(clean(data)) + "\n";
@@ -349,6 +371,7 @@ export function withLens<T>(
     threadId?: string;
     task?: string;
     trace?: string;
+    environment?: unknown;
     errand?: string;
     wake?: { completed?: string[]; ended?: string[] } | null;
     messages?: { role: string; text: string }[];
@@ -363,6 +386,7 @@ export function withLens<T>(
   try {
     if (input.threadId) run.thread = hash(input.threadId);
     if (input.trace) run.trace = input.trace;
+    if (input.environment && deep(s)) run.environment = hash(JSON.stringify(input.environment));
     if (input.errand) run.links.push(hash(input.errand));
     if (input.wake) {
       run.wake = true;
@@ -407,6 +431,16 @@ export function lensSections(route: string, sections: Section[], append = false)
   s.run.route = route;
   s.sections = append ? s.sections.concat(sections) : sections;
 }
+export function lensPublicRoute(bundle: string, candidate: string) {
+  const s = scope.getStore();
+  if (!s || !deep(s) || s.run.method !== "engine" || !/^bnd-[a-f0-9]{16}$/.test(bundle) ||
+      !/^cloud\.flow\.[a-f0-9]{12}$/.test(candidate)) return;
+  const routes = s.run.publicRoutes ??= [];
+  if (routes.length >= 16 || routes.some(r => r.bundle === bundle && r.candidate === candidate)) return;
+  routes.push({ bundle, candidate });
+  persist(s, { meta: { publicRoutes: routes } });
+}
+
 export function lensEvent(name: string, status: string) {
   const s = scope.getStore();
   if (!s) return;

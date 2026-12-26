@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { clean, decompose, toolName, type Decision, type LensCall, type LensRun, type Payload } from "../../../shared/lens";
-import { Router } from "../../models/router";
+import { createHash } from "node:crypto";
+import { Router, cost } from "../../models/router";
 import { piRoute } from "../../models/pi-models";
 import { chatPi } from "../../planner/chat";
 import { contextMode } from "../../planner/chat-context";
@@ -168,14 +169,18 @@ export function preview(call: LensCall, change: Change) {
   };
   return { before: size(call.body!), after: size(body), body };
 }
-export type Trial = { text: string; decisions: Decision[]; ms: number; input?: number; output?: number; stop?: string };
+export type Trial = { text: string; decisions: Decision[]; ms: number; input?: number; output?: number; stop?: string; costCny?: number };
 type Send = (body: Payload) => Promise<Trial>;
+export function fingerprint(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 24);
+}
+
 export function replayTargets(router = new Router()) {
   return (["chat", "reply"] as const)
     .filter((cap) => router.configured(cap) && router.route(cap).provider !== "stub")
     .map((cap) => {
-      const route = router.route(cap);
-      return { cap, model: route.model, provider: route.provider, protocol: route.protocol };
+      const { route, baseURL } = router.connection(cap);
+      return { cap, model: route.model, provider: route.provider, protocol: route.protocol, revision: fingerprint([route, baseURL]) };
     });
 }
 // Only existing model settings supply the endpoint. There's no tool runner here.
@@ -191,6 +196,7 @@ export function sender(cap: "chat" | "reply", router = new Router()) {
   if (anthropic) h.set("anthropic-version", "2023-06-01");
   if (anthropic && auth !== "bearer") h.set("x-api-key", apiKey!);
   else h.set("Authorization", "Bearer " + apiKey);
+  const revision = fingerprint([route, baseURL]);
   const send: Send = async (body) => {
     const started = Date.now();
     const payload = { ...body, model: route.model, stream: false };
@@ -219,16 +225,22 @@ export function sender(cap: "chat" | "reply", router = new Router()) {
       for (const tool of message.tool_calls ?? [])
         decisions.push({ id: tool.id, name: tool.function.name, args: JSON.parse(tool.function.arguments) });
     }
+    const input = raw.usage?.prompt_tokens ?? raw.usage?.input_tokens;
+    const output = raw.usage?.completion_tokens ?? raw.usage?.output_tokens;
+    const cached = raw.usage?.prompt_tokens_details?.cached_tokens ?? 0;
+    const priced = [input, output, cached].every(n => Number.isSafeInteger(n) && n >= 0) && cached <= input &&
+      route.price.input > 0 && route.price.output > 0 && (!cached || route.price.cachedInput > 0) &&
+      !raw.usage?.cache_creation_input_tokens && !raw.usage?.cache_read_input_tokens;
     return {
       text: clean(text),
       decisions: clean(decisions),
       ms: Date.now() - started,
-      input: raw.usage?.prompt_tokens ?? raw.usage?.input_tokens,
-      output: raw.usage?.completion_tokens ?? raw.usage?.output_tokens,
+      input, output,
+      ...(priced ? { costCny: cost(route.price, { inputTokens: input, outputTokens: output, cachedTokens: cached }) } : {}),
       stop: raw.stop_reason ?? raw.choices?.[0]?.finish_reason,
     };
   };
-  return { send, anthropic, model: route.model, provider: route.provider };
+  return { send, anthropic, revision, model: route.model, provider: route.provider };
 }
 
 export async function compare(
@@ -238,12 +250,18 @@ export async function compare(
   repeats: number,
   send: Send,
   save?: (partial: { side: string; number: number; result: Trial }) => void,
+  candidateModel?: Send,
 ) {
   const call = run.calls[index];
-  const candidate = variant(call, change);
-  async function trial(body: Payload, number: number) {
-    const result = await send(body);
-    save?.({ side: body === candidate ? "variant" : "baseline", number, result });
+  if (candidateModel && (change.remove.length || Object.keys(change.edits).length || change.order)) {
+    throw Error("模型对照必须使用相同上下文");
+  }
+  const candidate = candidateModel ? call.body! : variant(call, change);
+  async function trial(side: "baseline" | "variant", number: number) {
+    const body = side === "baseline" ? call.body! : candidate;
+    const request = side === "variant" && candidateModel ? candidateModel : send;
+    const result = await request(structuredClone(body));
+    save?.({ side, number, result });
     const analysis = inspectRun({
       ...run,
       answer: undefined,
@@ -270,19 +288,27 @@ export async function compare(
   const baseline = [],
     changed = [];
   for (let i = 0; i < repeats; i++) {
-    if (i % 2) changed.push(await trial(candidate, i + 1));
-    baseline.push(await trial(call.body!, i + 1));
-    if (!(i % 2)) changed.push(await trial(candidate, i + 1));
+    if (i % 2) changed.push(await trial("variant", i + 1));
+    baseline.push(await trial("baseline", i + 1));
+    if (!(i % 2)) changed.push(await trial("variant", i + 1));
   }
-  const stats = (results: Awaited<ReturnType<typeof trial>>[]) => ({
-    results,
-    incomplete: results.filter((r) => r.incomplete).length,
-    unfrozen: results.filter((r) => r.unfrozen.length > 0).length,
-    evaluable: results.filter((r) => !r.incomplete).length,
-    drift: results.filter((r) => !r.incomplete && r.drift).length,
-    calls: results.reduce((n, r) => n + r.decisions.length, 0),
-    ms: Math.round(results.reduce((n, r) => n + r.ms, 0) / results.length),
-  });
+  const stats = (results: Awaited<ReturnType<typeof trial>>[]) => {
+    const times = results.map((r) => r.ms).sort((a, b) => a - b);
+    const mid = Math.floor(times.length / 2);
+    return {
+      results,
+      medianMs: (times[mid] + times[Math.ceil(times.length / 2) - 1]) / 2,
+      p95Ms: times[Math.ceil(times.length * 0.95) - 1],
+      missingCost: results.filter((r) => r.costCny === undefined).length,
+      costCny: results.reduce((n, r) => n + (r.costCny ?? 0), 0),
+      incomplete: results.filter((r) => r.incomplete).length,
+      unfrozen: results.filter((r) => r.unfrozen.length > 0).length,
+      evaluable: results.filter((r) => !r.incomplete).length,
+      drift: results.filter((r) => !r.incomplete && r.drift).length,
+      calls: results.reduce((n, r) => n + r.decisions.length, 0),
+      ms: Math.round(results.reduce((n, r) => n + r.ms, 0) / results.length),
+    };
+  };
   return { baseline: stats(baseline), variant: stats(changed) };
 }
 

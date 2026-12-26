@@ -11,7 +11,7 @@ import { inconclusive } from "../../src/trajectory/learning-evidence.ts";
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { lensEvent, withLens } from "../../../shared/lens.ts";
+import { lensEvent, lensPublicRoute, withLens } from "../../../shared/lens.ts";
 import type { Readable, Writable } from "node:stream";
 import type { Observation, Observer, Planner, TaskSpec } from "../../src/execution/loop.ts";
 import { runTask, type LoopDeps } from "../../src/execution/loop.ts";
@@ -264,7 +264,11 @@ export class Engine {
       const abort = new AbortController();
       this.active = { runId: req.runId, abort };
       // 先应答再跑：宿主拿到 accepted 之后，事件通过 run.event 流回来
-      void withLens("engine", { trace: req.runId, task: req.taskText, errand: req.errandId }, () => this.run(req, abort.signal, trial))
+      void withLens("engine", {
+        trace: req.runId, task: req.taskText, errand: req.errandId,
+        environment: { device: req.deviceId, app: req.targetApp, version: this.hello.hostVersion,
+          environment: req.appEnvironment, budget: req.budget, readOnly: !!req.readOnly },
+      }, () => this.run(req, abort.signal, trial))
         .catch((error: unknown) => {
           this.reportRunCrash(req, error);
         })
@@ -1211,15 +1215,26 @@ export class Engine {
   /** 写轨迹的同时把事件推给宿主。 */
   private teeWriter(writer: TrajectoryWriter, runId: string): TrajectoryWriter {
     const endpoint = this.endpoint;
+    const routes = new Map<string, { bundle: string; id: string }>();
     return new Proxy(writer, {
       get: (target, prop, receiver) => {
         if (prop === "append") {
           return (draft: Parameters<TrajectoryWriter["append"]>[0]) => {
             const event = target.append(draft) as AnyTrajectoryEvent;
             switch (event.type) {
-              case "ActionRequested": lensEvent(event.type, event.payload.primitive); break;
+              case "ActionRequested": {
+                const ref = event.payload.replay;
+                if (ref?.bundle_id) routes.set(event.event_id, { bundle: ref.bundle_id, id: ref.id });
+                lensEvent(event.type, event.payload.primitive);
+                break;
+              }
               case "GuardDecided": lensEvent(event.type, event.payload.verdict); break;
-              case "ActionExecuted": lensEvent(event.type, event.payload.ok ? "成功" : "失败"); break;
+              case "ActionExecuted": {
+                const route = event.causation_id && routes.get(event.causation_id);
+                if (route && event.payload.ok) lensPublicRoute(route.bundle, route.id);
+                lensEvent(event.type, event.payload.ok ? "成功" : "失败");
+                break;
+              }
               case "RunFinished": lensEvent(event.type, event.payload.outcome); break;
             }
             endpoint.notify("run.event", { runId, event });

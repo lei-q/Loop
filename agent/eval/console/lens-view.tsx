@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import type { Experiment, LensCall, LensMode } from "../../../shared/lens";
-import type { LensList, LensDetail, Experiments } from "./lens-api";
+import type { DeviceRegression, Experiment, LensCall, LensMode } from "../../../shared/lens";
+import type { LensList, LensDetail, Experiments, FrozenBatch } from "./lens-api";
 import type { Change, preview, judge } from "./lens-lab";
 import type { Finding } from "./lens-analysis";
 
@@ -30,6 +30,34 @@ function Recommendation({ item }: { item: Finding }) {
     </div>
   );
 }
+function Regression({ api, id, trial, saved }: { api: Request; id: string; trial: string; saved?: DeviceRegression }) {
+  const [report, setReport] = useState(saved);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  async function check() {
+    setLoading(true);
+    setError("");
+    try {
+      const r = await api<{ regression: DeviceRegression }>({ op: "regression", id, trial });
+      setReport(r.regression);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }
+  return <div className="lensNote">
+    <button disabled={loading} onClick={check}>{loading ? "正在核对…" : "核对真机回归"}</button>
+    {report && <>
+      <p>导航包 {report.bundle} · 候选 {report.candidate} · {report.passed ? "回归通过" : "未通过"}</p>
+      <p>真机 {report.pairs} 对 · 基线通过 {report.baselinePassed} 次 · 更新通过 {report.candidatePassed} 次 ·
+        {report.checksFailed.length ? " 守卫失败 " + report.checksFailed.join("、") : " 7 项守卫通过"}</p>
+      <small>报告 {report.reportId} · 数据集 {report.dataset}</small>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
 function Review({ api, id, entry }: { api: Request; id: string; entry: Pick<Experiment, "trial" | "status" | "note"> }) {
   const [note, setNote] = useState(entry.note ?? "");
   const [status, setStatus] = useState(entry.status ?? "待复核");
@@ -122,7 +150,16 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
   const [count, setCount] = useState(1);
   const [cap, setCap] = useState(list.targets[0]?.cap);
   const [batch, setBatch] = useState<string[]>([]);
+  const [models, setModels] = useState(false);
+  const [frozen, setFrozen] = useState<FrozenBatch>();
   const target = list.targets.find((t) => t.cap === cap);
+  const other = list.targets.find(t => t.cap !== cap && t.model !== target?.model && t.protocol === target?.protocol);
+  const paired = other && call.protocol === (other.protocol === "anthropic" ? "anthropic-messages" : "openai-completions");
+  function resetPair() {
+    setFrozen(undefined);
+    setTrials(undefined);
+    setError("");
+  }
   const parts = call.parts.filter((p) => changes[index].includes(p.id));
   const order = change.order ?? parts.filter((p) => p.kind !== "摘要").map((p) => p.id);
   const suggestions = new Set(
@@ -136,11 +173,21 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
   };
   const toggle = (names: string[], name: string) =>
     names.includes(name) ? names.filter((n) => n !== name) : [...names, name];
-  async function runExperiment(op: "preview" | "judge" | "compare") {
+  async function runExperiment(op: "preview" | "judge" | "compare" | "freeze" | "models") {
     setError("");
     setBusy(true);
     const common = { op, cap, model: target?.model, provider: target?.provider, id: run.id, index, change };
     try {
+      if (op === "freeze" || op === "models") {
+        const pair = { op, ids: [run.id, ...batch], index, repeats: count, baseline: target, candidate: other };
+        if (op === "freeze") {
+          resetPair();
+          setFrozen(await api(pair));
+        } else {
+          setFrozen(undefined);
+          setTrials(await api({ ...pair, dataset: frozen?.dataset }));
+        }
+      }
       if (op === "preview") setSample(await api(common));
       if (op === "judge") setReport(await api({ ...common, chain: detail.chain.map((r) => r.id) }));
       if (op === "compare") setTrials(await api({ ...common, ids: [run.id, ...batch], repeats: count }));
@@ -153,6 +200,11 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
   if (!call.body) return <p>深度采集的文本请求支持编辑和回放。</p>;
   return (
     <fieldset disabled={busy}>
+      {target && <div className="filters">
+        <button aria-pressed={!models} onClick={() => { setModels(false); resetPair(); }}>调整上下文</button>
+        <button aria-pressed={models} onClick={() => { setModels(true); resetPair(); }}>只换模型</button>
+      </div>}
+      {!models && <>
       <div className="row">
         <b>离线消融</b>
         <button className="link" onClick={() => update({ remove: [], edits: {} })}>
@@ -229,16 +281,17 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
           </details>
         </div>
       )}
+      </>}
       {target ? (
         <>
-          <h3>模型复核与对照</h3>
+          <h3>{models ? "基线模型" : "模型复核与对照"}</h3>
           <select
             aria-label="评测模型"
             value={cap}
             onChange={(e) => {
               setCap(e.target.value as typeof cap);
               setReport(undefined);
-              setTrials(undefined);
+              resetPair();
             }}
           >
             {list.targets.map((t) => (
@@ -247,6 +300,8 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
               </option>
             ))}
           </select>
+          {models ? (paired ? <p>候选模型　{other.provider} / {other.model} · {other.protocol}</p>
+            : <p role="alert">请在对话和回复中配置与当前请求同协议的两个不同模型。</p>) : <>
           <p>
             复核发送以下 {detail.chain.length}{" "}
             条关联记录的脱敏原话、请求和执行结果。对照只发送所选轮次的两份快照。模型可能计费，工具调用只记录提议。
@@ -266,6 +321,7 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
               <p>{report.report}</p>
             </div>
           )}
+          </>}
           <details>
             <summary>加入同轮次的回归样本 · 已选 {batch.length}</summary>
             {list.rows
@@ -277,7 +333,7 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
                     checked={batch.includes(r.id)}
                     onChange={() => {
                       setBatch(toggle(batch, r.id));
-                      setTrials(undefined);
+                      resetPair();
                     }}
                   />
                   {r.question ?? r.method} · {time(r.at)}
@@ -290,7 +346,7 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
               value={count}
               onChange={(e) => {
                 setCount(Number(e.target.value));
-                setTrials(undefined);
+                resetPair();
               }}
             >
               {[1, 2, 3, 4, 5].map((n) => (
@@ -299,7 +355,8 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
                 </option>
               ))}
             </select>
-            <button
+            {models ? <button className="primary" disabled={!paired || (batch.length + 1) * count > 10}
+              onClick={() => runExperiment("freeze")}>预览固定快照</button> : <button
               disabled={
                 !sample ||
                 call.parts.some((p) => p.kind === "附件") ||
@@ -309,19 +366,33 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
               onClick={() => runExperiment("compare")}
             >
               发送 A/B 请求 · {(batch.length + 1) * count * 2} 次
-            </button>
+            </button>}
           </div>
-          <small>先预览差异，选择同协议模型。单批上限 10 组。</small>
+          {models ? <small>同一轮次复用上下文和已有工具结果，只记录新提议。单批上限 10 组。</small>
+            : <small>先预览差异，选择同协议模型。单批上限 10 组。</small>}
+          {models && frozen && other && <div className="lensNote">
+            <b>数据集 {frozen.dataset}</b>
+            {frozen.snapshots.map(s => <details key={s.id}>
+              <summary>快照 {s.snapshot} · {s.tools} 个工具 · {s.environment ? "环境 " + s.environment : "无设备环境记录"}</summary>
+              <pre>{json(s.body)}</pre>
+            </details>)}
+            <p>将以上脱敏快照分别发送给 {target.provider} / {target.model} 和 {other.provider} / {other.model}，可能计费。</p>
+            <div className="row"><button onClick={resetPair}>取消</button>
+              <button className="primary" onClick={() => runExperiment("models")}>发送模型对照 · {frozen.snapshots.length * count * 2} 次</button>
+            </div>
+          </div>}
           {trials?.results.map((row) => (
             <div key={row.id} className="lensNote">
               <b>{list.rows.find((r) => r.id === row.id)?.question ?? row.id}</b>
               <div className="compare">
                 {[row.baseline, row.variant].map((v, i) => (
                   <div key={i}>
-                    <b>{i ? "候选" : "基线"}</b>
+                    <b>{i ? "候选" : "基线"} · {models && i ? other?.model : target.model}</b>
                     <p>
                       可评决策 {v.evaluable} · 疑似偏离 {v.drift} · 未完整 {v.incomplete} · 缺后续结果 {v.unfrozen} · 工具提议{" "}
-                      {v.calls} · 均耗时 {v.ms} ms
+                      {v.calls} · 中位 / P95 {v.medianMs} / {v.p95Ms} ms
+                      {v.missingCost < v.results.length && " · 已计费用 ¥" + v.costCny.toFixed(6)}
+                      {v.missingCost > 0 && " · 费用缺测 " + v.missingCost + " 次"}
                     </p>
                     {v.results.map((r, j) => (
                       <details key={j}>
@@ -342,6 +413,7 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
                   </div>
                 ))}
               </div>
+              {models && row.id === run.id && !!run.publicRoutes?.length && <Regression key={"regression-" + row.trial} api={api} id={run.id} trial={row.trial}/>}
               <Review key={row.trial} api={api} id={row.id} entry={row} />
             </div>
           ))}
@@ -426,17 +498,21 @@ function Inspector({
           <p>{run.answer}</p>
         </details>
       )}
-      {run.experiments?.map((item) => (
-        <details key={item.trial}>
+      {run.experiments?.map(item => {
+        const partial = (item.results as {incomplete?:boolean})?.incomplete;
+        return <details key={item.trial}>
           <summary>
             {item.index === undefined ? "模型复核" : "第 " + (item.index + 1) + " 次请求对照"} · {time(item.at)} ·{" "}
-            {item.model} · {item.status ?? "待复核"}
+            {item.model}{item.candidate && " → " + item.candidate.model} · {partial ? "未完成" : item.status ?? "待复核"}
           </summary>
+          {item.candidate && <p>数据集 {item.dataset} · 快照 {item.snapshot} · {item.provider} / {item.model} → {item.candidate.provider} / {item.candidate.model}</p>}
           {item.change !== undefined && <pre>{json(item.change)}</pre>}
           <pre>{json(item.results)}</pre>
-          <Review api={api} id={run.id} entry={item} />
-        </details>
-      ))}
+          {partial && <p role="status">仅保存已返回的结果，重新预览后可另做一组对照。</p>}
+          {item.candidate && !partial && !!run.publicRoutes?.length && <Regression api={api} id={run.id} trial={item.trial} saved={item.regression}/>}
+          {!partial && <Review api={api} id={run.id} entry={item} />}
+        </details>;
+      })}
       {run.events.length > 0 && (
         <details>
           <summary>手机执行轨迹 · {run.events.length} 条</summary>

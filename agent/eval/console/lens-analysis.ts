@@ -334,6 +334,7 @@ export function overview(runs: LensRun[]) {
       pool.set(finding.code, item);
     }
     const input = run.calls.filter((c) => c.input !== undefined);
+    const latest = run.experiments?.at(-1);
     return {
       id: run.id,
       at: run.at,
@@ -342,7 +343,7 @@ export function overview(runs: LensRun[]) {
       route: run.route,
       question: run.question || run.task,
       roleNames: [...new Set(run.calls.map((c) => c.role))],
-      review: run.experiments?.at(-1)?.status,
+      review: (latest?.results as { incomplete?: boolean })?.incomplete ? "未完成" : latest?.status,
       trials: run.experiments?.length,
       outcome: run.outcome,
       calls: run.calls.length,

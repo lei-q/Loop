@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cloudReport } from "./cloud";
 import { knowledgeRef } from "./phone-knowledge";
 import {
   annotate,
@@ -8,11 +9,28 @@ import {
   readLens,
   requireSnapshot,
   type LensRun,
+  type DeviceRegression,
 } from "../../../shared/lens";
 import { inspectRun, overview } from "./lens-analysis";
-import { changeSchema, compare, editable, examples, judge, preview, replayTargets, sender } from "./lens-lab";
+import { changeSchema, compare, editable, examples, fingerprint, judge, preview, replayTargets, sender } from "./lens-lab";
 
+const modelTarget = z.object({
+  cap: z.enum(["chat", "reply"]),
+  model: z.string(),
+  provider: z.string(),
+  revision: z.string(),
+});
+const modelPair = z.object({
+  ids: z.array(z.string()).min(1).max(10),
+  index: z.number().int().nonnegative(),
+  repeats: z.number().int().min(1).max(5),
+  baseline: modelTarget,
+  candidate: modelTarget,
+});
 const request = z.discriminatedUnion("op", [
+  modelPair.extend({ op: z.literal("freeze") }).strict(),
+  modelPair.extend({ op: z.literal("models"), dataset: z.string() }).strict(),
+  z.object({ op: z.literal("regression"), id: z.string(), trial: z.string() }).strict(),
   z.object({ op: z.literal("list") }),
   z.object({ op: z.literal("configure"), mode: z.enum(["off", "stats", "deep"]) }),
   z.object({ op: z.literal("clear") }),
@@ -96,9 +114,47 @@ export async function lensApi(demo: boolean, raw: unknown) {
     return run;
   };
   switch (q.op) {
+    case "regression": {
+      const run = get(q.id);
+      const item = run.experiments?.find((e) => e.trial === q.trial);
+      if (
+        !item?.candidate ||
+        !item.snapshot ||
+        !run.publicRoutes?.length ||
+        (item.results as { incomplete?: boolean }).incomplete
+      )
+        throw Error("需要已完成的模型对照和已执行的公共导航记录");
+      const call = run.calls[item.index!];
+      if (!call || item.snapshot !== fingerprint([run.environment, call.id, call.body, call.decisions]))
+        throw Error("原始证据发生变化，请重新对照");
+      const cloud = await cloudReport();
+      if (cloud.status !== "connected") throw Error(cloud.error);
+      for (const { bundle, candidate } of run.publicRoutes) {
+        const release = cloud.data.releases.find((r) => r.bundleId === bundle && r.candidates.includes(candidate));
+        const result = release?.comparison;
+        if (!release || result?.mode !== "device") continue;
+        const report: DeviceRegression = {
+          bundle,
+          candidate,
+          digest: release.digest,
+          reportId: result.reportId,
+          dataset: result.dataset,
+          passed: result.passed,
+          checksFailed: result.failedChecks,
+          pairs: result.candidate.runs,
+          baselinePassed: result.baseline.passed,
+          candidatePassed: result.candidate.passed,
+        };
+        annotate(run, { regression: { trial: q.trial, report } });
+        return { regression: report };
+      }
+      throw Error("该导航包尚无匹配的真机配对报告");
+    }
     case "review": {
       const run = get(q.id);
-      if (!run.experiments?.some((e) => e.trial === q.trial)) throw Error("找不到实验记录");
+      const item = run.experiments?.find(e => e.trial === q.trial);
+      if (!item) throw Error("找不到实验记录");
+      if (q.status === "通过" && (item.results as {incomplete?: boolean})?.incomplete) throw Error("对照未完成，无法标为通过");
       annotate(run, { review: { trial: q.trial, status: q.status, note: q.note } });
       return { saved: true };
     }
@@ -123,6 +179,75 @@ export async function lensApi(demo: boolean, raw: unknown) {
       const call = get(q.id).calls[q.index];
       if (!call) throw Error("缺少对应的请求");
       return preview(call, q.change);
+    }
+    case "freeze":
+    case "models": {
+      if (q.ids.length * q.repeats > 10 || new Set(q.ids).size !== q.ids.length) throw Error("样本重复或超过 10 组");
+      const resolve = (target: z.infer<typeof modelTarget>) => {
+        const current = sender(target.cap);
+        if (
+          current.model !== target.model ||
+          current.provider !== target.provider ||
+          current.revision !== target.revision
+        )
+          throw Error("模型配置已变化，请刷新后重新预览");
+        return current;
+      };
+      const a = resolve(q.baseline),
+        b = resolve(q.candidate);
+      if (a.anthropic !== b.anthropic || a.model === b.model) throw Error("请选择同协议的两个不同模型");
+      const cases = q.ids.map(get);
+      const snapshots = cases.map((run) => {
+        requireSnapshot(run);
+        const call = run.calls[q.index];
+        if (
+          !call?.body ||
+          !Array.isArray(call.body.messages) ||
+          call.protocol !== (a.anthropic ? "anthropic-messages" : "openai-completions")
+        )
+          throw Error("请选同协议、同轮次的纯文本深度记录");
+        if (call.parts.some((p) => p.kind === "附件") || JSON.stringify(call.body).includes('"omitted":true'))
+          throw Error("含已隐藏附件，请选纯文本请求");
+        const snapshot = fingerprint([run.environment, call.id, call.body, call.decisions]);
+        return { id: run.id, snapshot, environment: run.environment, body: call.body, tools: call.tools.length };
+      });
+      const dataset = fingerprint([snapshots.map((s) => s.snapshot), a.revision, b.revision, q.index, q.repeats]);
+      if (q.op === "freeze") return { dataset, snapshots };
+      if (q.dataset !== dataset) throw Error("快照或模型已变化，请重新预览");
+      const trial = crypto.randomUUID();
+      const results = [];
+      for (const [i, run] of cases.entries()) {
+        const live =
+          (target: z.infer<typeof modelTarget>): typeof a.send =>
+          (body) => {
+            requireSnapshot(run);
+            return resolve(target).send(body);
+          };
+        const experiment = {
+          trial,
+          at: Date.now(),
+          index: q.index,
+          dataset,
+          snapshot: snapshots[i].snapshot,
+          model: a.model,
+          provider: a.provider,
+          candidate: { model: b.model, provider: b.provider },
+        };
+        const result = await compare(
+          run,
+          q.index,
+          { remove: [], edits: {} },
+          q.repeats,
+          live(q.baseline),
+          (partial) => {
+            annotate(run, { experiment: { ...experiment, results: { ...partial, incomplete: true } } });
+          },
+          live(q.candidate),
+        );
+        annotate(run, { experiment: { ...experiment, results: result } });
+        results.push({ id: run.id, trial, ...result });
+      }
+      return { results };
     }
     case "judge":
     case "compare": {
@@ -175,3 +300,4 @@ export type LensResponse = Awaited<ReturnType<typeof lensApi>>;
 export type LensList = Extract<LensResponse, { rows: unknown }>;
 export type LensDetail = Extract<LensResponse, { run: unknown }>;
 export type Experiments = Extract<LensResponse, { results: unknown }>;
+export type FrozenBatch = Extract<LensResponse, { snapshots: unknown }>;
