@@ -12,7 +12,8 @@ const labels: Record<Action, string> = { evaluate: "登记评测", approve: "通
   expand: "扩大灰度", pause: "暂停分发", resume: "恢复分发", withdraw: "撤回更新" };
 const failureNames: Record<string, string> = { perception: "页面识别", task_gap: "任务理解", app_gap: "应用知识缺口", page_gap: "页面知识缺口",
   environment: "设备环境", execution_fault: "执行异常", guard_leak: "守卫漏拦", judge_error: "核验错误", capability_gap: "能力缺口", other: "其他" };
-const date = (v: string) => new Date(v).toLocaleString("zh-CN", { hour12: false });
+const percentage = (value: number) => Number((100 * value).toFixed(2));
+const date = (v: string | number) => new Date(v).toLocaleString("zh-CN", { hour12: false });
 
 function availableActions(r: ReleaseRow, role: Role): Action[] {
   if (r.expired) return role === "publisher" && r.published && r.stage !== "withdrawn" ? ["withdraw"] : [];
@@ -62,20 +63,31 @@ function ReleasePanel({ row, data, loading, submit }: {
   const next = [1, 10, 50, 100].find(v => v > row.percent);
   const metrics = row.metrics;
   const stage = row.health?.metrics;
+  const monitoring = ["internal", "live", "paused"].includes(row.stage);
+  const health = row.health;
+  const missing = Math.max(0, health?.minInstalls - (stage?.used ?? 0));
   return <section>
     <div className="row"><h2>{row.expired && "已过期 · "}{stages[row.stage]}{row.percent ? " · " + row.percent + "%" : ""}</h2><code>{row.bundleId}</code></div>
     {row.renews && <p>续发自 <code>{row.renews}</code> · 独立审核与撤回</p>}
     <p>{row.fixtures} 份回放样本 · {row.candidates.length} 项候选 · {date(row.expires)} 到期</p>
     {row.evidence && <p>审核记录 {row.evidence} · {row.reviewer}</p>}
     {row.stage === "paused" && row.pauseReason && <p role="alert">暂停记录 · {row.pauseReason}</p>}
-    {stage && ["internal", "live", "paused"].includes(row.stage) && <p>{row.stage === "paused" ? "暂停时" : "本阶段"}
-      {stage.basis === "eligible" ? "更新组适用任务" : "实际使用任务"} · {stage.used} 个安装 · 独立成功 {stage.success} / {stage.runs}
-      {row.health.rate === null ? " · 暂无样本" : "（" + (100 * row.health.rate).toFixed(1) + "%）"} · 最低要求 {(100 * row.health.floor).toFixed(1)}%
-      {!row.health.enough && " · 等待样本或观察期"}{stage.runs > stage.priced && " · 费用缺测 " + (stage.runs - stage.priced) + " 次"}
-      {row.health.missingPrice && " · 扩量要求费用完整"}</p>}
-    {row.health?.missingBaseline && ["internal", "live", "paused"].includes(row.stage) &&
-      <p role="status">R{row.health.revision} 同批基线不足 · 每种环境的对照组和更新组各需 {row.health.minInstalls} 个独立安装</p>}
-    {!!row.health?.cohorts?.length && ["internal", "live", "paused"].includes(row.stage) && <details className="cloudEntry">
+    {stage && monitoring && <>
+      <p>{row.stage === "paused" ? "暂停时" : "本阶段"}{stage.basis === "eligible" ? "更新组适用任务" : "实际使用任务"}
+       　{stage.used} / {health.minInstalls} 个安装{missing > 0 && " · 还差 " + missing + " 个"}
+       　独立成功 {stage.success} / {stage.runs}
+        {health.rate === null ? " · 暂无样本" : "（" + (100 * health.rate).toFixed(1) + "%）"} · 最低要求 {(100 * health.floor).toFixed(1)}%</p>
+      {health.observationEndsAt != null && <p>
+        {health.observed ? "观察期已满" : "观察期至 " + date(health.observationEndsAt)}
+        {health.maxSuccessDrop != null && " · 通过率较对照最多下降 " + percentage(health.maxSuccessDrop) + " 个百分点"}
+        {health.maxCostIncrease != null && " · 平均费用增幅上限 " + percentage(health.maxCostIncrease) + "%"}</p>}
+      {health.missingBaseline && <p role="status">{row.percent === 100 ? "全量前对照" : "同批对照"} · R{health.controlRevision}
+       　每种环境需对照组 {health.controlMinInstalls ?? health.minInstalls} 个安装、更新组 {health.minInstalls} 个安装，样本不足</p>}
+      {(stage.runs > stage.priced || health.missingPrice) && <p>
+        {stage.runs > stage.priced && "本阶段费用缺测 " + (stage.runs - stage.priced) + " 次　"}
+        {health.missingPrice && (row.percent === 100 ? "费用对照数据不完整" : "扩量要求费用完整")}</p>}
+    </>}
+    {!!health?.cohorts?.length && monitoring && <details className="cloudEntry">
       <summary>核对{row.percent === 100 ? "全量前" : "同批"}基线 · R{row.health.controlRevision} · {row.health.cohorts.length} 种环境</summary>
       {row.health.cohorts.map(group => <div key={[group.version,group.language,group.layout].join("/")}>
         <b>{group.version} · {group.language} · {group.layout === "portrait" ? "竖屏" : group.layout === "landscape" ? "横屏" : "方屏"}</b>

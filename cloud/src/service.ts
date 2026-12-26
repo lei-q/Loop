@@ -17,7 +17,7 @@ import {
 } from "./protocol.ts";
 import { CloudStore, type AuditEntry, type InstallationRecord, type ResearchItem, type Usage } from "./store.ts";
 import { validatePackageServer } from "./validate.ts";
-import { DEFAULT_ROLLOUT, initialRelease, inCohort, pauseIfRegressed, releaseDecision, releaseEffects, releaseMetrics, rolloutHealth, type Member, type ReleaseAction, type RolloutPolicy } from "./release.ts";
+import { DEFAULT_ROLLOUT, initialRelease, inCohort, pauseIfRegressed, releaseDecision, releaseEffects, releaseMetrics, rolloutHealth, validRollout, type Member, type ReleaseAction, type RolloutPolicy } from "./release.ts";
 
 /**
  * 云端进化服务（P0 本地实现）：接收上报包 → 服务端二次校验/隐私门 → 幂等入库 →
@@ -106,18 +106,12 @@ export class EvolutionCloudService {
       throw Error("无效的候选成功率");
     if (config.minInstalls !== undefined && (!Number.isSafeInteger(config.minInstalls) || config.minInstalls < 2))
       throw Error("候选至少需要两个独立来源");
-    if (!Number.isSafeInteger(this.policy.minInstalls) || this.policy.minInstalls < 1 ||
-        [this.policy.baselineSuccessRate, this.policy.maxSuccessDrop].some(n => n !== undefined && (!Number.isFinite(n) || n < 0 || n > 1)) ||
-        (this.policy.maxSuccessDrop !== undefined && this.policy.baselineSuccessRate === undefined && !this.policy.requireBaseline) ||
-        (this.policy.baselineCostMicros !== undefined && (!Number.isSafeInteger(this.policy.baselineCostMicros) || this.policy.baselineCostMicros < 0)) ||
+    if (!validRollout(this.policy) ||
         !Array.isArray(this.policy.internal) || this.policy.internal.some(id => typeof id !== "string" || !/^anon-[0-9a-f]{24}$/.test(id)) ||
         (this.policy.internalControl !== undefined && (!Array.isArray(this.policy.internalControl) ||
           this.policy.internalControl.some(id=>typeof id !== "string" || !/^anon-[0-9a-f]{24}$/.test(id) || this.policy.internal.includes(id)))) ||
         [config.bundleTtlDays,config.proposalTtlDays].some(n=>n!==undefined && (!Number.isSafeInteger(n) || n<1)) ||
-        (config.retentionDays !== undefined && (!Number.isSafeInteger(config.retentionDays) || config.retentionDays < 1)) ||
-        !Number.isFinite(this.policy.maxCostIncrease) || this.policy.maxCostIncrease < 0 ||
-        !Number.isSafeInteger(this.policy.observationMs) || this.policy.observationMs < 0 ||
-        !Number.isFinite(this.policy.minSuccessRate) || !(this.policy.minSuccessRate > 0 && this.policy.minSuccessRate <= 1)) throw Error("无效的灰度策略");
+        (config.retentionDays !== undefined && (!Number.isSafeInteger(config.retentionDays) || config.retentionDays < 1))) throw Error("无效的灰度策略");
     const members = config.members ?? [];
     if (config.clientServiceToken !== undefined &&
         (typeof config.clientServiceToken !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(config.clientServiceToken) || members.some(m => m.token === config.clientServiceToken) ||
@@ -533,7 +527,7 @@ export class EvolutionCloudService {
   /** 观察窗口可能在最后一条回执之后结束。下一次拉取或变更发布状态之前复核。 */
   private checkRollouts(now: number) {
     for (const release of this.store.releases()) {
-      if (now - Date.parse(release.at) >= this.policy.observationMs) pauseIfRegressed(this.store, release, now, this.policy);
+      pauseIfRegressed(this.store, release, now, this.policy);
     }
   }
 

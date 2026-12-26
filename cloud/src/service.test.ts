@@ -954,6 +954,7 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
         minInstalls: 1,
         observationMs: 1000,
         baselineCostMicros: 50,
+        stages: { 1: { observationMs: 1500 }, 10: { minSuccessRate: 0.99 }, 100: { minInstalls: 2, maxCostIncrease: 0.05 } },
       },
     });
     t.after(() => service.close());
@@ -1050,6 +1051,10 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     const live = start(c);
     now += 1100;
     assert.ok(live(1, 1, 60).ok);
+    assert.equal(current().stage, "live");
+    assert.equal(current().health.observed, false);
+    now += 400;
+    service.maintain();
     assert.match(current().pauseReason!, /平均费用/);
     assert.equal(service.manage({ bundleId, action: "resume", revision: current().revision }, admin).status, 200);
     const controlId = Array.from({ length: 256 }, (_, i) => "anon-" + i.toString(16).padStart(24, "0"))
@@ -1058,16 +1063,22 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.ok(service.register("inst-" + controlId.slice(5), controlId, source.publicPem));
     for (const percent of [10, 50, 100]) {
       const base = start(source), changed = start(c);
-      now += 1100;
+      now += current().health.observationMs;
       assert.ok(base(1).ok && changed(1).ok);
       assert.equal(advance().release?.percent, percent);
+      assert.equal(current().health.floor, percent === 10 ? 0.99 : 0.95);
     }
     const full = start(c);
     const state = current();
     assert.equal(state.health.controlRevision, state.revision - 1);
     assert.equal(state.health.cohorts[0]?.control?.cost, 40);
+    assert.equal(state.health.minInstalls, 2);
+    assert.equal(state.health.controlMinInstalls, 1);
+    const fullSecond = start(source);
     now += 1100;
-    assert.ok(full(1, 1, 46).ok);
+    assert.ok(full(1, 1, 43).ok);
+    assert.equal(current().stage, "live");
+    assert.ok(fullSecond(1, 1, 43).ok);
     assert.equal(current().stage, "paused");
     assert.match(current().pauseReason!, /全量前对照/);
   });
@@ -1115,6 +1126,97 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.equal(service.pullBundles(query).bundles.length, 0);
     assert.equal(service.overview(admin).releases[0]?.stage, "withdrawn");
     service.close();
+  });
+
+  test("阶段门槛写入审计，重启沿用本批，恢复分发按新配置重新观察", (t) => {
+    const a = newInstall(),
+      b = newInstall(),
+      c = newInstall();
+    const dataDir = mkdtempSync(join(tmpdir(), "loop-stages-"));
+    let now = NOW;
+    const open = (minInstalls: number) =>
+      makeService([a, b, c], {
+        dataDir,
+        now: () => now,
+        rollout: {
+          internal: [c.anonymousId],
+          observationMs: 86400000,
+          baselineSuccessRate: 1,
+          stages: { internal: { minInstalls, observationMs: 250, maxSuccessDrop: 0.02 } },
+        },
+      });
+    let service = open(1);
+    t.after(() => service.close());
+    for (const client of [a, b])
+      assert.equal(ingest(service, searchPackage(client, ["entered"])).body.status, "accepted");
+    const { admin, bundleId } = publishNavigation(service);
+    const audit = service.auditLog().at(-1)!.detail!;
+    assert.equal(JSON.stringify(audit).includes(c.anonymousId), false);
+    assert.equal((audit.thresholds as { minInstalls: number }).minInstalls, 1);
+    service.close();
+    service = open(3);
+    const current = () => service.overview(admin).releases[0]!;
+    const query = { installationId: c.anonymousId, appHash: appHashOf(APP), engineMajor: 0 };
+    const offer = service.pullBundles(query).opportunity!;
+    assert.equal(current().health.minInstalls, 1);
+    assert.equal(current().health.floor, 0.98);
+    assert.equal(current().health.observationEndsAt, NOW + 250);
+    assert.ok(service.receipt(bundleId, { installationId: c.anonymousId, status: "installed" }).ok);
+    assert.ok(
+      service.receipt(bundleId, {
+        installationId: c.anonymousId,
+        status: "effect",
+        sinceMs: now,
+        throughMs: now,
+        effect: {
+          revision: offer.revision,
+          ...offer.profiles[0]!,
+          eligible: 2,
+          hit: 1,
+          independent: 1,
+          verified: 2,
+          fallback: 0,
+          human: 0,
+          aborted: 0,
+          environment: 0,
+          decisions: 6,
+          reviews: 2,
+          screenshots: 6,
+          steps: 6,
+          tokens: 20,
+          costMicros: 80,
+          priced: 2,
+          durationMs: 2400,
+        },
+      }).ok,
+    );
+    now += 249;
+    assert.equal(service.pullBundles(query).bundles.length, 1);
+    now++;
+    assert.equal(service.pullBundles(query).bundles.length, 0);
+    assert.equal(current().stage, "paused");
+    assert.equal(service.manage({ bundleId, action: "resume", revision: current().revision }, admin).status, 200);
+    assert.equal(current().health.minInstalls, 3);
+    assert.equal(current().health.observationEndsAt, now + 250);
+    assert.equal(current().health.metrics.runs, 0);
+  });
+
+  test("拒绝未知灰度阶段、越界门槛和绕过同环境对照的配置", () => {
+    for (const stages of [
+      null,
+      [],
+      { 2: {} },
+      { internal: null },
+      { 1: { minInstalls: 0 } },
+      { 10: { observationMs: -1 } },
+      { 50: { minSuccessRate: 1.1 } },
+      { 100: { maxCostIncrease: -0.2 } },
+      { 10: { maxSuccessDrop: 2 } },
+      { 10: { requireBaseline: false } },
+      { 50: { typo: 4 } },
+    ]) {
+      assert.throws(() => makeService([], { rollout: { stages } as CloudServiceConfig["rollout"] }), /无效的灰度策略/);
+    }
   });
 
   test("分组稳定、部分安装失败和失败率降级，观察期满后拉取前暂停", t => {

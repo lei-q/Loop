@@ -21,8 +21,9 @@ export type Release = {
   published?: boolean;
   pauseReason?: string;
   pausedHealth?: ReturnType<typeof rolloutHealth>;
+  thresholds?: RolloutThresholds;
   /** 全量阶段没有未领包人群，沿用最后一次扩量前冻结的同环境对照。 */
-  fullBaseline?: { revision: number; groups: ReturnType<typeof compareCohorts> };
+  fullBaseline?: { revision: number; minInstalls?: number; groups: ReturnType<typeof compareCohorts> };
 };
 export interface ReleaseAction {
   bundleId: string;
@@ -31,10 +32,8 @@ export interface ReleaseAction {
   report?: Evaluation;
   evidence?: string;
 }
-export interface RolloutPolicy {
+interface RolloutThresholds {
   requireBaseline?: boolean;
-  internal: string[];
-  internalControl?: string[];
   minInstalls: number;
   observationMs: number;
   minSuccessRate: number;
@@ -43,9 +42,94 @@ export interface RolloutPolicy {
   baselineSuccessRate?: number;
   maxSuccessDrop?: number;
 }
+const percentages = [1, 10, 50, 100] as const;
+type RolloutStage = "internal" | (typeof percentages)[number];
+export interface RolloutPolicy extends RolloutThresholds {
+  internal: string[];
+  internalControl?: string[];
+  stages?: Partial<Record<RolloutStage, Partial<Omit<RolloutThresholds, "requireBaseline">>>>;
+}
 export const DEFAULT_ROLLOUT: RolloutPolicy = {
-  internal: [], minInstalls: 20, observationMs: 86_400_000, minSuccessRate: 0.95, maxCostIncrease: 0.1,
+  internal: [],
+  minInstalls: 20,
+  observationMs: 86_400_000,
+  minSuccessRate: 0.95,
+  maxCostIncrease: 0.1,
 };
+
+function thresholdsFor(policy: RolloutPolicy, percent: number): RolloutThresholds {
+  const stage = percentages.find((value) => value === percent) ?? "internal";
+  const {
+    requireBaseline,
+    minInstalls,
+    observationMs,
+    minSuccessRate,
+    maxCostIncrease,
+    baselineCostMicros,
+    baselineSuccessRate,
+    maxSuccessDrop,
+  } = policy;
+  return {
+    requireBaseline,
+    minInstalls,
+    observationMs,
+    minSuccessRate,
+    maxCostIncrease,
+    baselineCostMicros,
+    baselineSuccessRate,
+    maxSuccessDrop,
+    ...policy.stages?.[stage],
+  };
+}
+
+function validThresholds(t: RolloutThresholds) {
+  return (
+    Number.isSafeInteger(t.minInstalls) &&
+    t.minInstalls >= 1 &&
+    Number.isSafeInteger(t.observationMs) &&
+    t.observationMs >= 0 &&
+    Number.isFinite(t.minSuccessRate) &&
+    t.minSuccessRate > 0 &&
+    t.minSuccessRate <= 1 &&
+    Number.isFinite(t.maxCostIncrease) &&
+    t.maxCostIncrease >= 0 &&
+    [t.baselineSuccessRate, t.maxSuccessDrop].every(
+      (n) => n === undefined || (Number.isFinite(n) && n >= 0 && n <= 1),
+    ) &&
+    (t.maxSuccessDrop === undefined || t.baselineSuccessRate !== undefined || t.requireBaseline === true) &&
+    (t.baselineCostMicros === undefined || (Number.isSafeInteger(t.baselineCostMicros) && t.baselineCostMicros >= 0))
+  );
+}
+
+export function validRollout(policy: RolloutPolicy): boolean {
+  if (!validThresholds(policy)) return false;
+  if (policy.stages === undefined) return true;
+  if (!policy.stages || typeof policy.stages !== "object" || Array.isArray(policy.stages)) return false;
+  const fields = [
+    "minInstalls",
+    "observationMs",
+    "minSuccessRate",
+    "maxSuccessDrop",
+    "maxCostIncrease",
+    "baselineCostMicros",
+    "baselineSuccessRate",
+  ];
+  return Object.entries(policy.stages).every(
+    ([stage, values]) =>
+      (stage === "internal" || percentages.some((n) => String(n) === stage)) &&
+      !!values &&
+      typeof values === "object" &&
+      !Array.isArray(values) &&
+      Object.keys(values).every((key) => fields.includes(key)) &&
+      validThresholds({ ...policy, ...values }),
+  );
+}
+
+function activeThresholds(release: Release, policy: RolloutPolicy) {
+  const thresholds = release.thresholds ?? thresholdsFor(policy, release.percent);
+  // 迁移到生产网关后，历史批次同样需要同环境对照。
+  return { ...thresholds, requireBaseline: !!(policy.requireBaseline || thresholds.requireBaseline) };
+}
 
 export function initialRelease(bundle: BuiltinBundle): Release {
   return { bundleId: bundle.bundleId, revision: 0, stage: "pending", percent: 0, at: bundle.issuedAt };
@@ -163,7 +247,7 @@ interface CohortComparison {
   enough: boolean;
   priced: boolean;
 }
-function compareCohorts(store: CloudStore, release: Release, policy: RolloutPolicy): CohortComparison[] {
+function compareCohorts(store: CloudStore, release: Release, policy: RolloutThresholds): CohortComparison[] {
   const bundle = store.bundle(release.bundleId)?.bundle;
   const profiles = searchProfiles(bundle?.candidates ?? []);
   const records = releaseEffects(store, release.bundleId).filter(e => e.revision === release.revision);
@@ -185,7 +269,8 @@ function compareCohorts(store: CloudStore, release: Release, policy: RolloutPoli
     const control = frozen ? frozen.control : arm("control");
     const update = arm("update");
     let reason: string | null = null;
-    const enough = !!update && !!control && Math.min(update.installs, control.installs) >= policy.minInstalls;
+    const controlMin = release.fullBaseline?.minInstalls ?? policy.minInstalls;
+    const enough = !!update && !!control && update.installs >= policy.minInstalls && control.installs >= controlMin;
     if (update && control && enough) {
       if (update.independent < policy.minSuccessRate) reason = "分组独立成功率低于要求";
       else if (update.rate + (policy.maxSuccessDrop ?? 0) < control.rate) reason = frozen ? "任务通过率低于全量前对照" : "任务通过率低于同批对照";
@@ -196,7 +281,8 @@ function compareCohorts(store: CloudStore, release: Release, policy: RolloutPoli
   });
 }
 
-export function rolloutHealth(store: CloudStore, release: Release, now: number, policy: RolloutPolicy) {
+export function rolloutHealth(store: CloudStore, release: Release, now: number, plan: RolloutPolicy) {
+  const policy = activeThresholds(release, plan);
   const metrics = stageMetrics(store, release);
   const observed = now - Date.parse(release.at) >= policy.observationMs;
   const cohorts = policy.requireBaseline ? compareCohorts(store, release, policy) : [];
@@ -210,12 +296,17 @@ export function rolloutHealth(store: CloudStore, release: Release, now: number, 
   if (enough && rate !== null && rate < floor) reason = "独立成功率低于要求";
   else if (enough && !missingPrice && policy.baselineCostMicros !== undefined && metrics.averageCostMicros !== null &&
     metrics.averageCostMicros > policy.baselineCostMicros * (1 + policy.maxCostIncrease)) reason = "平均费用超过要求";
-  return { metrics, enough, rate, floor, missingPrice, missingBaseline, reason, cohorts,
+  return { metrics, enough, rate, floor, missingPrice, missingBaseline, reason, cohorts, observed,
+    observationMs: policy.observationMs, observationEndsAt: Date.parse(release.at) + policy.observationMs,
+    controlMinInstalls: release.fullBaseline?.minInstalls ?? policy.minInstalls,
+    maxCostIncrease: policy.requireBaseline || policy.baselineCostMicros !== undefined ? policy.maxCostIncrease : null,
+    maxSuccessDrop: policy.requireBaseline ? policy.maxSuccessDrop ?? 0 : null,
     minInstalls: policy.minInstalls, revision: release.revision, controlRevision: release.fullBaseline?.revision ?? release.revision };
 }
 
 export function pauseIfRegressed(store: CloudStore, release: Release, now: number, policy: RolloutPolicy) {
   if (release.stage !== "internal" && release.stage !== "live") return;
+  if (now - Date.parse(release.at) < activeThresholds(release, policy).observationMs) return;
   const { reason } = rolloutHealth(store, release, now, policy);
   if (!reason) return;
   releaseDecision(store, { action: "pause", bundleId: release.bundleId, revision: release.revision },
@@ -290,8 +381,8 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
       }
       if (health.cohorts.length) comparison = health.cohorts;
       next.stage = "live";
-      next.percent = [1, 10, 50, 100].find(n => n > current.percent)!;
-      if (next.percent === 100 && comparison) next.fullBaseline = { revision: current.revision, groups: comparison };
+      next.percent = percentages.find(n => n > current.percent)!;
+      if (next.percent === 100 && comparison) next.fullBaseline = { revision: current.revision, minInstalls: health.minInstalls, groups: comparison };
       break;
     }
     case "pause":
@@ -313,6 +404,7 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
     default: return invalid;
   }
   if (next.stage === "live" || next.stage === "internal") {
+    next.thresholds = thresholdsFor(policy, next.percent);
     const prior = store.receipts().filter(r => r.bundleId === next.bundleId && r.status === "usage" && r.counters);
     next.baseline = Object.fromEntries(prior.map(r => [r.installationId, r.counters!]));
     next.baselineSince = Object.fromEntries(prior.map(r => [r.installationId, r.sinceMs ?? 0]));
@@ -320,7 +412,7 @@ export function releaseDecision(store: CloudStore, op: ReleaseAction, actor: Mem
   store.saveRelease(next);
   store.audit({ at: next.at, kind: "release", bundleId: op.bundleId,
     detail: { actor: actor.name, action: op.action, revision: next.revision, stage: next.stage, percent: next.percent,
-      evidence: next.evidence, reportId: next.reportId,
+      evidence: next.evidence, reportId: next.reportId, thresholds: next.thresholds,
       ...(comparison ? { comparison, fromRevision: current.revision } : {}) } });
   const { baseline: _baseline, baselineSince: _since, ...publicRelease } = next;
   return { status: 200, release: publicRelease };

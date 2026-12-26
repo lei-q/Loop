@@ -39,6 +39,18 @@ Cloud 按安装取最新快照，以各安装入口成功率的算术平均值�
 
 ### 灰度观察与回退
 
+在 rollout.stages 下用 internal、1、10、50、100 分别覆盖各阶段的 minInstalls、observationMs、minSuccessRate、maxSuccessDrop、maxCostIncrease 和两项静态基线。未填写的值继承 rollout。以下为配置格式示例，现场取值需用已授权的试点数据确定。
+
+    "stages": {
+      "internal": { "minInstalls": 2, "observationMs": 86400000 },
+      "1": { "minInstalls": 20, "observationMs": 172800000 },
+      "10": { "minSuccessRate": 0.97 },
+      "50": { "maxCostIncrease": 0.08 },
+      "100": { "minInstalls": 50, "maxCostIncrease": 0.05 }
+    }
+
+本批的有效门槛随发布、扩量或恢复分发写入版本记录和审计。重启后按原门槛判断当前批次。全量阶段更新组采用 100% 的样本门槛，冻结的对照沿用 50% 阶段门槛。生产网关始终核对同环境对照。调试台在版本详情显示所差安装数、观察截止时间、通过率和费用限制。暂停后保留当时的证据。
+
 启用客户端网关的发布服务按同包、同批次、应用版本、语言和布局比较对照组与更新组。联调时可设 `rollout.requireBaseline` 启用相同检查。每种环境两组分别达到 `rollout.minInstalls` 且费用完整才能扩量。整项通过率相对对照允许下降 `maxSuccessDrop`（默认 0），费用相对增长上限为 `maxCostIncrease`。扩量时把比较结果写入审计。全量后以最后一个非全量批次的对照为固定基线。仅支持已签发分组的导航包参与此类扩量。
 
 配置 `rollout.internalControl` 选择与内测安装互斥的对照安装。灰度期使用稳定的安装分组。服务签发绑定安装、应用摘要、发布批次和适用环境的分组记录。仅在结构化样本档上报分组统计，按首次收到该批次到切换批次或过期的时间窗口计算。对照组只获得分组和版本信息，仍可使用此前已发布的兼容版本。
