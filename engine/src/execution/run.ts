@@ -168,6 +168,12 @@ export class Run {
     return this._lastEventAt;
   }
 
+  get executedSteps(): number {
+    let count = 0;
+    for (const request of this.requests.values()) if (request.executed) count++;
+    return count;
+  }
+
   get lastSeq(): number {
     return this._lastSeq;
   }

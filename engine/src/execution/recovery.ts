@@ -36,7 +36,7 @@ export function sweepUnfinished(root: string, writer: TrajectoryWriter, opts: { 
       const plan = rec.run.recoveryPlan(opts.now)!;
       if (plan.compensations.length === 0 && plan.next.kind === "end") {
         const cost = events.reduce((n, e) => n + (e.type === "ModelCalled" ? e.payload.cost : 0), 0);
-        const payload: Payloads["RunFinished"] = { outcome: "aborted", self_reported: "unknown", steps: rec.run.lastSeq, cost, prelim_failure_tag: null };
+        const payload: Payloads["RunFinished"] = { outcome: "aborted", self_reported: "unknown", steps: rec.run.executedSteps, cost, prelim_failure_tag: null };
         rec.record({ type: "RunFinished", source: "execution", causation_id: null, subgoal_id: null, payload });
         out.push({ runId, result: "aborted", plan, scope, deviceId: events[0]!.device_id });
       } else {
@@ -112,7 +112,7 @@ export async function recoverRun(
   const end = (): void => {
     const events = readRun(deps.root, scope, runId).events;
     const cost = events.reduce((n, e) => n + (e.type === "ModelCalled" ? e.payload.cost : 0), 0);
-    const payload: Payloads["RunFinished"] = { outcome: "aborted", self_reported: "unknown", steps: rec.run.lastSeq, cost, prelim_failure_tag: null };
+    const payload: Payloads["RunFinished"] = { outcome: "aborted", self_reported: "unknown", steps: rec.run.executedSteps, cost, prelim_failure_tag: null };
     rec.record({ type: "RunFinished", source: "execution", causation_id: null, subgoal_id: null, payload });
   };
 

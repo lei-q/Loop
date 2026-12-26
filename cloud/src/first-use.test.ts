@@ -347,6 +347,7 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
       ["update", env.version, "portrait", 1, 1, 1, 1, 3],
     ],
   );
+  assert.deepEqual(effects.map(e => e.steps), [3, 3]);
   const { arm: _arm, installs: _installs, ...controlEffect } = effects[0]!;
   const reportControl = (patch: object) =>
     service.receipt(bundleId, {

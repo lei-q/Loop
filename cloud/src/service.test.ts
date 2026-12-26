@@ -667,6 +667,142 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.deepEqual(service.pullBundles(query).bundles, []);
   });
 
+  test("导航包按更新组全部适用任务放量，过往批次、使用回执和对照组不能抬高成功率", (t) => {
+    const a = newInstall(),
+      b = newInstall(),
+      c = newInstall(),
+      d = newInstall();
+    let now = NOW;
+    const service = makeService([a, b, c, d], {
+      now: () => now,
+      members: [],
+      rollout: {
+        internal: [c.anonymousId],
+        internalControl: [d.anonymousId],
+        minInstalls: 1,
+        observationMs: 1000,
+        baselineCostMicros: 50,
+      },
+    });
+    t.after(() => service.close());
+    for (const client of [a, b])
+      assert.equal(ingest(service, searchPackage(client, ["entered"])).body.status, "accepted");
+    const admin = { name: "publisher", role: "publisher" as const };
+    const reviewer = { name: "reviewer", role: "reviewer" as const };
+    const current = () => service.overview(admin).releases[0]!;
+    const { bundleId, digest, candidates } = current();
+    const report = {
+      reportId: "eval-test-123",
+      bundleId,
+      digest,
+      dataset: "set-0123456789abcdef",
+      mode: "device" as const,
+      checks: {
+        oldLayout: true,
+        ambiguous: true,
+        inputFocus: true,
+        commit: true,
+        crossApp: true,
+        duplicate: true,
+        rollback: true,
+      },
+      pairs: [1, 2].map((i) => ({
+        id: "pair-0123456789abcde" + i,
+        environment: "env-0123456789abcdef",
+        candidateId: candidates[0]!,
+        baseline: { passed: true, decisions: 4, ms: 2100, costMicros: 50 },
+        candidate: { passed: true, decisions: 3, ms: 1200, costMicros: 40 },
+        hit: true,
+      })),
+    };
+    assert.equal(service.manage({ bundleId, revision: 0, action: "evaluate", report }, reviewer).status, 200);
+    assert.equal(
+      service.manage({ bundleId, revision: 1, action: "approve", evidence: report.reportId }, reviewer).status,
+      200,
+    );
+    assert.equal(service.manage({ bundleId, revision: 2, action: "publish" }, admin).status, 200);
+    const advance = () => service.manage({ bundleId, action: "expand", revision: current().revision }, admin);
+    function start(client: Install) {
+      const installationId = client.anonymousId;
+      const offer = service.pullBundles({ installationId, appHash: appHashOf(APP), engineMajor: 0 }).opportunity!;
+      const sinceMs = now;
+      const hit = offer.arm === "update" ? 1 : 0;
+      if (hit) assert.ok(service.receipt(bundleId, { installationId, status: "installed" }).ok);
+      return (eligible: number, priced = eligible, costMicros = 40 * priced) =>
+        service.receipt(bundleId, {
+          installationId,
+          status: "effect",
+          sinceMs,
+          throughMs: now,
+          effect: {
+            revision: offer.revision,
+            ...offer.profiles[0]!,
+            eligible,
+            hit,
+            independent: hit,
+            verified: eligible,
+            fallback: 0,
+            human: 0,
+            aborted: 0,
+            environment: 0,
+            decisions: 3,
+            reviews: 1,
+            screenshots: 3,
+            steps: 3,
+            tokens: 10,
+            costMicros,
+            priced,
+            durationMs: 1200,
+          },
+        });
+    }
+    const update = start(c),
+      control = start(d);
+    now += 1100;
+    assert.ok(
+      service.receipt(bundleId, {
+        installationId: c.anonymousId,
+        status: "usage",
+        sinceMs: NOW,
+        throughMs: now,
+        counters: {
+          success: 1,
+          failed: 0,
+          verified: 1,
+          fallback: 0,
+          incident: 0,
+          costMicros: 40,
+          priced: 1,
+          decisions: 3,
+          durationMs: 1200,
+        },
+      }).ok,
+    );
+    assert.ok(control(20).ok);
+    assert.equal(advance().status, 409);
+    assert.equal(current().health.metrics.runs, 0);
+    assert.ok(update(4).ok);
+    assert.equal(current().stage, "paused");
+    assert.equal(current().health.rate, 0.25);
+    assert.equal(current().health.metrics.verified, 4);
+    assert.equal(service.manage({ bundleId, action: "resume", revision: 4 }, admin).status, 200);
+    const next = start(c);
+    now += 1100;
+    assert.ok(update(5).ok);
+    assert.equal(current().health.metrics.runs, 0);
+    assert.ok(next(1, 0).ok);
+    assert.equal(current().health.missingPrice, true);
+    assert.equal(advance().status, 409);
+    now++;
+    assert.ok(next(1).ok);
+    assert.equal(advance().release?.percent, 1);
+    assert.equal(current().health.rate, null);
+    const live = start(c);
+    now += 1100;
+    assert.ok(live(1, 1, 60).ok);
+    assert.match(current().pauseReason!, /平均费用/);
+  });
+
   test("发布按阶段核对样本和成本，重复回执幂等，事故触发撤回", () => {
     const a = newInstall(), b = newInstall(), c = newInstall();
     let now = NOW;

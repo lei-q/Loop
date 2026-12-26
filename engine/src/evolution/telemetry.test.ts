@@ -95,6 +95,7 @@ describe("进化周期遥测摘要（Task 1）", () => {
     assert.equal(s!.playbookId, "pb-1");
     assert.equal(s!.modelCalls, 1);
     assert.equal(s!.actionCount, 1);
+    assert.equal(s!.steps, 1);
     assert.equal(s!.changedActions, 1);
     assert.equal(s!.cost, 0.01);
     const text = JSON.stringify(s);

@@ -117,9 +117,39 @@ export function releaseMetrics(store: CloudStore, release: Release, since = "") 
   };
 }
 
-/** 观察期与使用分母达标后才按比例判定。事故由回执入口即时处理。 */
+/** 导航包按签发批次汇总所有符合条件的更新组任务。旧格式包没有分组，仍使用执行回执差量。 */
+function stageMetrics(store: CloudStore, release: Release) {
+  const usage = releaseMetrics(store, release, release.at);
+  const bundle = store.bundle(release.bundleId)?.bundle;
+  if (!bundle?.candidates.some(c => c.navigation)) return { ...usage, basis: "usage" as const };
+
+  const installs = new Set<string>();
+  let runs = 0, success = 0, verified = 0, fallback = 0, priced = 0, cost = 0, decisions = 0, ms = 0;
+  for (const row of store.receipts()) {
+    const effect = row.effect;
+    if (row.bundleId !== release.bundleId || row.arm !== "update" || effect?.revision !== release.revision) continue;
+    installs.add(row.installationId);
+    runs += effect.eligible;
+    success += effect.independent;
+    verified += effect.verified;
+    fallback += effect.fallback;
+    priced += effect.priced;
+    cost += effect.costMicros;
+    decisions += effect.decisions;
+    ms += effect.durationMs;
+  }
+  return {
+    ...usage,
+    basis: "eligible" as const,
+    used: installs.size, runs, success, verified, fallback, failed: runs - verified, priced,
+    averageCostMicros: priced ? cost / priced : null,
+    averageDecisions: runs ? decisions / runs : null,
+    averageMs: runs ? ms / runs : null,
+  };
+}
+
 export function rolloutHealth(store: CloudStore, release: Release, now: number, policy: RolloutPolicy) {
-  const metrics = releaseMetrics(store, release, release.at);
+  const metrics = stageMetrics(store, release);
   const enough = now - Date.parse(release.at) >= policy.observationMs && metrics.used >= policy.minInstalls && metrics.runs > 0;
   const floor = Math.max(policy.minSuccessRate, (policy.baselineSuccessRate ?? 0) - (policy.maxSuccessDrop ?? 0));
   const rate = metrics.runs ? metrics.success / metrics.runs : null;

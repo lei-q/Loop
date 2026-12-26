@@ -212,6 +212,7 @@ export function summarizeRun(input: { runId: string; events: readonly AnyTraject
   let modelCalls = 0;
   let modelTimeouts = 0;
   let actionCount = 0;
+  let executedSteps = 0;
   let actionFailures = 0;
   let changedActions = 0;
   let guardBlocks = 0;
@@ -229,6 +230,7 @@ export function summarizeRun(input: { runId: string; events: readonly AnyTraject
         actionCount++;
         break;
       case "ActionExecuted":
+        executedSteps++;
         if (!e.payload.ok) actionFailures++;
         if (e.payload.screen_changed) changedActions++;
         break;
@@ -261,7 +263,8 @@ export function summarizeRun(input: { runId: string; events: readonly AnyTraject
     guardBlocks,
     assistance,
     cost: fin.cost,
-    steps: fin.steps,
+    // 旧轨迹曾把最后一个事件的序号写入 steps。只有摘要缺少事件明细时沿用记录值。
+    steps: events.length === 1 ? fin.steps : executedSteps,
     changedActions,
     at: finished.ts,
   };

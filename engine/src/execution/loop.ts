@@ -1355,7 +1355,7 @@ async function finish(
     rec.record({ type: "CompensationCompleted", source: "execution", causation_id: null, subgoal_id: null, payload: { total: due.length, failed } });
   }
   rec.record({ type: "RunFinished", source: "execution", causation_id: null, subgoal_id: null,
-    payload: { outcome, self_reported: stats.claims.length > 0 ? "success" : "unknown", steps: rec.run.lastSeq,
+    payload: { outcome, self_reported: stats.claims.length > 0 ? "success" : "unknown", steps: rec.run.executedSteps,
       cost: stats.cost, prelim_failure_tag: null, ...(stats.verification ? { verification: stats.verification } : {}) } });
   return { runId: rec.run.runId, outcome, reason, pendingActionId, ...(pendingWord ? { pendingWord } : {}), leaks: stats.leaks, assisted: stats.assisted, claims: stats.claims };
 }

@@ -233,6 +233,7 @@ describe("从轨迹重建", () => {
 
     const back = RunRecorder.resume(root, writer, ACC, "r9").run;
     assert.equal(back.lastSeq, r.run.lastSeq);
+    assert.equal(back.executedSteps, 2);
     assert.equal(back.mode, "learning");
     assert.equal(back.activeSubgoalId, "s3");
     assert.deepEqual(back.acceptedSubgoals, ["s2"]);

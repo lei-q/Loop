@@ -21,7 +21,10 @@ function availableActions(r: ReleaseRow, role: Role): Action[] {
   if (r.published && ["pending", "evidence", "rejected"].includes(r.stage)) return ["withdraw"];
   if (r.stage === "approved") return r.published ? ["publish", "withdraw"] : ["publish"];
   if (r.stage === "paused") return ["resume", "withdraw"];
-  if (["internal", "live"].includes(r.stage)) return r.percent < 100 ? ["expand", "pause", "withdraw"] : ["pause", "withdraw"];
+  if (["internal", "live"].includes(r.stage)) {
+    const canExpand = r.percent < 100 && r.health?.enough && !r.health.reason && !r.health.missingPrice && !r.health.metrics.incident;
+    return canExpand ? ["expand", "pause", "withdraw"] : ["pause", "withdraw"];
+  }
   return [];
 }
 
@@ -58,15 +61,18 @@ function ReleasePanel({ row, data, loading, submit }: {
   const review = data.actor.role === "reviewer";
   const next = [1, 10, 50, 100].find(v => v > row.percent);
   const metrics = row.metrics;
+  const stage = row.health?.metrics;
   return <section>
     <div className="row"><h2>{row.expired && "已过期 · "}{stages[row.stage]}{row.percent ? " · " + row.percent + "%" : ""}</h2><code>{row.bundleId}</code></div>
     {row.renews && <p>续发自 <code>{row.renews}</code> · 独立审核与撤回</p>}
     <p>{row.fixtures} 份回放样本 · {row.candidates.length} 项候选 · {date(row.expires)} 到期</p>
     {row.evidence && <p>审核记录 {row.evidence} · {row.reviewer}</p>}
     {row.stage === "paused" && row.pauseReason && <p role="alert">暂停记录 · {row.pauseReason}</p>}
-    {row.health && ["internal", "live", "paused"].includes(row.stage) && <p>{row.stage === "paused" ? "暂停时" : "本阶段"} {row.health.metrics.used} 个使用安装 · 独立成功率
-      {row.health.rate === null ? " 暂无样本" : " " + (100 * row.health.rate).toFixed(1) + "%"} · 最低要求 {(100 * row.health.floor).toFixed(1)}%
-      {!row.health.enough && " · 等待样本或观察期"}{row.health.missingPrice && " · 费用缺测"}</p>}
+    {stage && ["internal", "live", "paused"].includes(row.stage) && <p>{row.stage === "paused" ? "暂停时" : "本阶段"}
+      {stage.basis === "eligible" ? "更新组适用任务" : "实际使用任务"} · {stage.used} 个安装 · 独立成功 {stage.success} / {stage.runs}
+      {row.health.rate === null ? " · 暂无样本" : "（" + (100 * row.health.rate).toFixed(1) + "%）"} · 最低要求 {(100 * row.health.floor).toFixed(1)}%
+      {!row.health.enough && " · 等待样本或观察期"}{stage.runs > stage.priced && " · 费用缺测 " + (stage.runs - stage.priced) + " 次"}
+      {row.health.missingPrice && " · 扩量要求费用完整"}</p>}
     {metrics.rejected > 0 && <p role="alert">{metrics.rejected} 个安装曾拒收此包</p>}
     {metrics.available > 0 && <p>可参与分组的安装 {metrics.available} 个，含对照组</p>}
     <div className="stats">{([

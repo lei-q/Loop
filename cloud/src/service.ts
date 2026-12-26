@@ -713,7 +713,11 @@ export class EvolutionCloudService {
       }
       const prior = receipts.find((r) => r.effect && effectKey(r.effect) === effectKey(effect));
       if (prior && (throughMs <= prior.throughMs! || sinceMs < prior.sinceMs!)) return { ok: true };
+      if (throughMs > Date.parse(bundle.bundle.expiresAt)) return { ok: false, error: "bad_effect" };
       this.store.addReceipt({ installationId, status, bundleId, arm: offered.arm, effect, sinceMs, throughMs, at });
+      if (offered.arm === "update" && effect.revision === release.revision) {
+        pauseIfRegressed(this.store, release, this.now(), this.policy);
+      }
       return { ok: true };
     }
     if (release && !receipts.some(r => r.status === "offered" || r.status === "downloaded")) {
