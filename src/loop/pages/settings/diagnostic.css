@@ -1,0 +1,57 @@
+.ld,
+.ld fieldset,
+.ld-grant,
+.ld label {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ld .row2,
+.ld-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ld input:not([type="checkbox"]) {
+  flex: 1;
+  min-width: 120px;
+  padding: 9px 12px;
+  background: var(--panel2);
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  color: var(--fg);
+}
+.ld small {
+  color: var(--fg2);
+  display: block;
+  line-height: 1.65;
+  font-size: 12px;
+}
+.ld fieldset,
+.ld-grant {
+  border: 1px solid var(--line);
+  padding: 14px;
+  border-radius: 10px;
+  margin: 0;
+}
+.ld .ld-choice label {
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.ld input[type="checkbox"] {
+  accent-color: var(--mint);
+}
+.ld .btn {
+  align-self: flex-start;
+}
+.ld summary {
+  cursor: pointer;
+}
+.ld details small {
+  margin-top: 6px;
+}

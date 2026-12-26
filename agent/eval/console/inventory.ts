@@ -1,3 +1,4 @@
+import platforms from "../../../src/loop/platforms.json";
 import {keys,titles} from "./domain";
 import {readdirSync,readFileSync,lstatSync,existsSync} from "node:fs";
 import {join,dirname,resolve} from "node:path";
@@ -68,7 +69,7 @@ export function inventory(local:boolean,root=resolve(import.meta.dir,"../../..")
   }
   scan(join(repo,"ai"),"","内置");
   scan(join(repo,"general"),"","内置");
-  for (const group of ["operations", "platforms", "execution", "learning"]) {
+  for (const group of ["operations", "platforms", "execution", "learning", ...platforms.map(p=>p.id)]) {
     scan(join(repo,group),group+".","内置");
   }
   if(local){

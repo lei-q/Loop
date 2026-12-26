@@ -1,21 +1,21 @@
+import { control, type ControlMsg } from "../../lib/api";
+import { useTeach } from "./Teach";
 import { useEffect } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { dispatch, WindowHost, useSurfaceState } from "../desktop/bridge";
-import { control, type ControlMsg } from "../../lib/api";
 import type { Ctx } from "../LoopApp";
 import { bindDrops, type Payload } from "./fileDrag";
 import { deliver } from "./Files";
 import { PipPanel, type PipAction, type PipState } from "./Pip";
 import { setSound, useSound } from "./Sound";
-import { startTeach, useTeach } from "./Teach";
 
 type Action =
   | PipAction
   | { type: "drop"; phoneId: string; payload: Payload }
   | { type: "gesture"; serial: string; msg: ControlMsg };
 
-// The main window owns navigation, recording and audio. Only the selected
+// The main window owns navigation and audio. Only the selected
 // phone's view data crosses windows. Decoding and input stay in the preview.
 export function Pip({
   ctx,
@@ -34,6 +34,9 @@ export function Pip({
   const teachingId = useTeach().phoneId;
   const index = ctx.phones.findIndex((p) => p.id === phoneId);
   const phone = ctx.phones[index];
+  useEffect(()=>{
+    if(!phone){onClose();ctx.toast("手机已移除，已关闭画面",true);}
+  },[phoneId,!!phone]);
   if (!phone) return null;
   const owner = ctx.remoteControl[phoneId];
   const state: PipState = {
@@ -55,14 +58,19 @@ export function Pip({
         return ctx.refresh();
       case "toast":
         return ctx.toast(action.msg, action.err);
-      case "teach":
-        return void startTeach(ctx, phoneId);
       case "sound":
         return void setSound(ctx, state.playing ? null : phone.serial, phone.name);
       case "gesture":
-        return control.taps.forEach((tap) => tap([action.serial], action.msg));
+        if (teachingId === phoneId && state.taken && action.serial === phone.serial) {
+          control.taps.forEach(tap => tap([action.serial], action.msg));
+        }
+        return;
       case "drop":
         return void deliver(ctx, action.payload, [action.phoneId]).catch((e) => ctx.toast(String(e), true));
+      case "display":
+        ctx.setPhoneDisplay(embedded?"floating":"embedded");
+        return;
+      case "diagnose":
       case "files":
       case "device":
       case "schedule":
@@ -75,7 +83,7 @@ export function Pip({
             .catch((e) => ctx.toast(String(e), true));
         }
         if (action.type === "files") return ctx.files(phoneId);
-        ctx.go({ page: "phones", id: phoneId, tab: action.type === "schedule" ? "sched" : undefined });
+        ctx.go({ page: "phones", id: phoneId, tab: action.type === "schedule" ? "sched" : action.type==="diagnose"?"diag":undefined });
         onClose();
     }
   };
@@ -119,7 +127,7 @@ export function PhoneWindow() {
       window.removeEventListener("keydown", escape);
     };
   }, []);
-  const serial = state?.teachingId === state?.phone.id ? state?.phone.serial : undefined;
+  const serial = state?.taken && state.teachingId === state.phone.id ? state?.phone.serial : undefined;
   useEffect(() => {
     if (!serial) return;
     const record = (targets: string[], msg: ControlMsg) => {

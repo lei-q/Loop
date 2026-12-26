@@ -17,10 +17,11 @@ import type { Item } from "./model";
 
 type Job = ComputerTask | PhoneTask;
 const liveJob = (job: Job) => ["running", "queued", "waiting", "asking", "need_you", "paused"].includes(job.status);
-const currentPhone = (job: { status: string }) => ["running", "asking", "need_you", "paused"].includes(job.status);
+const currentPhone = (job: { status: string }) => ["queued", "running", "asking", "need_you", "paused"].includes(job.status);
 function jobItem(job: Job): Item {
   const phone = "phoneId" in job;
-  const status = job.status === "running" ? "active"
+  const status = phone && job.status === "running" && !job.runId && job.mode !== "browser" ? "queued"
+    : job.status === "running" ? "active"
     : job.status === "asking" && phone && job.mode === "sma" && !job.question ? "queued"
     : job.status === "asking" || job.status === "need_you" ? "waiting" : job.status;
   return {
@@ -147,7 +148,7 @@ export function useActivity(ctx: Ctx, active: boolean, approval?: Approval) {
             thread: item.threadId,
             title: item.title,
             detail: item.question ?? undefined,
-            status: item.status === "running" ? "active" : item.status === "paused" ? "paused" : "waiting",
+            status: item.status === "running" ? "active" : item.status === "paused" || item.status === "queued" ? item.status : "waiting",
           },
     );
   }

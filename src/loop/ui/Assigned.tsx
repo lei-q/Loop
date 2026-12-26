@@ -94,8 +94,8 @@ export function ScheduleSheet({ job, onSave, onClose }: { job: JobTask; onSave: 
         )}
         {mode === "at" && <label>每天几点（用顿号或逗号分开，按手机当地时间）<input value={times} onChange={(e) => setTimes(e.target.value)} placeholder="09:00、20:00" /></label>}
         {mode !== "manual" && <div className="row2">随机错开<input type="number" min={0} max={120} value={jit} onChange={(e) => setJit(e.target.value)} style={{ width: 80 }} />分钟<span className="dim" style={{ fontSize: 12 }}>像真人一样，每次时间不完全一样</span></div>}
-        {mode === "manual" && <div className="dim" style={{ fontSize: 12.5 }}>不再自动做，只有你点「现在跑一次」或「排一次」时才做。</div>}
-        {err && <div className="down" style={{ fontSize: 12.5 }}>{err}</div>}
+        {mode === "manual" && <div className="dim" style={{ fontSize: "var(--text-sm)" }}>不再自动做，只有你点「现在跑一次」或「排一次」时才做。</div>}
+        {err && <div className="down" style={{ fontSize: "var(--text-sm)" }}>{err}</div>}
       </div>
     </Sheet>
   );
@@ -122,7 +122,7 @@ function RunNowSheet({ skill, onRun, onClose }: { skill: SkillCard; onRun: (para
             <input value={vals[p.name] ?? ""} onChange={(e) => setVals({ ...vals, [p.name]: e.target.value })} placeholder={KIND_HINT[p.type]} />
           </label>
         ))}
-        {err && <div className="down" style={{ fontSize: 12.5 }}>{err}</div>}
+        {err && <div className="down" style={{ fontSize: "var(--text-sm)" }}>{err}</div>}
       </div>
     </Sheet>
   );
@@ -148,7 +148,7 @@ function MySkills({ ctx, skills, given, accountId, phoneId, onChange }: { ctx: C
   if (mine.length === 0) return null;
   return (
     <div className="asg-s">
-      <div className="asg-h"><b>我存的流程</b><span className="dim">从做完的事里存下来的、你示范的</span></div>
+      <div className="asg-h"><b>我存的流程</b><span className="dim">从已完成的任务中保存的流程</span></div>
       {mine.map((k) => {
         const rate = k.runs30d ? Math.round((k.ok30d / k.runs30d) * 100) : null;
         return (
@@ -157,7 +157,7 @@ function MySkills({ ctx, skills, given, accountId, phoneId, onChange }: { ctx: C
               <b>{k.title}</b>
               {k.params.length > 0 && <span className="dim" style={{ fontSize: 12 }}> · 要填：{k.params.map((p) => p.title || p.name).join("、")}</span>}
               <span style={{ flex: 1 }} />
-              <span className="dim" style={{ fontSize: 11.5 }}>30 天 {k.runs30d} 次{rate != null ? ` · 成功 ${rate}%` : ""}{k.accounts.length ? ` · 已交给 ${k.accounts.join("、")}` : ""}</span>
+              <span className="dim" style={{ fontSize: "var(--text-xs)" }}>30 天 {k.runs30d} 次{rate != null ? ` · 成功 ${rate}%` : ""}{k.accounts.length ? ` · 已交给 ${k.accounts.join("、")}` : ""}</span>
             </div>
             <div className="jb-a">
               <button className="btn sm" disabled={!where} onClick={() => (k.params.length ? setRunning(k) : start(k, {}).catch((e) => ctx.toast(String(e), true)))}>{where ? "现在跑一次" : "先选一部手机"}</button>
@@ -175,7 +175,7 @@ function MySkills({ ctx, skills, given, accountId, phoneId, onChange }: { ctx: C
               const k = deleting; setDeleting(null);
               try { const d = await loop.deleteSkill(k.id); ctx.toast(`已删除「${k.title}」${d.jobs ? ` · 一并删了 ${d.jobs} 个日常` : ""}`); onChange(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); }
             }}>删除</button></>}>
-          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>
+          <p style={{ margin: 0, fontSize: "var(--text-body)", lineHeight: 1.7 }}>
             以后不能再用它了{deleting.accounts.length ? `，已经交给 ${deleting.accounts.join("、")} 的日常也会一起删掉` : ""}，排着没跑的会取消。做过的记录还在。
             想再用，在对话里重新交代一次、再存成流程就行。
           </p>
@@ -312,7 +312,7 @@ export function AssignedPanel({ ctx, account, tick, runs=[] }: { runs?:import(".
         <Sheet icon="⊖" title={`删除「${skillTitle(deleting.skillId)}」这件日常？`} sub={deleting.handle} width={460} onClose={() => setDeleting(null)}
           foot={<><span className="sp" /><button className="btn gh" onClick={() => setDeleting(null)}>取消</button>
             <button className="btn rd" onClick={() => { const j = deleting; setDeleting(null); act(() => loop.deleteJob(j.id), "已删除"); }}>删除</button></>}>
-          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>不再按节奏做这件事，排着的也一起撤掉。做过的记录还在。想暂时不做，可以用「暂停此项」。</p>
+          <p style={{ margin: 0, fontSize: "var(--text-body)", lineHeight: 1.7 }}>不再按节奏做这件事，排着的也一起撤掉。做过的记录还在。想暂时不做，可以用「暂停此项」。</p>
         </Sheet>
       )}
     </div>

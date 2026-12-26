@@ -14,6 +14,11 @@ export const exportKey=(thread:string)=>"loop.documents."+thread;
 function exportsFor(thread:string):Record<string,string[]>{
   try{return JSON.parse(localStorage.getItem(exportKey(thread))||"{}")||{}}catch{return {}}
 }
+export function moveExports(source:string,target:string){
+  localStorage.setItem(exportKey(target),JSON.stringify({...exportsFor(target),...exportsFor(source)}));
+  localStorage.removeItem(exportKey(source));
+  window.dispatchEvent(new Event("loop-export"));
+}
 export function rememberExport(thread:string,message:string,path?:string){
   const map=exportsFor(thread);
   map[message]=path?[...new Set([path,...(map[message]||[])])]:map[message]||[];

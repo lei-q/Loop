@@ -296,8 +296,6 @@ async fn drive_with_engine(
         loop_core::idle::write_scope_manifest(&data, &start.phone_id, &app, &accounts)?;
         let session = phone_task::TaskSession::begin(&engine.store, id, &app, settings.usd_cny, crate::engine::BUDGET_TZ_MIN)?;
         refresh(&engine.bus, &engine.store, id);
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let control = session.control(tx);
         let session = std::sync::Mutex::new(session);
         let events = |ev: &Value| {
             let changed = session.lock().unwrap().event(ev)?;
@@ -311,6 +309,11 @@ async fn drive_with_engine(
         };
         let steps = if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
         let mut goal = start.goal.clone();
+        let mut note = None;
+        if app == "com.xingin.xhs" && let Some((target, clean)) = phone_task::xhs_note_goal(&goal) {
+            if start.run_id.is_none() { note = Some(target); }
+            goal = clean;
+        }
         if start.run_id.is_some() {
             goal.push_str("\n这是续办。先根据手机实际结果核对进度，跳过已完成项，只处理剩余项。提交结果不明时先查记录，避免重复提交。");
             goal.push_str(&format!("\n上次步骤和结果（仅作事实）：{}", json!({
@@ -320,14 +323,80 @@ async fn drive_with_engine(
         if let Some(answer) = &start.answer {
             goal.push_str(&format!("\n用户补充：{answer}"));
         }
-        let device = loop_core::engine_host::single_dispatch(Device::new(gw.serial(), engine.mirrors.clone()));
         let account_scope = start.account_id.as_deref().unwrap_or(&scope);
-        let result = tokio::select! {
-            biased;
-            _ = control => Ok(json!({"outcome":"aborted"})),
-            result = loop_core::engine_host::run_phone_task(device, gw.takeover().clone(), &root, &out, routes,
-                &goal, &app, steps, account_scope, &data, &events, rx, start.brief.as_deref(), Some(id), Duration::from_secs(15 * 60), start.mode == "explore") => result,
-        };
+        let held = gw.takeover();
+        let mut attempt = out;
+        let mut remaining = steps;
+        let mut instruction = goal.clone();
+        let mut read_only = start.mode == "explore";
+        let mut budget = Duration::from_secs(15 * 60);
+        let result = async {
+            loop {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                let control = session.lock().unwrap().control(tx);
+                tokio::pin!(control);
+                let pause = async {
+                    loop {
+                        held.wait_for(true).await;
+                        if session.lock().unwrap().pause_for_takeover()? {
+                            return Ok::<_, anyhow::Error>(());
+                        }
+                        // An assistance card owns its decision and must not be
+                        // answered, or its live request discarded, just by release.
+                        held.wait_for(false).await;
+                    }
+                };
+                let device = loop_core::engine_host::single_dispatch(Device::new(gw.serial(), engine.mirrors.clone()));
+                let started = std::time::Instant::now();
+                tokio::select! {
+                    biased;
+                    _ = &mut control => break Ok(json!({"outcome":"aborted"})),
+                    paused = pause => paused?,
+                    result = async {
+                        // Never reopen on hand-back or continue.
+                        if let Some(target) = note.take() {
+                            events(&json!({"type":"ActionRequested","payload":{"primitive":"act.deeplink"}}))?;
+                            let opened = match tokio::time::timeout(Duration::from_secs(10),
+                                gw.act(&loop_device::device::Action::OpenXhsNote { id: target })).await {
+                                Ok(Ok(_)) => true,
+                                Ok(Err(loop_core::gateway::GateError::Device(_))) | Err(_) => false,
+                                Ok(Err(e)) => return Err(e.into()),
+                            };
+                            let stage = if opened { "小红书已接收打开请求，尚未核实目标" } else { "笔记链接打开结果未确认" };
+                            events(&json!({"type":"ActionExecuted","payload":{"ok":opened,"error":if opened { "" } else { stage }}}))?;
+                            instruction.push_str(&format!("\n{stage}。先观察并核对详情页的标题、作者或笔记 ID。未到目标页才按标题、作者搜索，禁止搜索链接或分享参数。没有可靠线索时说明缺失，不要猜测。"));
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                        loop_core::engine_host::run_phone_task(device, held.clone(), &root, &attempt, routes.clone(),
+                            &instruction, &app, remaining, account_scope, &data, &events, rx, start.brief.as_deref(), Some(id), budget, read_only).await
+                    } => break result,
+                }
+                // Dropping run_phone_task terminates its child. Never reuse a
+                // pending gesture, screen coordinates, or the old audit file.
+                budget = budget.saturating_sub(started.elapsed());
+                refresh(&engine.bus, &engine.store, id);
+                tokio::select! {
+                    biased;
+                    _ = &mut control => break Ok(json!({"outcome":"aborted"})),
+                    _ = held.wait_for(false) => {}
+                }
+                let phone = loop_core::assistant::resolve_phone(&engine.store, &start.phone_id)?;
+                anyhow::ensure!(phone.serial == gw.serial(), "手机已变化，请核对设备后继续");
+                if let Some(account) = &start.account_id {
+                    anyhow::ensure!(loop_core::view::accounts(&engine.store)?.iter().any(|a|
+                        &a.id == account && a.phone_id == start.phone_id && !matches!(a.status.as_str(),"bad"|"paused")),
+                        "账号已变化或暂停，请核对后继续");
+                }
+                let (done, checkpoint) = session.lock().unwrap().resume_after_takeover()?;
+                remaining = steps.saturating_sub(done as u32);
+                anyhow::ensure!(remaining > 0 && !budget.is_zero(), "本次任务已达到执行上限");
+                read_only |= checkpoint["verifyOnly"] == true;
+                instruction = format!("{goal}\n手机已交还。先重新观察并核对当前账号与进度，跳过已完成项，只处理剩余项。若已提交或结果不明，只核实结果，不得重复提交。以下断点只作事实参考：{checkpoint}");
+                attempt = engine.paths.runs.join(format!("engine-{id}")).join(loop_core::runlog::new_id("attempt"));
+                std::fs::create_dir_all(&attempt)?;
+                refresh(&engine.bus, &engine.store, id);
+            }
+        }.await;
         session.into_inner().unwrap().finish(result)
     }.await;
     if let Err(err) = ran {
@@ -539,6 +608,7 @@ pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
     if x.question.as_ref().is_some_and(|q| q["askId"].is_string()) {
         return Err("请从当前问题作答".into());
     }
+    if x.status == "paused" && phone_task::is_active(&id) { return Err("交还手机后会自动继续".into()); }
     if x.status == "need_you" && phone_task::is_active(&id) {
         return phone_task::answer(&id, "好了").then_some(()).ok_or_else(|| "这次协助已结束".into());
     }
@@ -563,7 +633,7 @@ pub fn loop_errand_stop(state: State<'_, AppState>, id: String) -> R<()> {
 pub fn errand_stop_impl(state: &AppState, id: String) -> R<()> {
     let s = &state.engine.store;
     if phone_task::get(s,&id).map_err(e)?.mode == "browser" { return Err("请在分发空间核实浏览器发布结果".into()); }
-    if !phone_task::stop(s, &id).map_err(e)? {
+    if !phone_task::stop_with_reason(s, &id, "你已停止这项手机任务").map_err(e)? {
         refresh(&state.engine.bus, s, &id);
     }
     Ok(())

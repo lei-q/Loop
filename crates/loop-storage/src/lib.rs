@@ -143,6 +143,9 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0052_research_analysis", include_str!("migrations/0052_research_analysis.sql")),
     ("0053_idea_info", include_str!("migrations/0053_idea_info.sql")),
     ("0054_browser_profiles", include_str!("migrations/0054_browser_profiles.sql")),
+    ("0055_device_events", include_str!("migrations/0055_device_events.sql")),
+    ("0056_transfer_check", include_str!("migrations/0056_transfer_check.sql")),
+    ("0057_web_work", include_str!("migrations/0057_web_work.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

@@ -13,7 +13,7 @@ export const schedText = (s: string) => {
   return s;
 };
 export const TRUST: Record<string, string> = { confirm: "每条先给我看", sample: "抽查 20%", auto: "放心交给它" };
-export const STATUS: Record<string, string> = { hot: "互动上升", bad: "异常", paused: "已暂停", need: "等你", ok: "正常", new: "养号期" };
+export const STATUS: Record<string, string> = { hot: "互动上升", bad: "异常", paused: "已暂停", need: "等你", ok: "正常", new: "" };
 export const ago = (t: number) => {
   const m = Math.max(0, Math.round((Date.now() - t) / 60000));
   if (m < 1) return "刚刚";

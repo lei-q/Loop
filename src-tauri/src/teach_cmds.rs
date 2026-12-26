@@ -99,11 +99,6 @@ pub async fn loop_teach_start(
     start_recording(&state, phone_id, expected_app.as_deref(), account_id).await
 }
 
-/// `loop_teach_start` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn teach_start_impl(state: &AppState, phone_id: String) -> R<TeachState> {
-    start_recording(state, phone_id, None, None).await
-}
-
 pub(crate) async fn start_recording(
     state: &AppState,
     phone_id: String,
@@ -112,6 +107,7 @@ pub(crate) async fn start_recording(
 ) -> R<TeachState> {
     static START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _start = START.try_lock().map_err(|_| "正在准备示范")?;
+    loop_core::device_events::allowed(&state.store, &phone_id).map_err(|e| e.to_string())?;
     let (serial, cloud) = serial_of(state, &phone_id)?;
     let scope = match expected_app {
         Some(app @ ("com.xingin.xhs" | "com.ss.android.ugc.aweme")) => Some(

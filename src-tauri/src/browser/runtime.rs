@@ -3,7 +3,7 @@ use anyhow::{Result, anyhow, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -63,12 +63,23 @@ pub fn proxy(value: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
+fn login_origin(key: &str, expected: &tauri::Url, current: &tauri::Url) -> bool {
+    current.origin() == expected.origin()
+        || matches!(
+            (key, current.origin().ascii_serialization().as_str()),
+            ("weibo", "https://www.weibo.com") | ("bilibili", "https://space.bilibili.com")
+        )
+}
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub struct Browser {
     child: Child,
     socket: Socket,
     seq: u64,
     tabs: HashMap<String, String>,
+    // Only targets created for unattended account reads can be auto-closed.
+    unattended: HashSet<String>,
+    research: HashMap<String, String>,
     pub owner: String,
     pub network: String,
 }
@@ -153,6 +164,8 @@ impl Browser {
                     socket,
                     seq: 0,
                     tabs: HashMap::new(),
+                    unattended: HashSet::new(),
+                    research: HashMap::new(),
                     owner: owner.into(),
                     network: network.into(),
                 });
@@ -206,7 +219,7 @@ impl Browser {
     /// Other managed targets may contain a draft or an analytics task.
     pub async fn probe_login(&mut self, key: &str, url: &str, script: &str) -> Result<Value> {
         let original = self.tabs.get(key).cloned();
-        let origin = tauri::Url::parse(url)?.origin();
+        let origin = tauri::Url::parse(url)?;
         let targets = self.call(None, "Target.getTargets", json!({})).await?;
         let mut candidates = Vec::new();
         for tab in targets["targetInfos"].as_array().into_iter().flatten() {
@@ -226,13 +239,23 @@ impl Browser {
             let Ok(u) = tauri::Url::parse(tab["url"].as_str().unwrap_or_default()) else {
                 continue;
             };
-            if u.origin() != origin
-                && !(key == "weibo" && u.origin().ascii_serialization() == "https://www.weibo.com")
-            {
+            if !login_origin(key, &origin, &u) {
                 continue;
             }
             let home = match key {
                 "xhs" => matches!(u.path(), "/" | "/new/home" | "/home"),
+                "channels" => matches!(
+                    u.path().trim_end_matches('/'),
+                    "" | "/platform" | "/platform/home"
+                ),
+                "bilibili" => {
+                    let path = u.path().trim_matches('/');
+                    if u.host_str() == Some("space.bilibili.com") {
+                        path.bytes().all(|c| c.is_ascii_digit())
+                    } else {
+                        matches!(path, "" | "platform" | "platform/home")
+                    }
+                }
                 "weibo" => {
                     matches!(u.path(), "/" | "/set/index" | "/mygroups")
                         || u.path().starts_with("/u/")
@@ -262,7 +285,7 @@ impl Browser {
                 return Ok(json!({"status":"loading"}));
             };
             match data["status"].as_str() {
-                Some("mismatch" | "ambiguous") => return Ok(data),
+                Some("mismatch" | "ambiguous" | "challenge") => return Ok(data),
                 Some("online") => {
                     if let Some((_, previous)) = &found {
                         if previous["identity"] != data["identity"] {
@@ -277,7 +300,14 @@ impl Browser {
             }
         }
         if let Some((id, data)) = found {
-            self.tabs.insert(key.into(), id.to_owned());
+            // Keep the creator console as the login target when a separate
+            // space supplies the UID. It is still needed after that tab closes.
+            if !fallback
+                .as_ref()
+                .is_some_and(|v: &Value| v["status"] == "needsSpace")
+            {
+                self.tabs.insert(key.into(), id.to_owned());
+            }
             return Ok(data);
         }
         Ok(fallback.unwrap_or_else(|| json!({"status":"unknown"})))
@@ -293,13 +323,10 @@ impl Browser {
                 let expected = tauri::Url::parse(url)?;
                 if current == "about:blank"
                     || tauri::Url::parse(current).is_ok_and(|u| {
-                        u.origin() == expected.origin()
+                        login_origin(key, &expected, &u)
                             || (key == "weibo"
                                 && u.scheme() == "https"
-                                && matches!(
-                                    u.host_str(),
-                                    Some("www.weibo.com" | "passport.weibo.com")
-                                ))
+                                && matches!(u.host_str(), Some("passport.weibo.com")))
                     })
                 {
                     self.call(None, "Target.activateTarget", json!({"targetId":id}))
@@ -310,6 +337,28 @@ impl Browser {
         }
         self.open(key, url).await
     }
+    /// Only focus a tab already owned by this task. A transport timeout is
+    /// ambiguous and must not lead to creation of a duplicate draft.
+    pub async fn focus(&mut self, key: &str) -> Result<bool> {
+        let Some(id) = self.tabs.get(key).cloned() else {
+            return Ok(false);
+        };
+        let targets = self.call(None, "Target.getTargets", json!({})).await?;
+        let infos = targets["targetInfos"]
+            .as_array()
+            .ok_or_else(|| anyhow!("无法核对原页面"))?;
+        if !infos
+            .iter()
+            .any(|t| t["targetId"] == id && t["type"] == "page")
+        {
+            self.tabs.remove(key);
+            return Ok(false);
+        }
+        self.call(None, "Target.activateTarget", json!({"targetId":id}))
+            .await?;
+        self.unattended.remove(key);
+        Ok(true)
+    }
     pub async fn open(&mut self, key: &str, url: &str) -> Result<()> {
         let result = self
             .call(None, "Target.createTarget", json!({"url":url}))
@@ -319,6 +368,106 @@ impl Browser {
             .ok_or_else(|| anyhow!("无法打开页面"))?;
         self.tabs.insert(key.into(), id.into());
         Ok(())
+    }
+    /// Research runs in an off-the-record browser context per task. No
+    /// account profile, user-opened tab or previous research login is used.
+    pub async fn research_page(&mut self, key: &str, url: &str, create: bool) -> Result<()> {
+        if !self.research.contains_key(key) {
+            ensure!(create, "原研究页面已关闭");
+            let context = self
+                .call(
+                    None,
+                    "Target.createBrowserContext",
+                    json!({"disposeOnDetach":true}),
+                )
+                .await?;
+            let id = context["browserContextId"]
+                .as_str()
+                .ok_or_else(|| anyhow!("无法创建独立研究环境"))?;
+            self.research.insert(key.into(), id.into());
+        }
+        self.work_page(key, url, create).await
+    }
+    pub async fn finish_research(&mut self, key: &str) -> Result<()> {
+        if let Some(context) = self.research.get(key).cloned() {
+            self.call(
+                None,
+                "Target.disposeBrowserContext",
+                json!({"browserContextId":context}),
+            )
+            .await?;
+            self.research.remove(key);
+            self.tabs.remove(key);
+        }
+        Ok(())
+    }
+    pub async fn work_page(&mut self, key: &str, url: &str, create: bool) -> Result<()> {
+        if self.tabs.contains_key(key) {
+            let targets = self.call(None, "Target.getTargets", json!({})).await?;
+            let id = &self.tabs[key];
+            if targets["targetInfos"].as_array().is_some_and(|list| {
+                list.iter()
+                    .any(|t| t["targetId"] == *id && t["type"] == "page")
+            }) {
+                return Ok(());
+            }
+            self.tabs.remove(key);
+        }
+        ensure!(create, "原网页已关闭，请重新打开并核对当前进度");
+        let mut target = json!({"url":url,"background":true});
+        if let Some(context) = self.research.get(key) {
+            target["browserContextId"] = json!(context);
+        }
+        let result = self.call(None, "Target.createTarget", target).await?;
+        if !self.research.contains_key(key) {
+            self.unattended.insert(key.into());
+        }
+        self.tabs.insert(
+            key.into(),
+            result["targetId"]
+                .as_str()
+                .ok_or_else(|| anyhow!("无法打开工作页"))?
+                .into(),
+        );
+        Ok(())
+    }
+    pub async fn finish_read(&mut self, key: &str) {
+        if self.unattended.remove(key)
+            && let Some(id) = self.tabs.remove(key)
+        {
+            let _ = self
+                .call(None, "Target.closeTarget", json!({"targetId":id}))
+                .await;
+        }
+    }
+    pub async fn isolated(&mut self, s: &str, key: &str, script: &str) -> Result<Value> {
+        let tree = self.call(Some(s), "Page.getFrameTree", json!({})).await?;
+        let frame = tree["frameTree"]["frame"]["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("页面正在切换"))?;
+        let world = self
+            .call(
+                Some(s),
+                "Page.createIsolatedWorld",
+                json!({"frameId":frame,"worldName":format!("loop-{key}")}),
+            )
+            .await?;
+        let context = world["executionContextId"]
+            .as_i64()
+            .ok_or_else(|| anyhow!("网页上下文不可用"))?;
+        let result = self
+            .call(
+                Some(s),
+                "Runtime.evaluate",
+                json!({"expression":script,"contextId":context,
+            "returnByValue":true,"awaitPromise":true}),
+            )
+            .await?;
+        ensure!(
+            result.get("exceptionDetails").is_none(),
+            "页面结构已变化，请重新核对"
+        );
+        Ok(result["result"]["value"].clone())
     }
     pub async fn background(&mut self, url: &str) -> Result<String> {
         let result = self

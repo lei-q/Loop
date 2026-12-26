@@ -45,6 +45,134 @@ function GitHubMark() {
   );
 }
 
+function PlatformFilter({
+  items,
+  value,
+  choose,
+  icon,
+}: {
+  items: Idea[];
+  value: string;
+  choose: (value: string) => void;
+  icon: NonNullable<SpaceProps["creative"]>["platformIcon"];
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, toggle] = useState(false);
+  const logos = new Map(items.map(sourceInfo).map(([name, id]) => [name, id] as const));
+  const options = ["", ...new Set(items.flatMap(categories))];
+  function logo(label: string) {
+    const platform = logos.get(label);
+    const src = platform && icon?.(platform);
+    if (src) return <img src={src} alt={label} width={22} height={22} />;
+    if (label === "GitHub" || label === "GitHub 项目")
+      return (
+        <>
+          <GitHubMark />
+          {label === "GitHub 项目" && (
+            <svg className="idea-repo-mark" width="12" height="12" viewBox="0 0 12 12" aria-hidden>
+              <path fill="currentColor" d="M1 2h4l1 1h5v7H1z" />
+            </svg>
+          )}
+        </>
+      );
+    const path = !label
+      ? "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"
+      : label === "Behance"
+        ? "M2 5h5a3 3 0 0 1 0 6H2V5zm0 6h6a4 4 0 0 1 0 8H2zM16 5h5M22 16q-1 3-4 3c-6 0-6-10 0-10q4 0 4 5h-8"
+        : label === "skills.sh"
+          ? "M3 5h18v14H3zM6 9l3 3-3 3m5 0h6"
+          : label === "ClawHub"
+            ? "M8 11c-5 0-6-4-4-7l2 3 4-2-2 6m8 0c5 0 6-4 4-7l-2 3-4-2 2 6M8 11q4-3 8 0l-1 8-3 2-3-2zM4 14l5 2m6 0 5-2"
+            : label === "随手记"
+              ? "M4 20l4-1L21 6l-3-3L5 16zM15 6l3 3"
+              : label === "Skills"
+                ? "M10 3Q10 10 3 11Q10 12 10 21Q11 12 19 11Q11 10 10 3M18 2v6M15 5h6"
+                : "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20q9-10 0-20";
+    return (
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden>
+        <path d={path} />
+      </svg>
+    );
+  }
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: Event) => {
+      if (!root.current?.contains(e.target as Node)) toggle(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    root.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [open]);
+  function close() {
+    toggle(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+  return (
+    <div
+      ref={root}
+      className="idea-platform"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) {
+          e.preventDefault();
+          e.stopPropagation();
+          close();
+        }
+        const delta: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: -4, ArrowDown: 4 };
+        if (!(e.key in delta)) return;
+        e.preventDefault();
+        if (!open) return toggle(true);
+        const buttons = Array.from(root.current!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+        buttons[
+          Math.min(
+            buttons.length - 1,
+            Math.max(0, buttons.indexOf(document.activeElement as HTMLButtonElement) + delta[e.key]),
+          )
+        ]?.focus();
+      }}
+    >
+      <button
+        ref={trigger}
+        className="btn"
+        aria-label={"来源平台 · " + (value || "全部平台")}
+        title={value || "全部平台"}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={!items.length}
+        onClick={() => toggle(!open)}
+      >
+        {logo(value)}
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden>
+          <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      </button>
+      {open && (
+        <div className="dd-pop" role="menu" aria-label="来源平台">
+          {options.map((s) => (
+            <button
+              key={s}
+              role="menuitemradio"
+              aria-label={s || "全部平台"}
+              title={s || "全部平台"}
+              aria-checked={value === s}
+              onClick={() => {
+                choose(s);
+                close();
+              }}
+            >
+              {logo(s)}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Pin({
   item,
   platformIcon,
@@ -60,15 +188,6 @@ function Pin({
   detail: () => void;
   like: () => void;
 }) {
-  const ref = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    const card = ref.current!;
-    const observer = new ResizeObserver(() => {
-      card.style.gridRowEnd = "span " + Math.ceil((card.offsetHeight + 18) / 4);
-    });
-    observer.observe(card);
-    return () => observer.disconnect();
-  }, []);
   const [label, platform] = sourceInfo(item);
   const logo = platform && platformIcon?.(platform);
   const { repo, skill } = project(item);
@@ -77,7 +196,6 @@ function Pin({
     <article
       data-row={item.id}
       tabIndex={-1}
-      ref={ref}
       className={"idea-card" + (item.cover ? "" : " text-only") + (selected ? " chosen" : "")}
     >
       <button className="idea-detail" onClick={detail}>
@@ -152,10 +270,10 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
+  const wall = useRef<HTMLDivElement>(null);
   const cache = useRef<ReadingCache>(new Map());
   const editing = items.find((i) => i.id === edit);
   const chosen = selected.flatMap((id) => items.filter((i) => i.id === id));
-  const sources = Array.from(new Set(items.flatMap(categories)));
   const show = items.filter(
     (i) =>
       (!favorite || i.favorite) &&
@@ -165,6 +283,30 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
   );
+  useLayoutEffect(() => {
+    if (!wall.current) return;
+    const cards = Array.from(wall.current.querySelectorAll<HTMLElement>(".idea-card"));
+    if (!cards.length) return;
+    // Measure before writing so the first paint already has the correct row spans.
+    const layout = () => {
+      const spans = cards.map(card => "span " + Math.ceil((card.offsetHeight + 18) / 4));
+      cards.forEach((card, i) => {
+        if (card.style.gridRowEnd !== spans[i]) card.style.gridRowEnd = spans[i];
+      });
+    };
+    layout();
+    // Adding a scrollbar can resize every card. Keep writes out of observer delivery.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(layout);
+    });
+    cards.forEach(card => observer.observe(card));
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [items, favorite, sourceFilter, query, api.readerId]);
   const request = useRef(0);
   useEffect(() => {
     const n = ++request.current;
@@ -173,6 +315,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
       .then((rows) => {
         if (n === request.current) {
           setItems(rows);
+          setSource(current=>current && !rows.some(i=>categories(i).includes(current))?"":current);
           setSelected((ids) => ids.filter((id) => rows.some((row) => row.id === id)));
           setReady(true);
           if (api.readerId) {
@@ -203,6 +346,8 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
     setNotes(false);
     setDraft(item?.note ?? "");
     setEdit(item?.id ?? 0);
+    dialog.current?.style.removeProperty("--reader-width");
+    dialog.current?.style.removeProperty("--reader-height");
     dialog.current?.showModal();
     if (dialog.current) dialog.current.scrollTop = 0;
   };
@@ -245,49 +390,51 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
   const reading = !!editing?.links.length;
   const close = () => dialog.current?.close();
   return (
-    <div className="page ideas">
+    <div className="page space-layout ideas">
       {api.readerId ? (
         <p>{error || "正在打开创意…"}</p>
       ) : (
         <>
-          <header>
-            <h1 className="h1">创意橱窗</h1>
-            <button className="btn" onClick={api.settings}>
-              <Icon name="link" />
-              飞书收录
-            </button>
-            <button className="btn pri" onClick={() => open()}>
-              <Icon name="plus" />
-              收录创意
-            </button>
-          </header>
-          <div className="idea-tools">
-            <div className="seg">
-              <button className={!favorite ? "on" : ""} onClick={() => setFavorite(false)}>
-                全部 {items.length}
+          <header className="space-header idea-tools">
+            <div className="space-heading"><h1>创意橱窗</h1></div>
+            <nav className="space-nav" aria-label="创意筛选">
+              <button className={!favorite ? "on" : ""} aria-pressed={!favorite} onClick={() => setFavorite(false)}>
+                全部 <span className="space-count">{ready ? items.length : "—"}</span>
               </button>
-              <button className={favorite ? "on" : ""} onClick={() => setFavorite(true)}>
-                精选 {items.filter((i) => i.favorite).length}
+              <button className={favorite ? "on" : ""} aria-pressed={favorite} onClick={() => setFavorite(true)}>
+                精选 <span className="space-count">{ready ? items.filter((i) => i.favorite).length : "—"}</span>
+              </button>
+            </nav>
+            <div className="space-extras">
+              <PlatformFilter items={items} value={sourceFilter} choose={setSource} icon={api.platformIcon}/>
+              <label>
+                <Icon name="search" />
+                <input
+                  type="search"
+                  aria-label="搜索创意"
+                  placeholder="搜索标题、项目或想法"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="space-actions">
+              {!!api.received?.count && <button className="btn" onClick={api.received.open}>收到的素材 · {api.received.count}</button>}
+              <button className="btn" onClick={api.settings}>
+                <Icon name="link" />
+                飞书收录
+              </button>
+              <button className="btn pri" onClick={() => open()}>
+                <Icon name="plus" />
+                收录创意
               </button>
             </div>
-            <div style={{ flex: 1 }} />
-            <select aria-label="来源平台" value={sourceFilter} onChange={(e) => setSource(e.target.value)}>
-              <option value="">全部平台</option>
-              {sources.map((s) => (
-                <option key={s}>{s}</option>
-              ))}
-            </select>
-            <label>
-              <Icon name="search" />
-              <input
-                type="search"
-                placeholder="搜索标题、项目或想法"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
-          </div>
+          </header>
           {error && <p role="alert">{error}</p>}
+          {ready && <output className="idea-total">
+            {sourceFilter || query.trim() || favorite ? "当前 "+show.length+" 篇 · " : ""}
+            已收录 {items.length} 篇
+          </output>}
           {ready && !items.length ? (
             <section className="idea-empty">
               <h2>把喜欢的帖子收进来</h2>
@@ -311,7 +458,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
               </button>
             </p>
           ) : (
-            <div className="idea-wall">
+            <div className="idea-wall" ref={wall}>
               {show.map((i) => (
                 <Pin
                   key={i.id}
@@ -343,7 +490,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
       )}
       <dialog
         ref={dialog}
-        className={reading ? "idea-reading" : ""}
+        className={reading ? "idea-reading" + (api.readerId ? " native-reader" : "") : ""}
         onCancel={(e) => {
           if (e.target === e.currentTarget && notes) {
             e.preventDefault();

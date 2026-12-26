@@ -1,9 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { invoke as native } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke as native } from "@tauri-apps/api/core";
 import { invoke } from "../loop/transport";
+import { MediaTile } from "../loop/ui/MediaTile";
 import type { MCtx } from "./MobileApp";
 
-type Job = { id: string; name: string; size: number; done: number; status: string; outgoing: boolean };
+type Job = { digest?: string; verified?: boolean; id: string; name: string; size: number; done: number; status: string; outgoing: boolean };
 type Share = { id: string; name: string; size: number };
 type Upload = {
   token: string;
@@ -120,7 +121,9 @@ async function thumbnail(file: Blob) {
     source.src = url;
     await ready;
     const [w, h] =
-      source instanceof HTMLVideoElement ? [source.videoWidth, source.videoHeight] : [source.naturalWidth, source.naturalHeight];
+      source instanceof HTMLVideoElement
+        ? [source.videoWidth, source.videoHeight]
+        : [source.naturalWidth, source.naturalHeight];
     const canvas = document.createElement("canvas");
     const scale = Math.min(1, 320 / Math.max(w, h));
     canvas.width = Math.max(1, w * scale);
@@ -136,6 +139,29 @@ async function thumbnail(file: Blob) {
     URL.revokeObjectURL(url);
   }
 }
+export function MobileThumbnail({ item }: { item: Upload | Job | Share }) {
+  const token = "token" in item ? item.token : undefined;
+  const id = "assetId" in item ? item.assetId : "outgoing" in item ? item.id : undefined;
+  const local = "shared" in item ? item.shared : !("token" in item) && !("outgoing" in item) ? item.id : undefined;
+  const load = async () => {
+    if (id) return call<string>("thumbnail", { id });
+    if (local) return convertFileSrc(await disk<string>("preview", { id: local, library: "library" in item && item.library }));
+    const file = token ? await blob(token, "get") : undefined;
+    if (!file) throw Error();
+    const { poster } = await thumbnail(file);
+    if (!poster) throw Error();
+    return "data:image/jpeg;base64," + poster;
+  };
+  return (
+    <MediaTile
+      path={item.name}
+      identity={owner + ":" + (id || token || local)}
+      load={load}
+      disabled={"status" in item && item.status === "cancelled"}
+    />
+  );
+}
+
 // Short-lived PhotoKit/MediaStore grant. Native identifiers stay on this phone.
 type Photo = { key: string; name: string; video: boolean; duration: number; modified: number; size?: number };
 type Grant = { owner: string; session: string; until: number; photos: Map<string, Photo>; published: number; busy: boolean };
@@ -217,6 +243,30 @@ async function pollLibrary(g: Grant) {
     g.busy = false;
   }
 }
+const rates = new Map<string,{at:number,done:number,bps:number}>();
+function progressText(key:string,done:number,total:number) {
+  const now=Date.now(), last=rates.get(key);
+  if(!last || done<last.done) rates.set(key,{at:now,done,bps:0});
+  else if(now-last.at>=500 && done!==last.done) {
+    rates.set(key,{at:now,done,bps:(done-last.done)*1000/(now-last.at)});
+  }
+  const rate=rates.get(key)?.bps ?? 0;
+  return rate>0 && done<total ? ' · '+(rate/1048576).toFixed(2)+' MB/s · 约 '+Math.ceil((total-done)/rate)+' 秒' : '';
+}
+
+// Fixed-size block manifest matches the desktop receiver, including resumed prefixes.
+async function uploadDigest(x:Upload,file:Blob|null|undefined,present:()=>boolean) {
+  const blocks=new Uint8Array(Math.ceil(x.size/CHUNK)*32);
+  for(let at=0;at<x.size;at+=CHUNK) {
+    if(!present()) throw Error("已取消");
+    const buf=file?await file.slice(at,at+CHUNK).arrayBuffer():
+      Uint8Array.from(atob(await disk<string>("read",{id:x.shared,offset:at,library:x.library})), c=>c.charCodeAt(0)).buffer;
+    if(buf.byteLength!==Math.min(CHUNK,x.size-at)) throw Error("源文件已变化");
+    blocks.set(new Uint8Array(await crypto.subtle.digest("SHA-256",buf)),at/CHUNK*32);
+  }
+  const bytes=new Uint8Array(await crypto.subtle.digest("SHA-256",blocks));
+  return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
+}
 let active = false;
 async function upload(x: Upload, alive: () => boolean) {
   const file = x.shared ? null : await blob(x.token, "get");
@@ -240,6 +290,7 @@ async function upload(x: Upload, alive: () => boolean) {
   }
   patch(x.token, { remote: row.id, done: row.done, error: undefined });
   if (row.status === "available") return;
+  const digest = row.done<x.size ? await uploadDigest(x,file,present) : undefined;
   while (row.done < x.size) {
     if (!present()) return;
     let data: string;
@@ -251,7 +302,7 @@ async function upload(x: Upload, alive: () => boolean) {
     } else data = await disk("read", { id: x.shared, offset: row.done, library: x.library });
     if (!present()) return;
     const before = row.done;
-    row = await call<Job>("append", { id: row.id, offset: before, data });
+    row = await call<Job>("append", { id: row.id, offset: before, data, digest });
     if (row.done <= before) throw Error();
     if (!present()) return;
     patch(x.token, { done: row.done }, false);
@@ -319,12 +370,13 @@ export function FileWorker({ ctx }: { ctx: MCtx }) {
           active = true;
           try {
             await upload(x, () => !dead && owner === x.owner);
-          } catch {
+          } catch (error) {
+            const detail=String(error).match(/完整性校验失败|源文件已变化|文件超过 8 GB/)?.[0];
             const attempts = (x.attempts || 0) + 1;
             if (!dead)
               patch(x.token, {
                 attempts,
-                error: attempts <= 4 ? "等待重试" : "传输中断",
+                error: detail || (attempts <= 4 ? "等待重试" : "传输中断"),
                 retryAt: attempts <= 4 ? Date.now() + 2000 * 2 ** attempts : undefined,
               });
           } finally {
@@ -357,7 +409,7 @@ export function MobileFiles({ ctx }: { ctx: MCtx }) {
     try {
       const saved = "loop.saved." + j.id;
       if (localStorage.getItem(saved)) {
-        await call("ack", { id: j.id });
+        await call("ack", { id: j.id, digest: j.digest || undefined });
         localStorage.removeItem(saved);
         ctx.toast("已确认接收");
         return;
@@ -371,15 +423,15 @@ export function MobileFiles({ ctx }: { ctx: MCtx }) {
         count(next);
         offset = next;
       }
-      const location = await disk<string>("save", { id: j.id, name: j.name, size: j.size });
+      const location = await disk<string>("save", { id: j.id, name: j.name, size: j.size, digest: j.digest });
       localStorage.setItem(saved, "1");
-      await call("ack", { id: j.id });
+      await call("ack", { id: j.id, digest: j.digest || undefined });
       localStorage.removeItem(saved);
       jobs = jobs.map((x) => (x.id === j.id ? { ...x, status: "done" } : x));
       notify();
       ctx.toast(location ? "已保存到" + location : "已保存到本机");
-    } catch {
-      ctx.toast("接收中断，可点继续接收", true);
+    } catch (error) {
+      ctx.toast(String(error).includes("校验失败")?"校验失败，请重新接收":"接收中断，可点继续接收", true);
     } finally {
       set("");
     }
@@ -444,7 +496,10 @@ export function MobileFiles({ ctx }: { ctx: MCtx }) {
         .filter((f) => !queue.some((x) => x.shared === f.id))
         .map((f) => (
           <div className="m-card" key={f.id}>
-            来自系统分享 · {f.name}
+            <div className="m-receipt">
+              <MobileThumbnail item={f} />
+              <div>来自系统分享 · {f.name}</div>
+            </div>
             <div className="m-acts">
               <button
                 className="m-btn"
@@ -472,7 +527,13 @@ export function MobileFiles({ ctx }: { ctx: MCtx }) {
         .filter((x) => !x.assetId)
         .map((x) => (
           <div key={x.token} className="m-card">
-            {x.name} · {x.error || (ctx.offline ? "等待联网" : x.album && x.remote && !x.done ? "已共享选片" : "发送中")}
+            <div className="m-receipt">
+              <MobileThumbnail item={x} />
+              <div>
+                {x.name} · {x.error || (ctx.offline ? "等待联网" : x.album && x.remote && !x.done ? "已共享选片" : "发送中")}
+              </div>
+            </div>
+            {!x.error && progressText(x.token,x.done,x.size)}
             <progress value={x.done} max={x.size || 1} />
             {x.error && (
               <button className="m-link" onClick={() => patch(x.token, { error: undefined, attempts: 0 })}>
@@ -488,15 +549,20 @@ export function MobileFiles({ ctx }: { ctx: MCtx }) {
         .filter((j) => j.outgoing || j.status === "done")
         .map((j) => (
           <div className="m-card" key={j.id}>
-            {j.name}
-            <div className="m-note">
-              {j.outgoing ? "来自电脑" : "已发到 Loop"} · {(j.size / 1048576).toFixed(1)} MB
+            <div className="m-receipt">
+              <MobileThumbnail item={j} />
+              <div>
+                {j.name}
+                <div className="m-note">
+                  {j.outgoing ? "来自电脑" : "已发到 Loop"}{j.verified && " · 已校验"} · {(j.size / 1048576).toFixed(1)} MB
+                </div>
+              </div>
             </div>
             {j.status === "cancelled" ? (
               "已取消"
             ) : j.outgoing && j.status !== "done" ? (
               receiving === j.id ? (
-                <progress value={progress} max={j.size || 1} />
+                <><progress value={progress} max={j.size || 1} />{progressText(j.id,progress,j.size)}</>
               ) : (
                 <button className="m-btn" disabled={ctx.offline || !!receiving} onClick={() => receive(j)}>
                   {j.done ? "继续接收" : "保存到本机"}

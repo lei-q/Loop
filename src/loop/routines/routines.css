@@ -3,7 +3,7 @@
   gap: 12px;
   color: var(--fg);
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--text-body);
   grid-template-columns: minmax(0, 1fr);
 }
 .loop .rt-editor {
@@ -59,7 +59,7 @@
 }
 .loop .rt .plain {
   color: var(--fg2);
-  font-size: 13px;
+  font-size: var(--text-control);
   text-align: left;
   cursor: pointer;
 }
@@ -249,9 +249,9 @@
   background:transparent;color:var(--fg);font:inherit;line-height:1.55;
   border:0;border-bottom:1px solid var(--line);white-space:normal;overflow-wrap:anywhere
 }
-.loop .plan-link {grid-template-columns:minmax(90px,1fr) minmax(0,3fr) 16px;font-size:13px}
+.loop .plan-link {grid-template-columns:minmax(90px,1fr) minmax(0,3fr) 16px;font-size:var(--text-body)}
 .loop .plan-grid span:nth-child(4),.loop .plan-link small {text-align:right}
-.loop .plan-grid span:not(:first-child),.loop .plan-link small {color:var(--fg2);font-size:13px}
+.loop .plan-grid span:not(:first-child),.loop .plan-link small {color:var(--fg2);font-size:var(--text-body)}
 .loop .plan-grid.plan-labels span,.loop .plan-grid svg,.loop .plan-link svg {color:var(--fg3);font-size:12px}
 .loop button:is(.plan-grid,.plan-link) {cursor:pointer}
 .loop button:is(.plan-grid,.plan-link):hover {background:var(--panel2);color:var(--orange)}

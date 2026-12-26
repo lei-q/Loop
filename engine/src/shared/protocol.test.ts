@@ -173,6 +173,11 @@ describe("协议 schema：拒绝不合规的消息", () => {
     assert.ok(errors.some((e) => /action: 应为对象/.test(e)), errors.join("；"));
   });
 
+  test("设备动作结果未确认时不得重发", () => {
+    assert.deepEqual(validate(message("device.act.result")!, { ok:false, outcomeUnknown:true, error:"输入结果未确认" }), {ok:true});
+    assert.ok(failing("device.act.result", { ok:false, outcomeUnknown:"yes" }).length);
+  });
+
   test("blocked 与 error 同时出现：拒绝（一个是被底线拦下，一个是设备故障）", () => {
     const errors = failing("device.act.result", { ok: false, error: "adb 断开", blocked: { reason: "takeover" } });
     assert.ok(errors.some((e) => /不能同时出现/.test(e)), errors.join("；"));

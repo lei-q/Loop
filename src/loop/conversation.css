@@ -45,7 +45,7 @@
 .post-card h3,.plan-review h3,.loop .msg .execution h3 { font-size:17px; line-height:1.5; margin:10px 0 0; font-weight:600; }
 .post-body { white-space:pre-wrap; margin:10px 0 18px; }
 .post-card footer,.plan-review .plan-actions { border-top:1px solid var(--line); padding-top:14px; }
-.plan-kicker { color:var(--reply-warning); font-size:13px; font-weight:550; }
+.plan-kicker { color:var(--reply-warning); font-size:var(--text-body); font-weight:550; }
 .plan-review p { font-size:14px; color:var(--fg2); margin:6px 0 14px; }
 .plan-details { line-height:1.65; font-size:14px; user-select:text; overflow-wrap:anywhere; }
 .plan-details dl { margin:12px 0; }
@@ -53,17 +53,17 @@
   display:grid; grid-template-columns:minmax(64px,21%) minmax(0,1fr); gap:12px;
   padding-block:10px; border-top:1px solid var(--line);
 }
-.plan-details dt { color:var(--fg2); font-size:13px; }
+.plan-details dt { color:var(--fg2); font-size:var(--text-body); }
 .plan-details dd,.plan-summary { margin:0; white-space:pre-wrap; }
-.plan-details small { display:block; color:var(--fg2); margin:10px 0 14px; font-size:12.5px; }
+.plan-details small { display:block; color:var(--fg2); margin:10px 0 14px; font-size:var(--text-sm); }
 .plan-actions { justify-content:flex-end; width:100%; }
 .loop .plan-notice { position:fixed; top:60px; right:20px; z-index:100; border-color:var(--amber); background:var(--panel); }
 .loop .msg .execution { font-size:14px; }
 .loop .msg .execution .plan-step { margin-block:12px; border:0; padding:12px 14px; border-radius:10px; background:var(--panel2); }
-.execution .plan-step small { font-size:13px; }
+.execution .plan-step small { font-size:var(--text-body); }
 .loop .msg .execution .op-actions { flex-wrap:wrap; margin-top:14px; }
 .loop .msg .execution .op-actions .btn { min-height:32px; }
-.loop .msg .execution .dim { font-size:13px; }
+.loop .msg .execution .dim { font-size:var(--text-body); }
 
 .topic-space .msg.a,.plan-review,.msg .execution { scroll-margin-block:16px; }
 .ws-context-content .idr { margin-inline:0; padding-inline:0; }

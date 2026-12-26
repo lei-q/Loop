@@ -422,6 +422,13 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     // 以下按子目标累积、跨尝试保留（真机：第二次尝试本来就停在目标页面上，只看本次尝试会误判“还没进入”）
     /** 这个子目标执行过的动作（核对自报完成用）。 */
     const trail: TrailStep[] = [];
+    // Field edits may change every frame (keyboard suggestions and rotating
+    // hints). Count actual writes per field across replans, not identical frames.
+    let screenOnlyReads = 0;
+    const edits = new Map<string, number>();
+    let lastEditorPage = "";
+    let editWarnings = 0;
+    let consecutiveClears = 0;
     const request = spec.plannerMayAccept && rankedRequest(spec.description);
     const ranked = request ? new RankedResults(request) : undefined;
     /** 各屏见过的文字（去重，保持首次出现的顺序）。 */
@@ -472,6 +479,16 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         const obs = carried ?? (await observe(sgId));
         if (isCaptureScreen(obs)) return finish(deps, rec, "fail", "capture_screen_blocked", null, stats);
         carried = null;
+        screenOnlyReads = obs.screenOnly ? screenOnlyReads + 1 : 0;
+        if (screenOnlyReads > 3) {
+          return finish(deps, rec, "fail", "连续读屏失败，只有截图，已停止操作。请检查手机读屏服务后继续。", null, stats);
+        }
+        const editorPage = JSON.stringify([obs.package, obs.activity]);
+        if (editorPage !== lastEditorPage) {
+          edits.clear();
+          consecutiveClears = editWarnings = 0;
+          lastEditorPage = editorPage;
+        }
         if (spec.launchOnly) {
           // 宿主已经启动目标。用两次独立的前台观测验收，不要求回到首页，也不关弹窗。
           await sleep(300);
@@ -639,6 +656,29 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
 
         // 桌面聊天任务只有引擎判断按钮。坐标、回放和模型动作都以当前帧的实际控件为准。
         const a = task.executeTask && s.action.primitive === "act.tap" ? resolveTaskTap(s.action, obs) : s.action;
+        if (!obs.screenOnly && (a.primitive === "act.input" || a.primitive === "act.clear_input")) {
+          const value = String(a.args["text"] ?? "");
+          const field = obs.elements?.find(e => e.editable && e.focused);
+          const key = JSON.stringify([field?.bounds.slice(0, 2), value]);
+          const writing = a.primitive === "act.input";
+          const searchLink = writing && obs.package === "com.xingin.xhs" &&
+            /GlobalSearchActivity/.test(obs.activity ?? "") && /(?:xiaohongshu\.com|xhslink\.com)\//i.test(value);
+          const duplicate = writing && !!value && obs.composerText === value;
+          const cycle = writing ? (edits.get(key) ?? 0) >= 2 : consecutiveClears >= 2;
+          if (searchLink || duplicate || cycle) {
+            const reason = searchLink ? "不能用笔记链接搜索。请改用标题、作者，缺少依据时说明。"
+              : duplicate ? "输入框已有完整目标文字，不要重复输入。请核对后执行下一步。"
+              : "反复清空或输入同一内容，仍未进入下一步。请换一种方法，不能再重复输入。";
+            rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason } });
+            if (++editWarnings > 1) return finish(deps, rec, "fail", reason, null, stats);
+            feedback = reason;
+            continue;
+          }
+          if (writing) {
+            edits.set(key, (edits.get(key) ?? 0) + 1);
+            consecutiveClears = 0;
+          } else consecutiveClears++;
+        }
         // 读屏失败、只有截图时，元素类动作一律不执行（契约 §2.1：禁点按、输入）。
         if (obs.screenOnly && SCREEN_ONLY_FORBIDDEN.has(a.primitive)) {
           rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `这一屏只有截图，${a.primitive} 不能执行` } });
@@ -769,9 +809,11 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         const startedAt = deps.now();
         const result = await deps.gateway.execute(auth.ticket!, req.event_id);
         if (result.outcomeUnknown) {
+          const reason = commitKey ? "提交结果未确认，请先核对手机，避免重复提交"
+            : result.error || "设备动作结果未知，请先核对手机";
           // 必须先持久化回执。下一次读屏也可能因断线失败。
           rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
-            payload: actionOutcome(result, false, deps.now() - startedAt) });
+            payload: actionOutcome({ ...result, error: reason }, false, deps.now() - startedAt) });
           return finish(deps, rec, "fail", UNKNOWN_OUTCOME, null, stats);
         }
         if (commitKey && !result.blocked && !result.guardBlocked) {

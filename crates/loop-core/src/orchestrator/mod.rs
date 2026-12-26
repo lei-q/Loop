@@ -61,6 +61,17 @@ pub fn is_comment_notice(title: &str, text: &str) -> bool {
     .any(|w| t.contains(w))
 }
 pub const FAILS_TO_PAUSE: i64 = 3;
+
+/// A failed automation is not evidence against the account. Only explicit
+/// account-state diagnostics count, including when reading pre-upgrade history.
+fn account_failure(reason: &str) -> bool {
+    let detail = reason.rsplit_once([':', '：']).map_or(reason, |(_, s)| s).trim();
+    ["账号异常", "账号已被封禁", "账号被封禁", "账号已封禁", "账号已冻结",
+     "登录状态失效", "登录已失效", "账号需要验证", "账号已被限制", "账号受限"]
+        .iter().any(|state| detail.strip_prefix(state)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with(['。','，',',','！',' ', '（'])))
+}
+
 const RETRY_DELAYS_MS: [i64; 2] = [60_000, 300_000];
 
 /// Builds a phone handle from a phone row's endpoint (`adb:<serial>`, `usb:…`, `tcp:…`).
@@ -137,8 +148,6 @@ pub struct Orchestrator<A: Agent + 'static> {
     gap_until: Mutex<HashMap<String, (i64, Option<String>)>>,
     events: Mutex<Vec<Event>>,
     skills: Mutex<HashMap<String, Arc<Skill>>>,
-    /// Newest comment-notification time seen per reply job.
-    notice_seen: Mutex<HashMap<String, i64>>,
 }
 
 impl<A: Agent + 'static> Orchestrator<A> {
@@ -155,7 +164,6 @@ impl<A: Agent + 'static> Orchestrator<A> {
             gap_until: Mutex::default(),
             events: Mutex::default(),
             skills: Mutex::default(),
-            notice_seen: Mutex::default(),
         })
     }
 
@@ -245,7 +253,13 @@ impl<A: Agent + 'static> Orchestrator<A> {
             .into_iter()
             .find(|p| p.id == phone_id)
             .with_context(|| format!("没有这部手机（{phone_id}）"))?;
-        Ok((self.phones)(&p.endpoint))
+        Ok(self.bound_phone(&p.id,&p.endpoint))
+    }
+
+    fn bound_phone(&self,id:&str,endpoint:&str)->Box<dyn Phone> {
+        Box::new(crate::phone::BoundPhone{
+            store:self.store.clone(), id:id.into(),endpoint:endpoint.into(),inner:(self.phones)(endpoint),
+        })
     }
 
     /// The model process, for work outside skills (errands).
@@ -308,6 +322,12 @@ impl<A: Agent + 'static> Orchestrator<A> {
 
     /// Re-queue runs that were running when the previous process died.
     pub fn recover(&self) -> Result<usize> {
+        self.store.conn().execute(
+            "UPDATE run SET status='failed', ended_at=?1, error='提交结果未知，请核对原会话或已发布作品。未自动重试'
+             WHERE status IN ('running','queued','yielded') AND json_valid(checkpoint)
+             AND json_extract(checkpoint,'$.inFlight') IS NOT NULL",
+            [now_ms()],
+        )?;
         self.store.conn().execute(
             "UPDATE run SET status='failed', ended_at=?1, error='插件任务已中断，结果待核实，未自动重试' WHERE status='running' AND (mcp_call IS NOT NULL AND mcp_call <> 'null' OR sma_script IS NOT NULL OR skill_id LIKE 'sma.%')",
             [now_ms()],
@@ -434,7 +454,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
 
     fn phones(&self) -> Result<Vec<PhoneRow>> {
         let c = self.store.conn();
-        let mut stmt = c.prepare("SELECT id, endpoint, timezone, quiet_from, quiet_to FROM phone WHERE removed_at IS NULL")?;
+        let mut stmt = c.prepare("SELECT id, endpoint, timezone, quiet_from, quiet_to FROM phone WHERE removed_at IS NULL AND NOT EXISTS(SELECT 1 FROM phone_link WHERE phone_id=phone.id AND (state<>'online' OR mode='paused'))")?;
         let rows = stmt
             .query_map([], |r| {
                 Ok((
@@ -690,7 +710,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
         yield_flag: Arc<AtomicBool>,
     ) -> Result<()> {
         let skill = self.skill(&run.skill_id)?;
-        let device = (self.phones)(&phone.endpoint);
+        let device = self.bound_phone(&phone.id,&phone.endpoint);
         let gw = Gateway::new(
             device,
             self.takeover(&phone.id),
@@ -751,6 +771,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
         // A skill of the user's that never ran through: rewrite it from the screen it failed on,
         // and run it again (it still holds the phone, so the screen is the one it failed on).
         if let Outcome::Failed { step, reason } = &outcome
+            && !reason.contains("结果未知")
             && crate::repair::wanted(&self.store, &skill)
         {
             let screen = match gw.observe(loop_device::device::ObserveMode::Tree).await {
@@ -973,24 +994,31 @@ impl<A: Agent + 'static> Orchestrator<A> {
         if run.skill_id.ends_with(".profile_sync") {
             crate::profile::mark_failed(&self.store, acc, reason)?;
         }
-        // Consecutive failed runs of this account (most recent first, stop at the first success).
-        let recent: Vec<String> = {
+        let streak = if account_failure(reason) {
             let c = self.store.conn();
-            let mut stmt = c.prepare("SELECT status FROM run WHERE account_id=?1 AND status IN ('done','failed') ORDER BY coalesce(ended_at, 0) DESC LIMIT 10")?;
-            stmt.query_map(params![acc], |r| r.get(0))?
-                .collect::<Result<_, _>>()?
-        };
-        let streak = recent.iter().take_while(|s| *s == "failed").count() as i64;
+            let mut stmt = c.prepare("SELECT status,coalesce(error,'') FROM run
+                WHERE account_id=?1 AND status IN ('done','failed')
+                AND coalesce(ended_at,0) > coalesce((SELECT max(resolved_at) FROM ask
+                  WHERE account_id=?1 AND title=?3 AND status='done'),0)
+                ORDER BY ended_at DESC,rowid DESC LIMIT ?2")?;
+            let recent = stmt.query_map(params![acc, FAILS_TO_PAUSE, crate::tasks::FAILURE_PAUSE], |r|
+                Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            recent.iter().take_while(|(s,e)| s == "failed" && account_failure(e)).count() as i64
+        } else { 0 };
         if streak >= FAILS_TO_PAUSE {
-            self.store.conn().execute(
-                "UPDATE account SET status='paused', status_note=?2 WHERE id=?1",
+            let mut conn = self.store.conn();
+            let tx = conn.transaction()?;
+            if tx.execute(
+                "UPDATE account SET status='paused', status_note=?2 WHERE id=?1 AND status NOT IN ('paused','bad','need')",
                 params![acc, format!("连续 {streak} 次失败：{reason}")],
-            )?;
-            let id = new_id("ask");
-            self.store.conn().execute(
+            )? == 0 { return Ok(()); }
+            tx.execute(
                 "INSERT INTO ask(id, kind, account_id, phone_id, run_id, title, body) VALUES (?1, 'decide', ?2, ?3, ?4, ?5, ?6)",
-                params![id, acc, run.phone_id, run.id, "这个号连续失败，已暂停", reason],
+                params![new_id("ask"), acc, run.phone_id, run.id, crate::tasks::FAILURE_PAUSE, reason],
             )?;
+            tx.commit()?;
+            drop(conn);
             self.emit(
                 "paused",
                 Some(&run.id),
@@ -1006,7 +1034,9 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 .checkpoint
                 .as_ref()
                 .is_some_and(|c| c.get("send").is_some());
-        if retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() && !single_reply && run.skill_id != "xhs.publish" {
+        let unsafe_retry = ["输入结果未确认", "结果未知", "结果未确认", "未提供 topics", "缺少话题", "SMA 会话"]
+            .iter().any(|s| reason.contains(s));
+        if retry && !unsafe_retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() && !single_reply && run.skill_id != "xhs.publish" {
             let delay = RETRY_DELAYS_MS[(attempt - 1).clamp(0, 1) as usize];
             let id = new_id("run");
             self.store.conn().execute(
@@ -1024,55 +1054,19 @@ impl<A: Agent + 'static> Orchestrator<A> {
         Ok(())
     }
 
-    /// Poll each idle phone's notifications (cheap, does not touch the screen). A new
-    /// comment / @ notification from the app pulls that phone's reply job forward to now.
+    /// Only enabled reply jobs and explicitly subscribed apps are read. A slow
+    /// transport must never block the scheduler or postpone other phone actions.
     pub async fn poll_notifications(&self) -> Result<()> {
-        let jobs: Vec<(String, String, String, String)> = {
-            let c = self.store.conn();
-            let mut stmt = c.prepare(
-                "SELECT j.id, a.phone_id, p.endpoint, j.skill_id FROM job j JOIN account a ON a.id = j.account_id
-                 JOIN phone p ON p.id = a.phone_id
-                 WHERE j.enabled = 1 AND a.status != 'paused' AND a.removed_at IS NULL AND p.removed_at IS NULL AND j.skill_id LIKE '%reply_comments'",
-            )?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<Result<_, _>>()?
-        };
-        for (job_id, phone_id, endpoint, skill_id) in jobs {
-            if self.busy.lock().unwrap().contains_key(&phone_id)
-                || self.takeover(&phone_id).is_held()
-            {
+        for source in crate::device_events::sources(&self.store)? {
+            let id=&source.phone;
+            if self.busy.lock().unwrap().contains_key(id) || self.takeover(id).is_held() || self.is_reserved(id) {
                 continue;
             }
-            let app = self
-                .skill(&skill_id)
-                .map(|s| s.app.clone())
-                .unwrap_or_default();
-            let phone = (self.phones)(&endpoint);
-            let notes = match phone.notifications(&app).await {
-                Ok(n) => n,
-                Err(e) => {
-                    log::debug!("notifications on {phone_id}: {e:#}");
-                    continue;
-                }
-            };
-            let newest = notes
-                .iter()
-                .filter(|n| is_comment_notice(&n.title, &n.text))
-                .map(|n| n.when)
-                .max()
-                .unwrap_or(0);
-            let mut seen = self.notice_seen.lock().unwrap();
-            let last = seen.entry(job_id.clone()).or_insert(newest);
-            if newest > *last {
-                *last = newest;
-                drop(seen);
-                let n = self.store.conn().execute(
-                    "UPDATE job SET next_at=?2 WHERE id=?1 AND (next_at IS NULL OR next_at > ?2)",
-                    params![job_id, now_ms()],
-                )?;
-                if n > 0 {
-                    self.emit("notice", None, &phone_id, "新评论通知 → 提前回评论");
-                }
+            let phone = self.bound_phone(id,&source.endpoint);
+            let notes=tokio::time::timeout(Duration::from_secs(8),phone.notifications(&source.app)).await.ok().and_then(Result::ok);
+            if self.takeover(id).is_held() {continue}
+            if crate::device_events::ingest(&self.store,&source,notes.as_deref())?>0 {
+                self.emit("notice",None,id,"有新的手机提醒，请核对原应用");
             }
         }
         Ok(())
@@ -1094,14 +1088,17 @@ impl<A: Agent + 'static> Orchestrator<A> {
 
     async fn serve_inner(self: Arc<Self>, stop: Arc<AtomicBool>, schedule: bool) -> Result<()> {
         self.recover()?;
-        let mut last_poll = 0i64;
-        while !stop.load(Ordering::SeqCst) {
-            if now_ms() - last_poll >= NOTICE_POLL_MS {
-                last_poll = now_ms();
-                if let Err(e) = self.poll_notifications().await {
+        let poller = self.clone();
+        let poll_stop = stop.clone();
+        let notifications = tokio::spawn(async move {
+            while !poll_stop.load(Ordering::SeqCst) {
+                if let Err(e) = poller.poll_notifications().await {
                     log::warn!("notification poll: {e:#}");
                 }
+                tokio::time::sleep(Duration::from_millis(NOTICE_POLL_MS as u64)).await;
             }
+        });
+        while !stop.load(Ordering::SeqCst) {
             let now = now_ms();
             let result = if schedule {
                 self.tick(now)
@@ -1113,6 +1110,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             }
             tokio::time::sleep(self.cfg.tick).await;
         }
+        notifications.abort();
         Ok(())
     }
 }

@@ -6,7 +6,7 @@ export type IconName =
   | "model" | "skills" | "mcp" | "plugin" | "hook" | "mobile" | "devices" | "shield" | "update"
   | "plus" | "close" | "chevronDown" | "chevronUp" | "arrowRight" | "arrowLeft" | "refresh"
   | "trash" | "folder" | "panelRight" | "file" | "image" | "upload" | "download" | "edit" | "play" | "clock"
-  | "target" | "arrowDown" | "stop"
+  | "qr" | "target" | "arrowDown" | "stop"
   | "database" | "spark" | "link" | "check" | "warning" | "search" | "info";
 
 const paths: Record<IconName, React.ReactNode> = {
@@ -24,6 +24,7 @@ const paths: Record<IconName, React.ReactNode> = {
   today: <><circle cx="10" cy="10" r="7" /><path d="M10 6v4l2.8 1.8" /></>,
   account: <><circle cx="10" cy="6.5" r="3" /><path d="M3.5 17c.7-3 3-4.8 6.5-4.8s5.8 1.8 6.5 4.8" /></>,
   chat: <><path d="M3 5.5A2.5 2.5 0 0 1 5.5 3h9A2.5 2.5 0 0 1 17 5.5v5A2.5 2.5 0 0 1 14.5 13H9l-4.5 4v-4.2A2.5 2.5 0 0 1 3 10.5z" /><path d="M6.5 7.5h7M6.5 10h4" /></>,
+  qr: <><path d="M2 7V3a1 1 0 0 1 1-1h4m6 0h4a1 1 0 0 1 1 1v4M2 13v4a1 1 0 0 0 1 1h4m6 0h4a1 1 0 0 0 1-1v-4"/><path d="M5 5h3v3H5zm7 0h3v3h-3zM5 12h3v3H5zm7 0h3v3m-3 0h.1"/></>,
   apps: <><rect x="3" y="3" width="5.5" height="5.5" rx="1" /><rect x="11.5" y="3" width="5.5" height="5.5" rx="1" /><rect x="3" y="11.5" width="5.5" height="5.5" rx="1" /><rect x="11.5" y="11.5" width="5.5" height="5.5" rx="1" /></>,
   phone: <><rect x="5.5" y="2.5" width="9" height="15" rx="2" /><path d="M9 15h2" /></>,
   settings: <><circle cx="10" cy="10" r="2.5" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" /></>,

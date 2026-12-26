@@ -18,6 +18,7 @@ const accounts = [
   { id: "a3", handle: "@猫与书房", platform: "xhs", phoneId: "C", personaId: "p3", personaName: "猫与书房", topic: "", status: "bad", statusNote: "登录失效", followers: 9820, followersAt: now - 20 * H, delta: -12, trend: [9900, 9880, 9860, 9850, 9840, 9832, 9820], needsYou: 1, replyTrust: "auto" },
   { id: "a4", handle: "@小鹿厨房日常", platform: "douyin", phoneId: "B", personaId: "p2", personaName: "小鹿", topic: "周末早午餐", status: "new", statusNote: "", followers: 312, followersAt: now - 5 * H, delta: 18, trend: [200, 230, 250, 270, 290, 300, 312], needsYou: 0, replyTrust: "confirm" },
 ];
+const testHealth = new Map<string, {paused:boolean;apps:Set<string>}>();
 const phones = [
   { id: "A", name: "树语", region: "cn", serial: "172.25.58.1:5555", city: "上海", exitIp: "101.88.x.x", timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "树语", accounts: ["@树语"], running: "养号", next: "读数据", needsYou: 0, model: "PFTM20" },
   { id: "B", name: "小鹿", region: "cn", serial: new URLSearchParams(location.search).get("phone") ?? "172.25.58.4:5555", city: "杭州", exitIp: null, timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "小鹿", accounts: ["@小鹿的厨房", "@小鹿厨房日常"], running: "回评论", next: "发布", needsYou: 2, model: "23113RKC6C" },
@@ -55,6 +56,8 @@ const removedMemory=new Set<string>();
 const docs = new Map<string,import("./api").BusinessReference>();
 const originals = new Map<string,string>();
 let memoryPolicy={preferences:true,experiments:true};
+let diagnosticGrant:Record<string,unknown>|null=null;
+const diagnosticHistory:{at:number;note:string}[]=[];
 const personal: import("./api").Mem[] = [
   ["user","fact","负责餐饮品牌的内容运营，主要关注家常烹饪和轻食。"],
   ["user","preference","汇报时先说结论，数据尽量用表格展示。"],
@@ -431,7 +434,7 @@ function saveMockModel(cap: CapView["id"], route: RouteCfg, provider: ProviderIn
   return { ...settingsView };
 }
 let experienceEnabled = true;
-let diagnosticHistory: import("./api").ReportReceipt[] = [];
+let reportHistory: import("./api").ReportReceipt[] = [];
 let diagnosticOffline = q0.get("diagnostic") === "offline";
 let feedbackView: import("./api").LearningFeedback = {
   canErase: true, erasePending: false,
@@ -484,6 +487,10 @@ const board:Board={plans:[],reviews:[],work:[
    {...mockWork("w3","阳台种植笔记","手机任务已执行，等待平台确认。","shuyu"),state:"verify",submittedAt:now-H},
  ] : [])]};
 // Match the mock file picker with a landscape cover and a portrait slide.
+function mockPoster(name:string) {
+  if(mockPhotos[name])return mockPhotos[name];
+  return /\.(mp4|mov)$/i.test(name)?"/mock/release-1920x1080.svg":"/mock/intro-1080x1440.svg";
+}
 const mockPhotos:Record<string,string>={
   "/mock/封面.png": "/mock/release-1920x1080.svg",
   "/mock/配图.jpg": "/mock/intro-1080x1440.svg",
@@ -499,7 +506,32 @@ function mockSave(w:Work,state:string){
 }
 let scheduledPosts: import("../../spaces/sdk").ScheduledPost[] = [];
 const mockModes = new Map<string, import("./api").ChatModes>();
+const cleanupFolders = [
+  { folder: "workspace", path: "~/.loop/workspace", files: [
+    ["computer_a32/本周运营复盘.mp4", 2_700_000_000], ["computer_a32/封面.png", 7_820_000],
+    ["reports/手机状态报告.docx", 64_300], ["computer_b07/数据汇总.csv", 18_200, true],
+  ] },
+  { folder: "runs", path: "~/Library/Application Support/com.loop.desktop/runs", files: [
+    ["engine-r1/attempt_12/001.png", 5_610_000], ["r2/002.png", 4_480_000], ["r2/001.png", 3_010_000],
+  ] },
+  { folder: "logs", path: "~/.loop/logs", files: [["loop.1.log", 5_250_000], ["loop.log", 136_000, true]] },
+].map(group => ({ ...group, incomplete: false, volume: "local", capacity: 512e9, available: 124e9,
+  files: group.files.map(([path, bytes, locked], i) => ({
+    path: String(path), id: String(path), bytes: Number(bytes), locked: !!locked, modified: now - (i+1)*H,
+  })),
+}));
+
 const handlers: Record<string, (a: any) => any> = {
+  loop_cleanup_scan: () => structuredClone(cleanupFolders),
+  loop_cleanup_open: () => undefined,
+  loop_cleanup_delete: ({folder, ids}) => {
+    const group = cleanupFolders.find(g => g.folder === folder)!;
+    const removed = group.files.filter(f => !f.locked && ids.includes(f.id));
+    group.files = group.files.filter(f => !removed.includes(f));
+    const bytes = removed.reduce((n, f) => n + f.bytes, 0);
+    cleanupFolders.forEach(g => g.available += bytes);
+    return { count: removed.length, bytes, failed: ids.length - removed.length };
+  },
   loop_chat_runs: () => [],
   loop_chat_inflight: () => null,
   loop_chat_modes: ({threadId, modes}) => {
@@ -527,9 +559,9 @@ const handlers: Record<string, (a: any) => any> = {
     return { enabled: experienceEnabled, destination: "", lastSent: null, failed: false };
   },
   loop_task_diagnostic: ({ operation: op }) => {
-    if (op.op === "history") return { history: [...diagnosticHistory] };
+    if (op.op === "history") return { history: [...reportHistory] };
     if (op.op === "withdraw") {
-      diagnosticHistory = diagnosticHistory.filter(item => item.id !== op.id);
+      reportHistory = reportHistory.filter(item => item.id !== op.id);
       return { ok: true };
     }
     if (op.op === "list") return { recent: op.scope === "demo-100001" ? [{key:"mock", at:now-H, outcome:"fail", steps:2}] : [] };
@@ -539,14 +571,14 @@ const handlers: Record<string, (a: any) => any> = {
         {operation:"input",result:"input_unconfirmed",changed:false,ms:500,source:"planner"}] } } };
     if (diagnosticOffline) { diagnosticOffline = false; throw Error("操作未确认，请查看已提交材料后重试"); }
     const receipt = { id: op.preview.report.id, training: op.training, receivedAt: Date.now(), expiresAt: Date.now()+7*24*H };
-    diagnosticHistory = [receipt];
+    reportHistory = [receipt];
     return receipt;
   },
   loop_erase_feedback: () => {
     const offline = !feedbackView.erasePending && q0.get("feedback") === "offline";
     feedbackView = { ...feedbackView, erasePending: offline, mode: "off", scope: "", sinceMs: null };
     if (offline) throw Error("同步已关闭，云端撤回未确认，联网后请重试");
-    diagnosticHistory=[];
+    reportHistory=[];
     return "已关闭同步，云端已确认撤回本次安装的反馈包、使用回执和主动诊断材料";
   },
   loop_learning_feedback: ({ change }) => {
@@ -636,7 +668,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_adb_cancel: () => { clearInterval(adbTimer); adbTimer = null; adbSt = { ...adbSt, phase: "missing", downloaded: null, total: null, failedStep: "download" }; emitAdb(); return null; },
   loop_adb_dismiss: (a: any) => { adbSt = { ...adbSt, dismissed: a.dismissed }; return null; },
   // `?lost=A` shows a phone that dropped while work needs it (waiting for it to come back).
-  loop_phones: () => { const lost = new URLSearchParams(location.search).get("lost"); return phones.map((p: any) => ({ ...p, waitingBack: lost && p.id === lost ? { since: Date.now() - 23_000, limitSec: 90 } : null })); },
+  loop_phones: () => { if(new URLSearchParams(location.search).has("no-phones"))return []; const lost = new URLSearchParams(location.search).get("lost"); return phones.map((p: any) => ({ ...p, linkState:testHealth.get(p.id)?.paused?"paused":undefined, waitingBack: lost && p.id === lost ? { since: Date.now() - 23_000, limitSec: 90 } : null })); },
   // The phone remote (src/mobile): `/mobile.html?mock` is paired; `&unpaired` shows the pairing screen; `&offline` the computer-offline banner.
   remote_status: () => (q0.has("unpaired") ? { paired: false, hostName: null, name: null, selfId: null, status: null } : { paired: true, hostName: "我的 Mac", name: "我的手机", selfId: "me123", status: { state: q0.has("offline") ? "host-offline" : "online" } }),
   remote_pair: async () => { await new Promise((r) => setTimeout(r, 800)); return "我的 Mac"; }, remote_forget: () => null,
@@ -681,7 +713,7 @@ const handlers: Record<string, (a: any) => any> = {
     const w=findWork(p.id,p.revision);const name=token+"-"+p.name;
     mockPhotos[name]="data:image/jpeg;base64,"+mockPhotos[token];w.files.push(name);return {work:mockSave(w,"waiting")};
   },
-  loop_workspace_media:({path})=>mockPhotos[path]||"",
+  loop_workspace_media:({path})=>mockPhotos[path]||(/\.(jpe?g|png)$/i.test(path)?mockPoster(path):""),
   loop_local_media_preview:({path})=>mockPhotos[path]||'',
   loop_cycle_preview:({id,index})=>mockPhotos[board.work.find(w=>w.id===id)!.files[index]]||"-",
   loop_cycle_generate:({id,revision})=>{const w=findWork(id,revision);w.title=w.topic;w.body=w.brief||"用同一份酱汁搭配三种早餐，试试不同口感。";w.tags="#早餐";w.contentId="post-"+id;w.draftId="draft-"+id;w.suggestedAt=Date.now()+H;return mockSave(w,"review")},
@@ -776,8 +808,14 @@ const handlers: Record<string, (a: any) => any> = {
   loop_errand_start: (a: any) => { const id = `err${mockErrands.length + 1}`; mockErrands.push({ ...mockErrands[0], id, messageId: a.messageId, status: "running", steps: ["打开小红书"], question: null, costCny: 0.01, goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去" }); return id; },
   loop_errand_answer: (a: any) => {
     mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "running", question: null, steps: [...e.steps, "点「杭州」"] } : e)); return null; },
-  loop_errand_stop: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "stopped" } : e)); return null; },
-  loop_errand_continue: () => null,
+  loop_errand_stop: (a: any) => {
+    mockErrands = mockErrands.map((e) => e.id === a.id ? { ...e, status:"stopped", question:null, error:"你已停止这项手机任务", endedAt:Date.now() } : e);
+    return null;
+  },
+  loop_errand_continue: (a:any) => {
+    mockErrands = mockErrands.map((e) => e.id === a.id ? { ...e, status:"running", error:null, endedAt:null, question:null } : e);
+    return null;
+  },
   loop_errand_save_skill: async (a: any) => {
     const e = mockErrands.find((x) => x.id === a.id);
     if (e) e.saving = true;
@@ -959,6 +997,16 @@ const handlers: Record<string, (a: any) => any> = {
     c.kind=accept?"goal_confirmed":"goal_declined";
   },
   loop_chat_undo: (a: any) => { mockChanges = mockChanges.map((c, i) => (i === a.index ? { ...c, undone: true } : c)); return mockChanges[a.index].label; },
+  loop_merge_threads: ({source,target}:{source:string;target:string})=>{
+    const src=mockThreads.find(t=>t.id===source),dst=mockThreads.find(t=>t.id===target);
+    if(!src||!dst||src===dst||src.memoryAccount!==dst.memoryAccount)throw Error("请选择同一记忆范围的其他话题");
+    const tasks=[...mockErrands,...mockComputerTasks];
+    if(tasks.some(t=>[source,target].includes(t.threadId)&&!["stopped","done","failed"].includes(t.status)))throw Error("话题中还有未完成的任务，请结束后再合并");
+    mockExtraMsgs[target]=[...(mockExtraMsgs[target]??[]),...handlers.loop_messages({threadId:source})];
+    tasks.filter(t=>t.threadId===source).forEach(t=>t.threadId=target);
+    dst.refs=[...new Set([...dst.refs,...src.refs])];
+    mockThreads=mockThreads.filter(t=>t.id!==source);
+  },
   loop_delete_thread: (a: any) => { mockThreads = mockThreads.filter((t) => t.id !== a.threadId); return null; },
   // 思考: ?think=no / ?think=always / ?think=unknown try the other cases.
   loop_chat_thinking: () => {
@@ -1195,6 +1243,19 @@ const handlers: Record<string, (a: any) => any> = {
       { key: "cpu", title: "CPU 使用率", status: "skip", detail: "未取得数据", fix: [] },
     ];
   },
+  loop_device_health: ({phoneId,action,app}:any) => {
+    const d=testHealth.get(phoneId)??{paused:false,apps:new Set<string>()};
+    if(action==="pause")d.paused=true;
+    if(action==="retry")d.paused=false;
+    if(action==="watch")d.apps.add(app);
+    if(action==="unwatch")d.apps.delete(app);
+    testHealth.set(phoneId,d);
+    const lost = new URLSearchParams(location.search).get("lost")===phoneId;
+    return {connection:{state:d.paused?"paused":lost?"offline":"online",paused:d.paused,reason:d.paused?"已主动暂停，等待你恢复连接":lost?"请检查网络":"",failures:lost?2:0,checkedAt:Date.now(),lastSeen:Date.now()-60000},
+      jobs:[],login:[],sources:[...d.apps].map(app=>({app,business:true,available:true,at:Date.now()})),measured:Date.now(),storageFree:18790481920,storageTotal:68719476736};
+  },
+  loop_device_events: () => ({items:[],more:false,missed:false,next:0}),
+  loop_review_submit: () => {},
   loop_diagnose: async (a: any) => {
     await new Promise((r) => setTimeout(r, 900));
     const ok = (key: string, title: string, detail: string) => ({ key, title, status: "ok", detail, fix: [] });
@@ -1229,14 +1290,16 @@ const handlers: Record<string, (a: any) => any> = {
       return mockExchange[id]??={id,name:d.name,size:d.size,done:0,outgoing:false,status:a.op==="offer"?"available":"running"};
     }
     const j=mockExchange[d.id];
+    if(a.op==="thumbnail")return mockPoster(j.name);
     if(a.op==="append"){
+      (window as any).__uploadDigest=d.digest;
       j.done+=atob(d.data).length;
       if(j.done>=j.size)j.status="done";
     }else if(a.op==="cancel")j.status="cancelled";
     return j;
   },
   loop_chat_upload: (a:any)=>handlers.loop_chat(a),
-  loop_exchange: (a:any) => a.op==="list"?[]:a.op==="open"?{id:"preview",url:"",expires:Date.now()+600000,svg:"<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><text x='10' y='90'>预览环境不开放局域网</text></svg>"}:null,
+  loop_exchange: (a:any) => a.op==="online"?[]:a.op==="thumbnail"?mockPoster(a.data.path):a.op==="list"?[]:a.op==="open"?{id:"preview",url:"",expires:Date.now()+600000,svg:"<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><text x='10' y='90'>预览环境不开放局域网</text></svg>"}:null,
   loop_login_apps: ({phoneId}: {phoneId:string}) => [
     { package: "com.xingin.xhs", name: "小红书" }, { package: "com.tencent.mm", name: "微信" },
     { package: "com.tencent.mobileqq", name: "QQ" }, { package: "org.example.community", name: "" },
@@ -1409,9 +1472,33 @@ const handlers: Record<string, (a: any) => any> = {
   loop_set_job_schedule: (a: any) => { if (!/^(manual|every \d+[mh]|at [\d:,]+)( jitter \d+m)?$/.test(a.schedule)) throw "节奏写得不对"; mockJobs = mockJobs.map((j) => (j.id === a.jobId ? { ...j, schedule: a.schedule } : j)); return null; },
   loop_delete_job: (a: any) => { mockJobs = mockJobs.filter((j) => j.id !== a.jobId); return null; },
   loop_resume_account: (a: any) => { mockPaused = mockPaused.filter((p) => p.id !== a.accountId); mockRuns = mockRuns.map((r) => (r.accountId === a.accountId && r.blocked?.startsWith("账号已暂停") ? { ...r, blocked: null } : r)); return null; },
+  loop_diagnostic: ({input})=>{
+    const {op,data}=input;
+    if(op==="discover")return [{address:"192.168.1.100:17323",pin:"sample"}];
+    if(op==="pair"){
+      if(data.invite!=="LD1.sample.demo")throw Error("示例配对码无效");
+      diagnosticGrant={address:data.address,alias:data.alias,policy:data.policy,expires:Date.now()+data.days*86400000,since:Date.now()-data.history*60000};
+      diagnosticHistory.unshift({at:Date.now(),note:"示例设备已授权"});
+    }
+    if(op==="revoke"){diagnosticGrant=null;diagnosticHistory.unshift({at:Date.now(),note:"已解除授权"})}
+    if(op==="export")return {cancelled:true};
+    return {grant:diagnosticGrant,message:diagnosticGrant?"已连接（示例）":"",last:diagnosticGrant?Date.now():0,live:0,audit:diagnosticHistory};
+  },
   loop_open_logs: () => "~/.loop/logs/loop.log",
   loop_transfers: () => mockTransfers,
   loop_transfer_clear: (a: any) => { const gone = (t: any) => t.status !== "running" && t.status !== "queued" && (!a.phoneId || t.phoneId === a.phoneId); const n = mockTransfers.filter(gone).length; mockTransfers = mockTransfers.filter((t) => !gone(t)); return n; },
+  loop_transfer_retry: ({ id }: { id: string }) => {
+    const t = mockTransfers.find((x) => x.id === id);
+    if (!t || !["failed", "cancelled"].includes(t.status)) throw Error("该文件已在传输或已完成");
+    const row = { ...t, status: "running", attempt: (t.attempt || 0) + 1, error: "", done: 0, endedAt: null };
+    mockTransfers = mockTransfers.map((x) => x.id === id ? row : x);
+    setTimeout(() => {
+      if (!mockTransfers.includes(row)) return;
+      Object.assign(row, { status: "done", done: row.size, integrity: "verified", endedAt: Date.now() });
+      (window as any).__mockEmit?.("loop://transfer", { ...row });
+    }, 800);
+    return { ...row };
+  },
   loop_transfer_cancel: (a: any) => { mockTransfers = mockTransfers.map((t) => (t.id === a.id || t.batch === a.id) && (t.status === "running" || t.status === "queued") ? { ...t, status: "cancelled", endedAt: Date.now() } : t); mockTransfers.forEach((t) => (window as any).__mockEmit?.("loop://transfer", t)); return null; },
   loop_transfer_send: (a: any) => mockXfer(a.phoneId, "up", a.files.map((f: string) => ({ name: f.split("/").pop(), size: 48_000_000 }))),
   loop_transfer_pull: (a: any) => mockXfer(a.phoneId, "down", a.files.map((f: any) => ({ name: f.path.split("/").pop(), size: f.size || 2_400_000, folder: !!f.dir, files: f.dir ? 37 : 0 }))),
@@ -1430,7 +1517,7 @@ const handlers: Record<string, (a: any) => any> = {
     {path:"/sdcard/DCIM/Camera/VID_1.mp4",name:"VID_1.mp4",size:81000201,modified:Math.round(now/1000),kind:"video"},
     { path: "/sdcard/DCIM/Camera/IMG_20261117.jpg", name: "IMG_20261117.jpg", size: 2_400_000, modified: Math.round(now / 1000) - 3600, kind: "image" },
     { path: "/sdcard/Download/报价单.pdf", name: "报价单.pdf", size: 180_000, modified: Math.round(now / 1000) - 86400, kind: "doc" } ],
-  loop_phone_file_preview: (a:any) => ["data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='240'%3E%3Crect width='320' height='240' fill='%233d4b48'/%3E%3Ccircle cx='80' cy='80' r='28' fill='%23b9d8c8'/%3E%3Cpath d='M0 210 100 120l70 55 48-38 102 73H0z' fill='%237aa896'/%3E%3C/svg%3E", a.path.endsWith(".mp4")?63200:0],
+  loop_phone_file_preview: (a:any) => [mockPoster(a.path), a.path.endsWith(".mp4")?63200:0],
   // `/?mock&ticket=<base64 json>`: a real one-time WebRTC ticket for checking the cloud screen.
   // `/?mock&ticket=…` (one ticket) or `&tickets=<url>` (a fresh one per call, local check only).
   loop_cloud_ticket: async () => {
@@ -1551,7 +1638,7 @@ const completedActions = new Set<string>();
 const baseMessages = handlers.loop_messages;
 handlers.loop_messages = (a: any) => [
   ...(a.threadId.startsWith("preview-") ? [] : baseMessages(a)), ...(mockExtraMsgs[a.threadId] ?? [])
-].map(m=>cancelledPlans.has(m.id) ? {...m,action:{...m.action,cancelled:true}} : completedActions.has(m.id) ? {...m,action:{...m.action,done:true}} : m);
+].sort((a,b)=>a.at-b.at).map(m=>cancelledPlans.has(m.id) ? {...m,action:{...m.action,cancelled:true}} : completedActions.has(m.id) ? {...m,action:{...m.action,done:true}} : m);
 if (location.pathname.includes("mobile")) {
   handlers.loop_chat_inflight = (a: any) => (mockInflight && mockInflight.threadId === a.threadId ? { ...mockInflight } : null);
   handlers.loop_chat = async (a: any) => {

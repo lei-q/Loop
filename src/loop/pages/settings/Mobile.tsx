@@ -69,18 +69,18 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
           <div className="src">有手机配对后，Loop 会阻止这台电脑自动睡眠，手机才连得上它；屏幕仍会照常熄灭。笔记本合上盖子还是会睡眠：要让手机一直连得上，请保持开盖（或接电源和外接显示器）。电脑掉线、而且很快有任务要跑时，中继会提醒你。</div>
         </div>
       )}
-      {off && <div className="card set-card"><div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7 }}>{off}</div></div>}
+      {off && <div className="card set-card"><div className="dim" style={{ fontSize: "var(--text-sm)", lineHeight: 1.7 }}>{off}</div></div>}
       {pending.map((p) => (
         <div className="card set-card" key={p.from} role="alert">
           <h4 className="h4">「{p.name}」想和这台电脑配对</h4>
-          <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, marginBottom: 10 }}>它扫了你屏幕上的二维码。选择「仅收发文件」后，手机无法查看对话或接管设备。</div>
+          <div className="dim" style={{ fontSize: "var(--text-sm)", lineHeight: 1.7, marginBottom: 10 }}>它扫了你屏幕上的二维码。选择「仅收发文件」后，手机无法查看对话或接管设备。</div>
           <div className="row2"><button className="btn pri" onClick={() => answer(p,true,true)}>仅收发文件</button><button className="btn" onClick={()=>answer(p,true)}>允许完整访问</button><button className="btn" onClick={() => answer(p, false)}>拒绝</button></div>
         </div>
       ))}
       <div className="card set-card">
         <h4 className="h4">中继</h4>
-        <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, marginBottom: 10 }}>手机经中继找到这台电脑。账号和口令由这台电脑自己生成，中继第一次见到就记住，不用在中继上配置，手机也不用填。只有自建的、要求共享口令的中继才需要把那个口令填在这里，并在手机配对页填同一个。</div>
-        {rc?.fromEnv && <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, marginBottom: 10 }}>当前值来自环境变量 LOOP_RELAY_*，优先于这里：要改请改环境变量并重启 Loop。</div>}
+        <div className="dim" style={{ fontSize: "var(--text-sm)", lineHeight: 1.7, marginBottom: 10 }}>手机经中继找到这台电脑。账号和口令由这台电脑自己生成，中继第一次见到就记住，不用在中继上配置，手机也不用填。只有自建的、要求共享口令的中继才需要把那个口令填在这里，并在手机配对页填同一个。</div>
+        {rc?.fromEnv && <div className="dim" style={{ fontSize: "var(--text-sm)", lineHeight: 1.7, marginBottom: 10 }}>当前值来自环境变量 LOOP_RELAY_*，优先于这里：要改请改环境变量并重启 Loop。</div>}
         <div className="row2" style={{ marginBottom: 8 }}>
           <span style={{ width: 56 }}>地址</span>
           <input style={{ flex: 1 }} value={form.url} disabled={rc?.fromEnv} placeholder="wss://relay.example.com:7878" onChange={(e) => setForm({ ...form, url: e.target.value })} aria-label="中继地址" />
@@ -105,9 +105,9 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
         {offer ? (
           <>
             <div className="rc-qr" style={{ width: 300, height: 300 }} dangerouslySetInnerHTML={{ __html: offer.svg }} />
-            <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, margin: "8px 0" }}>用手机上的 Loop 扫这个码。只能用一次，5 分钟内有效；别人拍到也没用，因为还要你在这里点「允许」。</div>
+            <div className="dim" style={{ fontSize: "var(--text-sm)", lineHeight: 1.7, margin: "8px 0" }}>用手机上的 Loop 扫这个码。只能用一次，5 分钟内有效；别人拍到也没用，因为还要你在这里点「允许」。</div>
             <div className="row2" style={{ marginBottom: 8 }}>
-              <input readOnly value={offer.link} onFocus={(e) => e.currentTarget.select()} style={{ flex: 1, fontSize: 11.5 }} aria-label="配对链接" />
+              <input readOnly value={offer.link} onFocus={(e) => e.currentTarget.select()} style={{ flex: 1, fontSize: "var(--text-xs)" }} aria-label="配对链接" />
               <button className="btn" onClick={() => navigator.clipboard?.writeText(offer.link).then(() => ctx.toast("已复制配对链接"), () => ctx.toast("复制失败，请手动选中", true))}>复制链接</button>
             </div>
             <div className="dim" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 8 }}>没有手机时可以用命令行手机：<code>loop-phone pair '链接' --token …</code>（见 doc/MOBILE.md）。</div>
@@ -119,7 +119,7 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="card set-card">
         <h4 className="h4">已配对的手机</h4>
-        {devices.length === 0 && <div className="dim" style={{ fontSize: 12.5 }}>还没有。</div>}
+        {devices.length === 0 && <div className="dim" style={{ fontSize: "var(--text-sm)" }}>还没有。</div>}
         {devices.map((d) => (
           <div className="row2" key={d.id} style={{ justifyContent: "space-between", padding: "6px 0" }}>
             <span>{d.name} · {d.filesOnly?"仅文件":"完整访问"}<span className="dim" style={{ marginLeft: 8, fontSize: 12 }}>配对于 {when(d.pairedAt)}</span></span>

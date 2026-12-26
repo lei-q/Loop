@@ -32,7 +32,7 @@ try {
 '@ | Set-Content -Encoding utf8 -LiteralPath $manifest
     & $mt -nologo -manifest $manifest "-outputresource:$exe;#1"
     if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare test executable' }
-    & $exe browser::tests --include-ignored
+    & $exe browser:: --include-ignored
     if ($LASTEXITCODE -ne 0) { throw 'Browser test failed' }
 } finally {
     if ($exe) { Remove-Item -LiteralPath $exe -ErrorAction SilentlyContinue }

@@ -103,6 +103,35 @@ impl<'a> TaskSession<'a> {
         }
     }
 
+    /// Keep the active guard, original run, ledger, stop signal and completed
+    /// steps while the user holds this device. Explicit questions stay open.
+    pub fn pause_for_takeover(&mut self) -> Result<bool> {
+        if self.task.status != "running" || self.task.question.is_some() {
+            return Ok(false);
+        }
+        self.task.status = "paused".into();
+        save(self.store, &self.task)?;
+        Ok(true)
+    }
+
+    pub fn resume_after_takeover(&mut self) -> Result<(usize, Value)> {
+        anyhow::ensure!(self.task.status == "paused", "当前任务未因接管暂停");
+        anyhow::ensure!(!self.ctl.stop.load(Ordering::SeqCst), "任务已停止");
+        self.task.status = "running".into();
+        save(self.store, &self.task)?;
+        // A missing receipt must never be treated as permission to click again.
+        let uncertain = self.submitting || self.submitted_clicks > 0;
+        let pending = self
+            .pending
+            .take()
+            .as_ref()
+            .and_then(crate::engine_host::action_summary);
+        let checkpoint = json!({"steps":self.task.steps,"pending":pending,
+            "submitted":self.submitted_clicks,"verifyOnly":uncertain});
+        self.submitting = false;
+        Ok((self.task.steps.len(), checkpoint))
+    }
+
     pub fn run_id(&self) -> &str {
         &self.log.run_id
     }
@@ -216,7 +245,7 @@ impl<'a> TaskSession<'a> {
                 let clarify = p["kind"] == "clarify";
                 task.status = if clarify { "asking" } else { "need_you" }.into();
                 let what = if p["kind"] == "knowledge" {
-                    format!("需要示范：{}", clip(&task.goal, 80))
+                    format!("需要协助：{}", clip(&task.goal, 80))
                 } else {
                     clip(p["what"].as_str().unwrap_or("请协助处理手机画面").split("\n背景和限制").next().unwrap_or(""), 300)
                 };
@@ -269,6 +298,12 @@ impl<'a> TaskSession<'a> {
                     task.status = "stopped".into();
                     task.answer = Some("partial".into());
                     task.result = Some(format!("部分进展（未完整核实）：{}",clip(summary["result"].as_str().unwrap_or("尚有缺项"),3000)));
+                } else if status == "stopped" {
+                    let reason = self.ctl.stop_reason.get().copied()
+                        .or_else(||summary["result"].as_str().filter(|s| !s.is_empty()))
+                        .unwrap_or("执行中断，未收到完成回执");
+                    raw_error = Some(reason.into());
+                    task.error = Some(plain_failure(reason));
                 } else if status == "failed" {
                     raw_error = summary["result"].as_str().map(str::to_owned);
                     task.error = raw_error.as_deref().map(plain_failure);
@@ -318,6 +353,57 @@ impl<'a> TaskSession<'a> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn stopping_one_task_does_not_stop_its_replacement() -> Result<()> {
+        let s = Store::memory()?;
+        s.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&s, "视频", &[])?;
+        let old = create(&s,&thread,"m1","fake","旧任务",None)?;
+        let session = TaskSession::begin(&s,&old,"app",0.,480)?;
+        let new = create(&s,&thread,"m2","fake","新任务",None)?;
+        assert!(stop_with_reason(&s,&old,"对话请求停止")?);
+        session.finish(Ok(json!({"outcome":"aborted"})))?;
+        assert_eq!(get(&s,&old)?.error.as_deref(),Some("对话请求停止"));
+        assert_eq!(get(&s,&new)?.status,"running");
+        TaskSession::begin(&s,&new,"app",0.,480)?.finish(Ok(json!({"outcome":"aborted","result":"budget_exceeded"})))?;
+        assert!(get(&s,&new)?.error.unwrap().contains("上限"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn takeover_keeps_the_same_task_and_stop_wins() -> Result<()> {
+        let s = Store::memory()?;
+        s.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&s, "续办", &[])?;
+        let id = create(&s, &thread, "m1", "fake", "读主页", None)?;
+        let mut session = TaskSession::begin(&s, &id, "example.app", 0., 480)?;
+        let held = crate::gateway::Takeover::default();
+        held.release();
+        assert!(get(&s, &id)?.steps.is_empty());
+        session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.tap","target":{"text":"主页"}}}))?;
+        session.event(&json!({"type":"ActionExecuted","payload":{"ok":true}}))?;
+        held.take();
+        held.wait_for(true).await;
+        assert!(session.pause_for_takeover()?);
+        assert!(!session.pause_for_takeover()?);
+        assert_eq!(get(&s, &id)?.status, "paused");
+        held.release();
+        held.wait_for(false).await;
+        let (count, checkpoint) = session.resume_after_takeover()?;
+        assert_eq!(count, 1);
+        assert!(checkpoint["steps"][0].as_str().unwrap().contains("主页"));
+        let task = get(&s, &id)?;
+        assert_eq!(task.run_id.as_deref(), Some(session.run_id()));
+        assert_eq!(task.status, "running");
+        assert!(session.pause_for_takeover()?);
+        assert!(stop(&s, &id)?);
+        assert!(session.resume_after_takeover().is_err());
+        session.finish(Ok(json!({"outcome":"aborted"})))?;
+        assert_eq!(get(&s, &id)?.status, "stopped");
+        assert!(crate::chat::messages(&s, &thread)?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn chat_session_persists_verified_result_and_cancellation() {
@@ -429,6 +515,9 @@ mod tests {
         let task = get(&store, &id)?;
         assert_eq!(task.status, "running");
         assert!(task.question.is_none());
+        assert!(session.pause_for_takeover()?);
+        let (_, checkpoint) = session.resume_after_takeover()?;
+        assert_eq!(checkpoint["verifyOnly"], true);
         session.finish(Ok(json!({"outcome":"fail","result":"核验失败"})))?;
         assert!(get(&store, &id)?.error.unwrap().starts_with("已点击提交 1 次"));
         Ok(())

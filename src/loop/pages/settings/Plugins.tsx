@@ -69,7 +69,7 @@ export function Plugins({ ctx }: { ctx: Ctx }) {
         <Drawer icon="⬡" title={cur.name} sub={`${cur.version ? `版本 ${cur.version} · ` : ""}${cur.enabled ? "开着" : "关着"}`} width={560} onClose={() => setDetail(null)}
           foot={<>
             <Toggle on={cur.enabled} onChange={(v) => toggle(cur, v)} label={cur.enabled ? "关掉" : "打开"} />
-            <span className="dim" style={{ fontSize: 12.5 }}>{cur.enabled ? "已开启" : "已关闭"}</span>
+            <span className="dim" style={{ fontSize: "var(--text-sm)" }}>{cur.enabled ? "已开启" : "已关闭"}</span>
             <span className="sp" />
             <button className="btn danger" onClick={async () => { await act(() => loop.pluginRemove(cur.id), `卸载了「${cur.name}」`); setDetail(null); }}>卸载</button>
           </>}>

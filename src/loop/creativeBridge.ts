@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { SpaceProps } from "../../spaces/sdk";
@@ -15,17 +15,33 @@ export function readerApi(toast: SpaceProps["toast"]): Pick<Api, "read" | "photo
     photo: (id, index, slot) => invoke("creative_photo", { id, index, slot }),
     translate: (id, parts) => invoke("creative_translate", { id, parts }),
     items: (action, id, value) => invoke("creative_items", { action, id, value }),
-    open(url) {
-      if (/^https?:\/\//i.test(url)) openUrl(url).catch(() => toast("无法打开链接", true));
+    open(url, failed) {
+      if (/^https?:\/\//i.test(url)) openUrl(url).catch(failed ?? (() => toast("无法打开链接", true)));
     },
   };
 }
 
-export async function openReader(id: number) {
+export async function readingArea() {
+  const monitor = await currentMonitor().catch(() => null);
+  const width = monitor ? monitor.workArea.size.width / monitor.scaleFactor : screen.availWidth;
+  const height = monitor ? monitor.workArea.size.height / monitor.scaleFactor : screen.availHeight;
+  return { width: Math.min(788, Math.floor(width - 40)), height: Math.floor(height - 80) };
+}
+
+const opening = new Map<number, Promise<boolean>>();
+export function openReader(id: number) {
+  const pending = opening.get(id);
+  if (pending) return pending;
+  const request = createReader(id).finally(() => opening.delete(id));
+  opening.set(id, request);
+  return request;
+}
+
+async function createReader(id: number) {
   if (!isTauri() || !window.BroadcastChannel) return false;
   try {
     const label = "reader-" + id;
-    const active = await WebviewWindow.getByLabel(label);
+    const [active, area] = await Promise.all([WebviewWindow.getByLabel(label), readingArea()]);
     if (active) {
       await active.unminimize();
       await active.setFocus();
@@ -35,12 +51,12 @@ export async function openReader(id: number) {
       const win = new WebviewWindow(label, {
         url: "index.html",
         title: "创意阅读 · Loop",
-        maximized: true,
-        focus: true,
-        width: 1060,
-        height: 800,
-        minWidth: 480,
-        minHeight: 420,
+        visible: false,
+        focus: false,
+        width: area.width,
+        height: area.height,
+        minWidth: Math.min(450, area.width),
+        minHeight: Math.min(260, area.height),
         center: true,
       });
       void win.once("tauri://created", () => resolve(true));

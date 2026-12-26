@@ -91,15 +91,24 @@ impl Flow<'_> {
             "code" => Some("CODE"),
             _ => None,
         };
-        let start = style.map(|_| self.text.encode_utf16().count());
+        let href = (tag == "a")
+            .then(|| node.attr("href"))
+            .flatten()
+            .filter(|s| !s.trim().is_empty() && !s.starts_with('#'))
+            .and_then(|s| self.base.join(s.trim()).ok());
+        let start = (style.is_some() || href.is_some()).then(|| self.text.encode_utf16().count());
         for child in node.children() {
             self.visit(child, depth + 1);
         }
-        if let (Some(style), Some(offset)) = (style, start) {
+        if let Some(offset) = start {
             let len = self.text.encode_utf16().count().saturating_sub(offset);
             if len > 0 && self.styles.len() < 128 {
-                self.styles
-                    .push(json!({"style":style,"offset":offset,"length":len}));
+                if let Some(link) = href.and_then(|url| link_style(url, offset, len)) {
+                    self.styles.push(link);
+                } else if let Some(style) = style {
+                    self.styles
+                        .push(json!({"style":style,"offset":offset,"length":len}));
+                }
             }
         }
         if block.is_some() {
@@ -148,47 +157,40 @@ pub(crate) fn extract(url: &Url, bytes: &[u8]) -> Reading {
                 }
             }
         }
-        let text = doc
-            .select("#detail-desc,.note-text,.note-desc,.note-content .desc")
-            .first()
-            .text();
-        if !text.trim().is_empty() {
-            content.kind = "小红书笔记".into();
-            content.push("unstyled", &text);
-        }
+    }
+    let selector = if domain(host, "xiaohongshu.com") {
+        "#detail-desc,.note-text,.note-desc,.note-content .desc"
     } else if domain(host, "bilibili.com") {
-        let intro = doc.select(".desc-info-text").first().text();
-        if !intro.trim().is_empty() {
-            content.kind = "视频简介".into();
-            content.push("unstyled", &intro);
-        }
+        ".desc-info-text"
+    } else if doc.select("article").exists() {
+        "article"
     } else {
-        let selector = if doc.select("article").exists() {
-            "article"
+        "main"
+    };
+    if let Some(root) = doc.select(selector).nodes().first() {
+        content.kind = if domain(host, "xiaohongshu.com") {
+            "小红书笔记"
+        } else if domain(host, "bilibili.com") {
+            "视频简介"
+        } else if domain(host, "github.com") {
+            "GitHub 项目介绍"
+        } else if selector == "article" {
+            "文章正文"
         } else {
-            "main"
-        };
-        if let Some(root) = doc.select(selector).nodes().first() {
-            content.kind = if domain(host, "github.com") {
-                "GitHub 项目介绍"
-            } else if selector == "article" {
-                "文章正文"
-            } else {
-                "网页摘录"
-            }
-            .into();
-            let mut flow = Flow {
-                base: url,
-                article: &mut content,
-                images: &mut images,
-                text: String::new(),
-                kind: "unstyled",
-                ordered: false,
-                styles: vec![],
-            };
-            flow.visit(*root, 0);
-            flow.flush();
+            "网页摘录"
         }
+        .into();
+        let mut flow = Flow {
+            base: url,
+            article: &mut content,
+            images: &mut images,
+            text: String::new(),
+            kind: "unstyled",
+            ordered: false,
+            styles: vec![],
+        };
+        flow.visit(*root, 0);
+        flow.flush();
     }
     if !content.blocks.iter().any(|b| b.image.is_none()) {
         content.kind = "页面摘要".into();
@@ -202,4 +204,17 @@ pub(crate) fn extract(url: &Url, bytes: &[u8]) -> Reading {
         quote: None,
         images,
     }
+}
+
+#[test]
+fn creative_links_keep_anchor_offsets_and_resolve_relative_targets() {
+    let r = extract(&Url::parse("https://example.org/docs/a").unwrap(),
+        r#"<article>🌟 <a href="../go?q=1&amp;n=2"><b>点这里</b></a><a href="javascript:alert(1)">禁止</a></article>"#.as_bytes());
+    let b = &r.content.blocks[0];
+    assert_eq!(b.text, "🌟 点这里禁止");
+    assert_eq!(b.styles.len(), 2);
+    assert_eq!(
+        b.styles[1],
+        json!({"style":"LINK","offset":3,"length":3,"href":"https://example.org/go?q=1&n=2"})
+    );
 }

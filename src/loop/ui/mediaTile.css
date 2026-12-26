@@ -1,0 +1,50 @@
+.media-tile {
+  --edge: 56px;
+  flex: 0 0 var(--edge);
+  width: var(--edge);
+  height: var(--edge);
+  background: var(--panel2, var(--m-panel2));
+  color: var(--fg2, inherit);
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+  position: relative;
+  justify-content: center;
+  align-items: center;
+  overflow: hidden;
+  border-radius: 8px;
+  vertical-align: middle;
+}
+.media-tile b {
+  font: 500 10px/1.2 system-ui;
+}
+.media-tile :is(img, video) {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+.media-tile i {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  background: rgb(0 0 0 / 70%);
+  border-radius: 5px;
+  color: white;
+  padding: 3px;
+  display: flex;
+}
+.media-tile.full {
+  width: 100%;
+  height: auto;
+  min-height: 100px;
+  flex: none;
+}
+.media-tile.full :is(img, video) {
+  object-fit: contain;
+  max-height: 45vh;
+  pointer-events: auto;
+}
+.media-tile.full b {
+  font-size: 13px;
+}

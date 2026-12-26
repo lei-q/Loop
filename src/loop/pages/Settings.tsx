@@ -2,6 +2,9 @@ import {useViewState} from "../../../spaces/sdk";
 import { useEffect, useState } from "react";
 import type { Ctx, Nav } from "../LoopApp";
 import { Billing } from "./Billing";
+import { Cleanup } from "./settings/Cleanup";
+import { getTransport, tauriTransport } from "../transport";
+import { DiagnosticCard } from "./settings/DiagnosticCard";
 import { ExperienceCard } from "./settings/ExperienceCard";
 import { General } from "./settings/General";
 import { CodexRuntime } from "../ui/CodexRuntime";
@@ -30,11 +33,13 @@ const TABS = [
   { id: "mobile", label: "手机遥控与配对", icon: "mobile" },
   { id: "feishu", label: "飞书收录", icon: "link" },
   { id: "env", label: "设备与云机", icon: "devices" },
+  { id: "cleanup", label: "记录清理", icon: "database" },
   { id: "about", label: "关于", icon: "info" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 const KEY = "loop-set-tab";
-const valid = (t?: string | null): t is TabId => TABS.some((x) => x.id === t);
+const visible = (id: TabId) => id !== "cleanup" || getTransport() === tauriTransport;
+const valid = (t?: string | null): t is TabId => TABS.some((x) => x.id === t && visible(x.id));
 
 /**
  * 设置: a list of sections on the left, the chosen one filling the rest. Models, cloud-phone keys,
@@ -66,7 +71,7 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
     <div className="set">
       <nav className="set-nav" aria-label="设置分类">
         <h1 className="h1">设置</h1>
-        {TABS.filter(t=>!advanced.includes(t.id)).map(entry)}
+        {TABS.filter(t=>visible(t.id) && !advanced.includes(t.id)).map(entry)}
         <details key={String(advanced.includes(cur))} open={advanced.includes(cur)} className="set-more">
           <summary>高级设置</summary>
           {TABS.filter(t=>advanced.includes(t.id)).map(entry)}
@@ -77,6 +82,7 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
           <SectionHead title="常用设置" />
           <CodexRuntime />
           <ExperienceCard />
+          <DiagnosticCard />
           {idleCount > 0 && <div className="sk-reminder">
             <Icon name="skills" size={17} />
             <span>{idleCount} 个已开启的技能连续 30 天未调用</span>
@@ -119,6 +125,7 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
         {cur === "hooks" && <Hooks ctx={ctx} />}
         {cur === "mobile" && <Mobile ctx={ctx} />}
         {cur === "env" && <Env ctx={ctx} />}
+        {cur === "cleanup" && <Cleanup />}
         {cur === "about" && <About ctx={ctx} />}
       </div>
     </div>

@@ -1,3 +1,4 @@
+import {blocked, linkLabel} from "./ui/DeviceHealth";
 import { useEffect, useState } from "react";
 import type { SpaceProps } from "../../spaces/sdk";
 import type { Ctx } from "./LoopApp";
@@ -29,6 +30,7 @@ function Mirror({ctx, phone}: {ctx: Ctx; phone: PhoneView}) {
       ctx.refresh();
     } catch (err) { ctx.toast(String(err), true); }
   }
+  if(blocked(phone))return <div className="dh-blocked">{linkLabel(phone.linkState)}</div>;
   return <>
     <div className="phone-fit">
       <div className="phone"><div className="scr">
@@ -37,7 +39,8 @@ function Mirror({ctx, phone}: {ctx: Ctx; phone: PhoneView}) {
     </div>
     {interactive && <TakeoverControls serial={phone.serial} cloud={phone.cloud} autoType={false} />}
     <div className="pbot"><span className={offline===false?"pd":"pd or"}/>{offline===undefined?"投屏连接中":offline?"投屏离线":interactive ? "你在操作 · Loop 已暂停" : held ? "手机使用中" : "实时投屏"}
-      <button className="btn sm" onClick={toggle}>{interactive ? "交还给 Loop" : "接管"}</button>
+      <button className="plain" onClick={()=>ctx.pip(phone.id)}>放大</button>
+      <button className="btn sm" disabled={!!ctx.remoteControl[phone.id]} onClick={toggle}>{interactive ? "交还给 Loop" : "接管"}</button>
     </div>
   </>;
 }

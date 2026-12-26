@@ -7,7 +7,7 @@ export function attentionRank(a: AccountView) {
   return 3;
 }
 
-export function dailyBrief(data: TodayView) {
+export function dailyBrief(data: TodayView, total=data.accounts.length) {
   const { accounts, asks, drafts }=data;
   const issues=accounts.filter(a=>attentionRank(a)===0);
   const hot=accounts.find(a=>a.status==="hot" && !issues.includes(a));
@@ -16,9 +16,8 @@ export function dailyBrief(data: TodayView) {
   const lead=issues[0] ?? hot ?? growing;
   const news=issues.length ? (issues[0].statusNote || "需要检查登录与执行状态") :
     hot ? "互动增长较快，建议先看评论" : growing ? "近 24 小时涨粉 "+growing.delta!.toLocaleString() : "";
-  const clear=accounts.filter(a=>["ok","new"].includes(a.status)).length;
   const count=asks.length+drafts.length;
-  const summary=accounts.length+" 个账号，"+clear+" 个照常。";
+  const summary=total+" 个账号"+(total>accounts.length?"，其中 "+(total-accounts.length)+" 个仅在浏览器登录":"")+"。";
   const result=[
     data.done24h!=null ? "完成 "+data.done24h+" 项" : "",
     data.failed24h!=null ? "失败 "+data.failed24h+" 项" : "",

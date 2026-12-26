@@ -12,6 +12,7 @@ import { cycle, phase } from "./cycle";
 import { select } from "./pages/chatStore";
 import { invoke } from "./transport";
 import { conversationBridge } from "./conversationBridge";
+import { useAssets } from "./ui/Files";
 import { readerApi, openReader, cite } from "./creativeBridge";
 
 const entries = import.meta.glob<{ default: React.ComponentType<SpaceProps> }>("../../spaces/*/index.tsx");
@@ -70,6 +71,7 @@ class SpaceError extends React.Component<React.PropsWithChildren, { failed: bool
 export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   chatDraft?:NonNullable<SpaceProps["adapt"]>["chatDraft"]; id: string; ctx: Ctx; accounts: AccountView[]; tab?: string; tick: number;
 }) {
+  const received=useAssets().filter(a=>a.id);
   const {data:web}=ctx.browser;
   const module = modules.get(id);
   if (!ctx.installed.includes(id)) return <p>请先安装此空间。</p>;
@@ -80,6 +82,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   props.badge = count => ctx.spaceBadge?.(id, count);
   if (id === "creative" && capabilities.includes("creative")) props.creative = {
     ...readerApi(ctx.toast),
+    received:{count:received.length,open:()=>ctx.files("",{mode:"inbox"})},
     openReader,
     cite: (text,images) => cite(ctx.openChat,text,images),
     platformIcon: platformSrc,
@@ -181,6 +184,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   };
   if (capabilities.includes("accounts")) {
     props.accounts = accounts.map(a => ({
+      publishRoute: web?.publishRoutes?.[a.id],
       browser: web?.bindings.filter(b=>b.valid && b.handle===a.handle && b.platform===a.platform && b.accountId===a.id)
         .map(b=>({id:b.id,identity:b.identity,global:!!web.sites.find(s=>s.id===a.platform)?.global,samples:b.samples}))[0],
       country: a.country, publishZone: a.publishZone || ctx.phones.find(p => p.id === a.phoneId)?.timezone,
@@ -235,6 +239,11 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
       const jobs=await loop.publishPost(post,fingerprint,origin);
       ctx.refresh();
       return jobs;
+    },
+    viewPhone(id,onReturn) {
+      const account=accounts.find(a=>a.id===id);
+      if(!account||!ctx.phones.some(p=>p.id===account.phoneId)){ onReturn(); return ctx.toast("原账号的手机不可用",true); }
+      ctx.pip(account.phoneId,onReturn);
     },
     openThread(thread) { select(thread); ctx.openChat(); },
   };

@@ -457,9 +457,10 @@ pub fn thread_project(store: &Store, thread_id: &str) -> Result<Option<String>> 
         .query_row(
             "SELECT project_id FROM thread WHERE id=?1",
             params![thread_id],
-            |r| r.get(0),
+            |r| r.get::<_, Option<String>>(0),
         )
-        .optional()?)
+        .optional()?
+        .flatten())
 }
 
 /// A small, bounded project memory block. It is built from project description and
@@ -509,6 +510,113 @@ pub fn rename(store: &Store, thread_id: &str, title: &str) -> Result<()> {
         "UPDATE thread SET title=?2 WHERE id=?1",
         params![thread_id, title],
     )?;
+    Ok(())
+}
+
+/// Keep message IDs, timestamps, attachments and task identities intact. All
+/// references must move before deleting the source (several cascade on delete).
+pub fn merge_threads(store: &Store, source: &str, target: &str) -> Result<()> {
+    use anyhow::ensure;
+    ensure!(source != target, "请选择另一个话题");
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let read = |id: &str| -> Result<(Option<String>, Vec<String>)> {
+        let (account, refs): (Option<String>, String) = tx
+            .query_row(
+                "SELECT memory_account, refs FROM thread WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("话题已移除，请重新选择"))?;
+        Ok((account, serde_json::from_str(&refs)?))
+    };
+    let (scope, incoming) = read(source)?;
+    let (destination, mut refs) = read(target)?;
+    ensure!(
+        scope == destination,
+        "两个话题的账号记忆不同，请移动到同一项目分别保留"
+    );
+    for id in incoming {
+        if !refs.contains(&id) {
+            refs.push(id);
+        }
+    }
+    let busy: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM errand WHERE thread_id IN (?1,?2) AND status NOT IN ('done','failed','stopped')
+         UNION ALL SELECT 1 FROM computer_task WHERE thread_id IN (?1,?2) AND status IN ('queued','running','waiting')
+         UNION ALL SELECT 1 FROM run WHERE (thread_id IN (?1,?2) OR origin_thread IN (?1,?2)) AND status IN ('running','waiting')
+         UNION ALL SELECT 1 FROM task_intent WHERE thread_id IN (?1,?2) AND status IN ('queued','planning','running','waiting'))",
+        params![source,target], |row| row.get(0))?;
+    ensure!(!busy, "话题中还有未完成的任务，请结束后再合并");
+    for table in [
+        "message",
+        "chat_trace",
+        "errand",
+        "computer_task",
+        "task_intent",
+        "run",
+    ] {
+        tx.execute(
+            &format!("UPDATE {table} SET thread_id=?2 WHERE thread_id=?1"),
+            params![source, target],
+        )?;
+    }
+    for table in ["run", "job"] {
+        tx.execute(
+            &format!("UPDATE {table} SET origin_thread=?2 WHERE origin_thread=?1"),
+            params![source, target],
+        )?;
+    }
+    tx.execute("UPDATE plan_step SET thread_id=?2, seq=seq+(SELECT coalesce(max(seq),0) FROM plan_step WHERE thread_id=?2)
+                WHERE thread_id=?1", params![source,target])?;
+    for field in ["threadId", "creationThreadId"] {
+        tx.execute(
+            "UPDATE cycle_work SET data=json_set(data,?3,?2) WHERE json_extract(data,?3)=?1",
+            params![source, target, format!("$.{field}")],
+        )?;
+    }
+    tx.execute(
+        "UPDATE thread SET refs=?2, summary=NULL, summary_at=NULL, summary_upto=0 WHERE id=?1",
+        params![target, serde_json::to_string(&refs)?],
+    )?;
+    tx.execute("DELETE FROM thread WHERE id=?1", [source])?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[test]
+fn merging_topics_keeps_records_and_rejects_conflicts() -> Result<()> {
+    let s = Store::memory()?;
+    let a = new_thread(&s, "来源", &["a".into()])?;
+    let b = new_thread(&s, "目标", &["b".into()])?;
+    let id = add_message(&s, &a, "user", "附件", &json!({"localFiles":["test"]}))?;
+    add_message(&s, &b, "loop", "原消息", &Value::Null)?;
+    crate::plan::set(&s, &a, &["甲".into(), "乙".into()])?;
+    crate::plan::set(&s, &b, &["丙".into()])?;
+    assert!(merge_threads(&s, &a, &a).is_err());
+    s.conn()
+        .execute("UPDATE thread SET memory_account='other' WHERE id=?1", [&a])?;
+    assert!(merge_threads(&s, &a, &b).is_err());
+    s.conn()
+        .execute("UPDATE thread SET memory_account=NULL", [])?;
+    s.conn().execute("INSERT INTO computer_task(id,thread_id,goal,workdir,created_at) VALUES ('test',?1,'读取','.',1)",[&a])?;
+    assert!(merge_threads(&s, &a, &b).is_err());
+    assert_eq!(messages(&s, &a)?.len(), 1);
+    s.conn()
+        .execute("UPDATE computer_task SET status='done'", [])?;
+    merge_threads(&s, &a, &b)?;
+    assert_eq!(threads(&s)?.len(), 1);
+    assert_eq!(threads(&s)?[0].refs, ["b", "a"]);
+    assert_eq!(messages(&s, &b)?.len(), 2);
+    assert_eq!(messages(&s, &b)?[0].id, id);
+    assert_eq!(crate::plan::get(&s, &b)?.len(), 3);
+    assert_eq!(
+        s.conn()
+            .query_row("SELECT thread_id FROM computer_task", [], |r| r
+                .get::<_, String>(0))?,
+        b
+    );
     Ok(())
 }
 
@@ -1485,6 +1593,19 @@ pub fn context(store: &Store) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_project_keeps_threads_and_messages() -> Result<()> {
+        let s = Store::memory()?;
+        let project = create_project(&s, "测试项目", "背景")?;
+        let thread = new_thread_in_project(&s, "话题", &[], Some(&project))?;
+        add_message(&s, &thread, "user", "保留内容", &Value::Null)?;
+        delete_project(&s, &project)?;
+        assert!(projects(&s)?.is_empty());
+        assert_eq!(thread_project(&s, &thread)?, None);
+        assert_eq!(messages(&s, &thread)?[0].text, "保留内容");
+        Ok(())
+    }
 
     #[test]
     fn generated_paths_only_reach_desktop_messages() -> Result<()> {

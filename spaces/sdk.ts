@@ -34,6 +34,7 @@ export type BrowserResult = {
 export type BrowserSample = { automatic:boolean; at:number; scope:string; metrics:Record<string,string> };
 export type BrowserJob = { task:string; post:Post; attempted:boolean; platform:string; handle:string };
 export interface SpaceAccount {
+  publishRoute?: { channel:"phone"|"browser"|null; reason:string; binding:string|null };
   browser?: { standalone?:boolean; id:string; global:boolean; identity:string; samples:BrowserSample[] };
   country?: string | null;
   publishZone?: string;
@@ -185,7 +186,7 @@ export interface IdeaBlock {
   kind: string;
   text: string;
   image?: number;
-  styles?: { offset: number; length: number; style: string }[];
+  styles?: { offset: number; length: number; style: string; href?: string }[];
 }
 
 export interface IdeaArticle {
@@ -197,6 +198,7 @@ export interface IdeaArticle {
 }
 
 export interface IdeaReading {
+  upgradeLinks?: boolean;
   videoHint?: boolean;
   content: IdeaArticle;
   quote: IdeaArticle | null;
@@ -218,7 +220,9 @@ export interface Idea {
 
 export interface SpaceProps {
   creative?: {
+    received?: { count:number; open():void };
     readerId?: number;
+    fitReader?(width:number, height:number):void;
     openReader?(id: number): Promise<boolean>;
     closeReader?(): void;
     fullscreen?(): void;
@@ -229,7 +233,7 @@ export interface SpaceProps {
     platformIcon?(id: string): string | undefined;
     items(action: "list" | "add" | "remove" | "note" | "favorite" | "cover" | "retry", id?: number, value?: string): Promise<Idea[]>;
     settings(): void;
-    open(url: string): void;
+    open(url: string, failed?: () => void): void;
     discuss(items: Idea[]): void;
   };
   badge?(count: number): void;
@@ -306,6 +310,7 @@ export interface SpaceProps {
     check(post: Post): Promise<PostCheck>;
     submit(post: Post, fingerprint: string, origin?:string): Promise<PostReceipt[]>;
     status(receipt: PostReceipt): Promise<{ state: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped"; detail: string }>;
+    viewPhone?(accountId:string,onReturn:()=>void):void;
     openThread(threadId: string): void;
   };
 }

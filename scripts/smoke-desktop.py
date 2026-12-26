@@ -24,8 +24,9 @@ def run(p, base):
         p.mouse.up()
 
     def job(status, name="follow"):
+        # A phone job without a run ID is still queued and must not open the panel.
         p.evaluate("""([status,id])=>window.__mockEmit('loop://errand',
-          {id,threadId:'demo',goal:'跟随测试',status,phoneId:'C',steps:[]})""", [status, name])
+          {id,threadId:'demo',goal:'跟随测试',status,phoneId:'C',runId:'run-'+id,steps:[]})""", [status, name])
 
     menu("生命体")
     orb = l(".desk-orb")
@@ -135,6 +136,7 @@ def run(p, base):
     target = first.bounding_box()
     drag(l("#material-sample"), target["x"]+70, target["y"]+40)
     expect(chat.locator(".desk-files")).to_contain_text("sample.png")
+    expect(chat.locator(".desk-files .media-tile img").first).to_be_visible()
     assert p.evaluate("window.__lastChat.text==='继续'")
     job("asking", "review")
     expect(l("[data-panel=todo]")).to_contain_text("跟随测试")

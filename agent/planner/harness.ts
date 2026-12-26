@@ -48,7 +48,8 @@ export interface HarnessTool {
 }
 
 export interface RunOptions {
-  onToolResult?: (name:string,args:unknown,details:unknown,failed:boolean)=>void;
+  onToolStart?: (key:string,name:string,args:unknown)=>void;
+  onToolResult?: (name:string,args:unknown,details:unknown,failed:boolean,key:string)=>void;
   system: string;
   /** Earlier messages, oldest first. */
   history: HarnessMessage[];
@@ -355,9 +356,10 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
     else if (ev.type === "tool_execution_start") {
       toolCalls.push({ name: ev.toolName, args: ev.args });
       asked.set(ev.toolCallId, ev.args);
+      o.onToolStart?.(ev.toolCallId,ev.toolName,ev.args);
     } else if (ev.type === "tool_execution_end") {
       lensResult(ev.toolCallId, ev.result?.details ?? ev.result?.content, ev.isError === true);
-      o.onToolResult?.(ev.toolName,asked.get(ev.toolCallId),ev.result?.details,ev.isError===true);
+      o.onToolResult?.(ev.toolName,asked.get(ev.toolCallId),ev.result?.details,ev.isError===true,ev.toolCallId);
       tools.push({ name: ev.toolName, ms: Math.round(ev.durationMs ?? 0), isError: ev.isError === true });
       log.push(toolRecord(ev.toolName, asked.get(ev.toolCallId), ev.result, ev.isError === true));
       asked.delete(ev.toolCallId);

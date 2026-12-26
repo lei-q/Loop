@@ -47,6 +47,14 @@ fn separate_preserves_samples_and_guards_scheduled_posts() -> Result<()> {
     assert_eq!(after.identity, b.identity);
     assert_eq!(after.samples[0].metrics["粉丝"], "123");
     assert!(!matches_account(&s, &b)?);
+    assert!(associate(&s, "other", &b.id, &b.account_id, &b.identity).is_err());
+    assert!(associate(&s, "owner", &b.id, &b.account_id, "wrong").is_err());
+    associate(&s, "owner", &b.id, &b.account_id, &b.identity)?;
+    let linked = bindings(&s, "owner")?.remove(0);
+    assert!(!linked.standalone && linked.valid);
+    assert_eq!(linked.account_id, b.account_id);
+    assert_eq!(linked.samples[0].metrics["粉丝"], "123");
+    assert!(!matches_account(&s, &after)?);
     Ok(())
 }
 #[test]

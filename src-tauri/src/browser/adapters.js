@@ -4,9 +4,9 @@
   xhs: { idLabel:"小红书号", alternateLabel:"小红书账号",
     accountCard: ".home-card-wrapper .personal .base .others > :first-child",
     totals: ".home-card-wrapper .personal .base .static > *",
-    displayName: ".d-topbar .user-info .name-box,.home-card-wrapper .personal .base .account-name", profileHosts:["www.xiaohongshu.com"],
-    self: '.user-info a[href*="/user/profile/"],.creator-info a[href*="/user/profile/"],.user-info .user-id,.account-info .red-id',
-    profile: /^\/user\/profile\/([a-z0-9]+)/i,
+    displayName: ".d-topbar .user-info .name-box,.home-card-wrapper .personal .base .account-name",
+    // Profile URLs and generic user IDs can be internal IDs, not the public 小红书号.
+    self: '.account-info .red-id:not(a)',
     root: '.publish-container,.publish-page,.publish-content-container,.upload-content,main:has(.c-tabs)',
     title: '.d-input input,input[placeholder*="标题"]',
     editor: '.tiptap[contenteditable=true],#post-textarea[contenteditable=true],.ql-editor[contenteditable=true]',
@@ -25,7 +25,11 @@
     result: '[class*="publishSuccess"],[class*="videoItem"],.publish-success'
   },
   bilibili: { idLabel:"UID", profileHosts:["space.bilibili.com"],
-    self: '.header-avatar a[href*="space.bilibili.com"],a.header-avatar-wrap,.user-info .uid,.user-avatar a[href*="space.bilibili.com"]',
+    spaceSelf: '.bili-header .header-avatar-wrap a.header-entry-mini[href],.bili-header .header-avatar-wrap a.header-entry-avatar[href]',
+    spaceName: '.header-upinfo .nickname',
+    displayName: '.cc-header-v2__user .user-name',
+    creatorAvatar: '.cc-header-v2__user a.cc-header-v2__avatar[href]',
+    self: '.cc-header-v2__user a.cc-header-v2__avatar[href],.header-avatar a[href*="space.bilibili.com"],a.header-avatar-wrap,.user-info .uid,.user-avatar a[href*="space.bilibili.com"]',
     profile: /^\/(\d+)(?:\/|$)/,
     root: '.upload-v2-container,.video-upload-container,.upload-wrap,.upload-v2-step1,.upload-v2-step2',
     title: '.video-title input,.input-controller input[placeholder*="标题"]',
@@ -35,6 +39,7 @@
     result: '.upload-success,.video-list-item,.article-item'
   },
   channels: { idLabel:"视频号",
+    finderCard: '.finder-card.finder-info .finder-info-container',
     self: '.finder-user-info .finder-username,.account-info .finder-id,.weui-desktop-account__id',
     root: '.post-create,.post-create-page,.post-edit,.video-post-create,.post-form',
     title: 'input[placeholder*="短标题"]',

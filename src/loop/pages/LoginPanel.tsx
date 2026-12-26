@@ -22,7 +22,9 @@ export function LoginPanel({ctx,site,binding,initial,enabled,run,profile,onSaved
   const identity=result.status==="online"?result.identity??"":"";
   const weibo=platform==="weibo";
   const xhs=platform==="xhs";
-  const label=weibo?"微博 UID":xhs?"小红书账号":name+"账号";
+  const bili=platform==="bilibili";
+  const channels=platform==="channels";
+  const label=weibo?"微博 UID":xhs?"小红书账号":bili?"B站 UID":channels?"视频号 ID":name+"账号";
   const suggestion=result.displayName||identity;
   const note=alias.identity===identity?alias.value:"";
   const refresh=()=>{setResult({status:"loading"});retry(n=>n+1)};
@@ -40,7 +42,7 @@ export function LoginPanel({ctx,site,binding,initial,enabled,run,profile,onSaved
         const v=await browser<Detection>({op:"watch",platform,profile});
         if(!live)return;
         setResult(v);
-        if(v.status==="online"||v.status==="closed"||v.status==="network")return;
+        if(["online","closed","network","needsSpace","challenge"].includes(v.status))return;
         if(Date.now()<end)timer=window.setTimeout(poll,2200);
         else setResult({status:"timeout"});
       }catch(e){if(live)setResult({status:"error",identity:String(e)})}
@@ -56,17 +58,23 @@ export function LoginPanel({ctx,site,binding,initial,enabled,run,profile,onSaved
     loading:"正在检查登录状态…",
     expired:"等待官网登录。登录完成后会自动识别账号。",
     network:"连接失败，请检查网络或海外代理。",
+    needsSpace:"请在 B 站创作中心点右上角头像，打开自己的空间后切回 LOOP。",
+    challenge:"请先在官网完成验证，再切回 LOOP 重新识别。",
     timeout:"已暂停自动识别。完成登录后，请重新识别。",
     error:result.identity||"暂时无法读取页面，请重试。",
     ambiguous:"发现多个账号标识，请只保留当前账号的官网首页，再重新识别。",
     tooManyTabs:"打开的官网标签页过多，请只保留当前账号的首页。",
     unknown:weibo?"请返回微博首页，确认顶部已显示自己的头像。无需查找或填写 UID。"
       :xhs?"请在小红书创作服务平台点击「首页」，等个人账号卡片加载完成。"
+      :bili?"请从 B 站创作中心点击右上角头像，等个人空间加载完成。"
+      :channels?"请在视频号助手点击「首页」，等账号卡片显示视频号 ID 后切回 LOOP。"
       :"请在官网打开个人菜单，完成可能的验证后重新识别。",
   };
   const handle=note.trim()||suggestion;
   const help=weibo?"LOOP 从顶部头像的主页链接自动读取 UID，无需手动查找。"
     :xhs?"LOOP 从创作服务平台首页的个人卡片读取小红书账号。"
+    :bili?"LOOP 从个人空间顶部的本人头像链接读取 UID，无需手填。"
+    :channels?"LOOP 从视频号助手首页读取当前账号的昵称和视频号 ID。"
     :"只读取官网显示的当前账号标识，用于防止串号。不会读取密码。";
   const save=()=>run(async()=>{
     if(!identity||!eligible)return;

@@ -1,7 +1,11 @@
-//! Desktop-only auxiliary publishing. No URL, script or file-list RPC.
+//! Desktop browser tasks. Only public research accepts explicit operator URLs.
 mod check;
 mod follow;
+mod planner;
+pub(crate) mod public;
+mod route;
 mod runtime;
+pub(crate) mod work;
 use crate::commands::AppState;
 use anyhow::{Result, anyhow, bail, ensure};
 pub use check::start;
@@ -14,35 +18,57 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::Mutex;
 
-// The region lock also serializes proxy changes and shutdown against every profile.
-type Region = BTreeMap<u32, Browser>;
-static DOMESTIC: Mutex<Region> = Mutex::const_new(BTreeMap::new());
-static GLOBAL: Mutex<Region> = Mutex::const_new(BTreeMap::new());
-fn slot(global: bool) -> &'static Mutex<Region> {
+// A profile owns one CDP stream. Hold the region read lease until that operation
+// finishes so a proxy switch or shutdown drains every stream before replacing it.
+type Profiles = BTreeMap<u32, std::sync::Arc<Mutex<Option<Browser>>>>;
+type Region = tokio::sync::RwLock<std::sync::Mutex<Profiles>>;
+static DOMESTIC: Region = Region::const_new(std::sync::Mutex::new(BTreeMap::new()));
+static GLOBAL: Region = Region::const_new(std::sync::Mutex::new(BTreeMap::new()));
+fn slot(global: bool) -> &'static Region {
     if global { &GLOBAL } else { &DOMESTIC }
 }
 
-async fn running(user: &str, global: bool) -> bool {
-    slot(global)
-        .lock()
-        .await
-        .values_mut()
-        .any(|b| b.owner == user && b.alive())
+struct Profile {
+    browser: tokio::sync::OwnedMutexGuard<Option<Browser>>,
+    _region: tokio::sync::RwLockReadGuard<'static, std::sync::Mutex<Profiles>>,
 }
 
-async fn close_region(region: &mut Region) {
-    for (_, browser) in std::mem::take(region) {
-        browser.close().await;
+async fn lease(global: bool, index: u32) -> Profile {
+    let region = slot(global).read().await;
+    let stream = region.lock().unwrap().entry(index).or_default().clone();
+    Profile {
+        browser: stream.lock_owned().await,
+        _region: region,
+    }
+}
+
+async fn running(user: &str, global: bool) -> bool {
+    let region = slot(global).read().await;
+    region
+        .lock()
+        .unwrap()
+        .values()
+        .any(|slot| match slot.try_lock() {
+            Ok(mut b) => b.as_mut().is_some_and(|b| b.owner == user && b.alive()),
+            Err(_) => true,
+        })
+}
+
+async fn close_region(region: &mut std::sync::Mutex<Profiles>) {
+    for (_, stream) in std::mem::take(region.get_mut().unwrap()) {
+        if let Some(browser) = stream.lock().await.take() {
+            browser.close().await;
+        }
     }
 }
 
 pub async fn shutdown() {
     for s in [&DOMESTIC, &GLOBAL] {
-        close_region(&mut *s.lock().await).await;
+        close_region(&mut *s.write().await).await;
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone, Copy)]
 pub(crate) struct Site {
     id: &'static str,
     global: bool,
@@ -168,7 +194,6 @@ pub(crate) const SITES: &[Site] = &[
         "https://www.linkedin.com/analytics/",
     ),
 ];
-#[cfg(test)]
 fn lookup(platform: &str) -> Result<&'static Site> {
     SITES
         .iter()
@@ -253,6 +278,22 @@ pub async fn preflight(
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
     List,
+    Research {
+        urls: Vec<String>,
+        goal: String,
+        overseas: bool,
+    },
+    WorkSteps {
+        id: String,
+    },
+    WorkStart {
+        request: work::Request,
+    },
+    WorkControl {
+        id: String,
+        revision: i64,
+        control: work::Control,
+    },
     Alerts,
     Acknowledge {
         id: String,
@@ -310,6 +351,10 @@ pub enum Action {
         platform: String,
         account: String,
         identity: String,
+    },
+    Associate {
+        id: String,
+        account: String,
     },
     Separate {
         id: String,
@@ -379,15 +424,15 @@ async fn instance<'a>(
     user: &str,
     global: bool,
     profile: u32,
-    slot: &'a mut Region,
+    slot: &'a mut Profile,
 ) -> Result<&'a mut Browser> {
     let proxy = network(state, user, global)?;
-    if let Some(b) = slot.get_mut(&profile)
+    if let Some(b) = slot.browser.as_mut()
         && (b.owner != user || b.network != proxy || !b.alive())
     {
-        slot.remove(&profile).unwrap().close().await;
+        slot.browser.take().unwrap().close().await;
     }
-    if !slot.contains_key(&profile) {
+    if slot.browser.is_none() {
         let region = if global { "global" } else { "cn" };
         let dir = state
             .engine
@@ -400,10 +445,10 @@ async fn instance<'a>(
             } else {
                 format!("{region}-{profile}")
             });
-        slot.insert(profile, Browser::start(&dir, user, &proxy).await?);
+        *slot.browser = Some(Browser::start(&dir, user, &proxy).await?);
     }
     ensure!(owner(state) == user, "当前 LOOP 用户已变更");
-    Ok(slot.get_mut(&profile).unwrap())
+    Ok(slot.browser.as_mut().unwrap())
 }
 fn metrics_url(site: &Site, b: &db::Binding) -> String {
     let uid = b.identity.trim_start_matches('@');
@@ -420,7 +465,7 @@ fn metrics_url(site: &Site, b: &db::Binding) -> String {
 fn script(site: &Site, url: &str, op: &str, expected: &str, extra: Value) -> Result<String> {
     let url = tauri::Url::parse(url)?;
     let mut args = json!({"op":op,"platform":site.id,"expected":expected,"origin":url.origin().ascii_serialization(),"keys":KEYS});
-    if matches!(op, "fill" | "upload" | "ready") {
+    if matches!(op, "fill" | "upload" | "ready" | "verify") {
         args["path"] = json!(url.path());
     }
     if let Some(v) = extra.as_object() {
@@ -440,6 +485,10 @@ async fn fill(
     post: &Post,
 ) -> Result<String> {
     let url = site.publish;
+    let media = post.files.iter().map(|path| -> Result<Value> {
+        Ok(json!({"name":path.file_name().and_then(|v|v.to_str()).ok_or_else(||anyhow!("素材名无效"))?,
+            "size":path.metadata()?.len()}))
+    }).collect::<Result<Vec<_>>>()?;
     if !post.files.is_empty() {
         let video = loop_core::sma::media_kind(&post.files) == "video";
         browser
@@ -463,6 +512,8 @@ async fn fill(
         expected,
         json!({"title":post.title,"body":post.body}),
     )?;
+    // Wait for a composer without repeating a partial or ambiguous write.
+    let mut attempted = false;
     for _ in 0..20 {
         let v = browser.eval(session, &js).await?;
         if v["status"] == "notComposer" {
@@ -474,15 +525,61 @@ async fn fill(
             v["occupied"] != true,
             "页面已有内容，请手动核对，勿重复上传"
         );
-        if v["body"] == true && v["title"] == true {
-            return Ok("已尝试填写。请核对上传进度、标题、正文和账号，最后在网页点发布。".into());
-        }
-        if v["body"] == true || (!post.title.is_empty() && v["title"] == true) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        attempted = true;
+        break;
     }
-    Ok("部分输入框未识别或已有内容，请在网页手动补齐并确认，勿重复上传。".into())
+    ensure!(attempted, "编辑区未就绪，请核实网页草稿和素材，勿重复上传");
+    verify_draft(browser, session, site, expected, post, &media).await
+}
+
+async fn verify_draft(
+    browser: &mut Browser,
+    session: &str,
+    site: &Site,
+    expected: &str,
+    post: &Post,
+    media: &[Value],
+) -> Result<String> {
+    let read = script(
+        site,
+        site.publish,
+        "verify",
+        expected,
+        json!({"title":post.title,"body":post.body,"media":media}),
+    )?;
+    // Re-resolve fields after application hydration. Never replay the input events here.
+    let mut previous = Value::Null;
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_millis(280)).await;
+        let v = browser.eval(session, &read).await?;
+        ensure!(
+            v["status"] != "notComposer",
+            "编辑区已变化，请在原网页核实草稿，勿重复上传"
+        );
+        require_online(&v)?;
+        let upload = match v["upload"].as_str() {
+            Some("none") => "",
+            Some("complete") => "网页提示素材上传完成。",
+            Some("selected") => "已核对所选素材，上传结果待核实。",
+            Some("pending") => "素材仍在上传，请等待网页处理完成。",
+            Some("failed") => bail!("网页提示上传失败，请检查原网页，勿重复提交"),
+            Some("mismatch") => bail!("所选素材已变化，请核对原网页，勿重复提交"),
+            _ => "暂时无法确认素材状态，请核对网页上传记录。",
+        };
+        if previous == v && v["title"] == true && v["body"] == true {
+            return Ok(format!(
+                "已尝试填写，回读文案一致。{upload}请在网页核对账号并亲自发布。"
+            ));
+        }
+        previous = v;
+    }
+    let field = match (previous["title"] == true, previous["body"] == true) {
+        (true, false) => "正文",
+        (false, true) => "标题",
+        (false, false) => "标题和正文",
+        _ => "网页状态",
+    };
+    bail!("{field}未能稳定核对，请在原网页检查并补齐，勿重复上传")
 }
 async fn test_proxy(b: &mut Browser) -> Result<Value> {
     let url = "https://example.com/";
@@ -503,9 +600,13 @@ async fn test_proxy(b: &mut Browser) -> Result<Value> {
 }
 
 async fn inspect_login(browser: &mut Browser, site: &Site, expected: &str) -> Result<Value> {
-    if matches!(site.id, "weibo" | "xhs") {
+    if matches!(site.id, "weibo" | "xhs" | "bilibili" | "channels") {
         let probe = script(site, site.home, "probe", expected, Value::Null)?;
-        return browser.probe_login(site.id, site.home, &probe).await;
+        let data = browser.probe_login(site.id, site.home, &probe).await?;
+        if site.id == "bilibili" && data["status"] == "needsSpace" {
+            return check::bili_space(browser, site, expected).await;
+        }
+        return Ok(data);
     }
     inspect_tab(
         browser,
@@ -525,6 +626,23 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
     let user = owner(state);
     let store = &state.engine.store;
     match &action {
+        Research {
+            urls,
+            goal,
+            overseas,
+        } => return public::start(state, &user, urls, goal, *overseas, None).await,
+        WorkSteps { id } => return Ok(json!(work::steps(store, &user, id)?)),
+        WorkControl {
+            id,
+            revision,
+            control,
+        } => return work::control(state, &user, id, *revision, *control).await,
+        WorkStart { .. } => {
+            let WorkStart { request } = action else {
+                unreachable!()
+            };
+            return Box::pin(work::start(state, request, None)).await;
+        }
         Alerts => return Ok(json!(db::alerts(store, &user)?)),
         Acknowledge { id, alert } => {
             db::acknowledge(store, &user, id, alert)?;
@@ -537,13 +655,17 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         List => {
             let domestic = running(&user, false).await;
             let overseas = running(&user, true).await;
-            return Ok(json!({"sites":sites,"bindings":db::bindings(store,&user)?,
+            let bindings = db::bindings(store, &user)?;
+            let routes = route::for_publish(state, &user, &bindings)?;
+            return Ok(
+                json!({"sites":sites,"bindings":bindings,"publishRoutes":routes,"work":work::list(store,&user)?,
                     "running":{"cn":domestic,"global":overseas},
                     "results":db::results(store,&user)?,"jobs":db::jobs(store,&user)?,"proxy":db::proxy(store,&user)?,
-                    "installed":runtime::executable().is_some()}));
+                    "installed":runtime::executable().is_some()}),
+            );
         }
         Close { global } => {
-            let mut guard = slot(*global).lock().await;
+            let mut guard = slot(*global).write().await;
             ensure!(owner(state) == user, "当前 LOOP 用户已变更");
             for b in db::bindings(store, &user)? {
                 if b.interval_min > 0
@@ -554,6 +676,7 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                     db::schedule(store, &user, &b.id, 0)?;
                 }
             }
+            work::pause_region(state, &user, *global)?;
             close_region(&mut guard).await;
             return Ok(Value::Null);
         }
@@ -563,13 +686,15 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
             } else {
                 runtime::proxy(value)?
             };
-            let mut guard = GLOBAL.lock().await;
+            let mut guard = GLOBAL.write().await;
+            ensure!(owner(state) == user, "当前 LOOP 用户已变更");
+            work::pause_region(state, &user, true)?;
             close_region(&mut guard).await;
             db::set_proxy(store, &user, &value)?;
             return Ok(Value::Null);
         }
         TestProxy => {
-            return test_proxy(instance(state, &user, true, 0, &mut *GLOBAL.lock().await).await?)
+            return test_proxy(instance(state, &user, true, 0, &mut lease(true, 0).await).await?)
                 .await;
         }
 
@@ -614,7 +739,7 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                 .iter()
                 .find(|s| s.id == row.platform)
                 .ok_or_else(|| anyhow!("平台已变更"))?;
-            let mut lock = slot(site.global).lock().await;
+            let mut lock = lease(site.global, bound.profile).await;
             let b = instance(state, &user, site.global, bound.profile, &mut lock).await?;
             follow::recover(state, &user, b, site, bound, &row).await?;
         }
@@ -636,7 +761,9 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         | Add { platform, .. }
         | Probe { platform, .. }
         | Bind { platform, .. } => platform,
-        Analytics { id } | Read { id } | Save { id, .. } => &binding(id)?.platform,
+        Associate { id, .. } | Analytics { id } | Read { id } | Save { id, .. } => {
+            &binding(id)?.platform
+        }
         Prepare { .. } | Fill { .. } | Resolve { .. } => &job.as_ref().unwrap().platform,
         _ => unreachable!(),
     };
@@ -644,7 +771,6 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         .iter()
         .find(|s| s.id == platform)
         .ok_or_else(|| anyhow!("该平台未开放浏览器功能"))?;
-    let mut lock = slot(site.global).lock().await;
     // Only login flows select a profile. All subsequent work uses the pinned binding.
     let profile = match &action {
         Open { profile, .. }
@@ -661,7 +787,9 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
             ensure!(*profile <= next, "登录环境已变化，请重新选择");
             *profile
         }
-        Analytics { id } | Read { id } | Save { id, .. } => binding(id)?.profile,
+        Associate { id, .. } | Analytics { id } | Read { id } | Save { id, .. } => {
+            binding(id)?.profile
+        }
         Prepare { .. } | Fill { .. } | Resolve { .. } => {
             let id = job
                 .as_ref()
@@ -675,12 +803,13 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         }
         _ => unreachable!(),
     };
+    let mut lock = lease(site.global, profile).await;
     // Resolving a pending upload must work even if the browser or proxy is offline.
     if let Resolve { task, published } = &action {
         ensure!(owner(state) == user, "当前 LOOP 用户已变更");
         db::resolve(store, &user, task, *published)?;
         if *published
-            && let Some(b) = lock.get_mut(&profile).filter(|b| b.owner == user)
+            && let Some(b) = lock.browser.as_mut().filter(|b| b.owner == user)
             && let Some(row) = db::results(store, &user)?
                 .into_iter()
                 .find(|r| r.task == *task)
@@ -693,7 +822,7 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
     }
     if let Watch { .. } = action {
         ensure!(owner(state) == user, "当前 LOOP 用户已变化");
-        let Some(browser) = lock.get_mut(&profile).filter(|v| v.owner == user) else {
+        let Some(browser) = lock.browser.as_mut().filter(|v| v.owner == user) else {
             return Ok(json!({"status":"closed"}));
         };
         if !browser.alive() {
@@ -732,6 +861,15 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                 require_online(&data)?;
             }
             return Ok(data);
+        }
+        Associate { id, account } => {
+            let bound = binding(&id)?;
+            ensure!(bound.standalone, "账号已关联，请刷新");
+            let data = inspect_login(b, site, &bound.identity).await?;
+            require_online(&data)?;
+            verify(state, &user, bound, &data)?;
+            ensure!(owner(state) == user, "当前 LOOP 用户已变更");
+            db::associate(store, &user, &id, &account, &bound.identity)?;
         }
         Bind { .. } | Add { .. } => {
             let (platform, identity, account, handle) = match action {
@@ -813,6 +951,15 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         Prepare { task } => {
             let j = job.unwrap();
             binding(j.post.browser_binding.as_deref().unwrap_or_default())?;
+            if b.focus(&task).await? {
+                return Ok(json!("已回到原发布页，请核对当前内容和登录身份。"));
+            }
+            if j.attempted {
+                b.open(&task, site.home).await?;
+                return Ok(json!(
+                    "原发布页已关闭，已打开官网。请先查草稿和发布记录，勿重复上传。"
+                ));
+            }
             let url = if site.id == "xhs" {
                 if loop_core::sma::media_kind(&j.post.files) == "video" {
                     "https://creator.xiaohongshu.com/publish/publish?source=official&target=video"
@@ -844,15 +991,21 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                 false,
             )
             .await?;
-            ensure!(
-                data["status"] != "notComposer",
-                "请先打开此平台的发布编辑区"
-            );
+            if data["status"] == "notComposer" {
+                bail!(match data["reason"].as_str() {
+                    Some("multiple") => "发现多个发布区，请只保留本次使用的编辑区",
+                    Some("complex") => "页面结构过于复杂，请在官网手动填写",
+                    _ => "请先打开此平台的发布编辑区",
+                });
+            }
             verify(state, &user, bound, &data)?;
-            ensure!(
-                data["ready"] == true,
-                "请确认发布区为空，并检查发布类型及上传框"
-            );
+            if data["ready"] != true {
+                bail!(match data["reason"].as_str() {
+                    Some("occupied") => "发布区已有草稿、素材或多个输入框，请先核对",
+                    Some("file") => "未找到唯一匹配的上传框，请核对图文或视频类型",
+                    _ => "正文编辑区尚未就绪，请等待网页加载后再试",
+                });
+            }
             let session = b.attach(&task).await?;
             let result = async {
                 db::claim(store, &user, &task)?;
@@ -884,6 +1037,7 @@ pub async fn loop_browser(
             | Action::SetProxy { .. }
             | Action::Add { .. }
             | Action::Bind { .. }
+            | Action::Associate { .. }
             | Action::Separate { .. }
             | Action::Unbind { .. }
             | Action::Save { .. }

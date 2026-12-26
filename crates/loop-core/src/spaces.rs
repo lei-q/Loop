@@ -216,7 +216,7 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
     let mut files: Vec<_> = walk(dir);
     files.extend(crate::skill::prompt_files(dir));
     files.sort();
-    // The user's own (示范的) skills show in every space: they are about whatever app was shown.
+    // The user's own saved skills show in every space: they are about whatever app was shown.
     let mine: Vec<_> = crate::teach::user_dir().map(walk).unwrap_or_default();
     let mine_set: std::collections::HashSet<_> = mine.iter().cloned().collect();
     files.extend(mine);
@@ -317,7 +317,7 @@ pub struct Deleted {
 pub fn delete_skill(store: &Store, id: &str) -> Result<Deleted> {
     anyhow::ensure!(
         id.starts_with("mine."),
-        "只有自己存的、示范的流程能删，自带的不行"
+        "只能删除自己保存的流程，自带的不行"
     );
     // A skill that is not there (deleted already, a wrong id): nothing changes.
     anyhow::ensure!(
@@ -540,7 +540,9 @@ pub fn register_phone(
         tx.execute(
             "UPDATE phone SET endpoint=?2, removed_at=NULL, status='online'
              WHERE id=?1 AND endpoint=?3 AND provider IS NULL AND json_extract(env,'$.adbDeviceKey')=?4
-             AND NOT EXISTS(SELECT 1 FROM run WHERE phone_id=?1 AND status='running')",
+             AND NOT EXISTS(SELECT 1 FROM run WHERE phone_id=?1 AND status='running')
+             AND NOT EXISTS(SELECT 1 FROM transfer WHERE phone_id=?1 AND status IN ('queued','running'))
+             AND NOT EXISTS(SELECT 1 FROM phone_link WHERE phone_id=?1 AND mode='paused')",
             params![id, endpoint, old_endpoint, key],
         )?
     } else {

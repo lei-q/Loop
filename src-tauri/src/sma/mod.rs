@@ -185,14 +185,17 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let control = session.control(tx);
     let stop = CancellationToken::new();
-    let progress = |text: &str| {
-        if let Err(e) = session.sma_step(text) {
-            log::warn!("SMA 阶段写入失败：{e}");
+    let progress = |event: runner::Progress<'_>| {
+        match event {
+            runner::Progress::Step(text) => session.sma_step(text)?,
+            runner::Progress::Paused => { session.pause_for_takeover()?; }
+            runner::Progress::Resumed => { session.resume_after_takeover()?; }
         }
         crate::phone_task_cmds::refresh(&engine.bus, store, &task.id);
+        Ok(())
     };
     let watch = async {
-        while !held.is_held() && !engine.stop.load(Ordering::SeqCst) {
+        while !engine.stop.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
@@ -202,6 +205,7 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
             &job,
             serial,
             stop.clone(),
+            &held,
             task.origin == "chat",
             Some(engine.agent.clone()),
             || {

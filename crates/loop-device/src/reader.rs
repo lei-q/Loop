@@ -75,7 +75,29 @@ pub async fn exclusive(serial: &str) -> tokio::sync::OwnedRwLockWriteGuard<()> {
     let slot = slot(serial);
     let lease = slot.access.clone().write_owned().await;
     slot.shutdown().await;
+    // The connection owner has changed. A rejection during the previous
+    // session must not keep us on the idle-dependent fallback for ten minutes.
+    *slot.avoid.lock().unwrap() = None;
     lease
+}
+
+fn instrumentation_gone(names: &str) -> bool {
+    names.lines().any(|s| s.trim() == "init")
+        && !names.contains("io.appium.uiautomator2.server")
+}
+
+/// Require two independent snapshots. An unavailable device, empty response
+/// or a single gap during a driver restart is never proof of release.
+pub async fn wait_for_release(serial: &str) {
+    let mut previous = false;
+    loop {
+        let result = tokio::time::timeout(Duration::from_secs(4),
+            adb::run_serial(serial, &["shell", "ps", "-A", "-o", "NAME"])).await;
+        let gone = matches!(result, Ok(Ok(names)) if instrumentation_gone(&names));
+        if gone && previous { return; }
+        previous = gone;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
 }
 
 /// After an interrupted Appium launch Android may still be mounting the active
@@ -541,6 +563,18 @@ impl Slot {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn release_is_per_device_and_needs_a_real_process_list() {
+        assert!(!instrumentation_gone(""));
+        assert!(!instrumentation_gone("permission denied"));
+        assert!(!instrumentation_gone("NAME\ninit\nio.appium.uiautomator2.server.test"));
+        assert!(instrumentation_gone("NAME\ninit\ncom.example"));
+        let s = slot("release-probe");
+        *s.avoid.lock().unwrap() = Some((Instant::now()+REFUSED_FOR, "busy".into()));
+        let _guard = exclusive("release-probe").await;
+        assert!(s.avoid.lock().unwrap().is_none());
+    }
 
     #[tokio::test]
     async fn sma_exclusive_drains_reads_and_blocks_only_one_serial() {

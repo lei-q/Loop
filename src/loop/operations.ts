@@ -135,13 +135,13 @@ export function recordOrigin(id:string,thread:string,at:number) {
   const key="loop.origin."+id;
   localStorage.setItem(key, JSON.stringify([{thread,at},...origins(key)]));
 }
-export function forgetOrigins(thread:string) {
+export function forgetOrigins(thread:string, destination="") {
   for(const k of Object.keys(localStorage)) {
     if(!k.startsWith("loop.origin.")) continue;
     const items=origins(k);
     if (!items.some(x=>x.thread===thread)) continue;
     // Keep a gap so deleting a topic doesn't transfer its runs to an older topic.
-    localStorage.setItem(k,JSON.stringify(items.map(x=>x.thread===thread ? {...x,thread:""} : x)));
+    localStorage.setItem(k,JSON.stringify(items.map(x=>x.thread===thread ? {...x,thread:destination} : x)));
   }
 }
 

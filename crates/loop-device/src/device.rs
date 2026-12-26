@@ -119,6 +119,10 @@ pub enum Action {
         package: String,
         keyword: Option<String>,
     },
+    /// Host-only navigation. Never accept a URI, package or query parameters.
+    OpenXhsNote { id: String },
+    /// Batch backspaces to avoid launching a process for each character.
+    DeleteCharacters { count: usize },
     /// Force-stop an app (used to reset to a known state before a skill).
     Stop {
         package: String,
@@ -154,6 +158,19 @@ pub struct Device {
     mirrors: Arc<SessionManager>,
 }
 
+fn note_command(id: &str) -> Result<String> {
+    if id.len() != 24 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        bail!("笔记标识无效");
+    }
+    Ok(format!("am start -W -a android.intent.action.VIEW -d 'https://www.xiaohongshu.com/discovery/item/{id}' -p com.xingin.xhs"))
+}
+
+fn text_confirmed(tree: &UiTree, expected: &str, package: Option<&str>) -> bool {
+    tree.nodes.iter().any(|n| n.focused && n.enabled && !n.password
+        && n.class.ends_with("EditText") && package.is_none_or(|p| n.package == p)
+        && n.text == expected)
+}
+
 impl Device {
     pub fn new(serial: impl Into<String>, mirrors: Arc<SessionManager>) -> Self {
         Self {
@@ -166,19 +183,19 @@ impl Device {
         adb::run_serial(&self.serial, &["shell", cmd]).await
     }
 
-    async fn paste_via_shell_clipboard(&self, text: &str, owner: &str) -> Result<()> {
-        if text.contains('\0') {
-            bail!("text contains NUL");
+    // A clipboard acknowledgement is not proof that an editor accepted the text.
+    // Once dispatched, only observation can be retried, never the write.
+    async fn confirm_text(&self, text: &str, package: Option<&str>, before: Option<&UiTree>) -> Result<()> {
+        for delay in [180, 350] {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            if let Ok(tree) = self.ui_dump_full().await
+                && text_confirmed(&tree, text, package)
+                && paste_verified(before, &tree, text).unwrap_or(false)
+            {
+                return Ok(());
+            }
         }
-        let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
-        self.shell(&format!(
-            "service call clipboard 2 i32 1 s16 {} s16 {} >/dev/null 2>&1; input keyevent 279",
-            quote(text),
-            quote(owner)
-        ))
-        .await?;
-        tokio::time::sleep(Duration::from_millis(220)).await;
-        Ok(())
+        bail!("输入结果未确认，已停止重复输入，请核对手机上的文字")
     }
 
     /// 一次性读取目标应用版本和系统语言。运行时以每帧实际截图判定屏幕方向。
@@ -248,9 +265,20 @@ impl Device {
     async fn ui_dump_mode(&self, mode: crate::reader::DumpMode) -> Result<UiTree> {
         let _permit = crate::reader::read_permit(&self.serial)?;
         if crate::reader::enabled() {
-            match crate::reader::dump_with_permit(&self.serial, mode).await {
+            let mut dump = crate::reader::dump_with_permit(&self.serial, mode).await;
+            // An activity transition can temporarily leave Android without a
+            // window. Reconnect once before falling back to waiting for idle.
+            if dump.as_ref().is_err_and(|e| {
+                let msg = e.to_string();
+                msg.contains("no active window") || msg.contains("null root node")
+            }) {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                dump = crate::reader::dump_with_permit(&self.serial, mode).await;
+            }
+            match dump {
                 Ok(xml) => match UiTree::parse(&xml) {
-                    Ok(t) => return Ok(t),
+                    Ok(t) if !t.nodes.is_empty() => return Ok(t),
+                    Ok(_) => crate::reader::stop(&self.serial).await,
                     Err(e) => {
                         log::warn!(
                             "screen reader on {}: its answer did not parse: {e:#}",
@@ -437,6 +465,7 @@ impl Device {
     /// Posted notifications (from `dumpsys notification --noredact`), optionally for one app.
     pub async fn notifications(&self, package: Option<&str>) -> Result<Vec<Notice>> {
         let out = self.shell("dumpsys notification --noredact").await?;
+        anyhow::ensure!(!out.trim().is_empty() && !out.contains("Permission Denial:") && !out.contains("java.lang.SecurityException:"), "系统不允许读取通知");
         Ok(parse_notifications(&out)
             .into_iter()
             .filter(|n| package.is_none_or(|p| n.package == p))
@@ -549,72 +578,31 @@ impl Device {
                     .await?;
             }
             Action::Text { text } => {
-                // Send Unicode through one input path only for QQ/TIM. Retrying a
-                // successful paste after their custom field hides its value from
-                // UiAutomator duplicates the text in the search box.
-                let session = self.mirrors.ensure(&self.serial).await.ok();
-                let custom_editor = self
-                    .foreground()
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|activity| activity.split('/').next().map(str::to_owned))
-                    .is_some_and(|package| {
-                        matches!(package.as_str(), "com.tencent.mobileqq" | "com.tencent.tim")
-                    });
-                let mut pasted = false;
-                if let Some(session) = &session {
-                    let before = if custom_editor { None } else { Some(self.ui_dump_full().await?) };
-                    // 即使确认超时，手机也可能已经粘贴。先核对同一输入框，再决定是否允许改用别的通道。
+                let package = self.foreground().await.ok().flatten()
+                    .and_then(|activity| activity.split('/').next().map(str::to_owned));
+                let custom_editor = matches!(package.as_deref(), Some("com.tencent.mobileqq" | "com.tencent.tim"));
+                let before = if custom_editor { None } else { Some(self.ui_dump_full().await?) };
+                // Choose the transport before writing. Even a lost acknowledgement
+                // may mean the paste happened. Never fall through to a second paste.
+                if let Ok(session) = self.mirrors.ensure(&self.serial).await {
                     let ack = session.paste_text(text).await;
                     if custom_editor {
-                        ack?;
-                        pasted = true;
+                        // These custom editors don't expose text through accessibility.
+                        ack.context("输入结果未确认，请核对手机上的文字")?;
                     } else {
-                        for delay in [180, 320] {
-                            tokio::time::sleep(Duration::from_millis(delay)).await;
-                            let after = self.ui_dump_full().await?;
-                            pasted = paste_verified(before.as_ref(), &after, text)?;
-                            if pasted { break; }
-                        }
-                        if !pasted { ack?; }
+                        self.confirm_text(text, package.as_deref(), before.as_ref()).await?;
                     }
-                }
-                if !pasted && !text.is_ascii() && session.is_none() && self.type_with_adb_ime(text).await? {
-                    via = Some("ime");
-                    let after = self.ui_dump_full().await?;
-                    anyhow::ensure!(paste_verified(None, &after, text)?, "无法核对输入法输入结果");
-                } else if !pasted && !text.is_ascii() {
-                    let owner = self
-                        .foreground()
-                        .await
-                        .ok()
-                        .flatten()
-                        .and_then(|activity| activity.split('/').next().map(str::to_owned))
-                        .unwrap_or_else(|| "com.android.shell".into());
-                    self.paste_via_shell_clipboard(text, &owner).await?;
-                    let after = self.ui_dump_full().await?;
-                    anyhow::ensure!(paste_verified(None, &after, text)?, "无法核对中文输入结果");
                     via = Some("paste");
-                } else if pasted {
-                    via = Some("paste");
-                } else if let Some(session) = &session {
-                    session.inject_text(text).await?;
-                    tokio::time::sleep(Duration::from_millis(350)).await;
-                    via = Some("scrcpy-text");
-                } else if self.type_with_adb_ime(text).await? {
-                    via = Some("ime");
-                } else if let Some(escaped) = input_text_arg(text) {
-                    self.shell(&format!("input text {escaped}")).await?;
-                    via = Some("input");
                 } else {
-                    let session = self
-                        .mirrors
-                        .ensure(&self.serial)
-                        .await
-                        .context("start session for paste")?;
-                    session.paste_text(text).await?;
-                    via = Some("paste");
+                    if self.type_with_adb_ime(text).await? {
+                        via = Some("ime");
+                    } else if let Some(escaped) = input_text_arg(text) {
+                        self.shell(&format!("input text {escaped}")).await?;
+                        via = Some("input");
+                    } else {
+                        bail!("未能建立文字输入通道，请检查投屏连接");
+                    }
+                    self.confirm_text(text, package.as_deref(), before.as_ref()).await?;
                 }
             }
             Action::Key { code } => {
@@ -632,6 +620,17 @@ impl Device {
             }
             Action::Home => {
                 self.shell("input keyevent 3").await?;
+            }
+            Action::OpenXhsNote { id } => {
+                let cmd = note_command(id)?;
+                let out = self.shell(&cmd).await?;
+                if out.contains("Error:") || out.contains("Exception") || !out.contains("Status: ok") {
+                    bail!("小红书未确认接收笔记链接");
+                }
+            }
+            Action::DeleteCharacters { count } => {
+                if !(1..=32).contains(count) { bail!("删除长度超出单次上限"); }
+                self.shell(&format!("input keyevent{}", " 67".repeat(*count))).await?;
             }
             Action::Launch { package } => {
                 check_package(package)?;
@@ -933,6 +932,29 @@ mod tests {
             Some("com.android.launcher3/.Launcher")
         );
         assert_eq!(parse_focus(""), None);
+    }
+
+    #[test]
+    fn note_route_is_package_bound_and_id_only() {
+        let id = "6b28e5d70000000000d03092";
+        assert!(note_command(id).unwrap().ends_with("-p com.xingin.xhs"));
+        for bad in ["", "abc", "6b28e5d70000000000d0309;", "https://example.org", "abc?token=xxx"] {
+            assert!(note_command(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_focused_editor_can_confirm_the_whole_input() {
+        for expected in ["不吃大便", "zsiga小脾气！！！🎀好可爱啊啊", &"x".repeat(178)] {
+            let tree = UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.EditText" package="app" enabled="true" focused="true" text="{expected}" bounds="[0,0][10,10]"/></hierarchy>"#)).unwrap();
+            assert!(text_confirmed(&tree,expected,Some("app")));
+            assert!(!text_confirmed(&tree,expected,Some("other")));
+            assert!(!text_confirmed(&tree,&expected.repeat(2),Some("app")));
+            assert!(!text_confirmed(&tree,&expected[..expected.chars().next().unwrap().len_utf8()],Some("app")));
+            let mut tree = tree;
+            tree.nodes[0].focused=false;
+            assert!(!text_confirmed(&tree,expected,None));
+        }
     }
 
     #[test]

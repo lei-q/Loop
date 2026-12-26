@@ -7,12 +7,12 @@
 .loop .canvas-trigger:hover,.loop .canvas-trigger[aria-expanded=true] { background:var(--panel3); }
 .canvas-pop,.desk-more { position:absolute; z-index:80; border:1px solid var(--line2); border-radius:16px; background:var(--panel); color:var(--fg); padding:8px; width:248px; box-shadow:0 16px 48px #0003; animation:loop-menu-in .16s ease; }
 .canvas-pop { top:calc(100% + 8px); left:-6px; max-height:calc(100vh - 60px); overflow:auto; }
-.canvas-pop>button,.desk-more>button { display:flex; align-items:center; gap:9px; border:none; border-radius:9px; width:100%; min-height:34px; padding:6px 10px; background:none; cursor:pointer; font-size:13px; text-align:left; }
+.canvas-pop>button,.desk-more>button { display:flex; align-items:center; gap:9px; border:none; border-radius:9px; width:100%; min-height:34px; padding:6px 10px; background:none; cursor:pointer; font-size:var(--text-control); text-align:left; }
 .canvas-pop>button:hover,.desk-more>button:hover { background:var(--panel3); }
-.canvas-pop small,.canvas-pop>button>svg:nth-of-type(2) { margin-left:auto; color:var(--fg3); font-size:11px; }
+.canvas-pop small,.canvas-pop>button>svg:nth-of-type(2) { margin-left:auto; color:var(--fg3); font-size:var(--text-control); }
 .canvas-pop [aria-pressed=true] small { color:var(--mint); }
 .canvas-pop hr { margin:6px; border:0; border-top:1px solid var(--line); }
-.loop .canvas-pop h3 { font-size:11px; color:var(--fg3); font-weight:500; margin:6px 10px; }
+.loop .canvas-pop h3 { font-size:var(--text-xs); color:var(--fg3); font-weight:500; margin:6px 10px; }
 .loop.desktop-preview { position:fixed; inset:0; z-index:65; display:block; background:none; pointer-events:none; }
 .desktop-preview .desktop-surface { pointer-events:auto; box-shadow:0 10px 42px #0002; border-radius:20px; }
 .desktop-preview [data-panel=orb] { box-shadow:none; }
@@ -29,7 +29,7 @@
 .desk-name { flex:1; min-width:0; display:grid; gap:1px; padding:0 3px; }
 .desk-name b { font-size:14px; font-weight:600; }
 .desk-name small,.desk-name b,.desk-files span,.desk-panel .desk-summary,.desk-panel .desk-prompt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.desk-name small,.desk-panel small { font-size:11.5px; color:var(--fg3); }
+.desk-name small,.desk-panel small { font-size:var(--text-xs); color:var(--fg3); }
 .desk-panel .desk-tool { flex:none; width:28px; height:28px; display:grid; place-items:center; color:var(--fg3); border-radius:8px; }
 .desk-tool:is(:hover,:focus-visible):not(:disabled) { background:var(--panel3); color:var(--fg); }
 .desk-tool.selected { color:var(--mint); background:color-mix(in srgb,var(--mint) 10%,transparent); }
@@ -38,7 +38,7 @@
 .desk-more>button { padding:7px 10px; }
 .desk-more .desk-actions { padding:5px 3px; border-bottom:1px solid var(--line); margin-bottom:5px; }
 .desk-forms,.desk-tabs { display:flex; align-items:center; gap:3px; padding:3px; border-radius:11px; background:var(--panel2); flex:none; }
-.desk-forms button,.desk-tabs button:not(.desk-tool) { flex:1; font-size:12px; color:var(--fg3); border-radius:8px; height:30px; white-space:nowrap; }
+.desk-forms button,.desk-tabs button:not(.desk-tool) { flex:1; font-size:var(--text-control); color:var(--fg3); border-radius:8px; height:30px; white-space:nowrap; }
 .desk-tabs button:not(.desk-tool)[aria-pressed=true],.desk-forms button[aria-pressed=true] { background:var(--panel); box-shadow:0 1px 5px #0001; color:var(--fg); font-weight:600; }
 .desk-tabs span { margin-left:5px; color:var(--orange); }
 .desk-tabs button:hover,.desk-forms button:hover { color:var(--fg); }
@@ -47,8 +47,8 @@
 .desk-listening i,.desk-upper i { display:inline-block; width:6px; height:6px; border-radius:50%; background:currentColor; margin-right:6px; }
 .desk-listening i,.desk-item.active i { animation:signal-rest 1.5s infinite; }
 .desk-topic,.desk-list-head,.desk-list-foot { display:flex; gap:4px; align-items:center; justify-content:space-between; flex:none; padding:0 3px; min-width:0; }
-.desk-topic select { min-width:0; flex:1; font-size:12px; border:0; text-overflow:ellipsis; min-height:26px; }
-.desk-list-head span,.desk-list-foot span { color:var(--fg3); font-size:11.5px; }
+.desk-topic select { min-width:0; flex:1; font-size:var(--text-control); border:0; text-overflow:ellipsis; min-height:26px; }
+.desk-list-head span,.desk-list-foot span { color:var(--fg3); font-size:var(--text-xs); }
 .desk-feed { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:0 2px; }
 .desk-empty { height:100%; min-height:125px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; color:var(--fg3); font-size:12px; }
 .desk-empty .life { width:66px; height:66px; }
@@ -63,7 +63,8 @@
 .desk-composer:focus-within { border-color:var(--fg4); }
 .desk-compose-row,.desk-files { display:flex; align-items:center; gap:3px; }
 .desk-files { flex-wrap:wrap; gap:5px; margin:0 0 6px; max-height:64px; overflow:auto; }
-.desk-files button { display:flex; gap:4px; align-items:center; background:var(--panel3); font-size:11px; max-width:155px; padding:4px 6px; border-radius:8px; }
+.desk-files .media-tile { --edge:42px; }
+.desk-files button { display:flex; gap:4px; align-items:center; background:var(--panel3); font-size:var(--text-control); max-width:155px; padding:4px 6px; border-radius:8px; }
 .desk-compose-row textarea { flex:1; min-width:0; background:none; border:0; outline:none!important; color:var(--fg); padding:5px; resize:none; font:inherit; line-height:1.5; user-select:text; }
 .desk-compose-row .desk-tool:last-child { background:var(--fg); color:var(--panel); border-radius:50%; }
 .desk-compose-row .desk-tool:last-child:hover:not(:disabled) { background:var(--mint); color:var(--bg); }
@@ -92,7 +93,7 @@
 .desk-task.waiting .desk-check { color:var(--orange); border-color:currentColor; }
 .desk-task.failed .desk-check { color:var(--red); border-color:currentColor; }
 .desk-task .desk-actions { margin:0; padding:0 8px 10px 32px; }
-.desk-upper { display:flex; align-items:center; color:var(--fg3); gap:3px; font-size:11px; margin-bottom:6px; }
+.desk-upper { display:flex; align-items:center; color:var(--fg3); gap:3px; font-size:var(--text-xs); margin-bottom:6px; }
 .desk-upper span:last-child:not(:first-child) { margin-left:auto; }
 .desk-item.active .desk-upper { color:var(--mint); }
 .desk-item.waiting .desk-upper { color:var(--orange); }
@@ -100,7 +101,7 @@
 .desk-item p { margin:5px 0 0; color:var(--fg2); font-size:12px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; user-select:text; }
 .desk-item.desk-task p { display:block; margin:0 10px 10px 32px; white-space:pre-wrap; }
 .desk-actions { display:flex; gap:5px; flex-wrap:wrap; margin-top:10px; }
-.desk-actions button { display:flex; align-items:center; gap:5px; padding:4px 9px; font-size:11.5px; color:var(--fg2); background:var(--panel); border-radius:8px; border:1px solid var(--line); }
+.desk-actions button { display:flex; align-items:center; gap:5px; padding:4px 9px; font-size:var(--text-control); color:var(--fg2); background:var(--panel); border-radius:8px; border:1px solid var(--line); }
 .desk-actions button:hover { color:var(--fg); border-color:var(--fg4); }
 .desk-target { box-shadow:inset 0 0 0 2px var(--mint); }
 .desk-notice { position:absolute; z-index:8; bottom:12px; left:12px; right:12px; padding:10px 12px; background:var(--fg); color:var(--panel); border-radius:11px; font-size:12px; overflow-wrap:anywhere; pointer-events:none; max-height:75%; overflow:hidden; }
@@ -108,7 +109,7 @@
 [data-panel=capsule] .desk-panel { padding:7px 12px 9px; gap:2px; border-radius:26px; }
 [data-panel=capsule] .desk-mark { width:34px; height:34px; }
 [data-panel=capsule] .desk-name b { font-size:13px; }
-[data-panel=capsule] .desk-summary { flex:1; display:block; text-align:left; font-size:11.5px; color:var(--fg3); padding:0 7px; min-height:18px; }
+[data-panel=capsule] .desk-summary { flex:1; display:block; text-align:left; font-size:var(--text-xs); color:var(--fg3); padding:0 7px; min-height:18px; }
 [data-panel=capsule] .desk-composer { padding:3px 5px; border-radius:18px; }
 [data-panel=orb] .desk-panel { border:0; background:transparent; padding:0; border-radius:50%; }
 .desk-orb { width:100%; height:100%; position:relative; border-radius:50%; }

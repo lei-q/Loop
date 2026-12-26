@@ -1,8 +1,10 @@
+import { WebTasks, liveWork } from "../ui/WebWork";
+import {HealthPanel, DeviceSignals} from "../ui/DeviceHealth";
 import { ScheduleSheet } from "../ui/Assigned";
 import { useViewState } from "../../../spaces/sdk";
 import { CycleCard } from "../ui/CycleCard";
 import { publishLabel } from "../publishTime";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type {Content} from "../api";
 import { dateLabel, loop, snapshots, recentRunsSince, type Assigned, type CalItem, type RunView, type TodayView, skillTitle, schedText } from "../api";
 import { workStatus, workOrigin, when } from "../operations";
@@ -69,6 +71,26 @@ function ContentRecord({ctx,id,accountId,tick}:{ctx:Ctx;id:string;accountId:stri
   </>;
 }
 
+function TaskGroup({label,count,children,collapsed=false}:{label:string;count:number;children:ReactNode;collapsed?:boolean}){
+  const [closed,toggle]=useViewState("group."+label+"."+collapsed,collapsed);
+  if(!count)return null;
+  return <section className="task-group">
+    <button className="task-group-title" aria-expanded={!closed} onClick={()=>toggle(!closed)}>
+      {label}<small>{count}</small><span aria-hidden="true">{closed?"＋":"−"}</span>
+    </button>
+    {!closed&&children}
+  </section>;
+}
+
+function TaskRow({title,meta,status,tone,actions,detail}:{title:ReactNode;meta?:ReactNode;status:string;tone?:string;actions?:ReactNode;detail?:ReactNode}){
+  return <div className="op-line task-row">
+    <div className="task-main"><div className="task-title">{title}</div><small>{meta}</small></div>
+    <span className="task-state" data-tone={tone}>{status}</span>
+    {actions&&<div className="task-actions">{actions}</div>}
+    {detail&&<div className="task-detail">{detail}</div>}
+  </div>;
+}
+
 export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
   const target=ctx.nav.task;
   const result = ctx.nav.reviewResult;
@@ -95,11 +117,21 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
   const queue=assigned?.upcoming ?? [];
   const jobs=assigned?.jobs ?? [];
   const oneOffs=assigned?.oneOffs ?? [];
-  const active=(s:string)=>["asking","need_you","running","paused"].includes(s);
-  const running=queue.filter(r=>r.status==="running").length+oneOffs.filter(t=>t.status==="running").length;
+  const active=(s:string)=>["queued","asking","need_you","running","paused"].includes(s);
   const actions={...desktop(ctx),grouped:true};
   const rows=new Map([...data.recent,...history].map(r=>[r.id,r]));
   const matches=(id:string|null)=>!filter || id===filter;
+  const tasks=oneOffs.filter(t=>mode!=="定时任务"&&matches(t.accountId)&&(mode==="失败"?t.status==="failed":full||active(t.status)));
+  const webWork=(ctx.browser.data?.work??[]).filter(w=>mode!=="定时任务"&&matches(w.account)&&(mode==="失败"?w.state==="failed":full||liveWork(w)));
+  const pending=tasks.filter(t=>active(t.status));
+  const past=tasks.filter(t=>!active(t.status));
+  const paused=(mode==="全部"||!full)?assigned?.paused.filter(p=>matches(p.id))??[]:[];
+  const upcoming=queue.filter(r=>mode!=="失败"&&matches(r.accountId)&&(!full ? ["running","waiting"].includes(r.status) :
+    mode==="一次性任务" ? !r.jobId : mode==="定时任务" ? !!r.jobId : true)).slice(0,full?undefined:5);
+  const running=upcoming.filter(r=>r.status==="running").length+pending.filter(t=>t.status==="running").length+webWork.filter(w=>w.state==="running").length;
+  const scheduled=ctx.scheduled.filter(p=>mode!=="一次性任务"&&matches(p.accountId)&&(mode!=="失败"||p.error))
+    .sort((a,b)=>Number(!!b.error)-Number(!!a.error)||a.plannedAt-b.plannedAt).slice(0,full?undefined:3);
+  const repeating=(mode==="定时任务"||mode==="全部")?jobs.filter(j=>matches(j.accountId)).sort((a,b)=>Number(b.enabled)-Number(a.enabled)||(a.nextAt??Infinity)-(b.nextAt??Infinity)):[];
   const since=recentRunsSince(data);
   // The review counts completed runs by ended_at. Unscheduled errands and
   // distribution alerts have separate histories and are outside that total.
@@ -134,6 +166,13 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
     {filter&&!ctx.identities.some(a=>a.id===filter)&&<option value={filter}>原账号不可用</option>}
     {ctx.identities.map(a=><option key={a.id} value={a.id}>{a.handle}</option>)}
   </select>;
+  const taskRows=(items:typeof tasks)=>items.map(t=><TaskRow key={t.id}
+    title={<button className="plain" title={t.title} onClick={()=>{select(t.threadId);ctx.openChat()}}>{t.title}</button>}
+    meta={[ctx.identities.find(a=>a.id===t.accountId)?.handle,ctx.phones.find(p=>p.id===t.phoneId)?.name,when(t.createdAt)].filter(Boolean).join(" · ")}
+    tone={t.status==="asking"||t.status==="need_you"?"attention":t.status}
+    status={t.status==="queued"?"已排队":t.status==="asking"?"等你回答":t.status==="need_you"?"等你接管":workStatus({skillId:t.publication?"social.publish":"",status:t.status})}
+    actions={<>{t.phoneId&&ctx.phones.some(p=>p.id===t.phoneId)&&<button className="plain" onClick={()=>ctx.pip(t.phoneId!)}>查看画面</button>}
+      <button className="plain" onClick={()=>{select(t.threadId);ctx.openChat()}}>查看对话</button></>}/>);
   const History = result ? "div" : "details";
   const recover=(r:RunView)=>{
     const phone=ctx.phones.find(p=>p.id===r.phoneId);
@@ -150,6 +189,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
         {paused&&account&&<button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.resumeAccount(account.id),"已恢复账号和排队任务")}>恢复账号与队列</button>}
         {r.jobId&&jobs.some(j=>j.id===r.jobId)&&<button className="plain" onClick={()=>{pick(r.jobId!);document.getElementById("progress")?.scrollIntoView()}}>查看周期安排</button>}
       </div>
+      {phone&&<details><summary>设备健康与恢复</summary><HealthPanel ctx={ctx} key={phone.id} p={phone}/></details>}
       <small>{next?"同一任务 · "+workStatus(next):taken?"正在接管":paused?"账号已暂停":account?.statusNote||"没有新的排队任务"}</small>
     </section>;
   };
@@ -165,7 +205,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
       </div>
       {error && <div className="down" role="alert">{userFacingError(error)} <button className="btn sm" onClick={ctx.refresh}>重试</button><details><summary>查看原因</summary><code>{error}</code></details></div>}
       {!result && <div className="op-heading"><div className="seg">{["近期","全部","一次性任务","定时任务","长期目标","日历","失败"].map(t=>
-        <button className={mode===t?"on":""} key={t} onClick={()=>{dismiss();setMode(t)}}>{t==="全部"?"全部任务":t}</button>)}</div>
+        <button className={mode===t?"on":""} aria-pressed={mode===t} key={t} onClick={()=>{dismiss();setMode(t)}}>{t==="全部"?"全部任务":t}</button>)}</div>
         {mode!=="长期目标" && accountFilter}
       </div>}
       {(showTarget||selected)&&<article className="journey-block journey-target">
@@ -184,49 +224,51 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
             <ContentRecord ctx={ctx} tick={tick} id={target.id} accountId={item.accountId}/>:!assigned?"正在读取安排…":
             <small>{item?"仅有日历记录，当前没有可操作的任务。":"原任务已结束、移除或暂时无法读取。"}</small>}
       </article>}
-      {mode==="失败"&&assigned&&!done.length&&!ctx.scheduled.some(p=>p.error&&matches(p.accountId))&&!oneOffs.some(t=>t.status==="failed"&&matches(t.accountId))&&<p className="dim">当前范围暂无失败记录</p>}
+      {mode==="失败"&&assigned&&!webWork.length&&!done.length&&!ctx.scheduled.some(p=>p.error&&matches(p.accountId))&&!oneOffs.some(t=>t.status==="failed"&&matches(t.accountId))&&<p className="dim">当前范围暂无失败记录</p>}
       {mode==="日历" ? <Calendar ctx={ctx} filter={filter}/> : mode==="长期目标" ? <Follow data={data} actions={actions} goalsOnly/> : <>
         {!result && <>
-        {mode!=="定时任务" && oneOffs.filter(t=>matches(t.accountId) && (mode==="失败"?t.status==="failed":full || active(t.status))).map(t=>
-          <div className="op-line" key={t.id}>
-            <button className="plain" onClick={()=>{select(t.threadId);ctx.openChat()}}>{t.title}</button>
-            <small>{ctx.phones.find(p=>p.id===t.phoneId)?.name} · {when(t.createdAt)}</small><span className="sp"/>
-            {t.status==="asking"?"等你回答":t.status==="need_you"?"等你接管":workStatus({skillId:t.accountId?"social.publish":"",status:t.status})}
-          </div>)}
-        {mode==="一次性任务" && !done.length && !oneOffs.some(t=>matches(t.accountId)) && !queue.some(r=>!r.jobId && matches(r.accountId)) &&
-          <p className="dim">暂无一次性任务。可以在对话里直接描述任务。</p>}
-        {mode!=="一次性任务" && ctx.scheduled.filter(p=>matches(p.accountId) && (mode!=="失败" || p.error))
-          .sort((a,b)=>Number(!!b.error)-Number(!!a.error) || a.plannedAt-b.plannedAt)
-          .slice(0,full?undefined:3).map(p=>
-          <div className="op-line" key={p.id}>
-            <b><AccountLink ctx={ctx} id={p.accountId} label={ctx.identities.find(a=>a.id===p.accountId)?.handle || "已移除账号"}/> · {p.title}</b>
-            <small>{publishLabel(p.plannedAt, p.publishZone)}</small><span className="sp"/>
-            {p.error ? <span className="down">{userFacingError(p.error)} <details><summary>查看原因</summary><code>{p.error}</code></details></span> : "已排期"}
-            <button className="plain" onClick={()=>ctx.go({page:"space",id:"broadcast",tab:"log",task:{kind:"schedule",id:p.id},focus:"schedule-"+p.id})}>分发记录</button>
-            <button className="btn sm" disabled={acting} onClick={()=>{
-              if(confirm(p.error?"移除此失败记录？":"取消这条定时发布？")) void act(()=>loop.cancelScheduledPost(p.id),p.error?"已移除":"已取消排期")
-            }}>{p.error?"移除记录":"取消排期"}</button>
-          </div>)}
-        {(mode==="全部" || !full) && assigned?.paused.filter(p=>matches(p.id)).map(p=>
-          <div className="op-line" key={p.id}><span className="down"><AccountLink ctx={ctx} id={p.id} label={p.handle}/> 已暂停 · {p.note}</span><span className="sp"/>
-            <button className="btn sm pri" disabled={acting} onClick={()=>act(()=>loop.resumeAccount(p.id), `${p.handle} 已恢复 · 排着的事会接着做`)}>恢复这个号</button>
-          </div>)}
-        {mode!=="失败" && queue.filter(r=>matches(r.accountId) && (!full ? ["running","waiting"].includes(r.status) :
-          mode==="一次性任务" ? !r.jobId : mode==="定时任务" ? !!r.jobId : true)).slice(0,full?undefined:5).map(r=>
-          <div className="op-line" key={r.id}><b>{skillTitle(r.skillId)}</b> <AccountLink ctx={ctx} id={r.accountId} label={r.handle || r.phoneId}/> <small>{when(r.startedAt ?? r.plannedAt)}</small>
-            <span className="sp"/>{workStatus(r)}{origin(r.originThread,r.jobId ?? r.id,r.startedAt ?? r.plannedAt ?? undefined)}
-            {(r.status==="queued" || r.status==="yielded") && <button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.holdRun(r.id,!r.held),r.held?"已恢复排队":"已暂停")}>{r.held?"继续":"暂停"}</button>}
-            <button className="plain" onClick={()=>r.status==="running" ? ctx.trace(r.id) : ctx.go({page:"today",focus:"progress",task:{kind:"run",id:r.id}})}>{r.status==="running"?"查看进度":"管理"}</button>
-          </div>)}
-        {(mode==="定时任务" || mode==="全部") && jobs.filter(j=>matches(j.accountId) && (full || j.enabled && j.nextAt && !queue.some(r=>r.jobId===j.id)))
-          .sort((a,b)=>(a.nextAt??Infinity)-(b.nextAt??Infinity)).slice(0,full?undefined:3).map(j=>
-          <div key={j.id} className="op-line"><button className="plain" onClick={()=>{dismiss();pick(j.id);document.getElementById("progress")?.scrollIntoView()}}>
-            {skillTitle(j.skillId)} · {j.handle}</button><small>{schedText(j.schedule)}</small><span className="sp"/>{j.enabled ? j.nextAt?"下次 "+when(j.nextAt):"等待调度" : "已暂停"} {origin(j.originThread,j.id)}</div>)}
+        {!assigned&&!error&&<p role="status">正在读取任务…</p>}
+        <WebTasks ctx={ctx} items={webWork}/>
+        {assigned&&!error&&mode!=="失败"&&!webWork.length&&!tasks.length&&!paused.length&&!scheduled.length&&!upcoming.length&&!repeating.length&&!done.length&&
+          <p className="dim">{filter?"这个账号在当前范围内没有任务。":"当前范围没有任务。"}{filter?<button className="plain" onClick={()=>setFilter("")}>查看全部账号</button>:<button className="plain" onClick={()=>ctx.openChat()}>去对话安排任务</button>}</p>}
+        <TaskGroup label="需要处理" count={paused.length}>
+          {paused.map(p=><TaskRow key={p.id} title={<AccountLink ctx={ctx} id={p.id} label={p.handle}/>} meta={p.note} status="已暂停" tone="failed"
+            actions={<button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.resumeAccount(p.id),p.handle+" 已恢复")}>恢复这个号</button>}/>)}
+        </TaskGroup>
+        <TaskGroup label="进行中与排队" count={pending.length+upcoming.length}>
+          {taskRows(pending)}
+          {upcoming.map(r=><TaskRow key={r.id} title={skillTitle(r.skillId)}
+            meta={<><AccountLink ctx={ctx} id={r.accountId} label={r.handle||r.phoneId}/> {when(r.startedAt??r.plannedAt)}</>}
+            status={r.held?"已暂停":r.blocked?"受阻":workStatus(r)} tone={r.blocked?"failed":r.status}
+            detail={!r.held&&r.blocked}
+            actions={<>{origin(r.originThread,r.jobId??r.id,r.startedAt??r.plannedAt??undefined)}
+              {(r.status==="queued"||r.status==="yielded")&&<button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.holdRun(r.id,!r.held),r.held?"已恢复排队":"已暂停")}>{r.held?"继续":"暂停"}</button>}
+              <button className="plain" onClick={()=>r.status==="running"?ctx.trace(r.id):ctx.go({page:"today",focus:"progress",task:{kind:"run",id:r.id}})}>{r.status==="running"?"查看进度":"管理"}</button></>}/>)}
+        </TaskGroup>
+        <TaskGroup label="分发排期" count={scheduled.length}>
+          {scheduled.map(p=><TaskRow key={p.id} title={p.title}
+            meta={<><AccountLink ctx={ctx} id={p.accountId} label={ctx.identities.find(a=>a.id===p.accountId)?.handle||"已移除账号"}/> {publishLabel(p.plannedAt,p.publishZone)}</>}
+            status={p.error?"未执行":"已排期"} tone={p.error?"failed":""}
+            detail={p.error&&<>{userFacingError(p.error)} <details><summary>查看原因</summary><code>{p.error}</code></details></>}
+            actions={<><button className="plain" onClick={()=>ctx.go({page:"space",id:"broadcast",tab:"log",task:{kind:"schedule",id:p.id},focus:"schedule-"+p.id})}>分发记录</button>
+              <button className="btn sm" disabled={acting} onClick={()=>{
+                if(confirm(p.error?"移除此失败记录？":"取消这条定时发布？"))void act(()=>loop.cancelScheduledPost(p.id),p.error?"已移除":"已取消排期")
+              }}>{p.error?"移除记录":"取消排期"}</button></>}/>)}
+        </TaskGroup>
+        <TaskGroup label="定时安排" count={repeating.length}>
+          {repeating.map(j=><TaskRow key={j.id} title={skillTitle(j.skillId)}
+            meta={<><AccountLink ctx={ctx} id={j.accountId} label={j.handle}/> {schedText(j.schedule)}{j.enabled&&j.nextAt?" · 下次 "+when(j.nextAt):""}</>}
+            status={j.enabled?"已开启":"已暂停"}
+            actions={<>{origin(j.originThread,j.id)}<button className="plain" onClick={()=>{dismiss();pick(j.id);document.getElementById("progress")?.scrollIntoView()}}>管理安排</button></>}/>)}
+        </TaskGroup>
+        <TaskGroup key={mode+past.some(t=>t.status==="failed")} label="已结束的一次性任务" count={past.length} collapsed={mode==="全部"&&!past.some(t=>t.status==="failed")}>
+          {taskRows(past)}
+        </TaskGroup>
         </>}
         {result && !error && !assigned && <p role="status">正在读取执行记录…</p>}
         {result && !error && assigned && changed && <p role="status">回顾显示 {expected} 项，当前查到 {done.length} 项。<button className="plain" onClick={ctx.refresh}>刷新回顾</button></p>}
         {result && !error && assigned && !changed && !done.length && <p role="status">当前范围没有匹配的执行记录</p>}
-        {(result ? !error && !!assigned && done.length>0 : done.length>0 || !full) && <History key={mode} open={result ? undefined : full}>
+        {(result ? !error && !!assigned && done.length>0 : done.length>0 || !full) && <History key={mode} className="task-history" open={result ? undefined : full&&mode!=="全部"}>
           {!result && <summary>{full ? "历史记录" : "最近 24 小时"} · {done.filter(x=>x.status==="done").length} 项执行完成，{done.filter(x=>x.status==="failed").length} 项失败</summary>}
           {done.slice(0,limit).map(r=><div key={r.id} data-row={r.id} className="op-line run-record">
             <div className="run-info">
@@ -243,7 +285,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
             </div>
             {r.status==="failed" && <div className="op-actions">
               {r.jobId && jobs.some(j=>j.id===r.jobId && j.enabled) &&
-              !r.skillId.endsWith(".publish") && !queue.some(x=>x.jobId===r.jobId) &&
+              !r.skillId.endsWith(".publish") && !/(结果未知|待核实|核实已提交)/.test(r.error??"") && !queue.some(x=>x.jobId===r.jobId) &&
               !assigned?.paused.some(x=>x.id===r.accountId) && <button className="btn sm" disabled={acting} onClick={()=>{
                 if(confirm("按当前周期任务的参数和审核方式，再执行一次「"+skillTitle(r.skillId)+"」？")) void act(()=>loop.runJob(r.jobId!),"已排队，等待执行");
               }}>再执行一次</button>}
@@ -255,6 +297,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
         </History>}
       </>}
     </div>
+    {ctx.phones.length>0&&<details><summary>手机与素材动态</summary><DeviceSignals ctx={ctx} tick={tick}/></details>}
     {!result && (!full || mode==="全部") && <Follow data={data} actions={actions}/>}
   </section>;
 }

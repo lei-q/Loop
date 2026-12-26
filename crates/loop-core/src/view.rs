@@ -4,6 +4,7 @@
 use crate::Store;
 use crate::runlog::now_ms;
 use anyhow::Result;
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
@@ -36,6 +37,7 @@ pub struct PhoneView {
     /// Work is waiting for this phone to come back (it dropped): since when (ms), and how long
     /// it will wait at most (seconds) before giving up.
     pub waiting_back: Option<WaitingBack>,
+    pub link_state: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -188,7 +190,7 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
              WHERE coalesce(k.phone_id,a.phone_id)=p.id AND k.status='open') +
            (SELECT count(*) FROM draft d JOIN account a ON a.id=d.account_id
              WHERE a.phone_id=p.id AND d.status='pending'),
-           p.provider, p.env, p.model
+           p.provider, p.env, p.model,(SELECT state FROM phone_link WHERE phone_id=p.id)
          FROM phone p LEFT JOIN persona pe ON pe.id = p.persona_id WHERE p.removed_at IS NULL ORDER BY p.created_at",
     )?;
     let rows = st.query_map([], |r| {
@@ -227,6 +229,7 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
                 .unwrap_or_else(|| "hd".into()),
             model: r.get(16)?,
             waiting_back: None,
+            link_state: r.get(17)?,
         })
     })?;
     let mut v: Vec<PhoneView> = rows.collect::<Result<_, _>>()?;
@@ -259,14 +262,20 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
         )?;
         let snaps: Vec<(i64, Option<i64>)> = {
             let mut st = c.prepare(
-                "SELECT at, followers FROM snapshot WHERE account_id = ?1 AND at >= ?2 ORDER BY at",
+                "SELECT at, followers FROM snapshot WHERE account_id = ?1 AND at BETWEEN ?2 AND ?3 ORDER BY at",
             )?;
-            st.query_map(params![id, now - 16 * 86_400_000], |r| {
+            st.query_map(params![id, now - 16 * 86_400_000, now], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<Result<_, _>>()?
         };
-        let latest = snaps.iter().rev().find(|(_, f)| f.is_some()).copied();
+        let latest = match snaps.iter().rev().find(|(_, f)| f.is_some()).copied() {
+            Some(sample) => Some(sample),
+            None => c.query_row(
+                "SELECT at,followers FROM snapshot WHERE account_id=?1 AND followers IS NOT NULL AND at<=?2 ORDER BY at DESC LIMIT 1",
+                params![id,now], |r| Ok((r.get(0)?,r.get(1)?)),
+            ).optional()?,
+        };
         // Compare actual samples roughly a day apart. An old sample must not
         // count as both endpoints or stand in for today's measurement.
         let hour = 3_600_000;
@@ -290,13 +299,12 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
                 .and_then(|(_, f)| *f)
         };
         let mut trend = vec![];
-        let mut last = None;
         for d in (0..7).rev() {
             let end = now - d * 86_400_000;
-            if let Some((_, f)) = snaps.iter().rev().find(|(at, f)| f.is_some() && *at <= end) {
-                last = *f;
-            }
-            trend.push(last);
+            // Never copy an old reading into a day without a measurement.
+            trend.push(snaps.iter().rev()
+                .find(|(at, f)| f.is_some() && *at <= end && *at > end - 86_400_000)
+                .and_then(|(_, f)| *f));
         }
         let needs: i64 = c.query_row(
             "SELECT (SELECT count(*) FROM ask WHERE account_id=?1 AND status='open') + (SELECT count(*) FROM draft WHERE account_id=?1 AND status='pending')",
@@ -361,7 +369,7 @@ pub fn asks(store: &Store) -> Result<Vec<AskView>> {
          ORDER BY CASE k.kind WHEN 'pay' THEN 0 WHEN 'verify' THEN 0 WHEN 'face' THEN 0 WHEN 'login' THEN 1 ELSE 2 END, k.created_at",
     )?;
     let rows = st.query_map([], |r| {
-        Ok(AskView {
+        let mut ask = AskView {
             id: r.get(0)?,
             kind: r.get(1)?,
             account_id: r.get(2)?,
@@ -371,7 +379,12 @@ pub fn asks(store: &Store) -> Result<Vec<AskView>> {
             body: r.get(6)?,
             payload: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or(Value::Null),
             created_at: r.get(8)?,
-        })
+        };
+        // Older pause reminders have an empty payload. Keep the UI independent of the title.
+        if ask.kind == "decide" && ask.title == crate::tasks::FAILURE_PAUSE && ask.payload.is_object() {
+            ask.payload["failurePause"] = Value::Bool(true);
+        }
+        Ok(ask)
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -506,7 +519,7 @@ pub fn close_ask(store: &Store, ask_id: &str, done: bool) -> Result<()> {
         crate::orchestrator::resolve_ask(store, ask_id)
     } else {
         store.conn().execute(
-            "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE id=?1",
+            "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE id=?1 AND status='open'",
             params![ask_id, now_ms()],
         )?;
         Ok(())
@@ -645,7 +658,7 @@ mod tests {
             (a1.followers, a1.delta, a1.needs_you),
             (Some(11), Some(3), 2)
         );
-        assert_eq!(a1.trend.len(), 7);
+        assert_eq!(a1.trend, [None, None, None, None, None, Some(8), Some(11)]);
         assert_eq!(a1.week_delta, None);
         s.conn().execute(
             "INSERT INTO snapshot(account_id, at, followers) VALUES ('a1', ?1, 6), ('a1', ?2, 4)",
@@ -686,6 +699,11 @@ mod tests {
         assert_eq!(a.needs_you, 3);
         assert_eq!(a.goal, "达到 100 粉");
         assert_eq!(a.delta, None, "an old snapshot cannot compare to itself");
+        s.conn().execute("UPDATE snapshot SET at=at-20*86400000 WHERE account_id='a1'", []).unwrap();
+        let old = accounts(&s).unwrap().into_iter().find(|a| a.id == "a1").unwrap();
+        assert_eq!(old.followers, Some(8));
+        assert_eq!(old.delta, None);
+        assert_eq!(old.trend, [None; 7]);
     }
 
     #[test]

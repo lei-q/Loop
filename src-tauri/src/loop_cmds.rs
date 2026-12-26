@@ -1005,29 +1005,53 @@ pub async fn add_phone_impl(
         ));
     }
     let engine = &state.engine;
-    let key = loop_device::adb::device_key(&serial).await;
-    let previous = match key.as_deref() {
-        Some(key) => loop_core::spaces::known_phone(&engine.store, key).map_err(e)?,
-        None => None,
-    };
-    if let Some((id, _)) = &previous {
+    let store = &engine.store;
+    let keys = loop_device::adb::probe_keys(&serial).await;
+    let fingerprint = keys.as_ref().map(|(key, _)| key.as_str());
+    let legacy = keys.as_ref().map(|(_, key)| key.as_str());
+    let known = view::phones(store).map_err(e)?;
+    if known.iter().any(|p| p.serial == serial) {
+        return Err("这部手机已经添加过了，请在手机页查看".into());
+    }
+    let previous = legacy.map(|key| loop_core::spaces::known_phone(store, key)).transpose().map_err(e)?.flatten();
+    let linked = fingerprint.map(|key| crate::device_link::previous(store, key)).transpose().map_err(e)?.flatten();
+    if let (Some((old, _)), Some(id)) = (&previous, &linked) && old != id {
+        return Err("设备标识匹配多部手机，请先核对连接".into());
+    }
+    let existing = linked.as_ref().or_else(|| previous.as_ref().map(|(id, _)| id));
+    if let Some(id) = existing {
         if engine.orch.takeover(id).is_held() || !engine.orch.reserve(id) {
             return Err("手机正在使用，请结束任务或交还控制后重连".into());
         }
     }
-    let result = loop_core::spaces::register_phone(
-        &engine.store, &serial, &region, &name, model.as_deref(), key.as_deref(), previous.as_ref(),
-    );
-    if let Some((id, endpoint)) = &previous {
-        if result.is_ok() {
-            if let Some(old) = endpoint.strip_prefix("adb:").filter(|old| *old != serial) {
-                engine.mirrors.stop(old);
+    let result = (|| -> R<String> {
+        let id = if let Some(id) = &linked {
+            let p = known.iter().find(|p| &p.id == id).ok_or("请重新查找手机")?;
+            if !crate::device_link::record(store, p, "online", "", fingerprint, &serial).map_err(e)? {
+                return Err("请先在原设备恢复连接，再切换连接方式".into());
             }
-            engine.orch.notify("phone_connected", id, serial.clone());
+            id.clone()
+        } else {
+            if let Some((id, _)) = &previous && crate::device_link::link(store, id).map_err(e)?.fingerprint.is_some() {
+                return Err("原连接身份已变化，请在设备页核对".into());
+            }
+            let id = loop_core::spaces::register_phone(store, &serial, &region, &name, model.as_deref(), legacy, previous.as_ref()).map_err(e)?;
+            let p = view::phones(store).map_err(e)?.into_iter().find(|p| p.id == id).ok_or("请重新查找手机")?;
+            crate::device_link::record(store, &p, "online", "", fingerprint, &serial).map_err(e)?;
+            id
+        };
+        if let Some(old) = known.iter().find(|p| p.id == id) {
+            engine.orch.takeover(&id).invalidate_observation();
+            engine.mirrors.stop(&old.serial);
+            engine.mirrors.set_device_options(&serial, loop_device::scrcpy::MirrorOptions::quality(&old.quality));
+            engine.orch.notify("phone_connected", &id, "已核对手机身份，保留原有绑定");
         }
+        Ok(id)
+    })();
+    if let Some(id) = existing {
         engine.orch.unreserve(id);
     }
-    let id = result.map_err(e)?;
+    let id = result?;
     crate::sma_setup::phones::wake();
     Ok(id)
 }
@@ -1176,6 +1200,32 @@ pub fn loop_new_thread(state: State<'_, AppState>, title: String, refs: Vec<Stri
 /// `loop_new_thread` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn new_thread_impl(state: &AppState, title: String, refs: Vec<String>) -> R<String> {
     loop_core::chat::new_thread(&state.engine.store, &title, &refs).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_merge_threads(state: State<'_, AppState>, source: String, target: String) -> R<()> {
+    merge_threads_impl(&state, source, target)
+}
+
+pub fn merge_threads_impl(state: &AppState, source: String, target: String) -> R<()> {
+    let engine = &state.engine;
+    if !engine.chats.keys(&source).is_empty() || !engine.chats.keys(&target).is_empty() {
+        return Err("话题正在回复，请稍后再合并".into());
+    }
+    loop_core::chat::merge_threads(&engine.store, &source, &target).map_err(e)?;
+    let mut files = engine.thread_files.lock().unwrap();
+    if let Some(incoming) = files.remove(&source) {
+        let existing = files.entry(target).or_default();
+        for file in incoming {
+            if !existing.contains(&file) {
+                existing.push(file);
+            }
+        }
+    }
+    drop(files);
+    engine.chats.update(&source, |m| *m = Default::default());
+    engine.bus.emit("changed", json!([]));
+    Ok(())
 }
 
 #[tauri::command]
@@ -1898,6 +1948,9 @@ pub(crate) fn chat_request(
             let clip = |v: &str| v.chars().take(180).collect::<String>();
             json!({"id":t.id,"intentId":t.intent_id,"mode":t.mode,"account":t.account_id,
                 "phone":t.phone_id,"app":t.app,"goal":clip(&t.goal),"status":t.status,
+                "stepsTaken":t.steps.len(),"lastStep":t.steps.last().map(|s|clip(s)),
+                "queued":(t.status=="running" && t.run_id.is_none()) ||
+                    (t.mode=="sma" && t.status=="asking" && t.question.is_none()),
                 "at":t.ended_at.unwrap_or(t.created_at),"error":t.error.as_deref().map(clip),
                 "result":t.result.as_deref().map(clip),"canRequestNewCard":t.retry_metrics})
         });
@@ -1915,7 +1968,7 @@ pub(crate) fn chat_request(
         "skillCatalog": catalog
             .into_iter()
             .filter(|k| !picked.iter().any(|p| p.id == k.id))
-            .map(|k| json!({ "id": k.id, "name": k.name, "description": k.description }))
+            .map(|k| json!({ "id": k.id, "name": k.name, "description": k.description, "source":k.source }))
             .collect::<Vec<_>>(),
         // What gets remembered in this turn points back at its topic.
         "threadId": tid,
@@ -1996,7 +2049,11 @@ pub(crate) async fn run_turn(
         if engine.chats.modes(tid).stopped {
             Ok(json!({}))
         } else {
-            engine.agent.call("chat", req).await
+            let mut req=req;
+            let started=crate::support::trace::start(s,&mut req);
+            let response=engine.agent.call("chat", req).await;
+            crate::support::trace::finish(s,started,if engine.chats.modes(tid).stopped{"stopped"}else if response.is_err(){"failed"}else{"done"});
+            response
         }
     };
     let modes = engine.chats.modes(tid);
@@ -2206,6 +2263,9 @@ pub(crate) async fn run_turn(
         log::warn!("chat trace {mid}: {err:#}");
     }
     // Only now do the tasks start: their questions and results come after the reply that announces them.
+    if let Some(state) = engine.agent.web_host.get().and_then(std::sync::Weak::upgrade) {
+        crate::browser::work::dispatch(&state, tid, failed || engine.chats.modes(tid).stopped).map_err(e)?;
+    }
     for (id, card) in cards {
         let card_mid = if on_reply.as_deref() == Some(id.as_str()) {
             mid.clone()
@@ -2224,7 +2284,7 @@ pub(crate) async fn run_turn(
         let modes = engine.chats.modes(tid);
         let task = loop_core::phone_task::get(s, &id).map_err(e)?;
         if modes.stopped {
-            let _ = loop_core::phone_task::stop(s, &id);
+            let _ = loop_core::phone_task::stop_with_reason(s, &id, "话题已停止，未启动这项任务");
         } else if task.mode == "sma" {
             if task.status == "asking" {
                 if let Err(error) = crate::phone_task_cmds::start_sma(engine.clone(), &task)
@@ -2469,6 +2529,7 @@ pub async fn add_cloud_phone_impl(
     let id = loop_core::spaces::add_cloud_phone(&engine.store, &phone_code, &region, &name)
         .map_err(e)?;
     view::set_phone_serial(&engine.store, &id, &serial).map_err(e)?;
+    crate::device_link::cloud_state(&engine.store,&id,true).map_err(e)?;
     crate::sma_setup::phones::wake();
     Ok(id)
 }
@@ -2617,30 +2678,46 @@ pub async fn remove_phone_impl(state: &AppState, phone_id: String, purge: bool) 
 // ---- 互传文件：进度、取消、记录 ----
 
 fn phone_of(state: &AppState, phone_id: &str) -> R<view::PhoneView> {
-    view::phones(&state.engine.store)
+    let p=view::phones(&state.engine.store)
         .map_err(e)?
         .into_iter()
         .find(|p| p.id == phone_id)
-        .ok_or_else(|| "找不到这部手机".to_string())
+        .ok_or_else(|| "找不到这部手机".to_string())?;
+    if p.link_state.as_deref().is_some_and(|s|s!="online") {
+        return Err("连接尚未核实，请在设备健康中重新连接".into());
+    }
+    Ok(p)
+}
+
+#[tauri::command]
+pub async fn loop_transfer_retry(state:State<'_,AppState>,id:String)->R<loop_core::transfer::Transfer>{
+    let store=&state.engine.store;
+    let t=loop_core::transfer::get(store,&id).map_err(e)?;
+    let p=phone_of(&state,&t.phone_id)?;
+    crate::transfer::retry(store.clone(),&p.serial,&id).map_err(e)
 }
 
 /// Computer → phone (into 下载/Loop). Returns the queued files; progress comes as `loop://transfer`.
 #[tauri::command]
-pub fn loop_transfer_send(
+pub async fn loop_transfer_send(
     state: State<'_, AppState>,
     phone_id: String,
     files: Vec<String>,
 ) -> R<Vec<loop_core::transfer::Transfer>> {
-    transfer_send_impl(&state, phone_id, files)
+    transfer_send_impl(&state, phone_id, files).await
 }
 
 /// `loop_transfer_send` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn transfer_send_impl(
+pub async fn transfer_send_impl(
     state: &AppState,
     phone_id: String,
     files: Vec<String>,
 ) -> R<Vec<loop_core::transfer::Transfer>> {
     let p = phone_of(state, &phone_id)?;
+    let online = loop_device::adb::list_devices().await.map_err(e)?;
+    if !online.iter().any(|d| d.serial == p.serial && d.state == "device") {
+        return Err(format!("「{}」当前未连接，未发送文件",p.name));
+    }
     crate::transfer::send(
         state.engine.store.clone(),
         &p.id,

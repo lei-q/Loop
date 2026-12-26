@@ -15,36 +15,51 @@ use loop_device::device::{ActResult, Action, Observation, ObserveMode};
 use loop_device::uitree::UiTree;
 use std::sync::Mutex;
 use std::time::Duration;
+use tokio::sync::watch;
 
 const KEYCODE_ENTER: i32 = 66;
 const KEYCODE_NUMPAD_ENTER: i32 = 160;
 
 /// Shared per-phone switch flipped by the UI's 接管 / 交还给 Loop.
 #[derive(Debug, Clone)]
-pub struct Takeover(tokio::sync::watch::Sender<bool>);
+pub struct Takeover(watch::Sender<(bool, u64)>);
 
 impl Default for Takeover {
     fn default() -> Self {
-        Self(tokio::sync::watch::channel(false).0)
+        Self(watch::channel((false, 0)).0)
     }
 }
 
 impl Takeover {
     pub fn take(&self) {
-        self.0.send_replace(true);
+        self.0.send_modify(|state| { state.0 = true; state.1 = state.1.wrapping_add(1); });
+    }
+    pub fn invalidate_observation(&self) {
+        self.0.send_modify(|state| state.1 = state.1.wrapping_add(1));
     }
     pub fn release(&self) {
-        self.0.send_if_modified(|held| std::mem::take(held));
+        self.0.send_modify(|state| state.0 = false);
     }
     pub fn is_held(&self) -> bool {
-        *self.0.borrow()
+        self.0.borrow().0
     }
-    /// Interrupt a pending read even when takeover ends before the next poll.
+
+    fn generation(&self) -> u64 {
+        self.0.borrow().1
+    }
+
+    /// Only an existing device worker subscribes. Releasing an idle phone
+    /// has no consumer and cannot create a new task.
+    pub async fn wait_for(&self, held: bool) {
+        let mut state = self.0.subscribe();
+        let _ = state.wait_for(|value| value.0 == held).await;
+    }
+
+    /// 接管后快速交还或连接变化也会使读屏失效。
     pub async fn interrupted(&self) {
-        let mut events = self.0.subscribe();
-        if !*events.borrow() {
-            let _ = events.changed().await;
-        }
+        let mut state = self.0.subscribe();
+        let generation = state.borrow().1;
+        let _ = state.wait_for(|(held, current)| *held || *current != generation).await;
     }
 }
 
@@ -86,6 +101,7 @@ pub struct Gateway<P: Phone> {
     commit_buttons: Vec<(String, Selector)>,
     extra_human_only: Vec<(AskKind, Vec<String>)>,
     token: Mutex<Option<String>>,
+    observed_generation: Mutex<u64>,
     /// 只读运行不能升级为允许提交，即使上层误给了一次性许可。
     read_only: bool,
     /// Latest UI tree, used to see what a tap is about to hit.
@@ -103,6 +119,7 @@ impl<P: Phone> Gateway<P> {
     ) -> Self {
         Self {
             phone,
+            observed_generation: Mutex::new(takeover.generation()),
             takeover,
             commit_buttons,
             extra_human_only,
@@ -150,11 +167,21 @@ impl<P: Phone> Gateway<P> {
     /// (the caller decides); the next successful dump is screened again.
     pub async fn observe(&self, mode: ObserveMode) -> Result<Observation, GateError> {
         self.check_open()?;
+        let generation = self.takeover.generation();
         let obs = tokio::select! {
             biased;
             _ = self.takeover.interrupted() => return Err(GateError::TakenOver),
             obs = self.phone.observe(mode) => obs,
         };
+        self.check_open()?;
+        if generation != self.takeover.generation() {
+            return Err(GateError::TakenOver);
+        }
+        let mut previous = self.observed_generation.lock().unwrap();
+        if *previous != generation {
+            self.revoke();
+            *previous = generation;
+        }
         // 读屏失败时不能拿上一页的控件树给下一次点击放行。
         *self.last_tree.lock().unwrap() = obs.tree.clone();
         if let Some(tree) = &obs.tree
@@ -246,12 +273,22 @@ impl<P: Phone> Gateway<P> {
         .await
     }
 
+    fn check_generation(&self) -> Result<(), GateError> {
+        if *self.observed_generation.lock().unwrap() != self.takeover.generation() {
+            self.revoke();
+            *self.last_tree.lock().unwrap() = None;
+            return Err(GateError::TakenOver);
+        }
+        Ok(())
+    }
+
     async fn act_checked(
         &self,
         action: &Action,
         search_enter: bool,
     ) -> Result<ActResult, GateError> {
         self.check_open()?;
+        self.check_generation()?;
         let guarded: Option<(String, String)> = match action {
             Action::Tap { x, y } | Action::LongPress { x, y, .. } => {
                 // 只读任务不能依赖模型推理前的旧画面，也不能在控件树缺失时盲点。
@@ -301,10 +338,11 @@ impl<P: Phone> Gateway<P> {
             }
             *token = None; // consumed
         }
-        let r = self.phone.act(action).await?;
-        // The screen changed; a stale tree must not be used to judge the next tap.
+        // An observation above can span both takeover and release.
+        self.check_open()?;
+        self.check_generation()?;
         *self.last_tree.lock().unwrap() = None;
-        Ok(r)
+        self.phone.act(action).await.map_err(GateError::Device)
     }
 
     /// Wait for the user to give the phone back. Polls; used by callers that choose to block.
@@ -679,6 +717,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn takeover_revokes_even_when_released_between_observations() {
+        let g = gateway(&[screen(&[("发送", "", [900, 1800, 1080, 1900], true)])]);
+        g.observe(ObserveMode::Tree).await.unwrap();
+        g.grant("reply");
+        g.takeover.take();
+        g.takeover.release();
+        g.observe(ObserveMode::Tree).await.unwrap();
+        assert!(g.token.lock().unwrap().is_none());
+        assert!(g.phone.actions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn takeover_blocks_everything() {
         let g = gateway(&[screen(&[])]);
         g.takeover.take();
@@ -691,6 +741,8 @@ pub(crate) mod tests {
             Err(GateError::TakenOver)
         ));
         g.takeover.release();
+        assert!(matches!(g.act(&Action::Home).await, Err(GateError::TakenOver)));
+        g.observe(ObserveMode::Tree).await.unwrap();
         g.act(&Action::Home).await.unwrap();
     }
 }

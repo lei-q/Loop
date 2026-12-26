@@ -116,7 +116,76 @@ async fn chrome_offline_handoff_and_proxy() -> Result<()> {
     let mut cn = Browser::start(&local, "test", "").await?;
     let mut gl = Browser::start(&root.join("gl"), "test", proxy_server).await?;
     let s = loaded(&mut cn, "cn", &url).await?;
+    // The planner releases the CDP stream during inference. A reference must
+    // survive reattachment, but not replacement by a visually identical node.
+    cn.eval(&s, r#"document.body.insertAdjacentHTML('afterbegin','<button id="stats">近7天</button>');document.querySelector('#stats').onclick=()=>document.querySelector('#stats').textContent='昨日';true"#).await?;
+    let origin = tauri::Url::parse(&url)?.origin().ascii_serialization();
+    let observe = |action: Value| {
+        format!(
+            "({})({})",
+            include_str!("observe.js"),
+            json!({"origin":origin,"action":action,"query":"查看近7天"})
+        )
+    };
+    let page = cn.isolated(&s, "work", &observe(Value::Null)).await?;
+    let item = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "近7天")
+        .unwrap();
+    assert_eq!(item["op"], "click");
+    let action = json!({"kind":"click","ref":item["ref"],"epoch":page["epoch"]});
+    cn.detach(&s).await;
+    let s = cn.attach("cn").await?;
+    assert_eq!(
+        cn.isolated(&s, "work", &observe(action.clone())).await?["acted"],
+        true
+    );
+    assert_eq!(
+        cn.eval(&s, "document.querySelector('#stats').textContent")
+            .await?,
+        "昨日"
+    );
+    cn.eval(
+        &s,
+        "document.querySelector('#stats').outerHTML='<button id=stats>近7天</button>'",
+    )
+    .await?;
+    assert_eq!(
+        cn.isolated(&s, "work", &observe(action)).await?["stale"],
+        true
+    );
+    let publish = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "发布")
+        .unwrap();
+    assert_eq!(publish["op"], "read");
+    let denied = json!({"kind":"click","ref":publish["ref"],"epoch":page["epoch"]});
+    assert!(cn.isolated(&s, "work", &observe(denied)).await?["blocked"].is_string());
     cn.eval(&s, "localStorage.setItem('marker','cn')").await?;
+    cn.work_page("read", &url, true).await?;
+    cn.finish_read("read").await;
+    assert!(!cn.focus("read").await?);
+    cn.work_page("manual", &url, true).await?;
+    assert!(cn.focus("manual").await?);
+    cn.finish_read("manual").await;
+    assert!(cn.focus("manual").await?);
+    cn.research_page("public1", &url, true).await?;
+    let guest = cn.attach("public1").await?;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(
+        cn.eval(&guest, "localStorage.getItem('marker')").await?,
+        Value::Null
+    );
+    cn.eval(&guest, "localStorage.setItem('marker','research')")
+        .await?;
+    cn.detach(&guest).await;
+    cn.finish_research("public1").await?;
+    assert!(!cn.focus("public1").await?);
+    assert_eq!(cn.eval(&s, "localStorage.getItem('marker')").await?, "cn");
     let g = loaded(&mut gl, "gl", &url).await?;
     assert_eq!(
         gl.eval(&g, "document.querySelector('#route').textContent")
@@ -297,10 +366,12 @@ async fn desktop_browser_workflow() -> Result<()> {
     let sites = [
         site("douyin", false, url, url, url),
         site("weibo", false, url, url, url),
+        site("bilibili", false, url, url, url),
+        site("channels", false, url, url, url),
         site("xhs", false, url, url, url),
         site("youtube", true, url, url, url),
     ];
-    let call = |action| execute(&state, action, &sites);
+    let call = |action| Box::pin(execute(&state, action, &sites));
     assert!(
         call(Action::Open {
             profile: 0,
@@ -318,6 +389,16 @@ async fn desktop_browser_workflow() -> Result<()> {
         .is_err()
     );
     for (platform, markup, identity) in [
+        (
+            "bilibili",
+            r#"<div class="cc-header-v2__user"><a class="cc-header-v2__avatar" href="https://space.bilibili.com/345678">头像</a><span class="user-name">测试作者</span></div>"#,
+            "345678",
+        ),
+        (
+            "channels",
+            r#"<div class="finder-card finder-info"><div class="finder-info-container"><h2 class="finder-nickname">测试作者</h2><div class="finder-uniq-id-wrap">视频号ID:<div><span class="finder-uniq-id">sph_Test</span></div></div></div></div>"#,
+            "sph_Test",
+        ),
         (
             "weibo",
             r#"<a title="测试作者" href="/u/123456"><div class="woo-tab-item-main"><img width="24" height="24" class="_avatar_demo_50"></div></a>"#,
@@ -339,7 +420,7 @@ async fn desktop_browser_workflow() -> Result<()> {
         };
         assert_eq!(call(watch()).await?["status"], "closed");
         {
-            let mut lock = slot(false).lock().await;
+            let mut lock = lease(false, 0).await;
             let b = instance(&state, &owner(&state), false, 0, &mut lock).await?;
             // Keep an authenticated home tab open when the login target changes.
             let home = tauri::Url::parse(url)?.join("/")?;
@@ -422,8 +503,8 @@ async fn desktop_browser_workflow() -> Result<()> {
             identity: identity.into(),
         };
         {
-            let mut lock = slot(false).lock().await;
-            let b = lock.get_mut(&0).unwrap();
+            let mut lock = lease(false, 0).await;
+            let b = lock.browser.as_mut().unwrap();
             // The identified home is still open. Another tab now shows a different account.
             let session = loaded(b, platform, url).await?;
             b.eval(
@@ -440,8 +521,8 @@ async fn desktop_browser_workflow() -> Result<()> {
         assert!(call(bind()).await.is_err());
         assert_eq!(call(Action::List).await?["bindings"], json!([]));
         {
-            let mut lock = slot(false).lock().await;
-            let b = lock.get_mut(&0).unwrap();
+            let mut lock = lease(false, 0).await;
+            let b = lock.browser.as_mut().unwrap();
             let session = b.attach(platform).await?;
             b.eval(&session, "document.body.innerHTML=''").await?;
             b.detach(&session).await;
@@ -470,8 +551,8 @@ async fn desktop_browser_workflow() -> Result<()> {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(call(watch()).await?["identity"], "demo");
     {
-        let mut lock = slot(false).lock().await;
-        let b = lock.get_mut(&0).unwrap();
+        let mut lock = lease(false, 0).await;
+        let b = lock.browser.as_mut().unwrap();
         let session = b.attach("douyin").await?;
         b.eval(
             &session,
@@ -501,8 +582,8 @@ async fn desktop_browser_workflow() -> Result<()> {
     })
     .await?;
     {
-        let mut lock = slot(false).lock().await;
-        let b = lock.get_mut(&0).unwrap();
+        let mut lock = lease(false, 0).await;
+        let b = lock.browser.as_mut().unwrap();
         let session = b.attach("douyin").await?;
         b.eval(
             &session,
@@ -522,6 +603,142 @@ async fn desktop_browser_workflow() -> Result<()> {
         .as_str()
         .unwrap()
         .to_owned();
+    // Exercise the same registration, scheduling guards, account verification
+    // and CDP read as desktop use, with only the platform origin substituted.
+    {
+        let user = owner(&state);
+        let thread =
+            loop_core::chat::new_thread(&store, "网页测试", std::slice::from_ref(&account))?;
+        let req = || work::Request {
+            account: account.clone(),
+            goal: "读取当前账号概览".into(),
+            purpose: route::Purpose::Overview,
+            channel: None,
+        };
+        let receipt = work::start(&state, req(), Some(&thread)).await?;
+        assert_eq!(receipt["route"]["channel"], "browser");
+        let wid = receipt["workId"].as_str().unwrap();
+        assert!(work::start(&state, req(), Some(&thread)).await.is_err());
+        assert!(db::unbind(&store, &user, &id).is_err());
+        let (w, _) = work::lookup_work(&store, &user, wid)?;
+        w.transition(&state, "running", "准备").unwrap();
+        let (old, _) = work::lookup_work(&store, &user, wid)?;
+        let text = Box::pin(planner::run_at(&state, &old, &sites[0])).await?;
+        assert!(text.contains("12,345"));
+        let paused = work::control(&state, &user, wid, 1, work::Control::Pause).await?;
+        assert_eq!(paused, Value::Null);
+        assert!(old.current(&state).is_err());
+        assert!(
+            old.transition(&state, "done", "discard stale answer")
+                .is_err()
+        );
+        assert!(
+            work::control(&state, &user, wid, 1, work::Control::Resume)
+                .await
+                .is_err()
+        );
+        work::control(&state, &user, wid, 2, work::Control::Hold).await?;
+        let (held, phase) = work::lookup_work(&store, &user, wid)?;
+        assert_eq!(phase, "held");
+        assert!(held.current(&state).is_err());
+        assert!(work::list(&store, "other")?.is_empty());
+        assert!(work::steps(&store, "other", wid)?.is_empty());
+        assert!(work::steps(&store, &user, wid)?.len() >= 4);
+        held.transition(&state, "running", "重新核对")?;
+        assert_eq!(work::recover(&store)?, 1);
+        let (resumed, phase) = work::lookup_work(&store, &user, wid)?;
+        assert_eq!(phase, "paused");
+        work::control(&state, &user, wid, resumed.revision, work::Control::Stop).await?;
+        assert_eq!(work::list(&store, &user)?[0]["state"], "stopped");
+        Box::pin(planner::verify_reuse(&state, &sites[0], &account, &thread)).await?;
+        let binding = db::bindings(&store, &user)?
+            .into_iter()
+            .find(|b| b.id == id)
+            .unwrap();
+        assert_eq!(work::inventory(&state, &thread)?[0]["id"], account);
+        let job = work::start(&state, req(), Some(&thread)).await?;
+        let key = job["workId"].as_str().unwrap();
+        let load = || work::lookup_work(&store, &user, key);
+        work::pause_region(&state, &user, true)?;
+        assert_eq!(load()?.1, "queued");
+        work::pause_region(&state, &user, false)?;
+        assert_eq!(load()?.1, "paused");
+        for _ in 0..3 {
+            load()?.0.transition(&state, "running", "测试")?;
+            load()?.0.transition(&state, "waiting", "后台数据未加载")?;
+        }
+        load()?.0.transition(&state, "stopped", "测试结束")?;
+        let fallback = Box::pin(work::start(&state, req(), Some(&thread))).await?;
+        assert_eq!(fallback["route"]["channel"], "phone", "{fallback}");
+        assert!(
+            fallback["route"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("0/3")
+        );
+        assert_eq!(fallback["explore"], true);
+        let ticket = fallback["errandId"].as_str().unwrap();
+        let task = loop_core::phone_task::get(&store, ticket)?;
+        assert_eq!(task.account_id.as_deref(), Some(account.as_str()));
+        loop_core::phone_task::stop_with_reason(&store, ticket, "离线测试结束")?;
+        state.engine.pending_errands.lock().unwrap().remove(&thread);
+        db::record_check(&store, &user, &binding, "expired", "登录过期")?;
+        let inventory = work::inventory(&state, &thread)?;
+        assert_eq!(inventory[0]["preferred"], "phone");
+        assert!(inventory[0]["reason"].as_str().unwrap().contains("过期"));
+        let pinned = work::Request {
+            channel: Some(route::Channel::Browser),
+            ..req()
+        };
+        assert!(
+            Box::pin(work::start(&state, pinned, Some(&thread)))
+                .await
+                .is_err()
+        );
+        db::record_check(&store, &user, &binding, "mismatch", "身份不一致")?;
+        assert!(
+            Box::pin(work::start(&state, req(), Some(&thread)))
+                .await
+                .is_err()
+        );
+        db::record_check(&store, &user, &binding, "online", "已核对")?;
+        // Drive the real post-reply queue, asynchronous execution and chat receipt.
+        let request = || work::Request {
+            channel: Some(route::Channel::Browser),
+            ..req()
+        };
+        let skip = Box::pin(work::start(&state, request(), Some(&thread))).await?;
+        work::dispatch_in(&state, &thread, true, &sites)?;
+        assert_eq!(
+            work::lookup_work(&store, &user, skip["workId"].as_str().unwrap())?.1,
+            "stopped"
+        );
+        let registered = Box::pin(work::start(&state, request(), Some(&thread))).await?;
+        let key = registered["workId"].as_str().unwrap();
+        work::dispatch_in(&state, &thread, false, &sites)?;
+        work::dispatch_in(&state, &thread, false, &sites)?;
+        for _ in 0..100 {
+            let rows:i64=store.conn().query_row("SELECT count(*) FROM message WHERE thread_id=?1 AND json_extract(refs,'$.id')=?2 AND text LIKE '%12,345%'",
+                [thread.as_str(),key],|r|r.get(0))?;
+            if rows == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            work::lookup_work(&store, &user, key)?.1,
+            "done",
+            "{:?}",
+            work::steps(&store, &user, key)?
+        );
+        let returns:i64=store.conn().query_row("SELECT count(*) FROM message WHERE thread_id=?1 AND json_extract(refs,'$.kind')='webWork' AND json_extract(refs,'$.id')=?2 AND text LIKE '%12,345%'",
+            [thread.as_str(),key],|r|r.get(0))?;
+        assert_eq!(returns, 1);
+        // The analytics assertions below start with an empty sample list.
+        store
+            .conn()
+            .execute("DELETE FROM browser_sample WHERE binding=?1", [&id])?;
+    }
     // Both windows use the local fixture, but their login pages must be independent.
     call(Action::Open {
         platform: "douyin".into(),
@@ -530,8 +747,8 @@ async fn desktop_browser_workflow() -> Result<()> {
     .await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
     {
-        let mut region = slot(false).lock().await;
-        let other = region.get_mut(&1).unwrap();
+        let mut region = lease(false, 1).await;
+        let other = region.browser.as_mut().unwrap();
         let session = other.attach("douyin").await?;
         other
             .eval(
@@ -614,8 +831,8 @@ async fn desktop_browser_workflow() -> Result<()> {
     call(Action::Prepare { task: task.clone() }).await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
     {
-        let mut lock = slot(false).lock().await;
-        let b = lock.get_mut(&0).unwrap();
+        let mut lock = lease(false, 0).await;
+        let b = lock.browser.as_mut().unwrap();
         let session = b.attach(&task).await?;
         b.eval(
             &session,
@@ -627,8 +844,8 @@ async fn desktop_browser_workflow() -> Result<()> {
     assert_eq!(call(Action::List).await?["jobs"][0]["attempted"], false);
     assert_eq!(call(Action::Alerts).await?.as_array().unwrap().len(), 1);
     {
-        let mut lock = slot(false).lock().await;
-        let b = lock.get_mut(&0).unwrap();
+        let mut lock = lease(false, 0).await;
+        let b = lock.browser.as_mut().unwrap();
         let session = b.attach(&task).await?;
         b.eval(
             &session,
@@ -638,6 +855,13 @@ async fn desktop_browser_workflow() -> Result<()> {
     }
     let fill = call(Action::Fill { task: task.clone() }).await?;
     assert!(fill.as_str().unwrap().contains("已尝试填写"));
+    assert!(
+        call(Action::Prepare { task: task.clone() })
+            .await?
+            .as_str()
+            .unwrap()
+            .contains("原发布页")
+    );
     assert!(call(Action::Fill { task: task.clone() }).await.is_err());
     assert_eq!(call(Action::Alerts).await?, json!([]));
     call(Action::Resolve {

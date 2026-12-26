@@ -5,6 +5,15 @@ export type { SkillParam, SkillCard, LiveComment, LiveView, PostRow, CalItem } f
 import type { ScheduledCopy, ScheduledPost, Post, PostCheck, PostReceipt } from "../../spaces/sdk";
 import { getTransport, invoke, listen, tauriTransport } from "./transport";
 
+export type CleanupFolder = "workspace" | "runs" | "logs";
+export interface CleanupFile {
+  id: string; path: string; bytes: number; modified: number; locked: boolean;
+}
+export interface CleanupListing {
+  folder: CleanupFolder; path: string; files: CleanupFile[]; incomplete: boolean;
+  volume: string | null; capacity: number | null; available: number | null;
+}
+
 export interface AccountView {
   country?: string | null; publishZone?: string | null;
   weekDelta?: number|null; previousWeekDelta?:number|null;
@@ -14,7 +23,17 @@ export interface AccountView {
   trend: (number | null)[]; needsYou: number; replyTrust: string | null;
   profileBio?: string; avatarData?: string | null; profileUpdatedAt?: number | null; profileStatus?: "pending" | "ok" | "error" | string; profileError?: string | null;
 }
+export interface DeviceEvent {
+  seq: number; kind: string; phoneId?: string; app?: string; accountId?: string; objectId: string; at: number; seen: boolean;
+}
+export interface DeviceHealth {
+  connection: {state:string; paused:boolean; reason:string; failures:number; checkedAt:number; lastSeen?:number};
+  jobs:{id:string;status:string;skill:string;accountId?:string;pending?:string}[];
+  login:string[]; storageFree?:number;storageTotal?:number;measured?:number;
+  sources:{app:string;business:boolean;at?:number;available?:boolean}[];
+}
 export interface PhoneView {
+  linkState?: string | null;
   timezoneOffsetMin?:number;
   id: string; name: string; region: "cn" | "gl"; serial: string; city: string | null; exitIp: string | null; timezone: string;
   quietFrom: string; quietTo: string; persona: string | null; accounts: string[]; running: string | null; next: string | null; needsYou: number;
@@ -82,7 +101,7 @@ export interface ChatAction {
   submissions?: { stepId: string; id: string; at: number; once: boolean }[];
   runSeconds?: number;
   guidedDetail?: string;
-  kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
+  kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run" | "webWork"; id?: string; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
   /** plan: the skills handed over together, one per step */
   steps?: { skillId: string; accountId: string; guidedDetail?: string; schedule?: string | null; runSeconds?: number }[] | null;
   /** do: a task card (手机任务); errandId once started */
@@ -112,7 +131,7 @@ export interface PhoneTask {
   /** Only a failed, read-only metrics script may offer a fresh confirmation card. */
   retryMetrics?: boolean;
   /** `explore`: a read-only task that maps the way and writes it down as a playbook (no 存成流程: its result is the playbook). */
-  mode: "do" | "explore" | "sma";
+  mode: "do" | "explore" | "sma" | "browser";
 }
 export interface MessageMeta { localFiles?: string[]; skills?: string[]; files?: string[]; mentions?: string[] }
 export interface ChatUpload { name: string; mediaType?: string; data?: string; assetId?: string }
@@ -156,7 +175,7 @@ export interface Transfer {
   status: "queued" | "running" | "done" | "failed" | "cancelled"; error: string;
   createdAt: number; startedAt: number | null; endedAt: number | null;
   /** A whole folder; `files` is how many files it holds. */
-  folder: boolean; files: number;
+  folder: boolean; files: number; integrity?: string; attempt?: number;
 }
 /** One entry of a phone folder (手机 → 电脑 browser). */
 export interface PhoneEntry { path: string; name: string; dir: boolean; size: number; modified: number; kind: "image" | "video" | "doc" | "folder" }
@@ -189,7 +208,7 @@ export interface WatchSpec { package: string; region: number[]; durationMs: numb
 export interface ReplyRule { questions: string[]; answer: string }
 export interface JobTask { originThread?: string | null; replyRules?: ReplyRule[]; id: string; accountId: string; handle: string; phoneId: string; skillId: string; schedule: string; trust: string; enabled: boolean; nextAt: number | null; lastAt: number | null; runs30d: number; ok30d: number; params: any }
 export interface RunTask { originThread?: string | null; id: string; jobId: string | null; accountId: string | null; handle: string | null; phoneId: string; skillId: string; status: "queued" | "yielded" | "waiting" | "running"; held: boolean; manual: boolean; plannedAt: number | null; startedAt: number | null; blocked: string | null }
-export interface OneOff { id:string; accountId:string|null; phoneId:string; threadId:string; title:string; question?:string|null; status:PhoneTask["status"]; createdAt:number }
+export interface OneOff { id:string; accountId:string|null; phoneId:string; threadId:string; title:string; question?:string|null; publication?:boolean; status:PhoneTask["status"]|"queued"; createdAt:number }
 export interface Assigned { oneOffs?:OneOff[]; jobs: JobTask[]; upcoming: RunTask[]; paused: { id: string; handle: string; note: string }[] }
 /** What removing a phone / account would touch. */
 export interface Footprint { accounts: string[]; runs: number; snapshots: number; memories: number; contents: number; busy: boolean }
@@ -388,6 +407,7 @@ export const loop = {
   threadProject: (threadId: string, projectId: string | null) => invoke("loop_thread_project", { threadId, projectId }),
   messages: (threadId: string) => invoke<MessageView[]>("loop_messages", { threadId }),
   newThread: (title: string, refs: string[]) => invoke<string>("loop_new_thread", { title, refs }),
+  mergeThreads: (source:string, target:string) => invoke("loop_merge_threads", {source,target}),
   deleteThread: (threadId: string) => invoke("loop_delete_thread", { threadId }),
   confirmPlan: (plan: {messageId: string; threadId: string; cancel: boolean; extra: boolean; steps: ReviewedStep[]; prior: string[]}) =>
     invoke<NonNullable<ChatAction["submissions"]>>("loop_confirm_plan", { plan }),
@@ -468,11 +488,16 @@ export const loop = {
   transferSend: (phoneId: string, files: string[]) => invoke<Transfer[]>("loop_transfer_send", { phoneId, files }),
   transferPull: (phoneId: string, files: { path: string; size: number; dir?: boolean }[], stage=false) => invoke<Transfer[]>("loop_transfer_pull", { phoneId, files, stage }),
   transfers: (limit?: number, phoneId?: string) => invoke<Transfer[]>("loop_transfers", { limit, phoneId }),
+  transferRetry: (id: string) => invoke<Transfer>("loop_transfer_retry", { id }),
   transferCancel: (id: string) => invoke("loop_transfer_cancel", { id }),
   /** Clears one phone's finished records. */
   transferClear: (phoneId: string) => invoke<number>("loop_transfer_clear", { phoneId }),
   phoneLs: (phoneId: string, path: string) => invoke<PhoneEntry[]>("loop_phone_ls", { phoneId, path }),
   phoneInfo: (phoneId: string) => invoke<DeviceInfo>("loop_phone_info", { phoneId }),
+  deviceHealth: (phoneId:string,action="status",app?:string) => invoke<DeviceHealth>("loop_device_health",{phoneId,action,app}),
+  deviceEvents: (filters:{kind?:string;phoneId?:string;accountId?:string;app?:string;since?:number}={}) =>
+    invoke<{items:DeviceEvent[];more:boolean;missed:boolean;next:number}>("loop_device_events",filters),
+  resolveSubmit: (phoneId:string,runId:string,done:boolean)=>invoke<void>("loop_review_submit",{phoneId,runId,done}),
   diagnose: (serial: string) => invoke<DiagCheck[]>("loop_diagnose", { serial }),
   diagnoseApp: (phoneId: string, pkg: string, requestId: string) => desktopSetting<DiagCheck[]>("loop_diagnose_app", { phoneId, package: pkg, requestId }),
   stopDiagnosis: (requestId: string) => desktopSetting<void>("loop_stop_diagnosis", { requestId }),
@@ -494,6 +519,10 @@ export const loop = {
   saveDocx: (path: string, markdown: string) => invoke<string>("loop_save_docx", { path, markdown }),
   phonePower: (serial: string, long = false) => invoke("loop_phone_power", { serial, long }),
   openLogs: () => invoke<string>("loop_open_logs"),
+  cleanupScan: () => invoke<CleanupListing[]>("loop_cleanup_scan"),
+  cleanupOpen: (folder: CleanupFolder, id?: string) => invoke<void>("loop_cleanup_open", { folder, id }),
+  cleanupDelete: (folder: CleanupFolder, ids: string[]) =>
+    invoke<{count: number; bytes: number; failed: number}>("loop_cleanup_delete", { folder, ids }),
   usbToWifi: (serial: string) => invoke<string>("loop_usb_to_wifi", { serial }),
   pairWireless: (address: string, code: string) => desktopSetting<void>("loop_pair_wireless", { address, code }),
   assigned: (accountId: string | null, phoneId: string | null) => invoke<Assigned>("loop_assigned", { accountId, phoneId }),
@@ -812,7 +841,7 @@ export const dateTimeLabel = (t: number | null | undefined) => {
 };
 export const fans = (n: number | null | undefined) => (n == null ? "—" : n >= 10000 ? `${(n / 10000).toFixed(2).replace(/\.?0+$/, "")} 万` : n.toLocaleString("en-US"));
 export const signed = (n: number | null | undefined) => (n == null ? "—" : n === 0 ? "0" : n > 0 ? `+${n.toLocaleString("en-US")}` : `−${Math.abs(n).toLocaleString("en-US")}`);
-/** The names of the skills the user saved / demonstrated (deleted ones too: their runs keep the name). */
+/** The names of the skills the user saved (deleted ones too: their runs keep the name). */
 const savedNames = new Map<string, string>();
 export function setSkillNames(list: { id: string; title: string }[]): boolean {
   const before = JSON.stringify([...savedNames]);
@@ -832,7 +861,7 @@ export const schedText = (s: string) => {
   return s;
 };
 export const TRUST: Record<string, string> = { confirm: "每条先给我看", sample: "抽查 20%", auto: "放心交给它" };
-export const STATUS: Record<string, string> = { hot: "互动增长", bad: "异常", paused: "已暂停", need: "等你", ok: "正常", new: "养号期" };
+export const STATUS: Record<string, string> = { hot: "互动增长", bad: "异常", paused: "已暂停", need: "等你", ok: "正常", new: "" };
 export const ago = (t: number) => {
   const m = Math.max(0, Math.round((Date.now() - t) / 60000));
   if (m < 1) return "刚刚";

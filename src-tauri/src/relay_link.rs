@@ -202,7 +202,51 @@ fn now() -> i64 {
 
 // ---- the handle the commands use ----
 
+// FileWorker polls every five seconds. A paired id alone is not a reachable receiver.
+#[derive(Default)]
+struct FilePresence(std::collections::HashMap<String, (String, std::time::Instant)>);
+impl FilePresence {
+    fn seen(&mut self, conn: &str, device: &str) {
+        self.0
+            .insert(conn.into(), (device.into(), std::time::Instant::now()));
+    }
+    fn ready(&self, conn: &str, device: &str) -> bool {
+        self.0
+            .get(conn)
+            .is_some_and(|(id, at)| id == device && at.elapsed() < Duration::from_secs(16))
+    }
+}
+type Receivers = Arc<Mutex<FilePresence>>;
+
+pub fn file_receivers() -> Vec<PairedDevice> {
+    let Some(h) = current() else { return vec![] };
+    if !h.online.load(Ordering::SeqCst) {
+        return vec![];
+    }
+    let live = h.driver.lock().unwrap().host.live();
+    let seen = h.receivers.lock().unwrap();
+    live.into_iter()
+        .filter_map(|(conn, d)| seen.ready(&conn, &d.id).then_some(d))
+        .collect()
+}
+
+#[test]
+fn file_presence_requires_recent_activity_on_this_connection() {
+    let mut seen = FilePresence::default();
+    assert!(!seen.ready("c", "A"));
+    seen.seen("c", "A");
+    assert!(seen.ready("c", "A"));
+    assert!(!seen.ready("c", "B"));
+    assert!(!seen.ready("new", "A"));
+    seen.0.get_mut("c").unwrap().1 -= Duration::from_secs(17);
+    assert!(!seen.ready("c", "A"));
+    seen.seen("c", "A");
+    seen.0.clear();
+    assert!(!seen.ready("c", "A"));
+}
+
 pub struct RelayHandle {
+    receivers: Receivers,
     cfg: Config,
     driver: Arc<Mutex<HostDriver>>,
     registry_path: PathBuf,
@@ -403,12 +447,18 @@ pub fn pair_pending() -> Result<Vec<Pending>, String> {
     Ok(pending)
 }
 
-pub fn pair_answer(from: &str, approve: bool, files_only:bool) -> Result<Option<PairedDevice>, String> {
+pub fn pair_answer(
+    from: &str,
+    approve: bool,
+    files_only: bool,
+) -> Result<Option<PairedDevice>, String> {
     let h = handle()?;
     let (frame, dev) = {
         let mut d = h.driver.lock().unwrap();
         if approve {
-            let (dev, f) = d.approve_scoped(from, now(), files_only).map_err(|e| e.to_string())?;
+            let (dev, f) = d
+                .approve_scoped(from, now(), files_only)
+                .map_err(|e| e.to_string())?;
             save_registry(&h.registry_path, d.host.registry());
             refresh_keep_awake(&d);
             (f, Some(dev))
@@ -480,7 +530,9 @@ pub fn start(state: AppState) {
     let (out, out_rx) = mpsc::channel::<Frame>(64);
     let (stop_tx, mut stop) = watch::channel(false);
     let online = Arc::new(AtomicBool::new(false));
+    let receivers = Receivers::default();
     *HANDLE.lock().unwrap() = Some(Arc::new(RelayHandle {
+        receivers: receivers.clone(),
         cfg: cfg.clone(),
         driver: driver.clone(),
         registry_path,
@@ -500,10 +552,21 @@ pub fn start(state: AppState) {
         let mut wait = Duration::from_secs(1);
         loop {
             let started = std::time::Instant::now();
-            match session(&state, &cfg, &driver, &mut out_rx, &mut stop, &online).await {
+            match session(
+                &state,
+                &cfg,
+                &driver,
+                &mut out_rx,
+                &mut stop,
+                &online,
+                &receivers,
+            )
+            .await
+            {
                 Ok(()) => log::info!("relay: connection closed"),
                 Err(e) => log::warn!("relay: {e:#}"),
             }
+            receivers.lock().unwrap().0.clear();
             // Nothing a phone holds can be used or handed back while the link is down.
             crate::takeover::drop_remote(&state.engine);
             if state.engine.stop.load(std::sync::atomic::Ordering::SeqCst) || *stop.borrow() {
@@ -539,6 +602,7 @@ async fn session(
     out_rx: &mut mpsc::Receiver<Frame>,
     stop: &mut watch::Receiver<bool>,
     online: &Arc<AtomicBool>,
+    receivers: &Receivers,
 ) -> anyhow::Result<()> {
     let hello = Hello {
         role: Role::Host,
@@ -570,6 +634,9 @@ async fn session(
                     match a {
                         Action::Send(f) => link.send(&f).await?,
                         Action::Run { conn, id, device, cmd, args, confirmed } => {
+                            if cmd=="loop_exchange_mobile" && matches!(args["op"].as_str(),Some("list"|"read"|"append"|"ack")) {
+                                receivers.lock().unwrap().seen(&conn,&device.id);
+                            }
                             let (host, tx) = (state.clone(), done_tx.clone());
                             tokio::spawn(async move {
                                 // The phone's rights: what a phone may do, and Face ID only if it proved it.
@@ -590,6 +657,7 @@ async fn session(
                             state.engine.bus.emit("changed", json!([]));
                         }
                         Action::Left { conn, device } => {
+                            receivers.lock().unwrap().0.remove(&conn);
                             if let Some(dev) = device {
                                 log::info!("relay: {} ({conn}) left", dev.name);
                                 crate::takeover::drop_client(&state.engine, &dev.id);
@@ -804,7 +872,7 @@ mod tests {
             static_pub: "AA==".into(),
             confirm_pub: "BB==".into(),
             paired_at: 1,
-            files_only:true,
+            files_only: true,
         };
         save_registry(
             &path,

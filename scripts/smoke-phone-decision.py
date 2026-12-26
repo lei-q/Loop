@@ -72,12 +72,59 @@ def check(page, base, mobile, security):
     print("PASS", "mobile" if mobile else "desktop")
 
 
+def check_pause(page, base, mobile):
+    page.set_default_timeout(7000)
+    page.goto(base.rstrip("/") + ("/mobile.html" if mobile else "/") + "?mock")
+    page.locator(".m-tabs" if mobile else ".rail").first.wait_for()
+    page.evaluate("""() => {
+      if (!window.__mockEmit) throw Error("mock only");
+      const host=window.__TAURI_INTERNALS__, invoke=host.invoke;
+      window.recorded=[];
+      window.reminder=true;
+      host.invoke=async(cmd,args)=>{
+        if (cmd==="loop_close_ask" || cmd==="loop_resume_account") {
+          recorded.push([cmd,args]); window.reminder=false; return;
+        }
+        const r=await invoke(cmd,args);
+        if(cmd!=="loop_today")return r;
+        const a=r.accounts[0]; a.status="paused";
+        return {...r,drafts:[],asks:window.reminder?[{id:"pause",kind:"decide",
+          accountId:a.id,phoneId:a.phoneId,handle:a.handle,title:"这个号连续失败，已暂停",
+          body:"skill: 技能未完成：授权参数未提供 topics，无法判断哪些推荐相关；本轮仅见AI、剪辑等泛科技内容，未浏览或互动。",
+          payload:{failurePause:true},createdAt:Date.now()}]:[]};
+      };
+      window.__mockEmit("loop://changed",null);
+    }""")
+    card=page.locator(".m-card" if mobile else ".inbox-item").filter(has_text="未提供 topics")
+    expect(card).to_be_visible()
+    expect(card.get_by_text("已处理并继续",exact=True)).to_have_count(0)
+    if not mobile:
+        card.get_by_text("稍后",exact=True).click()
+        page.get_by_text("继续处理",exact=True).first.click()
+        page.once("dialog",lambda d:d.dismiss())
+        card.get_by_text("恢复账号",exact=True).click()
+        assert page.evaluate("recorded") == []
+    card.get_by_text("跳过",exact=True).click()
+    expect(card).to_have_count(0)
+    assert page.evaluate("recorded") == [["loop_close_ask",dict(id="pause",done=False)]]
+    if not mobile:
+        page.evaluate("window.reminder=true;window.__mockEmit('loop://changed',null)")
+        page.once("dialog",lambda d:d.accept())
+        card.get_by_text("恢复账号",exact=True).click()
+        expect(card).to_have_count(0)
+        assert page.evaluate("recorded[1]") == ["loop_resume_account",dict(accountId="a2")]
+    print("PASS pause reminder", "mobile" if mobile else "desktop")
+
+
 if __name__ == "__main__":
     base = sys.argv[1]
     assert urlparse(base).hostname in ("localhost", "127.0.0.1")
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge")
         for mobile in (False, True):
+            page=browser.new_page(viewport=dict(width=390 if mobile else 940,height=844))
+            check_pause(page,base,mobile)
+            page.close()
             for security in (False, True):
                 page = browser.new_page(viewport=dict(width=390 if mobile else 1350, height=844))
                 check(page, base, mobile, security)

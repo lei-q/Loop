@@ -121,6 +121,7 @@ pub(crate) async fn verify(state: &AppState, request: TrialRequest) -> Result<St
     let _guard = crate::idle::TRIAL
         .try_lock()
         .context("另一项复验正在进行，请稍后再试")?;
+    loop_core::device_events::allowed(&state.store, &request.phone_id)?;
     let engine = &state.engine;
     let (part, serial) = partition(
         state,

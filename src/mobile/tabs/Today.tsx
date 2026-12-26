@@ -72,6 +72,11 @@ export function Today({ ctx }: { ctx: MCtx }) {
             mine(a.phoneId)?release(a.phoneId):<button className="m-btn pri" disabled={waiting || !!busy || holders.some(h=>h.phoneId===a.phoneId)} onClick={() => act(a.id, async () => {
               await loop.takeover(a.phoneId!, true); setWatch(a.phoneId!);
             })}>人工操作手机</button>
+            : a.kind==="decide" && a.payload?.failurePause && !phoneDecision(a) ? <>
+              <div className="m-note dim">跳过只关闭提醒，可在电脑的账号页恢复。</div>
+              <button className="m-btn" disabled={ctx.offline||!!busy}
+                onClick={()=>act(a.id,()=>loop.closeAsk(a.id,false),"已跳过提醒")}>跳过</button>
+            </>
             : !phoneDecision(a) && <div className="m-note dim">请在电脑「今天」处理此项</div>}
           {phoneDecision(a) && <div className="m-acts">
             {a.payload.options.map((label:string)=><button key={label} className="m-btn" disabled={ctx.offline || !!busy}

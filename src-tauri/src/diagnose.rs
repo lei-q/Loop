@@ -123,6 +123,7 @@ pub async fn loop_diagnose_app(
         .into_iter()
         .find(|p| p.id == phone_id)
         .ok_or("找不到这部手机")?;
+    loop_core::device_events::allowed(&state.store, &phone_id).map_err(|e| e.to_string())?;
     let device = loop_device::device::Device::new(phone.serial, state.mgr.clone());
     let (_inspection, token) = Inspection::start(request_id)?;
     let takeover = state.engine.orch.takeover(&phone_id);

@@ -878,6 +878,15 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     expect(buildChatPrompt(base)).toContain("手机：生活机=P1");
   });
 
+  test("a registered phone task gets a receipt even without model prose", async () => {
+    const { emptyAnswerText } = await import("../planner/chat");
+    const turn: Turn = {steps:[], changes:[]};
+    const tools = loopTools(turn, async () => ({ok:true, errandId:"new"}), w => w, {threadId:"T1", said:"搜猫咪"});
+    await tools.phone_task.execute?.({goal:"搜猫咪"}, opts);
+    expect(emptyAnswerText(base, [], turn.phoneRegistered)).toContain("手机任务已登记");
+    expect(emptyAnswerText(base, [])).not.toContain("已登记");
+  });
+
   test("a task that was refused is not announced as started", async () => {
     const turn: Turn = { steps: [], changes: [] };
     const tools = loopTools(turn, async () => { throw new Error("这部手机正在做另一件交代的事，等它做完再开始"); }, (w) => w, { threadId: "T1", said: "搜猫咪" });

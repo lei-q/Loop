@@ -9,7 +9,6 @@ import { select, setDraft } from "../pages/chatStore";
 import { deliver } from "../ui/Files";
 import { changeDraft } from "../ui/fileDraft";
 import { Icon } from "../ui/icons";
-import { useTeach } from "../ui/Teach";
 import { Logo } from "../ui/Logo";
 import { useActivity } from "./activity";
 import { useDeskChat } from "./chat";
@@ -236,7 +235,6 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
 
   // Track task identities, not the first busy phone. Starting a second task
   // must not replace an explicitly opened preview or close a manual takeover.
-  const teaching = useTeach().phoneId;
   const actors = running.filter((t) => t.phone).map((t) => ({ key: t.key, phone: t.phone! }));
   const previousWork = useRef<Set<string> | null>(null);
   useEffect(() => {
@@ -245,7 +243,7 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
     const before = previousWork.current;
     previousWork.current = enabled ? new Set(actors.map((t) => t.key)) : null;
     const owned = autoPhone.current;
-    if (owned && (phone !== owned.phone || ctx.taken.includes(owned.phone) || teaching === owned.phone)) {
+    if (owned && (phone !== owned.phone || ctx.taken.includes(owned.phone))) {
       autoPhone.current = null;
     }
     if (phone && phone !== autoPhone.current?.phone) return;
@@ -272,7 +270,6 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
     sleep,
     ctx.phoneDisplay,
     ctx.taken,
-    teaching,
     failed,
     JSON.stringify(alertIds),
   ]);
@@ -356,7 +353,7 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
         return;
       case "files":
         main();
-        ctx.files("", { mode: "recent" });
+        ctx.files("", { mode: "home" });
         return;
       case "item": {
         const t = find(a.key);

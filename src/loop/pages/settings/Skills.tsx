@@ -124,7 +124,7 @@ export function Skills({ ctx, review }: { ctx: Ctx; review: boolean }) {
         <Drawer icon={cur.icon} title={cur.name} sub={cur.origin ? `来自插件「${cur.origin}」` : cur.source === "user" ? "你加的" : "内置"} onClose={() => setDetail(null)}
           foot={<>
             <Toggle on={cur.enabled} onChange={(v) => setEnabled(cur, v)} label={cur.enabled ? "关掉" : "打开"} />
-            <span className="dim" style={{ fontSize: 12.5 }}>{cur.enabled ? "已开启" : "已关闭"}</span>
+            <span className="dim" style={{ fontSize: "var(--text-sm)" }}>{cur.enabled ? "已开启" : "已关闭"}</span>
             <span className="sp" />
             {cur.source === "user" && <button className="btn danger" onClick={() => remove(cur)}>删除</button>}
           </>}>

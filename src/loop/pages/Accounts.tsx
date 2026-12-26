@@ -74,7 +74,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
             {xs.map((x) => (
               <button key={x.id} className={`a ${x.id === cur ? "on" : ""}`} onClick={() => ctx.go({ page: "acct", id: x.id, tab: t,...scope })}>
                 <Avatar a={x}/>
-                <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 13 }}>{x.handle}</div><div className="dim" style={{ fontSize: 11 }}>{[x.followers!=null?fans(x.followers)+" 粉丝":"",web?.bindings.some(b=>b.accountId===x.id&&b.valid)?"浏览器":""].filter(Boolean).join(" · ")}</div></div>
+                <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 13 }}>{x.handle}</div><div className="dim" style={{ fontSize: "var(--text-xs)" }}>{[x.followers!=null?fans(x.followers)+" 粉丝":"",web?.bindings.some(b=>b.accountId===x.id&&b.valid)?"浏览器":""].filter(Boolean).join(" · ")}</div></div>
                 {x.needsYou > 0 && <span className="badge">{x.needsYou}</span>}
               </button>
             ))}
@@ -105,9 +105,10 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
               <div><h2 className="h2"><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="account-device-meta dim"><button className="plain" onClick={()=>ctx.go({page:"apps",id:a.platform,accountId:a.id})}><AppIcon id={a.platform} size={22}/></button><span aria-hidden="true">/</span><button className="plain" title="查看手机与投屏" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>手机 {phone?.name ?? a.phoneId}</button><span aria-hidden="true">·</span><span>{ctx.taken.includes(a.phoneId) ? "接管中" : connection}</span></div></div>
               {t==="ov" && <button className="plain profile-refresh" disabled={profileBusy} title={a.profileStatus === "error" ? (a.profileError || "更新账号资料") : "更新平台头像和简介"} aria-label="更新平台头像和简介" onClick={refreshProfile}><Icon name="refresh" size={16}/></button>}
               {t!=="jobs" && <div className="account-tools">
-              {a.status !== "ok" && <span className={`st ${a.status}`}>{a.statusNote?.replace("接管中","建议关注评论") || (a.status === "new" && a.platform !== "xhs" ? "已绑定" : STATUS[a.status])}</span>}
+              {phone&&<button className="btn sm" onClick={()=>ctx.pip(phone.id)}>查看画面</button>}
+              {a.status !== "ok" && a.status !== "new" && <span className={`st ${a.status}`}>{a.statusNote?.replace("接管中","建议关注评论") || STATUS[a.status]}</span>}
               {a.status === "paused" && <button className="btn sm pri" onClick={async () => { try { await loop.resumeAccount(a.id); ctx.toast(`${a.handle} 已恢复 · 排着的事会接着做`); reload(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>恢复这个号</button>}
-              <button className="btn sm" onClick={() => ctx.openChat({key:"account:"+a.id,title:a.handle,accountId:a.id,evidence:[platformName(a.platform),a.statusNote, "粉丝 "+fans(a.followers),"目标 "+(goal||"未设置"),...d.runs.slice(-3).map(x=>skillTitle(x.skillId)+" "+workStatus(x))].join(" · ")})}>讨论账号</button>
+              <button className="btn sm" onClick={() => ctx.openChat({key:"account:"+a.id,title:a.handle,accountId:a.id,evidence:[platformName(a.platform),a.status==="new"?"":a.statusNote, a.followers==null?"":"粉丝 "+fans(a.followers),"目标 "+(goal||"未设置"),...d.runs.slice(-3).map(x=>skillTitle(x.skillId)+" "+workStatus(x))].join(" · ")})}>讨论账号</button>
               <button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除账号</button>
               </div>}
             </div>
@@ -145,6 +146,22 @@ function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: C
   const draft=editing?edit.value:null;
   const setDraft=(v:string|null)=>{setEditing(v!==null);if(v===null)edit.discard();else edit.change(v)};
   const [busy, setBusy] = useState(false);
+  const [reading,setReading]=useState(false);
+  const [requested,setRequested]=useState("");
+  const readingRun=detail.runs.find(r=>r.skillId==="xhs.read_stats" && ["running","waiting","queued","yielded"].includes(r.status));
+  const runId=readingRun?.id || (detail.runs.some(r=>r.id===requested)?"":requested);
+  const readStats=async()=>{
+    if(reading||runId)return;
+    setReading(true);
+    try {
+      setRequested(await loop.runSkillNow("xhs.read_stats",a.phoneId,a.id,{}));
+      ctx.toast("已安排读取一次，完成后会在这里更新");ctx.refresh();
+    } catch(e){ctx.toast(String(e),true)}
+    finally{setReading(false)}
+  };
+  const recentRead=[...detail.runs].reverse().find(r=>r.skillId==="xhs.read_stats");
+  const canRead=a.platform==="xhs"&&!["bad","paused","need"].includes(a.status);
+  const samples=a.trend.filter(n=>n!=null).length;
   const week = a.weekDelta, prev = a.previousWeekDelta;
   const saveGoal = async () => {
     if (draft === null || busy || edit.conflict) return;
@@ -168,13 +185,22 @@ function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: C
         <small>{a.profileStatus === "pending" ? "正在读取平台资料…" : a.profileStatus === "error" ? (a.profileError || "平台资料读取失败") : "平台简介"}</small>
         {a.profileBio && <span>{a.profileBio}</span>}
       </div>}
-      <div className="op-stats">
+      {a.followers!=null && <div className="op-stats">
         <div><small>手机端粉丝</small><strong>{fans(a.followers)}</strong></div>
-        <div><small>较约 24 小时前</small><strong>{signed(a.delta)}</strong></div>
-        <div><small>近 7 天净增</small><strong>{signed(week ?? null)}</strong>
+        {a.delta!=null && <div><small>较约 24 小时前</small><strong>{signed(a.delta)}</strong></div>}
+        {week!=null && <div><small>近 7 天净增</small><strong>{signed(week ?? null)}</strong>
           {week != null && prev != null && <small>比上周 {signed(week - prev)}</small>}
-        </div>
-        <div><small>近 7 天趋势</small><FollowerTrend data={a.trend}/></div>
+        </div>}
+        {samples>=2 && <div><small>近 7 天趋势</small><FollowerTrend data={a.trend}/></div>}
+      </div>}
+      <div className="account-collection">
+        <small>{a.followers!=null ? [a.followersAt?"更新于 "+when(a.followersAt):"",samples===1?"近 7 天已有 1 天记录，再记录一天就能看趋势。":""].filter(Boolean).join(" · ")
+          : runId?"正在等待读取结果，完成后这里会自动更新。"
+          : canRead ? "用手机读取粉丝数和最近 10 条笔记的互动数据。记录两天后就能看趋势。"
+          : ctx.browser.data?.sites.some(s=>s.id===a.platform)?"可在浏览器管理中读取平台提供的创作者数据。":"账号已添加，可以先设置运营目标。"}</small>
+        {runId ? <button className="plain" onClick={()=>ctx.go({page:"today",focus:"progress",task:{kind:"run",id:runId}})}>查看读取进度</button>
+          : canRead && <button className="btn sm" disabled={reading} onClick={readStats}>{reading?"正在安排…":"用手机读取一次"}</button>}
+        {!runId && recentRead?.status==="failed" && <button className="plain" onClick={()=>ctx.trace(recentRead.id)}>查看上次读取失败原因</button>}
       </div>
       <PublishZone a={a} ctx={ctx} key={a.id}/>
       <div className="account-goal" id="account-goal">
@@ -196,7 +222,6 @@ function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: C
         </div>}
       </div>
       <div className="row2">
-        <small>{a.followersAt ? "更新于 " + when(a.followersAt) : "暂无粉丝数据"}</small>
         <span className="sp"/>
         {ctx.installed.includes("ops") && <button className="plain" onClick={()=>ctx.go({page:"acct",id:a.id,tab:"jobs"})}>查看运营方案</button>}
         <button className="plain" onClick={() => ctx.go({ page: "space", id: "ops", tab: "accounts",sourceAccountId:a.id,focus:"compare-"+a.id })}>横向对比</button>
@@ -376,7 +401,7 @@ function MemoryTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () 
         {d.memories.map((m) => (
           <div key={m.id} className="m">
             <span className="tag">{KIND[m.kind] ?? m.kind} · {SRC[m.source] ?? m.source}</span>
-            <span style={{ fontSize: 12.5 }}>{m.text}</span>
+            <span style={{ fontSize: "var(--text-sm)" }}>{m.text}</span>
             <button className="btn sm gh" onClick={async () => { if(!confirm("删除这条记忆？")) return; await loop.deleteMemory(m.id); reload(); }}>删除</button>
           </div>
         ))}

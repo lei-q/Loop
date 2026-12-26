@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { MediaTile } from "../ui/MediaTile";
 import { Icon, type IconName } from "../ui/icons";
 import { useQuietMinutes } from "../ui/useQuietMinutes";
 import { bindDrops, type Payload } from "../ui/fileDrag";
@@ -82,7 +83,7 @@ function Composer({ state: s, act }: Props) {
         <div className="desk-files">
           {s.files.map((path) => (
             <button key={path} title={"移除 " + path} onClick={() => act({ type: "remove", draftId: s.draftId, path })}>
-              <Icon name="link" size={12} />
+              <MediaTile path={path}/>
               <span>{path.split(/[\\/]/).pop()}</span>
               <Icon name="close" size={12} />
             </button>

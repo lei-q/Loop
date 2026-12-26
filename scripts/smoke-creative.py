@@ -8,6 +8,76 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_wall_states(page, base, theme):
+    page.set_default_timeout(5000)
+    page.set_viewport_size({"width": 690, "height": 720})
+    page.add_init_script("localStorage.setItem('loop-theme','"+theme+"')")
+    page.goto(base.rstrip("/") + "/?mock")
+    page.locator(".rail").wait_for()
+    page.evaluate("""()=>{
+      const host=window.__TAURI_INTERNALS__, original=host.invoke;
+      window.mode="loading";
+      host.invoke=async (cmd,args)=>{
+        if(cmd==="creative_items"){
+          if(mode==="loading") await new Promise(r=>window.loaded=r);
+          if(mode==="empty") return [];
+          if(mode==="failed") throw Error("List failed");
+          const items=await original(cmd,args);
+          return Array.from({length:40},(_,i)=>({...items[i%items.length],id:i+1}));
+        }
+        if(cmd==="creative_read")return {content:{kind:"Post",author:"Writer",title:"Journal",
+          blocks:[{kind:"unstyled",text:"https://example.org/docs "+"words ".repeat(args.id===1?2:1600)}]},total:0};
+        if(cmd==="plugin:opener|open_url") {window.attempted=args.url;throw Error("Offline");}
+        return original(cmd,args);
+      };
+    }""")
+    rail=page.locator('.rail [title="创意"]')
+    rail.click()
+    page.wait_for_function("!!window.loaded")
+    trigger=page.locator(".idea-platform > button")
+    total=page.locator(".idea-total")
+    expect(trigger).to_be_disabled()
+    expect(total).to_have_count(0)
+    page.evaluate("mode='empty';loaded()")
+    expect(total).to_have_text("已收录 0 篇")
+    for mode in ("failed","populated"):
+        page.locator('.rail').get_by_text("设置",exact=True).click()
+        expect(trigger).to_have_count(0)
+        page.evaluate("value=>window.mode=value",mode)
+        rail.click()
+        if mode=="failed":
+            expect(page.locator(".ideas > [role=alert]")).to_have_text("Error: List failed")
+            expect(total).to_have_count(0)
+    expect(total).to_have_text("已收录 40 篇")
+    trigger.click()
+    page.get_by_role("menuitemradio",name="Instagram").hover()
+    page.keyboard.press("Escape")
+    expect(trigger).to_be_focused()
+    pos=total.bounding_box()
+    assert pos["x"] > 500 and pos["y"] > 640
+    page.mouse.move(360,455)
+    page.mouse.wheel(0,600)
+    page.wait_for_function("document.querySelector('.main').scrollTop > 0")
+    assert total.bounding_box()==pos
+    page.locator(".main").evaluate("el=>el.scrollTop=0")
+    heights=[]
+    for n in (0,1):
+        page.locator(".idea-detail").nth(n).click()
+        reader=page.locator(".idea-reading[open]")
+        link=reader.get_by_role("link")
+        expect(link).to_be_visible()
+        link.click()
+        page.wait_for_function("attempted==='https://example.org/docs'")
+        expect(reader.locator(".reading-notice")).to_contain_text("无法打开链接")
+        expect(reader).to_be_visible()
+        assert reader.evaluate("d=>d.scrollWidth<=d.clientWidth")
+        heights.append(reader.bounding_box()["height"])
+        page.keyboard.press("Escape")
+        expect(total).to_have_text("已收录 40 篇")
+    assert heights[0] < heights[1] < 720
+    print(theme, "wall and reader states passed",heights)
+
+
 def run(page, base):
     page.set_default_timeout(6000)
     page.goto(base.rstrip("/") + "/?mock")
@@ -25,13 +95,18 @@ def run(page, base):
         id:id+1, links:["https://"+url], note, cover, createdAt: Date.now(), feishu:true, favorite:false,
       }));
       window.readCount = 0;
+      window.opened = [];
       host.invoke = async (cmd,args) => {
+        if (cmd==="plugin:opener|open_url") {window.opened.push(args.url);return;}
         if (cmd === "creative_items") return items;
         if (cmd === "creative_read") {
           window.readCount++;
           if (args.id !== 1) throw Error("Unavailable");
           return {
-            content: { title: "公开笔记", blocks: [{kind:"unstyled", text:"第一段正文"}], author: "作者", kind: "笔记" },
+            content: { title: "公开笔记", blocks: [{kind:"unstyled", text:"第一段正文"},
+              {kind:"unstyled", text:"文档 https://example.org/test?q=1&v=2。 www.example.com。"},
+              {kind:"unstyled", text:"Read more",styles:[{style:"LINK",href:"https://example.org/next",offset:5,length:4}]},
+              {kind:"unstyled",text:"unsafe",styles:[{style:"LINK",href:"javascript:alert(1)",offset:0,length:6}]}], author: "作者", kind: "笔记" },
             quote: { title: "引用文章", blocks: [
               {kind:"header-two",text:"Heading"},{kind:"image",image:0,text:"插图"},
               {kind:"unstyled",text:"第二段正文"},{kind:"ordered-list-item",text:"Read me"},
@@ -52,6 +127,7 @@ def run(page, base):
     page.locator('.rail [title="创意"]').click()
     wall = page.locator(".idea-wall")
     expect(wall.locator(".idea-card")).to_have_count(3)
+    expect(page.locator(".idea-total")).to_have_text("已收录 3 篇")
     expect(wall.locator(".idea-art")).to_have_count(2)
     page.wait_for_function("""() => [...document.querySelectorAll('.idea-wall img')]
         .every(img => img.complete && img.naturalWidth > 0)""")
@@ -68,9 +144,15 @@ def run(page, base):
     for _ in range(2):
         wall.locator(".idea-detail").first.click()
         expect(dialog.locator(".reading-text")).to_contain_text("第一段正文")
+        expect(dialog.locator(".reading-text a")).to_have_count(3)
+        dialog.get_by_role("link",name="more").click()
+        dialog.get_by_role("link",name="https://example.org/test").click()
+        assert page.evaluate("window.opened.slice(-2)") == ["https://example.org/next","https://example.org/test?q=1&v=2"]
+        expect(dialog.get_by_role("link",name="www.example.com")).to_have_attribute("href","https://www.example.com/")
         expect(dialog.locator(".reading-quote")).to_contain_text("第二段正文")
         expect(dialog.locator(".reading-quote h3 + figure + p")).to_contain_text("第二段正文")
         dialog.get_by_role("button", name="翻译成中文").click()
+        expect(dialog.get_by_role("link",name="more")).to_be_visible()
         expect(dialog.locator(".reading-quote h3")).to_have_text("标题")
         expect(dialog.locator(".reading-quote ol li")).to_have_text("阅读")
         expect(dialog.locator(".reading-quote code")).to_have_text("code()")
@@ -85,9 +167,13 @@ def run(page, base):
     wall.locator(".idea-detail").last.click()
     expect(dialog.get_by_role("button", name="刷新")).to_be_visible()
     expect(dialog.get_by_role("button", name="打开原帖")).to_be_visible()
+    expect(dialog.locator(".reading-error")).to_be_visible()
+    short_height = dialog.evaluate("d=>d.offsetHeight")
     dialog.get_by_label("关闭").click()
     wall.locator(".idea-detail").first.click()
-    assert dialog.evaluate("d=>d.clientHeight===innerHeight && d.clientWidth===innerWidth")
+    page.wait_for_function("document.querySelector('dialog[open]')?.style.getPropertyValue('--reader-height')")
+    assert dialog.evaluate("d=>d.clientHeight<innerHeight && d.clientWidth<innerWidth")
+    assert dialog.evaluate("d=>d.offsetHeight") > short_height
     assert dialog.locator(".reading-text").evaluate("e=>parseFloat(getComputedStyle(e).lineHeight)<28")
     dialog.get_by_text("想法与封面",exact=True).click()
     expect(dialog.get_by_label("我的想法")).to_have_value("这是一篇笔记")
@@ -141,8 +227,26 @@ def run(page, base):
     assert page.evaluate("n=>new Set(window.staged).size===n && staged.every(s=>s.startsWith('data:image/jpeg;base64,'))",count)
     page.keyboard.press("Escape")
     print("Reading selections, draft and attachments passed",count)
-    page.get_by_label("来源平台").select_option(label="哔哩哔哩")
+    trigger=page.get_by_role("button",name="来源平台")
+    trigger.click()
+    menu=page.get_by_role("menu",name="来源平台")
+    expect(menu.locator("img")).to_have_count(2)
+    assert not menu.inner_text().strip()
+    page.keyboard.press("Escape")
+    expect(menu).not_to_be_visible()
+    trigger.click()
+    menu.get_by_role("menuitemradio",name="哔哩哔哩").click()
+    expect(trigger.locator("img")).to_have_attribute("alt","哔哩哔哩")
+    expect(page.locator(".idea-total")).to_have_text("当前 2 篇 · 已收录 3 篇")
     expect(wall.locator(".idea-card")).to_have_count(2)
+    wall.locator(".idea-detail").last.click()
+    expect(dialog.locator(".reading-error")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(wall.locator(".idea-card")).to_have_count(2)
+    page.get_by_label("搜索创意").fill("no matches")
+    expect(page.locator(".idea-total")).to_have_text("当前 0 篇 · 已收录 3 篇")
+    page.get_by_text("清除筛选").click()
+    expect(wall.locator(".idea-card")).to_have_count(3)
     print("Creative wall passed", styles[0])
     page.locator(".ideas").get_by_role("button", name="飞书收录").click()
     bots = page.locator(".feishu-bot")
@@ -208,5 +312,8 @@ def run(page, base):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge")
-        run(browser.new_context().new_page(), sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5173")
+        base=sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5173"
+        run(browser.new_context().new_page(),base)
+        for theme in ("light","dark"):
+            check_wall_states(browser.new_context().new_page(),base,theme)
         browser.close()

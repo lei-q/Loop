@@ -344,6 +344,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const [storageError, setStorageError] = useState(false);
   const unsaved = useRef(false);
   const requestSeq = useRef(0);
+  const inspecting = useRef(false);
   const confirm = useRef<HTMLDialogElement>(null);
   const editorDialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -406,7 +407,14 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   }, [key]);
   // The publish range is explicit, so multiple accounts on the same platform are valid targets.
   // Only the account's own availability can disable it.
-  const blockedReason = (account: SpaceAccount) => account.blocked || (routes[account.id]&&routes[account.id]!==account.browser?.id?"浏览器绑定已变化，请重新选择":"");
+  // Undefined means auto. An explicit empty value pins the phone. Preflight
+  // binds the resolved channel to the content snapshot in scopeKey.
+  const autoRoute = (a:SpaceAccount) => !!a.browser && !a.browser.standalone && routes[a.id]===undefined;
+  const chosenBrowser = (a:SpaceAccount) => a.browser?.standalone ? a.browser.id :
+    routes[a.id] ?? (a.publishRoute?.channel==="browser" ? a.publishRoute.binding ?? "" : "");
+  const blockedReason = (account: SpaceAccount) => account.blocked ||
+    (chosenBrowser(account)&&chosenBrowser(account)!==account.browser?.id?"浏览器绑定已变化，请重新选择":"") ||
+    (autoRoute(account)&&account.publishRoute?.channel===null?account.publishRoute.reason:"");
   const available = activeAccounts.filter((a) => !blockedReason(a));
   const selected = state.selected.filter((id) => available.some((a) => a.id === id));
   const selectedAccounts = activeAccounts.filter(a=>selected.includes(a.id));
@@ -483,7 +491,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     const title = Array.from(source.title.trim() || source.body.trim()).slice(0, 80).join("");
     return {
       distribution: state.distributionId ? { id: state.distributionId, title } : undefined,
-      browserBinding: account.browser?.standalone ? account.browser.id : routes[account.id] || undefined,
+      browserBinding: chosenBrowser(account) || undefined,
       accountIds: [account.id], title: draft.title.trim(),
       body: [draft.body.trim(), draft.tags.trim()].filter(Boolean).join("\n\n"), files: postFiles(draft),
     };
@@ -581,7 +589,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         {compose && <div className="bc-lead-thumb">{cover ?
           <MediaThumb key={cover} file={cover} publish={publish} onDuration={duration=>setMetadata({file:cover,duration})}/> : <Icon name="edit" size={21}/>}</div>}
         <div>
-          <h1>{compose ? source.title.trim() || (filled ? "未命名原稿" : "准备帖子") : stage==="log" ? "发布记录" : "草稿箱"}</h1>
+          <h1 title={compose ? source.title.trim() : undefined}>{compose ? source.title.trim() || (filled ? "未命名原稿" : "准备帖子") : stage==="log" ? "发布记录" : "草稿箱"}</h1>
           {compose && <div className="bc-meta">
             {mediaInfo && <span>{mediaInfo}</span>}
             <span>{new Set(shown.map(a=>a.platform)).size} 个平台</span>
@@ -591,18 +599,18 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
           </div>}
         </div>
       </div>
-      <div className="bc-actions">
+      <div className="bc-actions bc-history">
         <button className="bc-link" onClick={()=>{setStage(stage==="log"?"compose":"log");setError("")}}>{stage==="log"?"返回分发":"发布记录"+(webJobs.length?" · "+webJobs.length+" 待核实":scheduled.length?" · "+scheduled.length:"")}</button>
         <button className="bc-link" onClick={()=>{setStage(stage==="drafts"?"compose":"drafts");setError("")}}>{stage==="drafts"?"返回分发":"草稿箱"}</button>
-        {compose && <>
-          <button className="btn bc-personas" onClick={openScope}>{personas.length===1 && <span className="bc-avatar">{groupName.slice(0,1)}</span>}{groupName}<Icon name="chevronDown" size={14}/></button>
-          <select aria-label="发布时间" value={state.timed?"timed":"now"} onChange={e=>{updateState({timed:e.target.value==="timed"}); setError("")}}>
-            <option value="now">尽快发布</option><option value="timed">定时发布 · 各账号当地时间</option>
-          </select>
-          {state.timed && <input type="datetime-local" aria-label="定时发布时间" value={state.time} onChange={e=>{updateState({time:e.target.value});setError("")}}/>}
-          <button className="btn primary" disabled={!canSubmit} onClick={openConfirm}><Icon name="send"/>检查并发布 · {selected.length}</button>
-        </>}
       </div>
+      {compose && <div className="bc-actions">
+        <button className="btn bc-personas" onClick={openScope}>{personas.length===1 && <span className="bc-avatar">{groupName.slice(0,1)}</span>}{groupName}<Icon name="chevronDown" size={14}/></button>
+        <select className={state.timed ? undefined : "bc-now"} aria-label="发布时间" value={state.timed?"timed":"now"} onChange={e=>{updateState({timed:e.target.value==="timed"}); setError("")}}>
+          <option value="now">尽快发布</option><option value="timed">定时发布 · 各账号当地时间</option>
+        </select>
+        {state.timed && <input type="datetime-local" aria-label="定时发布时间" value={state.time} onChange={e=>{updateState({time:e.target.value});setError("")}}/>}
+        <button className="btn primary" disabled={!canSubmit} onClick={openConfirm}><Icon name="send"/>检查并发布 · {selected.length}</button>
+      </div>}
     </header>
     {error && <p role="alert" className="bc-error">{error}</p>}
     {compose && <>
@@ -679,13 +687,17 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 <DraftPreview publish={publish} account={account} draft={draft}/>
               </div>}
               <div className="bc-card-foot">
-                {(account.browser||routes[account.id]) && <select aria-label={account.handle+"发布方式"} disabled={account.browser?.standalone} value={account.browser?.standalone?account.browser.id:routes[account.id]||""} onChange={e=>{
-                  setRoutes({...routes,[account.id]:e.target.value});setChecks({});setReviewAck({});
+                {(account.browser||routes[account.id]) && <select aria-label={account.handle+"发布方式"} disabled={account.browser?.standalone} value={account.browser?.standalone?account.browser.id:routes[account.id]??"auto"} onChange={e=>{
+                  const next={...routes};
+                  if(e.target.value==="auto")delete next[account.id];else next[account.id]=e.target.value;
+                  setRoutes(next);setChecks({});setReviewAck({});
                 }}>
+                  {!account.browser?.standalone && <option value="auto">自动 · {account.publishRoute?.channel==="browser"?"浏览器":account.publishRoute?.channel===null?"待检查":"手机"}</option>}
                   {!account.browser?.standalone&&<option value="">手机</option>}
                   {routes[account.id]&&routes[account.id]!==account.browser?.id && <option disabled value={routes[account.id]}>绑定失效</option>}
                   {account.browser && <option value={account.browser.id}>{account.browser.global?"海外":"国内"}浏览器</option>}
                 </select>}
+                {autoRoute(account)&&account.publishRoute && <span className="bc-route">{account.publishRoute.reason}</span>}
                 {filled && <button className="bc-link" aria-label={"放大预览 "+account.platformName+" "+account.handle} onClick={()=>openExpanded(account)}>
                   {draft.files.length ? ratio+" · "+type : "文字帖"}<Icon name="expand" size={13}/>
                 </button>}
@@ -821,7 +833,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
       </div>
     </dialog>
     <dialog ref={confirm} className="bc-dialog" onCancel={e=>{ if (busy) e.preventDefault(); }}
-      onClose={()=>{ requestSeq.current++; setConfirmIds([]); setChecks({}); setReviewAck({}); setChecking(false); }}>
+      onClose={()=>{ if(inspecting.current){inspecting.current=false;return;} requestSeq.current++; setConfirmIds([]); setChecks({}); setReviewAck({}); setChecking(false); }}>
       <div className="bc-dialog-top">
         <h2>确认本次发布</h2>
         <button className="icon" aria-label="关闭确认" disabled={busy} onClick={()=>confirm.current?.close()}><Icon name="close" size={17}/></button>
@@ -852,8 +864,20 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 }}/>
                 <PlatformMark account={account}/>
                 <b>{account.platformName} · {account.handle}</b>
-                <span className="sp"/><span>{[...new Set([groupTitle(account),routes[id]?"浏览器":account.phone])].filter(Boolean).join(" · ")}</span>
+                <span className="sp"/><span>{[...new Set([groupTitle(account),chosenBrowser(account)?"浏览器":account.phone])].filter(Boolean).join(" · ")}</span>
               </label>
+              {!chosenBrowser(account)&&account.phoneId&&publish.viewPhone&&<button className="plain" disabled={busy} onClick={()=>{
+                const modal=confirm.current;
+                if (!modal?.open) return;
+                const scroll=modal.querySelector(".bc-dialog-body")?.scrollTop ?? 0;
+                inspecting.current=true;
+                modal.close();
+                publish.viewPhone?.(id,()=>{
+                  if(!modal.isConnected || modal.open) return;
+                  modal.showModal();
+                  modal.querySelector(".bc-dialog-body")?.scrollTo(0,scroll);
+                });
+              }}>查看发布手机</button>}
               {plan && (plan.error !== undefined
                 ? <small className="error">{account.publishZone} · {plan.error}</small>
                 : <small className="bc-plan">{publish.publishLabel(plan.plannedAt, plan.publishZone)}</small>)}
@@ -867,7 +891,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 {blocked.length===0 && reviews.length>0 && <label className="bc-review">
                   <input type="checkbox" disabled={busy} checked={!!reviewAck[id]}
                     onChange={e=>setReviewAck({...reviewAck,[id]:e.target.checked})}/>
-                  {(account.browser?.standalone||routes[id])?"我会在网页核对身份并亲自发布":"我已核对登录身份和待确认项"}
+                  {chosenBrowser(account)?"我会在网页核对身份并亲自发布":"我已核对登录身份和待确认项"}
                 </label>}
                 {!plan?.error && !reviews.length && canAuthorizeReport(entry.report,id,reviewAck) && <small className="ok">检查通过</small>}
               </>}

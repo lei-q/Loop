@@ -6,6 +6,7 @@ import {AppIcon,platformName} from "../ui/Platform";
 import {Sheet} from "../ui/Sheet";
 import {LoginPanel} from "./LoginPanel";
 import "./browsers.css";
+import {WebTaskForm, ResearchForm} from "../ui/WebWork";
 
 type Run = (fn:()=>Promise<string|void>)=>void;
 const colors:Record<string,string>={
@@ -76,6 +77,7 @@ export function Browsers({ctx,focus,accountId,query="",onDismiss,adding}:{adding
       <button className="btn sm" onClick={()=>setNetwork(true)}>网络设置 · {data.proxy?"海外代理已配置":"海外待配置"}</button>
       <button className="btn gh sm" onClick={ctx.refresh}>刷新列表</button>
     </div>
+    {data.installed && <ResearchForm ctx={ctx}/>}
     {!data.installed && <p role="alert">未找到 Chrome 或 Edge。安装后请刷新，手机任务不受影响。</p>}
     {!sections.length&&<p className="dim">没有匹配的平台或账号，请更换筛选条件。</p>}
     {sections.map(({label,rows})=><section key={label} className="web-collection" aria-label={label}>
@@ -91,7 +93,7 @@ export function Browsers({ctx,focus,accountId,query="",onDismiss,adding}:{adding
       </div>
     </section>)}
     </>}
-    {panel?<Sheet icon="⚙" title="浏览器环境" width={620} sub="国内直连，海外仅使用独立代理。" onClose={close}>
+    {panel?<Sheet icon="⚙" title="浏览器环境" width={620} sub="国内环境不使用浏览器代理，海外环境使用独立代理。系统 VPN 仍可能改变实际出口地区。" onClose={close}>
       <fieldset className="web-settings" disabled={busy}>
         {notice&&<p role="status">{notice}</p>}
         {[false,true].map(global=>{
@@ -128,6 +130,7 @@ export function Browsers({ctx,focus,accountId,query="",onDismiss,adding}:{adding
             <option value={next}>＋ 添加其他账号</option>
           </select></label>
         </div>}
+        {binding?.valid && <WebTaskForm key={binding.id} ctx={ctx} binding={binding} enabled={data.installed&&(!active.global||!!data.proxy)}/>}
         <SiteDetail profile={profile} onSaved={()=>choose(profile)} key={active.id+":"+profile+":"+binding?.id} site={active} ctx={ctx} binding={binding} enabled={data.installed&&(!active.global||!!data.proxy)} initial={focus===active.id&&!target?accountId:undefined} run={run}/>
       </fieldset>
     </Sheet>}
@@ -168,7 +171,9 @@ function BrowserCard({site,binding:b,multiple,needsProxy,open}:{
 }
 
 function SiteDetail({site,ctx,binding:b,enabled,run,initial,profile,onSaved}:{profile:number;onSaved:()=>void;site:Site;initial?:string;binding?:Binding;enabled:boolean;ctx:Ctx;run:Run}){
-  const [mode,setMode]=useState<"monitor"|"login"|"data"|"remove"|"separate"|"">("");
+  const [mode,setMode]=useState<"monitor"|"login"|"data"|"remove"|"associate"|"separate"|"">("");
+  const [phoneId,setPhoneId]=useState("");
+  const available=(ctx.today?.accounts??[]).filter(a=>a.platform===site.id && !ctx.browser.data?.bindings.some(b=>b.accountId===a.id));
   const [separateName,setSeparateName]=useState("");
   const [metrics,setMetrics]=useState<Record<string,string>>({});
   const [scope,setScope]=useState("");
@@ -182,13 +187,16 @@ function SiteDetail({site,ctx,binding:b,enabled,run,initial,profile,onSaved}:{pr
       <span><b>{b.standalone?b.handle:b.identity}</b><br/>{b.standalone?"独立浏览器账号 · "+b.identity:"关联的手机账号 · "+b.handle}</span>
       {b.valid&&<button className="btn sm" disabled={!enabled} onClick={()=>run(async()=>{await browser({op:"analytics",id:b.id});setMetrics({});setMode("data")})}>读数据</button>}
       <button className="btn sm" disabled={!enabled} onClick={()=>run(async()=>{await browser({op:"open",platform,profile});setMode("login")})}>打开后台</button>
+      {b.standalone&&available.length>0&&<button className="btn sm" disabled={!enabled} onClick={()=>{setPhoneId("");setMode("associate")}}>关联手机账号</button>}
       {!b.standalone&&<button className="btn sm" onClick={()=>{setSeparateName("");setMode("separate")}}>分为两个账号</button>}
       <button className="btn sm gh" onClick={()=>setMode("remove")}>{b.standalone?"移除":"解绑"}</button>
     </div>
     {b && <div className="web-monitor">
       <BrowserMetrics binding={b}/>
       <div className="web-actions">
-        <span role={b.alert?"alert":undefined}>{b.detail||"尚未核验"}{b.checkedAt?" · "+new Date(b.checkedAt).toLocaleString():""}</span>
+        <span role={b.alert?"alert":undefined}>{b.health==="mismatch"
+          ? "当前网页登录与此环境保存的「"+b.identity+"」不同，网页操作已暂停。"+(b.standalone?"独立账号无需与手机一致。":"")+"请切回原账号后点「立即检查」，或选择「添加其他账号」。"
+          : b.detail||"尚未核验"}{b.checkedAt?" · "+new Date(b.checkedAt).toLocaleString():""}</span>
         {b.alert && <button className="btn sm" onClick={()=>run(()=>browser({op:"acknowledge",id:b.id,alert:b.alert!}))}>知道了</button>}
         {b.valid && <button className="btn sm" disabled={!enabled} onClick={()=>run(()=>browser({op:"check",id:b.id}))}>立即检查</button>}
       </div>
@@ -215,6 +223,19 @@ function SiteDetail({site,ctx,binding:b,enabled,run,initial,profile,onSaved}:{pr
         {b.sampleNote && <p>{b.sampleNote}{b.lastSample?" · 最近成功 "+new Date(b.lastSample).toLocaleString():""}</p>}
       </>}
       {mode==="login"&&<LoginPanel {...{site,ctx,initial,enabled,run,profile,onSaved}} binding={b}/>}
+      {mode==="associate"&&b.standalone&&<>
+        <p>浏览器登录的是 {name} · {b.identity}。确认手机上也是这个账号后再关联，两个来源的采集记录都会保留。</p>
+        <label>手机账号<select value={phoneId} onChange={e=>setPhoneId(e.target.value)}>
+          <option value="">选择同一个账号</option>
+          {available.map(a=><option key={a.id} value={a.id} disabled={["bad","paused"].includes(a.status)}>{a.handle} · {ctx.phones.find(p=>p.id===a.phoneId)?.name??a.phoneId}{["bad","paused"].includes(a.status)?" · 暂不可用":""}</option>)}
+        </select></label>
+        <button className="btn pri" disabled={!available.some(a=>a.id===phoneId&&!["bad","paused"].includes(a.status))} onClick={()=>run(async()=>{
+          await browser({op:"associate",id:b.id,account:phoneId});
+          onSaved();setMode("");ctx.toast("已关联手机账号，保留原有采集记录");
+          if(ctx.nav.page==="acct")ctx.go({page:"acct",id:phoneId});
+          return "已关联手机账号";
+        })}>身份一致，确认关联</button>
+      </>}
       {mode==="separate"&&!b.standalone&&<>
         <p>浏览器账号 {b.identity} 将独立显示，保留网页采集记录和检查设置。手机账号 {b.handle} 保持不变。请先处理已有的浏览器排期和待确认任务。</p>
         <label>浏览器账号备注（可选）<input maxLength={60} value={separateName} placeholder={b.identity} onChange={e=>setSeparateName(e.target.value)}/></label>

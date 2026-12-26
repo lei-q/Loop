@@ -72,6 +72,7 @@ pub struct OneOff {
     pub thread_id: String,
     pub title: String,
     pub question: Option<String>,
+    pub publication: bool,
     pub status: String,
     pub created_at: i64,
 }
@@ -190,6 +191,7 @@ pub fn assigned(
            END
          FROM run r LEFT JOIN account a ON a.id = r.account_id
          WHERE r.status IN ('queued','yielded','waiting','running') AND (a.removed_at IS NULL OR r.account_id IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM errand e WHERE e.run_id=r.id AND e.status IN ('running','asking','need_you','paused'))
            AND (?1 IS NULL OR r.account_id = ?1) AND (?2 IS NULL OR r.phone_id = ?2)
          ORDER BY CASE r.status WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, coalesce(r.planned_at, 0)",
     )?;
@@ -251,15 +253,19 @@ pub fn assigned(
         .collect::<Result<Vec<_>, _>>()?;
     // A thread may mention several accounts. Only attribute work with an explicit target.
     let mut st = c.prepare(
-        "SELECT e.id, json_extract(m.refs,'$.publishAccount'), e.phone_id, e.thread_id,
+        "SELECT e.id, coalesce(e.account_id,json_extract(m.refs,'$.publishAccount')), e.phone_id, e.thread_id,
                 CASE WHEN json_extract(m.refs,'$.publishAccount') IS NULL THEN substr(e.goal,1,90)
-                     ELSE t.title END, e.status, e.created_at,
+                     ELSE t.title END,
+                CASE WHEN e.mode!='browser' AND e.run_id IS NULL AND (e.status='running'
+                       OR (e.mode='sma' AND e.status='asking' AND e.question IS NULL))
+                     THEN 'queued' ELSE e.status END, e.created_at,
                 CASE WHEN e.status IN ('asking','need_you') AND json_valid(e.question)
                      THEN CASE WHEN json_extract(e.question,'$.kind') IN ('ask','need_you')
                                 AND json_type(e.question,'$.text')='text'
-                               THEN json_extract(e.question,'$.text') END END
+                               THEN json_extract(e.question,'$.text') END END,
+                json_extract(m.refs,'$.publishAccount') IS NOT NULL
          FROM errand e JOIN thread t ON t.id=e.thread_id LEFT JOIN message m ON m.id=e.message_id
-         WHERE (?1 IS NULL OR json_extract(m.refs,'$.publishAccount')=?1)
+         WHERE (?1 IS NULL OR coalesce(e.account_id,json_extract(m.refs,'$.publishAccount'))=?1)
            AND (?2 IS NULL OR (e.phone_id=?2 AND e.mode!='browser'))
            AND (e.status IN ('running','asking','need_you','paused') OR e.ended_at>=?3)
          ORDER BY e.ended_at IS NOT NULL, e.created_at DESC LIMIT 100",
@@ -273,6 +279,7 @@ pub fn assigned(
                 thread_id: r.get(3)?,
                 title: r.get(4)?,
                 question: r.get(7)?,
+                publication: r.get(8)?,
                 status: r.get(5)?,
                 created_at: r.get(6)?,
             })
@@ -412,19 +419,26 @@ pub fn delete_job(store: &Store, job_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Resume an account the orchestrator paused after repeated failures. Its「这个号连续失败」
-/// ask is closed; its waiting runs start again.
+pub(crate) const FAILURE_PAUSE: &str = "这个号连续失败，已暂停";
+
+/// Resuming also resets the failure streak when the reminder was skipped earlier.
 pub fn resume_account(store: &Store, account_id: &str) -> Result<()> {
-    let c = store.conn();
-    let n = c.execute(
+    let mut c = store.conn();
+    let tx = c.transaction()?;
+    let n = tx.execute(
         "UPDATE account SET status='ok', status_note='' WHERE id=?1 AND status='paused'",
         params![account_id],
     )?;
     ensure!(n == 1, "这个账号没有暂停");
-    c.execute(
-        "UPDATE ask SET status='done', resolved_at=?2 WHERE account_id=?1 AND status='open' AND kind='decide' AND title LIKE '%连续失败%'",
-        params![account_id, now_ms()],
+    tx.execute(
+        "UPDATE ask SET status='done', resolved_at=?2
+         WHERE account_id=?1 AND kind='decide' AND title=?3 AND
+           (status='open' OR (status='dismissed' AND id=(
+              SELECT id FROM ask WHERE account_id=?1 AND kind='decide' AND title=?3
+              ORDER BY created_at DESC, rowid DESC LIMIT 1)))",
+        params![account_id, now_ms(), FAILURE_PAUSE],
     )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -476,6 +490,22 @@ mod tests {
             .unwrap();
         let tasks = assigned(&s, None, None).unwrap();
         assert_eq!(tasks.upcoming[0].blocked.as_deref(), Some("请重新登录"));
+    }
+
+    #[test]
+    fn task_and_its_execution_appear_once_under_the_bound_account() -> Result<()> {
+        let (s, account) = store();
+        let thread = crate::chat::new_thread(&s,"任务",&[])?;
+        let id = crate::phone_task::create_for_account(&s,&thread,"m",Some(&account),"P1","搜索",None)?;
+        let snapshot = || assigned(&s,Some(&account),Some("P1")).unwrap();
+        assert_eq!(snapshot().one_offs[0].status, "queued");
+        let session = crate::phone_task::TaskSession::begin(&s,&id,"app",0.,480)?;
+        assert!(snapshot().upcoming.is_empty());
+        assert_eq!(snapshot().one_offs[0].status, "running");
+        session.finish(Ok(serde_json::json!({"outcome":"aborted"})))?;
+        assert_eq!(snapshot().one_offs[0].status, "stopped");
+        assert!(snapshot().upcoming.is_empty());
+        Ok(())
     }
 
     #[test]

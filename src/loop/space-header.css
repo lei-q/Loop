@@ -1,20 +1,35 @@
 /* UI_SPEC §18. The host supplies the same layout to independently loaded spaces. */
 .space-layout {
-  container-type: inline-size;
+  container: workspace / inline-size;
   max-width: 1640px;
   margin-inline: auto;
-  --space-inset: clamp(var(--space-4), 2.5cqw, var(--page-inline));
 }
 .loop .space-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--page-nav-gap) var(--column-gap);
-  padding: var(--page-top) var(--space-inset) 0;
+  gap: var(--space-2) var(--space-5);
+  margin-inline: var(--space-inset);
+  padding-block: var(--space-head-pad);
+  border-bottom: 1px solid var(--line);
   min-width: 0;
   flex: none;
   text-align: left;
 }
+.loop .space-extras,
+.loop .space-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.space-scope {
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.space-scope:not(:last-child) { margin-right: var(--space-2); }
 .loop .space-heading {
   display: grid;
   gap: var(--space-1);
@@ -33,12 +48,11 @@
   color: var(--fg3);
 }
 .loop .space-nav {
-  grid-column: 1 / -1;
   display: flex;
-  gap: var(--space-6);
+  flex-wrap: wrap;
+  margin-inline-end: auto;
+  gap: var(--space-1) var(--space-5);
   min-width: 0;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--line);
 }
 .loop .space-nav > button {
   display: inline-flex;
@@ -56,8 +70,9 @@
   cursor: pointer;
 }
 .loop .space-nav > button:hover:enabled { color: var(--fg); }
-.loop .space-nav > button[aria-current="page"] {
+.loop .space-nav > button:is([aria-current="page"],[aria-pressed="true"]) {
   color: var(--fg);
+  font-weight: 600;
   box-shadow: inset 0 -2px var(--orange);
 }
 .loop .space-nav > button:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
@@ -71,14 +86,13 @@
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-@media (max-height: 1100px) {
-  .loop .space-header { row-gap: var(--space-2); }
-}
-@container (max-width: 700px) {
-  .loop .space-header { padding-top: var(--space-4); column-gap: var(--space-2); }
+@container workspace (max-width: 870px) {
+  .loop .space-header { column-gap: var(--space-4); }
   .loop .space-nav { gap: var(--space-4); }
+  .loop .business .space-extras:has(.default-mode) { flex-basis:100%; justify-content:space-between; }
 }
-@container (max-width: 320px) {
-  .loop .space-header { grid-template-columns: minmax(0, 1fr); justify-items: start; }
-  .loop .space-nav { justify-self: stretch; }
+@container workspace (max-width: 620px) {
+  .loop .space-header { gap:var(--space-1) var(--space-4); }
+  .loop .ops-space .space-nav { order:1; flex-basis:100%; }
+  .loop .ops-space .space-heading { margin-inline-end:auto; }
 }

@@ -8,8 +8,8 @@
 .bindings button:disabled { cursor:default; }
 .bindings button span { min-width:0; }
 .bindings .app-mark { display:block; }
-.bindings small { display:block; font-size:11.5px; color:var(--fg3); }
-.binding-filters button { max-width:100%; padding:6px 12px; font-size:13px; }
+.bindings small { display:block; font-size:var(--text-xs); color:var(--fg3); }
+.binding-filters button { max-width:100%; padding:6px 12px; font-size:var(--text-control); }
 .binding-filters button[aria-pressed=true] {
   border-color:var(--fg2); background:var(--panel3);
 }
@@ -31,7 +31,7 @@
   padding:0 12px; background:var(--bg); transition:opacity .12s;
 }
 .binding-column button[data-muted=true] { opacity:.45; }
-.binding-column strong { display:block; font-size:13.5px; font-weight:550; }
+.binding-column strong { display:block; font-size:var(--text-body); font-weight:550; }
 .binding-column .account-face { margin:0; }
 .binding-accounts button { border-right-width:4px; }
 .binding-apps button { border-inline-width:4px; justify-content:flex-start; background:var(--panel2); }

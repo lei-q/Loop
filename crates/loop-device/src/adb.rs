@@ -380,35 +380,42 @@ async fn pair_with(mut cmd: Command, addr: &str, code: &str) -> Result<()> {
     anyhow::bail!("配对失败，请核对配对端口和 6 位配对码，过期后重新获取")
 }
 
-/// Two transports may expose the same device. Only keep a local digest of both identifiers.
-pub async fn device_key(serial: &str) -> Option<String> {
+/// 同一帧派生设备连接标识和早期无线配对记录使用的摘要。
+pub fn device_keys(values: &str) -> Option<(String, String)> {
     use sha2::{Digest, Sha256};
+    let mut parts = values.lines().map(str::trim);
+    let hw = parts.next()?;
+    let user = parts.next()?;
+    if !(4..=128).contains(&hw.len())
+        || hw.eq_ignore_ascii_case("unknown")
+        || matches!(hw, "null" | "0123456789ABCDEF")
+        || hw.chars().all(|v| v == '0')
+        || user.len() != 16
+        || !user.bytes().all(|c| c.is_ascii_hexdigit())
+        || user == "0000000000000000"
+        || parts.next().is_some()
+    {
+        return None;
+    }
+    Some((
+        hex::encode(Sha256::digest(format!("loop-phone-v1\n{hw}\n{user}"))),
+        hex::encode(Sha256::digest(format!("{hw}|{user}"))),
+    ))
+}
+
+pub async fn probe_keys(serial: &str) -> Option<(String, String)> {
     let raw = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        run_serial(
-            serial,
-            &[
-                "shell",
-                "getprop ro.serialno; settings get secure android_id",
-            ],
-        ),
+        std::time::Duration::from_secs(4),
+        run_serial(serial, &["shell", "getprop ro.serialno; settings get secure android_id"]),
     )
     .await
     .ok()?
     .ok()?;
-    let mut lines = raw.lines().map(str::trim);
-    let hardware = lines.next()?;
-    let android = lines.next()?;
-    if hardware.is_empty()
-        || hardware.eq_ignore_ascii_case("unknown")
-        || hardware.len() > 128
-        || android.len() != 16
-        || !android.bytes().all(|b| b.is_ascii_hexdigit())
-        || lines.next().is_some()
-    {
-        return None;
-    }
-    Some(hex::encode(Sha256::digest(format!("{hardware}|{android}"))))
+    device_keys(&raw)
+}
+
+pub async fn device_key(serial: &str) -> Option<String> {
+    probe_keys(serial).await.map(|(_, legacy)| legacy)
 }
 
 /// `adb connect host:port` reports failures on stdout with exit code 0, so inspect the text.

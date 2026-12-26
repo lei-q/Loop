@@ -153,7 +153,7 @@ export function Manual({ brand, only, initial }: { brand?: string; only?: string
         <li>画面卡住：点画面上的「重连」；还不行就重启手机</li>
       </ol>)}
       {sec("log", "⑤ 还是不行", <div>
-        <p>把日志发给我们：日志在 <span className="mono">~/.loop/logs/loop.log</span>（Windows 是用户目录下的 <span className="mono">.loop\logs</span>）。</p>
+        <p>需要协助时，可在「设置 → 常用设置 → 内部测试与诊断」导出诊断包。原始日志可能包含私人信息，请勿直接转发。</p>
         <button className="btn sm" onClick={() => loop.openLogs().catch(() => {})}>打开日志文件夹</button>
       </div>)}
     </div>

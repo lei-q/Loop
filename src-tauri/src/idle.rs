@@ -215,7 +215,8 @@ fn record_research_cost(
 
 /// 手机现在能拿来空闲复验：没有计划任务在跑、没有被交代的事保留、也没有被用户接管。
 pub(crate) fn phone_idle(engine: &Arc<Engine>, phone_id: &str) -> bool {
-    engine.orch.is_idle()
+    loop_core::device_events::allowed(&engine.store, phone_id).is_ok()
+        && engine.orch.is_idle()
         && !engine.orch.is_reserved(phone_id)
         && !engine.orch.takeover(phone_id).is_held()
 }

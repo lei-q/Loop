@@ -73,7 +73,7 @@ export function bindDrops(fn: Drag) {
 
 export function dragFiles(payload: Payload) {
   return (e: React.PointerEvent) => {
-    if (e.button !== 0 || !e.isPrimary || (e.target as HTMLElement).closest("button")?.parentElement?.closest(".cchip"))
+    if (e.button !== 0 || !e.isPrimary || (e.target as HTMLElement).closest(".cchip button:not(.cfile-open)"))
       return;
     const { clientX, clientY, pointerId } = e;
     let moving = false;

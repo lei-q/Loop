@@ -2,6 +2,7 @@
 mod album;
 mod lan;
 mod library;
+mod thumbnail;
 use crate::takeover::Client;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -15,6 +16,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 use tauri::Manager;
+pub use thumbnail::mobile_request;
 
 const CHUNK: usize = 256 * 1024;
 const MAX: u64 = 8 * 1024 * 1024 * 1024;
@@ -72,10 +74,14 @@ struct Job {
     route: String,
     #[serde(default)]
     modified: u128,
+    #[serde(default)]
+    digest: String,
+    #[serde(default)]
+    verified: bool,
 }
 impl Job {
     fn public(&self) -> Value {
-        json!({"id":self.id,"name":self.name,"at":self.at,"size":self.size,"done":self.done,"status":self.status,"outgoing":self.outgoing})
+        json!({"id":self.id,"name":self.name,"at":self.at,"size":self.size,"done":self.done,"status":self.status,"outgoing":self.outgoing,"digest":self.digest,"verified":self.verified})
     }
     fn part(&self) -> PathBuf {
         self.path.with_file_name(".pending")
@@ -86,6 +92,17 @@ struct Hub {
     db: Mutex<Connection>,
 }
 static HUB: OnceLock<Hub> = OnceLock::new();
+pub fn connect_events(store: std::sync::Arc<loop_core::Store>) {
+    tauri::async_runtime::spawn(async move {
+        let Ok(h) = hub() else { return };
+        loop {
+            if let Err(e) = h.drain(&store) {
+                log::warn!("素材事件暂未写入: {e}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+    });
+}
 pub fn init(root: PathBuf) -> Result<()> {
     let hub = Hub::new(root)?;
     let _ = HUB.set(hub);
@@ -94,6 +111,10 @@ pub fn init(root: PathBuf) -> Result<()> {
 fn hub() -> Result<&'static Hub> {
     HUB.get().context("文件服务未启动")
 }
+#[path = "../../../shared/file_manifest.rs"]
+mod file_manifest;
+use file_manifest::manifest;
+
 fn save(db: &Connection, j: &Job) -> Result<()> {
     db.execute(
         "UPDATE jobs SET body=?1 WHERE id=?2",
@@ -122,10 +143,39 @@ impl Hub {
         fs::create_dir_all(&root)?;
         let db = Connection::open(root.join("jobs.db"))?;
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, owner TEXT NOT NULL, token TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(owner,token)); CREATE TABLE IF NOT EXISTS album(id TEXT PRIMARY KEY, poster TEXT, duration INTEGER, modified INTEGER);")?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS arrivals(id TEXT PRIMARY KEY);
+            CREATE TRIGGER IF NOT EXISTS job_received AFTER UPDATE OF body ON jobs
+            WHEN json_extract(new.body,'$.status')='done' AND json_extract(old.body,'$.status')!='done'
+                AND json_extract(new.body,'$.outgoing')=0 BEGIN
+                INSERT OR IGNORE INTO arrivals VALUES(new.id); END;
+            CREATE TRIGGER IF NOT EXISTS job_imported AFTER INSERT ON jobs
+            WHEN json_extract(new.body,'$.status')='done' AND json_extract(new.body,'$.outgoing')=0 BEGIN
+                INSERT OR IGNORE INTO arrivals VALUES(new.id); END;")?;
+        // A crash during verification can safely replay the last block.
+        db.execute("UPDATE jobs SET body=json_set(body,'$.status','running') WHERE json_extract(body,'$.status')='checking'",[])?;
         Ok(Self {
             root,
             db: Mutex::new(db),
         })
+    }
+    fn drain(&self, store: &loop_core::Store) -> Result<()> {
+        let ids = {
+            let db = self.db.lock().unwrap();
+            let mut q = db.prepare("SELECT id FROM arrivals ORDER BY rowid LIMIT 100")?;
+            q.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for id in ids {
+            store.conn().execute(
+                "INSERT OR IGNORE INTO device_event(kind,object_id) VALUES('material.received',?1)",
+                [format!("exchange:{id}")],
+            )?;
+            self.db
+                .lock()
+                .unwrap()
+                .execute("DELETE FROM arrivals WHERE id=?1", [id])?;
+        }
+        Ok(())
     }
     fn list(&self, owner: Option<&str>) -> Result<Vec<Job>> {
         let db = self.db.lock().unwrap();
@@ -159,8 +209,21 @@ impl Hub {
             )
             .optional()?
         {
-            let j = get(&db, &id, Some(owner))?;
+            let mut j = get(&db, &id, Some(owner))?;
             ensure!(j.name == name && j.size == size, "文件已变化");
+            if j.status == "running" && !j.outgoing {
+                if j.path.is_file() && !j.digest.is_empty() && manifest(&j.path)? == j.digest {
+                    j.done = j.size;
+                    j.status = "done".into();
+                    j.verified = true;
+                    save(&db, &j)?;
+                } else if j.done > 0
+                    && fs::metadata(j.part()).map(|m| m.len()).unwrap_or_default() < j.done
+                {
+                    j.done = 0;
+                    save(&db, &j)?;
+                }
+            }
             return Ok(j);
         }
         let id = nonce();
@@ -184,6 +247,8 @@ impl Hub {
             .into(),
             outgoing: false,
             route: if route == "album" { "" } else { route }.into(),
+            digest: String::new(),
+            verified: false,
             modified: 0,
         };
         if size == 0 {
@@ -197,6 +262,16 @@ impl Hub {
         Ok(job)
     }
     fn append(&self, owner: &str, id: &str, offset: u64, bytes: &[u8]) -> Result<Job> {
+        self.append_checked(owner, id, offset, bytes, None)
+    }
+    fn append_checked(
+        &self,
+        owner: &str,
+        id: &str,
+        offset: u64,
+        bytes: &[u8],
+        digest: Option<&str>,
+    ) -> Result<Job> {
         let db = self.db.lock().unwrap();
         let mut j = get(&db, id, Some(owner))?;
         ensure!(
@@ -207,6 +282,15 @@ impl Hub {
             !bytes.is_empty() && bytes.len() <= CHUNK && offset + bytes.len() as u64 <= j.size,
             "分块大小无效"
         );
+        if let Some(d) = digest {
+            ensure!(
+                d.len() == 64
+                    && d.bytes().all(|c| c.is_ascii_hexdigit())
+                    && (j.digest.is_empty() || j.digest == d),
+                "源文件已变化，请重新选择"
+            );
+            j.digest = d.into();
+        }
         let mut f = fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -220,6 +304,35 @@ impl Hub {
             f.set_len(j.size)?;
             f.sync_all()?;
             drop(f);
+            // Mark the final write in progress before releasing the shared DB lock.
+            // Other transfers and cancellation remain available during a long hash.
+            let expected = j.digest.clone();
+            if !expected.is_empty() {
+                let mut pending = j.clone();
+                pending.status = "checking".into();
+                pending.done = offset;
+                save(&db, &pending)?;
+                drop(db);
+                let result = manifest(&j.part());
+                let db = self.db.lock().unwrap();
+                ensure!(
+                    get(&db, id, Some(owner))?.status == "checking",
+                    "传输已停止"
+                );
+                pending.status = "running".into();
+                if result.as_deref().ok() != Some(expected.as_str()) {
+                    pending.done = 0;
+                    save(&db, &pending)?;
+                    let _ = fs::remove_file(j.part());
+                    anyhow::bail!("完整性校验失败，请重试");
+                }
+                j.verified = true;
+                save(&db, &pending)?;
+                fs::rename(j.part(), &j.path)?;
+                j.status = "done".into();
+                save(&db, &j)?;
+                return Ok(j);
+            }
             fs::rename(j.part(), &j.path)?;
             j.status = "done".into();
         }
@@ -227,7 +340,9 @@ impl Hub {
         Ok(j)
     }
     fn queue(&self, owner: &str, name: &str, path: &Path) -> Result<Job> {
-        let j = outgoing(owner, name, path)?;
+        let mut j = outgoing(owner, name, path)?;
+        j.digest = manifest(path)?;
+        ensure!(stamp(path)? == j.modified, "文件已变化");
         self.db.lock().unwrap().execute(
             "INSERT INTO jobs VALUES(?1,?2,?1,?3)",
             params![j.id, owner, serde_json::to_string(&j)?],
@@ -293,6 +408,8 @@ fn outgoing(owner: &str, from: &str, path: &Path) -> Result<Job> {
         status: "waiting".into(),
         outgoing: true,
         route: String::new(),
+        digest: String::new(),
+        verified: false,
         modified: stamp(path)?,
     })
 }
@@ -348,10 +465,14 @@ pub fn mobile(who: &Client, op: &str, v: Value) -> Result<Value, String> {
                     .as_str()
                     .filter(|s| s.len() <= CHUNK * 2)
                     .context("分块过大")?;
-                Ok(
-                    h.append(owner, id()?, number(&v, "offset")?, &STANDARD.decode(data)?)?
-                        .public(),
-                )
+                Ok(h.append_checked(
+                    owner,
+                    id()?,
+                    number(&v, "offset")?,
+                    &STANDARD.decode(data)?,
+                    v["digest"].as_str(),
+                )?
+                .public())
             }
             "read" => Ok(json!(STANDARD.encode(h.read(
                 id()?,
@@ -365,6 +486,10 @@ pub fn mobile(who: &Client, op: &str, v: Value) -> Result<Value, String> {
                     j.outgoing && j.done == j.size && j.status != "cancelled",
                     "文件尚未传完"
                 );
+                if let Some(d) = v["digest"].as_str() {
+                    ensure!(!d.is_empty() && d == j.digest, "完整性校验失败");
+                    j.verified = true;
+                }
                 j.status = "done".into();
                 save(&db, &j)?;
                 Ok(Value::Null)
@@ -376,7 +501,13 @@ pub fn mobile(who: &Client, op: &str, v: Value) -> Result<Value, String> {
             _ => anyhow::bail!("未知操作"),
         }
     })()
-    .map_err(|_| "文件传输失败，请检查文件或重新选择".into())
+    .map_err(|e| match e.to_string().as_str() {
+        "完整性校验失败，请重试"
+        | "源文件已变化，请重新选择"
+        | "文件已变化，请重新发送"
+        | "文件超过 8 GB 或请求无效" => e.to_string(),
+        _ => "文件传输失败，请检查文件或重新选择".into(),
+    })
 }
 fn copy_to(dir: &Path, path: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
@@ -415,6 +546,13 @@ async fn desktop(app: tauri::AppHandle, op: &str, v: Value) -> Result<Value> {
     let h = hub()?;
     let paths = || serde_json::from_value::<Vec<PathBuf>>(v["paths"].clone());
     match op {
+        "online" => Ok(json!(
+            crate::relay_link::file_receivers()
+                .into_iter()
+                .map(|d| d.id)
+                .collect::<Vec<_>>()
+        )),
+        "thumbnail" => thumbnail::local(serde_json::from_value(v["path"].clone())?).await,
         "album" | "poster" | "request" => h.album(op, &v),
         "list" => Ok(json!(
             h.list(None)?
@@ -429,15 +567,20 @@ async fn desktop(app: tauri::AppHandle, op: &str, v: Value) -> Result<Value> {
         }
         "send" => {
             let device = text(&v, "device")?;
-            let matched = crate::relay_link::paired_devices()
-                .map_err(anyhow::Error::msg)?
+            let matched = crate::relay_link::file_receivers()
                 .into_iter()
                 .find(|d| d.id == device)
-                .context("设备已取消配对")?;
-            for p in paths()? {
-                h.queue(device, &matched.name, &p)?;
-            }
-            Ok(Value::Null)
+                .context("接收端当前不可用，请在目标设备上打开 Loop 移动版")?;
+            let input = paths()?;
+            let device = device.to_owned();
+            tauri::async_runtime::spawn_blocking(move || {
+                let mut rows = vec![];
+                for p in input {
+                    rows.push(h.queue(&device, &matched.name, &p)?);
+                }
+                Ok(json!(rows))
+            })
+            .await?
         }
         "save" => {
             let dir = app.path().download_dir()?.join("Loop");
@@ -458,6 +601,48 @@ async fn desktop(app: tauri::AppHandle, op: &str, v: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_verified_upload_detects_bad_prefix_and_emits_once() -> Result<()> {
+        let dir = std::env::temp_dir().join(nonce());
+        let db = loop_core::Store::memory()?;
+        {
+            let h = Hub::new(dir.clone())?;
+            let j = h.begin("a", "mobile", "token", "test.mov", 5, "")?;
+            let src = dir.join("src");
+            fs::write(&src, b"abcde")?;
+            let d = manifest(&src)?;
+            h.append_checked("a", &j.id, 0, b"abc", Some(&d))?;
+            fs::write(j.part(), b"abd")?;
+        }
+        {
+            let h = Hub::new(dir.clone())?;
+            let j = h.begin("a", "mobile", "token", "test.mov", 5, "")?;
+            assert!(
+                h.append_checked("a", &j.id, 3, b"de", Some(&j.digest))
+                    .is_err()
+            );
+            assert!(!j.path.exists());
+            let j = h.begin("a", "mobile", "token", "test.mov", 5, "")?;
+            assert_eq!(j.done, 0);
+            assert!(
+                h.append_checked("a", &j.id, 0, b"abcde", Some(&j.digest))?
+                    .verified
+            );
+            h.drain(&db)?;
+            h.drain(&db)?;
+            assert_eq!(
+                db.conn().query_row(
+                    "SELECT count(*) FROM device_event WHERE kind='material.received'",
+                    [],
+                    |r| r.get::<_, usize>(0)
+                )?,
+                1
+            );
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     #[test]
     fn resume_is_scoped_and_idempotent() {
         let dir = std::env::temp_dir().join(nonce());
@@ -561,6 +746,8 @@ pub async fn receive_resource(
         status: "done".into(),
         outgoing: false,
         route: String::new(),
+        digest: String::new(),
+        verified: false,
         modified: 0,
     };
     if h.db.lock().unwrap().execute(

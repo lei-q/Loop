@@ -43,20 +43,24 @@ fn media_url(media: &Value) -> Option<Url> {
     .ok()?;
     (url.domain() == Some("pbs.twimg.com") && url.scheme() == "https").then_some(url)
 }
+fn entity<'a>(article: &'a Value, range: &Value) -> Option<&'a Value> {
+    let key = range["key"].to_string().trim_matches('"').to_owned();
+    let map = &article["content"]["entityMap"];
+    if let Some(entries) = map.as_array() {
+        entries
+            .iter()
+            .find(|e| e["key"] == key || e["key"] == range["key"])
+            .map(|e| &e["value"])
+    } else {
+        map.get(&key)
+    }
+}
 fn atomic(block: &Value, article: &Value, a: &mut Article, images: &mut Vec<String>) {
     let before = a.blocks.len();
     for range in block["entityRanges"].as_array().into_iter().flatten() {
-        let key = range["key"].to_string().trim_matches('"').to_owned();
-        let map = &article["content"]["entityMap"];
-        let entity = if let Some(entries) = map.as_array() {
-            entries
-                .iter()
-                .find(|e| e["key"] == key || e["key"] == range["key"])
-                .map(|e| &e["value"])
-        } else {
-            map.get(&key)
+        let Some(entity) = entity(article, range) else {
+            continue;
         };
-        let Some(entity) = entity else { continue };
         let data = &entity["data"];
         match entity["type"].as_str() {
             Some("DIVIDER") => a.push("divider", "—"),
@@ -144,6 +148,27 @@ fn post(p: &Value, images: &mut Vec<String>) -> Option<Article> {
                 if let Some(last) = a.blocks.last_mut() {
                     last.styles=b["inlineStyleRanges"].as_array().into_iter().flatten().take(128)
                         .map(|r|json!({"offset":r["offset"],"length":r["length"],"style":r["style"]})).collect();
+                    let leading = text[..text.len() - text.trim_start().len()]
+                        .encode_utf16()
+                        .count();
+                    for r in b["entityRanges"].as_array().into_iter().flatten().take(128) {
+                        if let Some(e) = entity(data, r)
+                            && e["type"] == "LINK"
+                            && let Some(raw) = e["data"]["url"]
+                                .as_str()
+                                .or_else(|| e["data"]["href"].as_str())
+                            && let Ok(url) = Url::parse(raw)
+                            && let Some(offset) = r["offset"].as_u64()
+                            && let Some(length) = r["length"].as_u64()
+                            && let Some(link) = link_style(
+                                url,
+                                (offset as usize).saturating_sub(leading),
+                                length as usize,
+                            )
+                        {
+                            last.styles.push(link);
+                        }
+                    }
                 }
             }
         } else {
@@ -180,6 +205,18 @@ pub(crate) fn from_x(tweet: &Value) -> Reading {
         quote,
         images,
     }
+}
+
+#[test]
+fn creative_x_inline_link() {
+    let r = from_x(
+        &json!({"article":{"content":{"blocks":[{"text":" Go now","entityRanges":[{"offset":4,"length":3,"key":2}]}],
+        "entityMap":[{"key":"2","value":{"type":"LINK","data":{"url":"https://example.org/a"}}}]}}}),
+    );
+    assert_eq!(
+        r.content.blocks[0].styles[0],
+        json!({"style":"LINK","href":"https://example.org/a","offset":3,"length":3})
+    );
 }
 
 #[test]

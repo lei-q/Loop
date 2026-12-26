@@ -1,4 +1,4 @@
-import { enqueue, useQueue, removeUpload, restoreUploads } from "../files";
+import { MobileThumbnail, enqueue, useQueue, removeUpload, restoreUploads } from "../files";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ago, type PhoneTask, loop, onErrand, type MessageView, type ThreadView } from "../../loop/api";
 import { ask, clearError, pendingIn, reload, select, setDraft, TODAY, useChat } from "../../loop/pages/chatStore";
@@ -123,7 +123,7 @@ export function Chats({ ctx }: { ctx: MCtx }) {
         <div ref={end} />
       </div>
       <div className="m-composer">
-        {uploads.length > 0 && <div className="m-uploads">{uploads.map((f) => <span key={f.token}>{f.name} {f.assetId?"":f.error||Math.floor(100*f.done/(f.size||1))+"%"}<button onClick={()=>removeUpload(f,true)}>×</button></span>)}</div>}
+        {uploads.length > 0 && <div className="m-uploads">{uploads.map((f) => <span key={f.token}><MobileThumbnail item={f}/>{f.name} {f.assetId?"":f.error||Math.floor(100*f.done/(f.size||1))+"%"}<button onClick={()=>removeUpload(f,true)}>×</button></span>)}</div>}
         <textarea ref={box} rows={1} value={chat.draft} placeholder={ctx.offline ? "电脑不在线" : asking ? "回答 Loop 的问题" : "说点什么"} disabled={ctx.offline}
           onChange={(e) => { setDraft(e.target.value); e.currentTarget.style.height = "auto"; e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 120)}px`; }} />
         <input id="mobile-chat-files" type="file" multiple accept="image/*,video/*,.pdf,.txt,.md,.csv,.json" hidden onChange={async (e) => {

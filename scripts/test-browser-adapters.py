@@ -89,6 +89,50 @@ def test(page, site, account, identity, composer, card, result, separate):
     assert run("ready")["status"] == "expired", site
     page.set_content(account + '<div class=captcha>Verify</div>' + composer)
     assert run("fill")["status"] == "unknown", site
+    if site == "bilibili":
+        creator = ('<body class="risk-captcha-adapt-pc risk-captcha-adapt cc-layout-v2">'
+                   '<div class="cc-header-v2__user"><a class="cc-header-v2__avatar" '
+                   'href="https://space.bilibili.com/">我的空间</a></div>')
+        page.set_content(creator)
+        assert run("probe","")["status"]=="needsSpace"
+        page.set_content(creator.replace('com/','com/345') + '<div class=captcha>Verify</div>')
+        assert run("probe","")["status"]=="challenge"
+        page.set_content(creator.replace('com/','com/345'))
+        assert run("probe","")["identity"]=="345"
+        page.set_content(creator.replace('com/','com.example.org/345'))
+        assert run("probe","")["status"]=="unknown"
+        def space(op="probe",expected=""):
+            return page.evaluate(SCRIPT,dict(op=op,platform=site,expected=expected,origin="https://member.bilibili.com"))
+        page.goto("https://space.bilibili.com/345")
+        header = ('<div class="bili-header"><div class="header-avatar-wrap">'
+                  '<a class="header-entry-mini" href="//space.bilibili.com/345">头像</a></div></div>')
+        info = '<div class="header-upinfo"><span class="nickname">测试作者</span></div>'
+        page.set_content(info + '<span>UID: 345</span>')
+        assert space()["status"]=="unknown"
+        page.set_content(header + info)
+        assert space()==dict(status="online",identity="345",displayName="测试作者")
+        assert space(expected="456")["status"]=="mismatch"
+        for op in ["ready","fill","upload","metrics","links"]:
+            assert space(op,"345")["status"]=="unknown"
+        page.evaluate("history.replaceState(null,'','/456')")
+        page.set_content(header+info+'<header>UID: 456</header>')
+        assert space()==dict(status="online",identity="345")
+        page.goto("https://example.test/")
+    if site == "channels":
+        card = ('<div class="finder-card finder-info"><div class="finder-info-container">'
+                '<h2 class="finder-nickname">测试作者</h2><div class="finder-uniq-id-wrap">视频号ID:'
+                '<div><span class="finder-uniq-id">sph_345</span></div></div></div></div>')
+        page.set_content(card + '<div class=changeAccount-dialog>'+card.replace("345","123")+'</div>')
+        assert run("probe","")==dict(status="online",identity="sph_345",displayName="测试作者")
+        assert run("probe","old")["status"]=="mismatch"
+        page.set_content(card.replace("视频号ID:","视频号 ID："))
+        assert run("probe","")["identity"]=="sph_345"
+        page.set_content(card + card.replace("345","456"))
+        assert run("probe","")["status"]=="ambiguous"
+        page.set_content('<article>'+card+'</article><h2 class=finder-nickname>测试作者</h2>')
+        assert run("probe","")["status"]=="unknown"
+        page.set_content(card + '<button>扫码登录</button>')
+        assert run("probe","")["status"]=="expired"
     if site == "weibo":
         nav = ('<a class="_alink_demo_65" href="/u/123" title="测试作者">'
                '<div class="woo-tab-item-main _tab_demo_24"><div class="woo-badge-box">'
@@ -120,6 +164,14 @@ def test(page, site, account, identity, composer, card, result, separate):
         assert run("probe","456")["status"]=="mismatch"
         page.evaluate("history.replaceState(null,'','/')")
     if site == "xhs":
+        internal = ('<div class="user-info"><a href="https://www.xiaohongshu.com/user/profile/abc123">头像</a>'
+                    '<span class="user-id">abc123</span></div>')
+        page.set_content(internal + composer)
+        assert run("probe")["status"] == "unknown"
+        assert run("fill")["status"] == "unknown"
+        page.set_content(internal + account)
+        assert run("probe")["identity"] == identity
+        assert run("probe","abc123")["status"] == "mismatch"
         top = '<div class="d-topbar"><div class="user-info"><span class="name-box">测试小鹿</span></div></div>'
         card = ('<div class="home-card-wrapper"><div class="personal"><div class="base">'
                 '<div class="account-name">测试小鹿</div><div class="others description-text">'
@@ -152,6 +204,95 @@ def test(page, site, account, identity, composer, card, result, separate):
     print(site, "passed")
 
 
+def nested_editor(page, site, account, identity, composer, *_):
+    def run(op, **overrides):
+        args = dict(op=op, platform=site, expected=identity, origin="https://example.test",
+                    path="/", title="Caption", body="Post body", count=0, media=[])
+        return page.evaluate(SCRIPT, {**args, **overrides})
+
+    def mount(mode, content, attr=""):
+        page.set_content(account + f'<section id="fixture" {attr}></section>')
+        page.evaluate("""([mode,html])=>{
+            const host=document.getElementById('fixture');
+            if(mode==='shadow')host.attachShadow({mode:'open'}).innerHTML=html;
+            else {
+                const f=document.createElement('iframe');
+                host.append(f);
+                f.contentDocument.body.innerHTML=html;
+            }
+        }""", [mode, content])
+
+    for mode in ("iframe", "shadow"):
+        mount(mode, composer)
+        assert run("ready", expected="wrong")["status"]=="mismatch"
+        assert run("ready")["ready"], (site,mode)
+        run("fill")
+        actual = run("verify")
+        assert actual["title"] and actual["body"], (site,mode,actual)
+        assert not run("ready")["ready"]
+        mount(mode, composer, "role=chat")
+        assert run("fill")["status"]=="notComposer"
+        mount(mode, composer+'<div class=captcha>Verify</div>')
+        assert run("fill")["status"]=="challenge"
+        mount(mode, composer)
+        page.evaluate("s=>document.body.insertAdjacentHTML('beforeend',s)",composer)
+        assert run("fill")["status"]=="notComposer"
+    if site=="douyin":
+        page.set_content(account+composer)
+        page.evaluate("""()=>document.querySelector('textarea').addEventListener('input',e=>
+            setTimeout(()=>{e.target.value=''},250))""")
+        run("fill")
+        page.wait_for_timeout(400)
+        assert not run("verify")["body"]
+        page.set_content(account+composer.replace("</div>",'<input type=file accept="image/*"></div>'))
+        page.locator("input[type=file]").set_input_files(dict(name="a.png", mimeType="image/png", buffer=b"img"))
+        media = [dict(name="a.png",size=3)]
+        assert not run("ready", count=1)["ready"]
+        assert run("verify",media=media)["upload"]=="selected"
+        assert run("verify",media=[dict(name="b.png",size=3)])["upload"]=="mismatch"
+        for fragment, expected in [("<progress value=.4></progress>","pending"),
+                                   ("<span data-upload-status=done>OK</span>","complete"),
+                                   ("<div role=alert>上传失败</div>","failed")]:
+            page.evaluate("""s=>{document.querySelector('.publish-form').insertAdjacentHTML('beforeend',s)}""",fragment)
+            assert run("verify",media=media)["upload"]==expected
+            page.evaluate("()=>document.querySelector('.publish-form').lastElementChild.remove()")
+
+
+def observation(page):
+    script="args=>("+ (ROOT/"observe.js").read_text("utf8")+"\n)(args)"
+    page.set_content("""<section><p>曝光量 230</p><input type=search placeholder="搜索"><select aria-label="周期">
+        <option>今日</option><option>近7天</option><option>发布</option></select></section>
+        <p>其他内容</p><article><span role=chat>私人消息</span></article>
+        <a href="/articles">阅读指南</a><a href="https://elsewhere.test/">查看更多</a>
+        <div id="nested"></div><iframe></iframe>""")
+    page.evaluate("""()=>{
+      document.querySelector('#nested').attachShadow({mode:'open'}).innerHTML='<button>筛选</button>';
+      document.querySelector('iframe').contentDocument.body.innerHTML='<button>下一页</button>';
+    }""")
+    def read(action=None):
+        return page.evaluate(script,dict(origin="https://example.test",action=action,query="搜索早餐",research=True))
+    data=read()
+    by_name={r["name"]:r for r in data["items"]}
+    assert by_name["阅读指南"]["op"]=="click" and by_name["查看更多"]["op"]=="read"
+    assert "私人消息" not in str(data)
+    assert by_name["周期"]["options"]==["今日","近7天"]
+    def act(name,kind,value=""):
+        return read(dict(epoch=data["epoch"],ref=by_name[name]["ref"],kind=kind,value=value))
+    assert act("周期","select","近7天")["acted"]
+    assert act("周期","select","发布")["stale"]
+    assert act("搜索","search","无关")["blocked"]
+    assert act("搜索","search","早餐")["acted"]
+    assert page.locator("input").input_value()=="早餐"
+    assert "其他内容" not in str(act("曝光量 230","inspect"))
+    for name in ["筛选","下一页"]:
+        assert act(name,"click")["acted"]
+    page.evaluate("history.pushState({},'', '/changed')")
+    assert act("筛选","click")["stale"]
+    page.evaluate("document.querySelector('iframe').contentDocument.body.innerHTML='<header>账号: other</header>'")
+    assert page.evaluate(script,dict(origin="https://example.test"))["blocked"]
+    page.evaluate("history.replaceState({},'', '/')")
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge")
@@ -160,4 +301,7 @@ if __name__ == "__main__":
         page.goto("https://example.test/")
         for case in CASES:
             test(page, *case)
+            nested_editor(page, *case)
+        observation(page)
+        print("All adapter, nested editor and observation checks passed")
         browser.close()

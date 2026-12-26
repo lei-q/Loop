@@ -662,7 +662,7 @@ pub fn all_titles() -> Vec<(String, String, bool)> {
 pub fn remove(id: &str) -> Result<()> {
     let from = user_skill_path(id)
         .filter(|p| p.is_file())
-        .ok_or_else(|| anyhow::anyhow!("没有这个流程：{id}（只能删自己存的、示范的）"))?;
+        .ok_or_else(|| anyhow::anyhow!("没有这个流程：{id}（只能删自己保存的）"))?;
     let to = removed_path(id).ok_or_else(|| anyhow::anyhow!("没有这个流程：{id}"))?;
     std::fs::create_dir_all(to.parent().unwrap())?;
     std::fs::rename(&from, &to)
@@ -674,7 +674,7 @@ pub fn remove(id: &str) -> Result<()> {
 pub fn save(yaml: &str) -> Result<Skill> {
     let skill = Skill::parse(yaml)?;
     let Some(path) = user_skill_path(&skill.id) else {
-        bail!("示范的流程 id 要是 mine.<字母数字>，现在是 {}", skill.id)
+        bail!("自定义流程 id 要是 mine.<字母数字>，现在是 {}", skill.id)
     };
     std::fs::create_dir_all(path.parent().unwrap())
         .with_context(|| format!("create {}", path.display()))?;

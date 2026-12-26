@@ -59,6 +59,7 @@ pub(crate) async fn call(state: &AppState, mut args: Value) -> Result<Value> {
         .into_iter()
         .find(|p| phone_id == p.id)
         .context("请从设备列表选择一部已登记的手机")?;
+    loop_core::device_events::allowed(&state.store, &phone.id)?;
     let takeover = engine.orch.takeover(&phone.id);
     ensure!(
         !takeover.is_held() && phone.running.is_none() && engine.orch.reserve(&phone.id),

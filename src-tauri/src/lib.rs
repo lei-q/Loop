@@ -6,6 +6,7 @@ mod android_bridge;
 mod browser;
 mod bus;
 mod business;
+mod cleanup;
 mod codex_setup;
 mod commands;
 mod computer_task_cmds;
@@ -16,12 +17,14 @@ mod core_worker;
 mod desktop_drop;
 mod desktop_voice;
 mod diagnose;
+mod device_link;
 mod dispatch;
 mod engine;
 mod ext_cmds;
 mod idle;
 mod idle_feedback;
 mod experience;
+mod support;
 mod keep_awake;
 mod live;
 mod loop_cmds;
@@ -109,11 +112,15 @@ pub fn run() {
 
             // Settings first: they may say where adb is.
             let data_dir = app.path().app_data_dir()?;
-            // 示范的流程 are the user's: kept with their data, never in the app bundle.
+            // Saved workflows are the user's: kept with their data, never in the app bundle.
             loop_core::teach::set_user_dir(data_dir.join("skills"));
             let paths = engine::Paths::resolve(app.path().resource_dir().ok(), data_dir);
 
-            let remotes = store.remote_addrs().unwrap_or_default();
+            let mut remotes = store.remote_addrs().unwrap_or_default();
+            // Registered phones have a single reconnect owner, including paused ones.
+            if let Ok(phones) = loop_core::view::phones(&store) {
+                remotes.retain(|s| !phones.iter().any(|p| p.serial==*s || p.id==*s));
+            }
             let info = tauri::async_runtime::block_on(ws::start(mgr.clone()))?;
             log::info!("ws server on 127.0.0.1:{}", info.port);
 
@@ -135,6 +142,7 @@ pub fn run() {
             ))?;
             tauri::async_runtime::spawn(sma_setup::phones::watch(app.handle().clone(), engine.clone()));
             exchange::init(db.with_added_extension("exchange"))?;
+            exchange::connect_events(store.clone());
             app.manage(creative::Inboxes::start(
                 db.with_added_extension("feishu.json"),
                 engine.core.clone().context("核心进程未启动")?,
@@ -142,6 +150,7 @@ pub fn run() {
                 engine.bus.clone(),
             ));
             app.manage(experience::start(store.clone()));
+            app.manage(support::start(store.clone(), &db.with_added_extension("diagnostic")));
             idle::start(engine.clone());
             // Loop 官方 routes follow what the platform charges (its discounts change over time).
             {
@@ -493,6 +502,7 @@ pub fn run() {
             loop_cmds::loop_resolve_goal,
             loop_cmds::loop_messages,
             loop_cmds::loop_new_thread,
+            loop_cmds::loop_merge_threads,
             loop_cmds::loop_delete_thread,
             loop_cmds::loop_evolution,
             loop_cmds::loop_experiment,
@@ -514,6 +524,10 @@ pub fn run() {
             idle_feedback::loop_learning_feedback,
             idle_feedback::loop_erase_feedback,
             idle_feedback::task_reports::loop_task_diagnostic,
+            support::loop_diagnostic,
+            cleanup::loop_cleanup_scan,
+            cleanup::loop_cleanup_open,
+            cleanup::loop_cleanup_delete,
             settings_cmds::loop_cloud_status,
             settings_cmds::loop_set_cloud_keys,
             settings_cmds::loop_settings,
@@ -551,6 +565,7 @@ pub fn run() {
             loop_cmds::loop_transfer_send,
             loop_cmds::loop_transfer_pull,
             loop_cmds::loop_transfers,
+            loop_cmds::loop_transfer_retry,
             loop_cmds::loop_transfer_cancel,
             loop_cmds::loop_transfer_clear,
             loop_cmds::loop_phone_ls,
@@ -611,6 +626,9 @@ pub fn run() {
             diagnose::loop_watch_app,
             app_knowledge::loop_app_knowledge,
             app_knowledge::loop_verify_navigation,
+            device_link::loop_device_health,
+            device_link::loop_device_events,
+            device_link::loop_review_submit,
             loop_cmds::loop_reboot_phone,
             loop_cmds::loop_open_logs,
             loop_cmds::loop_usb_to_wifi,
