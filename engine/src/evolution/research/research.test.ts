@@ -182,6 +182,10 @@ describe("未研究的失败运行", () => {
     write("a", "r-ok", failedRun("r-ok", "user", false).map((e) =>
       e.type === "RunFinished" ? ({ ...e, payload: { ...e.payload, outcome: "fail", prelim_failure_tag: null } } as AnyTrajectoryEvent) : e,
     ));
+    const shadow = failedRun("shadow");
+    Object.assign(shadow[0]!.payload, { origin: "shadow" });
+    write("a", "shadow", shadow);
+    write("a", "compensation", failedRun("compensation", "compensation"));
     write("a", "r-reval", failedRun("r-reval", "revalidation"));
     write("a", "r-running", failedRun("r-running").filter((e) => e.type !== "RunFinished"));
     // r-ok 实际是 success，改回来

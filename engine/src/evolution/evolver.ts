@@ -1,6 +1,8 @@
+import { mkdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { inconclusive, failedAfterReplay } from "../trajectory/learning-evidence.ts";
 import { matchesStep } from "../knowledge/revision.ts";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { readJson, readSnapshot, withSnapshot } from "../knowledge/persistence.ts";
 import type { AdmissionResult, KnowledgeStore } from "../knowledge/store.ts";
 import { observedProfiles } from "../knowledge/page-profile.ts";
@@ -42,26 +44,79 @@ interface LedgerEntry {
   attribution?: Attribution;
 }
 
+interface DeferredReview {
+  at: string;
+  kind: "review" | "attribution" | "research";
+  reason: "unconfigured" | "unavailable";
+}
+
 /** 已处理过的运行：保证同一次运行只入库一次（否则成功次数会被重复计入置信度）。 */
 export class ProcessedLedger {
   private readonly file: string;
-  private readonly done: Record<string, LedgerEntry>;
+  private done: Record<string, LedgerEntry>;
 
-  private constructor(file: string, done: Record<string, LedgerEntry>) {
+  private readonly pendingFile: string;
+  private pending: Record<string, DeferredReview>;
+
+  private constructor(file: string) {
     this.file = file;
-    this.done = done;
+    this.pendingFile = join(dirname(file), basename(file, ".json") + "-pending.json");
+    this.done = readJson(file, {});
+    this.pending = readJson(this.pendingFile, {});
   }
 
   static open(file: string): ProcessedLedger {
-    return readSnapshot(dirname(file), () => new ProcessedLedger(file, readJson(file, {})));
+    return readSnapshot(dirname(file), () => new ProcessedLedger(file));
   }
 
   has(runId: string): boolean {
-    return runId in this.done;
+    return Object.hasOwn(this.done, runId);
+  }
+
+  deferred(runId: string): DeferredReview | undefined {
+    return Object.hasOwn(this.pending, runId) ? this.pending[runId] : undefined;
+  }
+
+  defer(runIds: string[], kind: DeferredReview["kind"], reason: DeferredReview["reason"], now: number) {
+    if (!runIds.length) return;
+    this.pending = withSnapshot(dirname(this.file), writes => {
+      const entries = new Map(Object.entries(readJson<Record<string, DeferredReview>>(this.pendingFile, {})));
+      const done = readJson<Record<string, LedgerEntry>>(this.file, {});
+      for (const id of runIds) {
+        if (!Object.hasOwn(done, id)) entries.set(id, { kind, reason, at: new Date(now).toISOString() });
+      }
+      const pending = Object.fromEntries(entries);
+      writes.set(basename(this.pendingFile), JSON.stringify(pending, null, 2));
+      return pending;
+    });
+  }
+
+  /** 同一账本串行取得下一项，独立于知识库和快照的短事务。进程退出时 SQLite 自动释放写锁。 */
+  claim(runId: string): (() => void) | undefined {
+    const dir = dirname(this.file);
+    mkdirSync(dir, { recursive: true });
+    const db = new DatabaseSync(join(dir, "." + basename(this.file) + ".work.sqlite"));
+    try {
+      db.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      db.close();
+      if ((error as { errcode?: number }).errcode === 5 || (error as { code?: string }).code === "SQLITE_BUSY") return;
+      throw error;
+    }
+    try {
+      if (ProcessedLedger.open(this.file).has(runId)) {
+        db.close();
+        return;
+      }
+      return () => db.close();
+    } catch (error) {
+      db.close();
+      throw error;
+    }
   }
 
   get(runId: string): LedgerEntry | undefined {
-    return this.done[runId];
+    return this.has(runId) ? this.done[runId] : undefined;
   }
 
   /** 同时保存裁判记录：规则结论、模型结论与是否分歧（进化分册“裁判记录”）。 */
@@ -73,12 +128,18 @@ export class ProcessedLedger {
       ...(judgment ? { rule: judgment.rule, model: judgment.model, disagreement: judgment.disagreement, selfReported: judgment.selfReported, assistance: judgment.assistance, source: source ?? provenanceFor(judgment).source } : {}),
     };
     const merged = withSnapshot(dirname(this.file), writes => {
-      const entries = readJson<Record<string, LedgerEntry>>(this.file, {});
-      if (!Object.hasOwn(entries, runId)) entries[runId] = entry;
+      const done = readJson<Record<string, LedgerEntry>>(this.file, {});
+      const entries = Object.hasOwn(done, runId) ? done : { ...done, [runId]: entry };
       writes.set(basename(this.file), JSON.stringify(entries, null, 2));
+      const pending = readJson<Record<string, DeferredReview>>(this.pendingFile, {});
+      if (Object.hasOwn(pending, runId)) {
+        delete pending[runId];
+        writes.set(basename(this.pendingFile), JSON.stringify(pending, null, 2));
+      }
       return entries;
     });
-    Object.assign(this.done, merged);
+    this.done = merged;
+    delete this.pending[runId];
   }
 }
 
@@ -91,6 +152,7 @@ export async function abstractAll(opts: {
   trajectoryRoot: string;
   /** 桌面只处理刚结束的运行，不能用本次授权复核历史或影子轨迹。 */
   only?: { scope: Scope; runId: string };
+  maxRuns?: number;
   store: KnowledgeStore;
   ledger: ProcessedLedger;
   review?: ModelReview;
@@ -101,15 +163,23 @@ export async function abstractAll(opts: {
   now: number;
 }): Promise<EvolutionReport[]> {
   const reports: EvolutionReport[] = [];
-  for (const scope of opts.only ? [opts.only.scope] : listScopes(opts.trajectoryRoot)) {
-    for (const runId of opts.only ? [opts.only.runId] : listRuns(opts.trajectoryRoot, scope)) {
-      if (opts.ledger.has(runId)) continue;
-      const { events, corruptLines } = readRun(opts.trajectoryRoot, scope, runId);
-      const started = events.find((e) => e.type === "RunStarted");
-      const finished = events.find((e) => e.type === "RunFinished");
-      if (!started || !finished || corruptLines || started.payload.origin === "shadow" ||
-          started.payload.trigger === "revalidation" || finished.payload.outcome === "aborted") continue;
-
+  const candidates = opts.only ? [opts.only] : listScopes(opts.trajectoryRoot).flatMap(scope =>
+    listRuns(opts.trajectoryRoot, scope).filter(id => !opts.ledger.has(id)).map(runId => ({ scope, runId })));
+  // 限量时，缺模型或反复超时的一项不能长期阻塞后续运行。
+  if (opts.maxRuns !== undefined) {
+    candidates.sort((a, b) => (opts.ledger.deferred(a.runId)?.at ?? "").localeCompare(opts.ledger.deferred(b.runId)?.at ?? ""));
+  }
+  for (const { scope, runId } of candidates) {
+    if (opts.maxRuns !== undefined && reports.length >= opts.maxRuns) break;
+    if (opts.ledger.has(runId)) continue;
+    const { events, corruptLines } = readRun(opts.trajectoryRoot, scope, runId);
+    const started = events.find((e) => e.type === "RunStarted");
+    const finished = events.find((e) => e.type === "RunFinished");
+    if (!started || !finished || corruptLines || started.payload.origin === "shadow" ||
+        started.payload.trigger === "revalidation" || finished.payload.outcome === "aborted") continue;
+    const release = opts.ledger.claim(runId);
+    if (!release) continue;
+    try {
       const rule = judgeByRules(events);
       const usedPlaybook = started.payload.playbook_id;
       if (rule.pass && usedPlaybook && opts.store.playbook(usedPlaybook)?.outcomes.some(o => o.success && o.runId === runId)) {
@@ -121,7 +191,14 @@ export async function abstractAll(opts: {
           playbook: {id:usedPlaybook,created:false,success:true} });
         continue;
       }
-      const reviewed = opts.review && rule.pass ? await opts.review.review(runId, events, (ref) => readBlob(opts.trajectoryRoot, scope, ref)) : null;
+      let reviewed = null;
+      if (opts.review && rule.pass) {
+        try {
+          reviewed = await opts.review.review(runId, events, (ref) => readBlob(opts.trajectoryRoot, scope, ref));
+        } catch {
+          reviewed = { pass: false, unavailable: true, reason: "模型复核调用失败" };
+        }
+      }
       // 复核没做成（调用失败、超时）不是“不通过”：和没有复核一样，留待下次
       const unavailable = reviewed?.unavailable === true;
       const model = reviewed && !unavailable ? { pass: reviewed.pass, reason: reviewed.reason } : null;
@@ -138,7 +215,7 @@ export async function abstractAll(opts: {
       };
       if (rule.pass && !model) {
         if (unavailable) judgment.rule = { pass: true, reasons: [`模型复核没做成：${reviewed!.reason}`] };
-        // 没有复核就不记入已处理，配置好复核后还能再裁判
+        opts.ledger.defer([runId], "review", opts.review ? "unavailable" : "unconfigured", opts.now);
         reports.push({ runId, scope, judgment, admitted: [], dropped: [], awaitingReview: true });
         continue;
       }
@@ -245,7 +322,8 @@ export async function abstractAll(opts: {
       let attribution: Attribution | undefined;
       let attributionPending: { reason: string } | null = null;
       if (isFailure(events)) {
-        const detailed = await attributeFailureDetailed(runId, events, opts.failureReviewer);
+        const detailed = await attributeFailureDetailed(runId, events, opts.failureReviewer)
+          .catch(() => ({ status: "pending" as const, reason: "失败复核调用失败" }));
         if (detailed.status === "resolved") {
           attribution = detailed.attribution;
           if (!inconclusive(events)) {
@@ -256,6 +334,7 @@ export async function abstractAll(opts: {
         }
       }
       if (attributionPending) {
+        opts.ledger.defer([runId], "attribution", opts.failureReviewer ? "unavailable" : "unconfigured", opts.now);
         reports.push({
           runId, scope, judgment, admitted, dropped, awaitingReview: false,
           attributionPending: true, attributionReason: attributionPending.reason,
@@ -266,6 +345,8 @@ export async function abstractAll(opts: {
       }
       opts.ledger.add(runId, judgment.admit, opts.now, judgment, attribution);
       reports.push({ runId, scope, judgment, admitted, dropped, awaitingReview: false, ...(playbook ? { playbook } : {}), ...(negatives ? { negatives } : {}), ...(attribution ? { attribution } : {}) });
+    } finally {
+      release();
     }
   }
   return reports;

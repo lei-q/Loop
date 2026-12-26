@@ -2036,7 +2036,7 @@ async fn idle_session(
             (2, "skills.curator", json!({ "dryRun": false })),
             (3, "evolution.research", json!({ "limit": research_limit, "dryRun": false })),
             (4, "knowledge.revalidation_queue", Value::Object(queue_params)),
-            (5, "evolution.cycle", json!({ "dryRun": false })),
+            (5, "evolution.cycle", json!({ "dryRun": false, "maxRuns": research_limit })),
         ];
         let mut curator: std::result::Result<Value, String> = Err("引擎没有应答".into());
         let mut research: std::result::Result<Value, String> = Err("引擎没有应答".into());
@@ -4664,6 +4664,7 @@ while read -r line; do
     *'"id":6'*) printf '%s\n' '{"jsonrpc":"2.0","id":6,"result":{"report":{"ran":false}}}' ;;
     *'"id":4'*) printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"jobs":[{"playbookId":"pb-1","taskText":"搜索“测试”","app":"com.xingin.xhs","reasons":["stale"]}]}}' ;;
     *'"id":5'*)
+      case "$line" in *'"maxRuns":3'*) ;; *) exit 5;; esac
       printf '%s\n' '{"jsonrpc":"2.0","id":90,"method":"feedback.evolution","params":{"packageId":"pkg-0123456789abcdef","createdAt":"2026-12-17T02:00:00.000Z","schema":1,"package":{"schema":1,"kind":"evolution_cycle"}}}'
       printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"report":{"cycleId":"cyc-1","processed":0,"reportQueued":true}}}' ;;
   esac

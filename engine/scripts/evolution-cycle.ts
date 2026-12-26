@@ -26,7 +26,7 @@ if (argv.includes("--help") || argv.includes("-h")) {
       "  --trajectory <目录>  轨迹目录（默认 trajectory-dev）",
       "  --knowledge <目录>   知识库目录（默认 knowledge-dev）",
       "  --state <目录>       周期状态目录（默认 evolution-dev）",
-      "  --max-runs <n>       一次最多处理多少条运行",
+      "  --max-runs <n>       每次最多复核的运行数，统计包含全部已结束任务",
       "  --rebuild            重建分析账本与快照（不删轨迹、知识或人工审核过的提案）",
       "  --dry-run            只打印摘要，不写知识、不改提案、不入 outbox",
       "  --no-models          不调用模型复核（规则通过的成功运行留待复核）",
@@ -77,7 +77,7 @@ const { report, analysis } = await runEvolutionCycle({
   rebuild,
   ...(review ? { review } : {}),
   ...(failureReviewer ? { failureReviewer } : {}),
-  ...(maxRuns !== undefined && Number.isFinite(maxRuns) ? { maxRuns } : {}),
+  ...(maxRuns !== undefined ? { maxRuns } : {}),
 });
 console.log(`周期 ${report.cycleId}：处理 ${report.processed} 条，入库 ${report.admitted} 条，待复核 ${report.awaitingReview} 条，归因待研究 ${report.awaitingAttribution} 条`);
 console.log(`快照：${analysis.snapshot.runs} 条运行（成功 ${analysis.snapshot.success} / 失败 ${analysis.snapshot.failure} / 中止 ${analysis.snapshot.aborted}），失败簇 ${analysis.failureClusters.length} 个，新建提案 ${report.proposalsCreated} 条，上报包 ${report.reportQueued ? "已写 outbox" : "未写"}`);

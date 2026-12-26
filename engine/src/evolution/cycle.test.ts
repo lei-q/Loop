@@ -9,6 +9,7 @@ import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
 import { TrajectoryWriter } from "../trajectory/writer.ts";
 import { effectsFor, runEvolutionCycle } from "./cycle.ts";
 import { summarizeRun } from "./telemetry.ts";
+import { ProcessedLedger } from "./evolver.ts";
 import { ProposalQueue } from "./proposals.ts";
 
 const NOW = Date.parse("2026-12-17T02:00:00.000Z");
@@ -156,6 +157,90 @@ describe("进化周期入口（Task 5）", () => {
     const processedFile = join(state, "processed.json");
     const processed = existsSync(processedFile) ? JSON.parse(readFileSync(processedFile, "utf8")) : {};
     assert.deepEqual(Object.keys(processed), []);
+  });
+
+  test("限量扫描轮转待处理任务，保存待复核原因并在重启后补齐", async () => {
+    const { traj, knowledge, state } = tmp();
+    writeRun(traj, "a", "success", null);
+    writeRun(traj, "b", "fail", null);
+    writeRun(traj, "c", "success", null);
+    const pkgs: TelemetryPackage[] = [];
+    const opts = {
+      trajectoryRoot: traj,
+      knowledgeDir: knowledge,
+      stateDir: state,
+      now: NOW,
+      reporter: fakeReporter(pkgs),
+      maxRuns: 1,
+    };
+    const ledger = () => ProcessedLedger.open(join(state, "processed.json"));
+    await assert.rejects(runEvolutionCycle({ ...opts, maxRuns: -1 }), /上限/);
+    assert.equal((await runEvolutionCycle({ ...opts, dryRun: true })).report.processed, 1);
+    assert.equal(existsSync(state), false);
+    for (let i = 0; i < 3; i++) {
+      const result = await runEvolutionCycle({ ...opts, now: NOW + i });
+      assert.equal(result.report.processed, 1);
+      assert.equal(result.analysis.snapshot.runs, 3);
+      assert.equal(pkgs[i]?.cases.length, 3);
+    }
+    assert.equal(ledger().deferred("a")?.kind, "review");
+    assert.equal(ledger().deferred("b")?.kind, "attribution");
+    assert.equal(ledger().deferred("c")?.reason, "unconfigured");
+    const review = {
+      review: async () => {
+        throw Error("private");
+      },
+    };
+    assert.equal((await runEvolutionCycle({ ...opts, review, now: NOW + 4 })).report.awaitingReview, 1);
+    assert.equal(ledger().deferred("a")?.reason, "unavailable");
+    assert.doesNotMatch(readFileSync(join(state, "processed-pending.json"), "utf8"), /private|13812345678/);
+    const complete = await runEvolutionCycle({
+      ...opts,
+      review: pass,
+      failureReviewer: failTag,
+      maxRuns: 3,
+      now: NOW + 5,
+    });
+    assert.equal(complete.report.processed, 3);
+    for (const id of ["a", "b", "c"]) {
+      assert.ok(ledger().has(id));
+      assert.equal(ledger().deferred(id), undefined);
+    }
+    assert.equal((await runEvolutionCycle(opts)).report.processed, 0);
+    assert.equal(JSON.parse(readFileSync(join(state, "cycle-report.json"), "utf8")).cycleId, complete.report.cycleId);
+  });
+
+  test("并发扫描同一运行只调用一次复核，另一个周期仍能保存新增摘要", async () => {
+    const { traj, knowledge, state } = tmp();
+    writeRun(traj, "first", "success", null);
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    let calls = 0;
+    const review = {
+      review: async () => {
+        calls++;
+        await gate;
+        return { pass: true, reason: "ok" };
+      },
+    };
+    const opts = { trajectoryRoot: traj, knowledgeDir: knowledge, stateDir: state, now: NOW, review };
+    const first = runEvolutionCycle(opts);
+    assert.equal(calls, 1);
+    writeRun(traj, "second", "success", null);
+    const concurrent = await runEvolutionCycle({ ...opts, now: NOW + 1 });
+    assert.equal(concurrent.analysis.snapshot.runs, 2);
+    resume();
+    await first;
+    assert.equal(calls, 1);
+    assert.equal(
+      JSON.parse(readFileSync(join(state, "snapshot.json"), "utf8")).generatedAt,
+      concurrent.report.startedAt,
+    );
+    await runEvolutionCycle({ ...opts, now: NOW + 2 });
+    assert.equal(calls, 2);
+    assert.equal(JSON.parse(readFileSync(join(state, "snapshot.json"), "utf8")).runs, 2);
   });
 
   test("上报失败只记 warnings，不中断周期", async () => {

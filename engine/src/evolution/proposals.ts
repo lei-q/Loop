@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { withSnapshot } from "../knowledge/persistence.ts";
+import { basename, dirname } from "node:path";
 
 /**
  * 提案队列（方案 §18.4、P2-13）：系统对自己无权修改的部分提出建议，由人或维护方决定。
@@ -82,6 +83,17 @@ export class ProposalQueue {
     };
     this.items.set(id, proposal);
     return proposal;
+  }
+
+  /** 研究模型应答时重新合并队列，保留等待期间完成的审核和周期新增项。 */
+  append(file: string, input: Parameters<ProposalQueue["create"]>[0]): Proposal {
+    return withSnapshot(dirname(file), writes => {
+      const current = ProposalQueue.open(file);
+      const proposal = current.create(input);
+      writes.set(basename(file), JSON.stringify(current.list(), null, 2));
+      this.items.set(proposal.id, proposal);
+      return proposal;
+    });
   }
 
   /** 批量创建：逐条走 create，保留内容去重；返回每条对应的提案。 */

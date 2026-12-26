@@ -401,11 +401,18 @@ export class Engine {
       if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
       const { limit, dryRun } = raw as { limit: number; dryRun: boolean };
       const models = this.models;
-      if (!models || !(models.roles.evolution ?? models.roles.learning)) {
-        throw new RpcError(RPC_ERRORS.refused, "没有配置 evolution 或 learning 模型角色，无法做失败研究");
-      }
       const now = Date.now();
       const dir = join(this.hello.dataDir, "evolution");
+      const root = join(this.hello.dataDir, "trajectory");
+      const ledgerFile = join(dir, "research-processed.json");
+      if (!models || !(models.roles.evolution ?? models.roles.learning)) {
+        if (!dryRun) {
+          const ledger = ProcessedLedger.open(ledgerFile);
+          const pending = unprocessedFailedRuns(root, ledger, 100);
+          ledger.defer(pending.map(c => c.runId), "research", "unconfigured", now);
+        }
+        throw new RpcError(RPC_ERRORS.refused, "没有配置 evolution 或 learning 模型角色，无法做失败研究");
+      }
       const reply = (report: Record<string, unknown>) => {
         const out = { report };
         assertMessage("evolution.research.reply", out);
@@ -422,8 +429,6 @@ export class Engine {
           return reply({ at: now, ran: false, dryRun: false, reason: "not_due", processed: 0, failed: 0, remaining: 0, results: [] });
         }
       }
-      const root = join(this.hello.dataDir, "trajectory");
-      const ledgerFile = join(dir, "research-processed.json");
       const ledger = ProcessedLedger.open(ledgerFile);
       const max = Math.max(0, Math.min(Math.floor(limit), 10));
       const allCandidates = unprocessedFailedRuns(root, ledger, 100);
@@ -445,7 +450,7 @@ export class Engine {
           cost: r.cost,
         });
       }
-      const remaining = unprocessedFailedRuns(root, ledger, 100).length;
+      const remaining = unprocessedFailedRuns(root, ProcessedLedger.open(ledgerFile), 100).length;
       if (!dryRun) {
         const prev = readResearchState(stateFile);
         writeResearchState(stateFile, { lastRunAt: now, runCount: prev.runCount + 1 });
@@ -816,7 +821,13 @@ export class Engine {
       const models = this.models;
       // 只有显式配置了学习/进化角色才做反思（低频角色单独配；不拿执行决策模型去猜）。
       const learning = models?.roles.learning ?? models?.roles.evolution;
-      if (!models || !learning) return;
+      if (!models || !learning) {
+        if (result.outcome === "fail") {
+          const ledger = ProcessedLedger.open(join(this.hello.dataDir, "evolution", "research-processed.json"));
+          ledger.defer([req.runId], "research", "unconfigured", Date.now());
+        }
+        return;
+      }
       const router = new ModelRouter({ ...models, roles: { ...models.roles, learning } }, piClient);
       await reflectOnRun({ model: router, events, memory, now: Date.now(), runId: req.runId, app: app || null });
       // 失败研究（P4）：失败运行交研究 worker 产出根因/技能补丁/提案；按 runId 幂等。
@@ -834,22 +845,30 @@ export class Engine {
     if (!models || !role) return null;
     const dir = join(this.hello.dataDir, "evolution");
     const ledger = ProcessedLedger.open(join(dir, "research-processed.json"));
-    if (!dryRun && ledger.has(runId)) return null;
-    const router = new ModelRouter({ ...models, roles: { ...models.roles, evolution: role } }, piClient);
-    const skills = SkillManager.open(join(this.hello.dataDir, "skills"));
-    const proposalFile = join(dir, "proposals.json");
-    const r = await researchRun({
-      model: router,
-      events,
-      now: Date.now(),
-      runId,
-      skills,
-      proposals: { queue: ProposalQueue.open(proposalFile), file: proposalFile },
-      ...(clusterNote ? { digest: { background: clusterNote } } : {}),
-      ...(dryRun ? { dryRun: true } : {}),
-    });
-    if (r.ok && !dryRun) ledger.add(runId, true, Date.now());
-    return r;
+    const release = dryRun ? undefined : ledger.claim(runId);
+    if (!dryRun && !release) return null;
+    try {
+      const router = new ModelRouter({ ...models, roles: { ...models.roles, evolution: role } }, piClient);
+      const skills = SkillManager.open(join(this.hello.dataDir, "skills"));
+      const proposalFile = join(dir, "proposals.json");
+      const r = await researchRun({
+        model: router,
+        events,
+        now: Date.now(),
+        runId,
+        skills,
+        proposals: { queue: ProposalQueue.open(proposalFile), file: proposalFile },
+        ...(clusterNote ? { digest: { background: clusterNote } } : {}),
+        ...(dryRun ? { dryRun: true } : {}),
+      });
+      if (!dryRun) {
+        if (r.ok && !r.proposalError) ledger.add(runId, true, Date.now());
+        else ledger.defer([runId], "research", "unavailable", Date.now());
+      }
+      return r;
+    } finally {
+      release?.();
+    }
   }
 
   /** 技能说明层召回（P3）：按当前 app 取可用技能的说明，进规划提示词；影子与复验不注入。 */

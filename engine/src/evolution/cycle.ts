@@ -3,8 +3,8 @@ import { navigationIntent } from "./navigation-skills.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import { effectKey, type Opportunity, type Effect } from "../feedback/effect.ts";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readJson, readSnapshot, withSnapshot } from "../knowledge/persistence.ts";
+import { join } from "node:path";
 import { buildTelemetryPackage, type FileOutboxReporter, type TelemetryPackage, type TrajectoryReporter } from "../feedback/telemetry.ts";
 import { KnowledgeStore } from "../knowledge/store.ts";
 import type { AnyTrajectoryEvent, Scope } from "../trajectory/events.ts";
@@ -13,7 +13,7 @@ import { analyzeSummaries, type AnalysisResult } from "./analyzer.ts";
 import type { FailureReviewer } from "./attribution.ts";
 import type { ModelReview, SketchResolver } from "./abstraction.ts";
 import { abstractAll, ProcessedLedger } from "./evolver.ts";
-import { proposalsFromAnalysis, type ProposalDraft } from "./proposal-trigger.ts";
+import { proposalsFromAnalysis } from "./proposal-trigger.ts";
 import { ProposalQueue } from "./proposals.ts";
 import { buildSnapshot, summarizeRun, type RunSummary } from "./telemetry.ts";
 
@@ -37,7 +37,7 @@ export interface EvolutionCycleOptions {
   reporter?: TrajectoryReporter;
   /** 旧轨迹没有骨架摘要时从控件树重算。 */
   sketchFor?: (scope: Scope) => SketchResolver;
-  /** 一次最多处理多少条未统计的运行。 */
+  /** 每轮最多复核的运行数。统计保留全部已结束运行，防止遗漏分母。 */
   maxRuns?: number;
   /** 只打印摘要，不写知识、不改提案状态、不入 outbox。 */
   dryRun?: boolean;
@@ -75,28 +75,11 @@ function ledgerPath(stateDir: string): string {
   return join(stateDir, "analysis-ledger.json");
 }
 
-function readJson<T>(file: string, fallback: T): T {
-  if (!existsSync(file)) return fallback;
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJsonAtomic(file: string, data: unknown): void {
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2));
-  renameSync(tmp, file);
-}
-
 /** 读已结束的运行并按 runId 生成摘要（未结束的跳过）。 */
-function readSummaries(trajectoryRoot: string, limit?: number): Array<{ summary: RunSummary; events: AnyTrajectoryEvent[] }> {
+function readSummaries(trajectoryRoot: string): Array<{ summary: RunSummary; events: AnyTrajectoryEvent[] }> {
   const out: Array<{ summary: RunSummary; events: AnyTrajectoryEvent[] }> = [];
   for (const scope of listScopes(trajectoryRoot)) {
     for (const runId of listRuns(trajectoryRoot, scope)) {
-      if (limit !== undefined && out.length >= limit) return out;
       const { events, corruptLines } = readRun(trajectoryRoot, scope, runId);
       if (corruptLines) continue;
       const summary = summarizeRun({ runId, events });
@@ -301,6 +284,9 @@ function runTelemetry(rows: ReturnType<typeof authorizedRuns>, now: number, samp
 }
 
 export async function runEvolutionCycle(opts: EvolutionCycleOptions): Promise<{ report: CycleReport; analysis: AnalysisResult }> {
+  if (opts.maxRuns !== undefined && (!Number.isSafeInteger(opts.maxRuns) || opts.maxRuns < 0)) {
+    throw new Error("周期处理上限必须是非负整数");
+  }
   const startedAt = new Date(opts.now).toISOString();
   const cycleId = `cyc-${createHash("sha256").update(`${opts.now}`).digest("hex").slice(0, 12)}`;
   const warnings: string[] = [];
@@ -319,6 +305,7 @@ export async function runEvolutionCycle(opts: EvolutionCycleOptions): Promise<{ 
         trajectoryRoot: opts.trajectoryRoot,
         store,
         ledger: ProcessedLedger.open(join(stateDir, "processed.json")),
+        maxRuns: opts.maxRuns,
         ...(opts.review ? { review: opts.review } : {}),
         ...(opts.failureReviewer ? { failureReviewer: opts.failureReviewer } : {}),
         ...(opts.sketchFor ? { sketchFor: opts.sketchFor } : {}),
@@ -335,58 +322,58 @@ export async function runEvolutionCycle(opts: EvolutionCycleOptions): Promise<{ 
     warnings.push("知识库目录打不开，跳过抽象入库");
   }
 
-  // 2. 读摘要 + 分析账本增量（rebuild 时重建）
-  const ledgerFile = ledgerPath(stateDir);
-  const previous: AnalysisLedger = dryRun || opts.rebuild ? { runs: {} } : readJson<AnalysisLedger>(ledgerFile, { runs: {} });
+  // 2. 只读取一次，耗时的模型调用和上报均在快照事务外。
   const seen = readSummaries(opts.trajectoryRoot);
   if (dryRun && !opts.skipAbstract) {
     const ledger = ProcessedLedger.open(join(stateDir, "processed.json"));
-    processed = seen.filter(({ summary }) => !ledger.has(summary.runId)).length;
+    processed = seen.filter(({ summary, events }) => {
+      const start = events.find(e => e.type === "RunStarted");
+      return start && start.payload.origin !== "shadow" && start.payload.trigger !== "revalidation" &&
+        summary.outcome !== "aborted" && !ledger.has(summary.runId);
+    }).slice(0, opts.maxRuns).length;
   }
-  const runs: Record<string, RunSummary> = { ...previous.runs };
-  for (const { summary } of seen) runs[summary.runId] = summary;
-  const summaries = Object.values(runs).sort((a, b) => a.runId.localeCompare(b.runId));
-  const analysis = analyzeSummaries(summaries, startedAt);
-
-  // 3. 提案草稿（同一 key + trigger 重跑只得到同一条）
-  let drafts: ProposalDraft[] = [];
-  try {
-    drafts = proposalsFromAnalysis({
-      analysis,
-      createdAt: startedAt,
-      expiresAt: new Date(opts.now + (opts.proposalTtlDays ?? 14) * 86_400_000).toISOString(),
-      ...(opts.minRuns !== undefined ? { minRuns: opts.minRuns } : {}),
-      ...(opts.minApps !== undefined ? { minApps: opts.minApps } : {}),
-    });
-  } catch (e) {
-    warnings.push(`提案触发失败：${e instanceof Error ? e.message : String(e)}`);
-  }
-
-  // 4. 落盘（dryRun 只读）
   let proposalsCreated = 0;
   let reportQueued = false;
-  if (!dryRun) {
-    writeJsonAtomic(ledgerFile, { runs } satisfies AnalysisLedger);
-    writeJsonAtomic(join(stateDir, "snapshot.json"), analysis.snapshot);
-    writeJsonAtomic(join(stateDir, "failure-clusters.json"), analysis.failureClusters);
-    const proposalFile = join(stateDir, "proposals.json");
-    try {
-      const queue = ProposalQueue.open(proposalFile);
-      const before = new Set(queue.list().map((p) => p.id));
-      const made = queue.createMany(drafts);
-      proposalsCreated = made.filter((p) => !before.has(p.id)).length;
-      queue.expireAndSave(proposalFile, startedAt);
-    } catch (e) {
-      warnings.push(`提案队列落盘失败：${e instanceof Error ? e.message : String(e)}`);
-    }
-    if (opts.reporter) {
+  function snapshot(writes?: Map<string, string>) {
+    const previous = opts.rebuild ? {} : readJson<AnalysisLedger>(ledgerPath(stateDir), { runs: {} }).runs;
+    const runs = new Map(Object.entries(previous));
+    for (const { summary } of seen) runs.set(summary.runId, summary);
+    const last = readJson<{ generatedAt: string } | null>(join(stateDir, "snapshot.json"), null);
+    const stale = !!last && last.generatedAt > startedAt;
+    const analysis = analyzeSummaries([...runs.values()], stale ? last.generatedAt : startedAt);
+    if (writes && stale) return { analysis, stale };
+    if (writes) {
+      writes.set("analysis-ledger.json", JSON.stringify({ runs: Object.fromEntries(runs) }, null, 2));
+      writes.set("snapshot.json", JSON.stringify(analysis.snapshot, null, 2));
+      writes.set("failure-clusters.json", JSON.stringify(analysis.failureClusters, null, 2));
       try {
-        const pkg = buildCyclePackage(opts, analysis, startedAt);
-        const r = await opts.reporter.enqueueOrUpload(pkg);
-        reportQueued = r !== "disabled";
+        const drafts = proposalsFromAnalysis({
+          analysis,
+          createdAt: startedAt,
+          expiresAt: new Date(opts.now + (opts.proposalTtlDays ?? 14) * 86_400_000).toISOString(),
+          ...(opts.minRuns !== undefined ? { minRuns: opts.minRuns } : {}),
+          ...(opts.minApps !== undefined ? { minApps: opts.minApps } : {}),
+        });
+        const queue = ProposalQueue.open(join(stateDir, "proposals.json"));
+        const before = queue.list().length;
+        queue.createMany(drafts);
+        queue.expire(startedAt);
+        proposalsCreated = queue.list().length - before;
+        writes.set("proposals.json", JSON.stringify(queue.list(), null, 2));
       } catch (e) {
-        warnings.push(`上报包失败：${e instanceof Error ? e.message : String(e)}`);
+        warnings.push("提案处理失败：" + (e instanceof Error ? e.message : String(e)));
       }
+    }
+    return { analysis, stale };
+  }
+  const { analysis, stale } = dryRun ? readSnapshot(stateDir, () => snapshot()) : withSnapshot(stateDir, snapshot);
+  if (!dryRun && !stale && opts.reporter) {
+    try {
+      const pkg = buildCyclePackage(seen, analysis, startedAt);
+      const r = await opts.reporter.enqueueOrUpload(pkg);
+      reportQueued = r !== "disabled";
+    } catch (e) {
+      warnings.push(`上报包失败：${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -404,7 +391,10 @@ export async function runEvolutionCycle(opts: EvolutionCycleOptions): Promise<{ 
     reportQueued,
     warnings,
   };
-  if (!dryRun) writeJsonAtomic(join(stateDir, "cycle-report.json"), report);
+  if (!dryRun) withSnapshot(stateDir, writes => {
+    const last = readJson<CycleReport | null>(join(stateDir, "cycle-report.json"), null);
+    if (!last || last.startedAt <= startedAt) writes.set("cycle-report.json", JSON.stringify(report, null, 2));
+  });
   return { report, analysis };
 }
 
@@ -417,8 +407,8 @@ function openStore(knowledgeDir: string): KnowledgeStore | null {
 }
 
 /** 组装脱敏上报包：失败运行优先，成功运行按上限抽样（只取已经结束的运行）。 */
-function buildCyclePackage(opts: EvolutionCycleOptions, analysis: AnalysisResult, createdAt: string): TelemetryPackage {
-  const runs = readSummaries(opts.trajectoryRoot)
+function buildCyclePackage(rows: ReturnType<typeof readSummaries>, analysis: AnalysisResult, createdAt: string): TelemetryPackage {
+  const runs = rows
     .filter(({ summary }) => summary.outcome === "fail" || summary.outcome === "success")
     .map(({ summary, events }) => ({ runId: summary.runId, events, outcome: summary.outcome as "success" | "fail" }));
   return buildTelemetryPackage({ analysis, runs, createdAt });

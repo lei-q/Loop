@@ -178,14 +178,13 @@ export async function researchRun(input: ResearchInput): Promise<ResearchResult>
   if (parsed.proposal && input.proposals) {
     try {
       const ttl = input.proposalTtlDays ?? 14;
-      const p = input.proposals.queue.create({
+      const p = input.proposals.queue.append(input.proposals.file, {
         kind: parsed.proposal.kind,
         createdAt: new Date(input.now).toISOString(),
         evidence: { runIds: [input.runId], summary: parsed.proposal.summary || parsed.summary },
         trigger: parsed.proposal.trigger,
         expiresAt: new Date(input.now + ttl * 86_400_000).toISOString(),
       });
-      input.proposals.queue.save(input.proposals.file);
       base.proposalId = p.id;
     } catch (e) {
       base.proposalError = e instanceof Error ? e.message : String(e);
@@ -211,12 +210,14 @@ export function unprocessedFailedRuns(
     for (const runId of listRuns(trajectoryRoot, scope)) {
       if (out.length >= limit) return out;
       if (ledger.has(runId)) continue;
-      const { events } = readRun(trajectoryRoot, scope, runId);
+      const { events, corruptLines } = readRun(trajectoryRoot, scope, runId);
+      if (corruptLines) continue;
       const fin = events.find((e) => e.type === "RunFinished");
       if (!fin || fin.type !== "RunFinished") continue; // 仍在进行
       if (fin.payload.outcome !== "fail") continue; // 失败研究只处理失败
       const started = events.find((e) => e.type === "RunStarted");
-      if (started && started.type === "RunStarted" && (started.payload.trigger === "revalidation" || started.payload.trigger === "submission")) continue;
+      if (!started || started.payload.origin === "shadow" || started.payload.origin === "revalidation" ||
+          !["user", "daily_plan"].includes(started.payload.trigger)) continue;
       out.push({ scope, runId, events });
     }
   }

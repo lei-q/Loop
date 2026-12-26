@@ -12,6 +12,7 @@ import { RPC_ERRORS, RpcEndpoint, RpcError } from "../../src/shared/rpc.ts";
 import { TrajectoryWriter } from "../../src/trajectory/writer.ts";
 import type { Scope } from "../../src/trajectory/events.ts";
 import { FakeBackend, HostFloor, type DeviceBackend } from "./backend.ts";
+import { ProcessedLedger } from "../../src/evolution/evolver.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
 import { MemoryStore } from "../../src/memory/store.ts";
 import { SkillManager } from "../../src/skills/manager.ts";
@@ -437,6 +438,23 @@ describe("假宿主 × 引擎：失败研究（P4）", () => {
     await assert.rejects(() => conn.host.request("evolution.research", { limit: 3, dryRun: true }), /没有配置 evolution 或 learning/);
   });
 
+  test("缺少研究角色时，正式扫描只登记有效失败任务，重启可查", async () => {
+    const conn = await connect();
+    const dir = join(conn.dataDir, "trajectory", "user", "runs", "missing");
+    mkdirSync(dir, { recursive: true });
+    const events = [
+      { type: "RunStarted", payload: { trigger: "daily_plan", origin: "job" } },
+      { type: "RunFinished", payload: { outcome: "fail" } },
+    ];
+    writeFileSync(join(dir, "events.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n");
+    const ledger = () => ProcessedLedger.open(join(conn.dataDir, "evolution", "research-processed.json"));
+    for (const dryRun of [true, false]) {
+      await assert.rejects(conn.host.request("evolution.research", { limit: 3, dryRun }), /没有配置 evolution 或 learning/);
+      assert.equal(ledger().has("missing"), false);
+      assert.equal(ledger().deferred("missing")?.kind, dryRun ? undefined : "research");
+    }
+  });
+
   test("dryRun 返回空报告；非 dryRun 首次只记时钟（first_seen）", async () => {
     const conn = await connect({ modelRoutes: routesWithLearning });
     const dry = (await conn.host.request("evolution.research", { limit: 3, dryRun: true })) as {
@@ -455,7 +473,7 @@ describe("假宿主 × 引擎：失败研究（P4）", () => {
 
   test("evolution.cycle：dryRun 返回空快照；非 dryRun 首次只记时钟（first_seen）", async () => {
     const conn = await connect({ modelRoutes: routesWithLearning });
-    const dry = (await conn.host.request("evolution.cycle", { dryRun: true })) as {
+    const dry = (await conn.host.request("evolution.cycle", { dryRun: true, maxRuns: 3 })) as {
       report: { dryRun: boolean; ran: boolean; processed: number; failureClusters: number };
     };
     assert.equal(dry.report.ran, false, "dryRun 的 ran 为 false");
