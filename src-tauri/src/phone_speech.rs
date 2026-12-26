@@ -15,6 +15,8 @@ use tokio::{
 };
 
 const RATE: usize = 16000;
+// 系统混音随手机媒体音量衰减。采集流只做低电平检测，增益留给离线识别器。
+const SPEECH_FLOOR: u16 = 48;
 #[derive(Default)]
 struct Segmenter {
     first: Option<(u64, u64)>,
@@ -64,7 +66,7 @@ impl Segmenter {
                 self.start_ms = packet_ms + i as u64 / 96;
             }
             self.samples.extend_from_slice(&value.to_le_bytes());
-            if value.unsigned_abs() > 200 {
+            if value.unsigned_abs() > SPEECH_FLOOR {
                 self.quiet = 0;
                 self.voiced += 1;
             } else {
@@ -264,6 +266,64 @@ mod tests {
                 .is_empty()
         );
         assert!(segments.flush().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn quiet_system_mix_is_segmented_but_background_noise_is_not() -> Result<()> {
+        for (level, expected) in [(12i16, 0), (80i16, 1)] {
+            let mut segments = Segmenter::default();
+            let samples = level.to_le_bytes().repeat(96_000);
+            assert!(segments.push(&frame(&samples, 0))?.is_empty());
+            let clips = segments.push(&frame(&[0; 96_000], 1_000_000))?;
+            assert_eq!(clips.len(), expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated Android 11+ fixture playing repeated synthetic Mandarin and a local SenseVoice model"]
+    async fn streamed_mandarin() -> Result<()> {
+        use loop_device::audio::AudioPlayer;
+        let serial = std::env::var("LOOP_AUDIO_PHONE_A")?;
+        let mut recognizer = Recognizer::start(&loop_core::settings::path()).await?;
+        let player = AudioPlayer::new(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/scrcpy-server"),
+        );
+        player.start(&serial).await?;
+        let (mut frames, stopped) = player.speech_frames(&serial)?;
+        eprintln!("speech-fixture-ready");
+        let mut count = 0;
+        let mut recognized = 0;
+        let mut previous = 0;
+        let mut segments = Segmenter::default();
+        let result = timeout(Duration::from_secs(28), async {
+            while recognized < 2 {
+                let frame = frames.recv().await?;
+                for clip in segments.push(&frame)? {
+                    ensure!(
+                        clip.start_ms + 1 >= previous && clip.end_ms > clip.start_ms,
+                        "音频时间不连续"
+                    );
+                    previous = clip.end_ms;
+                    count += 1;
+                    let text = recognizer.text(&clip).await?;
+                    if text.contains("语音识别") && text.contains("下载") {
+                        recognized += 1;
+                    }
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        let (bytes, loud) = player.stats();
+        player.stop();
+        ensure!(stopped.is_cancelled() && player.current().is_none());
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        eprintln!(
+            "streamed bytes={bytes} loud_samples={loud} segments={count} recognized={recognized}"
+        );
+        result.context("未取得两段匹配的测试语音")??;
         Ok(())
     }
 

@@ -24,6 +24,10 @@ while header := sys.stdin.buffer.read(4):
     if len(data) != length:
         break
     samples = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+    # Keep the desktop playback level independent of recognition gain.
+    peak = float(np.max(np.abs(samples), initial=0.0))
+    if 0 < peak < 0.25:
+        samples *= min(32.0, 0.25 / peak)
     stream = recognizer.create_stream()
     stream.accept_waveform(16000, samples)
     recognizer.decode_stream(stream)
