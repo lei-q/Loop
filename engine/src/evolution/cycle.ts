@@ -1,3 +1,4 @@
+import { trafficSource, trafficCounts } from "../feedback/traffic.ts";
 import { rootOperationOf } from "../feedback/cloud-contract.ts";
 import { navigationIntent } from "./navigation-skills.ts";
 import { templateOf } from "../knowledge/playbook.ts";
@@ -76,7 +77,7 @@ function ledgerPath(stateDir: string): string {
 }
 
 /** 读已结束的运行并按 runId 生成摘要（未结束的跳过）。 */
-function readSummaries(trajectoryRoot: string): Array<{ summary: RunSummary; events: AnyTrajectoryEvent[] }> {
+export function readSummaries(trajectoryRoot: string): Array<{ summary: RunSummary; events: AnyTrajectoryEvent[] }> {
   const out: Array<{ summary: RunSummary; events: AnyTrajectoryEvent[] }> = [];
   for (const scope of listScopes(trajectoryRoot)) {
     for (const runId of listRuns(trajectoryRoot, scope)) {
@@ -93,7 +94,7 @@ function readSummaries(trajectoryRoot: string): Array<{ summary: RunSummary; eve
 export function authorizedRuns(root: string, sinceMs: number, now: number) {
   return readSummaries(root).filter(({summary,events}) => {
     const start = events.find(e => e.type === "RunStarted");
-    return start && start.payload.trigger !== "revalidation" && start.payload.origin !== "shadow" &&
+    return start && trafficSource(events) !== null &&
       Date.parse(start.ts) >= sinceMs && Date.parse(summary.at) <= now;
   });
 }
@@ -233,14 +234,7 @@ export function feedbackSnapshots(
   const valid = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
   for (const row of rows) {
     const start = row.events.find((e) => e.type === "RunStarted")?.payload;
-    if (
-      !start ||
-      start.read_only ||
-      start.demonstration_run_id ||
-      start.trigger === "compensation" ||
-      start.trigger === "submission"
-    )
-      continue;
+    if (!start || !trafficSource(row.events)) continue;
     if (app && (start.target_app ?? row.summary.app) !== app) continue;
     const loop = start.loop_version && valid.test(start.loop_version) ? start.loop_version : "0.0.0";
     const observed = start.app_environment?.version;
@@ -259,27 +253,26 @@ export function feedbackSnapshots(
 
 function runTelemetry(rows: ReturnType<typeof authorizedRuns>, now: number, samples: boolean): TelemetryPackage {
   const createdAt = new Date(now).toISOString();
-  const summaries = rows.map(({ summary, events }) => {
-    const target = events.find((e) => e.type === "RunStarted")?.payload.target_app;
-    const rootOperation = samples && summary.outcome === "fail" ? rootOperationOf(events) : null;
-    return { ...summary, app: target ?? summary.app, rootOperation };
-  });
+  const traffic = trafficCounts();
+  const summaries: RunSummary[] = [];
+  const runs: Array<{ runId: string; events: AnyTrajectoryEvent[]; outcome: "success" | "fail" }> = [];
+  const seen = new Set<string>();
+  for (const { summary, events } of [...rows].sort((a, b) => b.summary.at.localeCompare(a.summary.at))) {
+    const source = trafficSource(events);
+    const { outcome, runId } = summary;
+    if (!source || seen.has(runId)) continue;
+    seen.add(runId);
+    traffic[source]++;
+    const target = events.find(e => e.type === "RunStarted")?.payload.target_app;
+    const rootOperation = samples && outcome === "fail" ? rootOperationOf(events) : null;
+    // 所有真实结果进入任务分母。复用只走效果回执，不能通过成功经验再次提名自己。
+    summaries.push({ ...summary, app: target ?? summary.app, rootOperation, playbookId: null });
+    if (samples && (source === "direct" || source === "scheduled") && (outcome === "success" || outcome === "fail")) {
+      runs.push({ runId, events, outcome });
+    }
+  }
   const analysis = analyzeSummaries(summaries, createdAt);
-  const runs = samples
-    ? rows
-        .sort((a, b) => b.summary.at.localeCompare(a.summary.at))
-        .flatMap(({ summary, events }) => {
-          const { outcome, runId } = summary;
-          if (
-            events.some((e) => e.type === "ActionRequested" && (e.payload.replay || e.payload.via_skill)) ||
-            summary.usage?.human ||
-            summary.usage?.uncertain ||
-            summary.playbookId
-          )
-            return [];
-          return outcome === "success" || outcome === "fail" ? [{ runId, events, outcome }] : [];
-        })
-    : [];
+  analysis.snapshot.traffic = traffic;
   return buildTelemetryPackage({ analysis, runs, createdAt });
 }
 

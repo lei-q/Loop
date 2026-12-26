@@ -73,7 +73,7 @@ function successEvents(runId: string): AnyTrajectoryEvent[] {
       task_template: "打开设置",
       task_text: "打开设置",
       mode: "execution",
-      playbook_id: "pb-1",
+      playbook_id: null,
       pending_action_id: null,
     }),
     ev(runId, "ObservationTaken", { package: APP, activity: "A", fingerprint: "fp-1", frame: null, tree: null }),
@@ -138,7 +138,7 @@ function summary(runId: string, outcome: "success" | "fail", failureTag: RunSumm
 }
 
 function telemetryFor(prefix: string, createdAt = AT, failures = 3): TelemetryPackage {
-  const summaries: RunSummary[] = [summary(`${prefix}-s1`, "success", null, "pb-1")];
+  const summaries: RunSummary[] = [summary(`${prefix}-s1`, "success", null, null)];
   const runs: Array<{ runId: string; events: readonly AnyTrajectoryEvent[]; outcome: "success" | "fail" }> = [
     { runId: `${prefix}-s1`, events: successEvents(`${prefix}-s1`), outcome: "success" },
   ];
@@ -551,6 +551,38 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.equal(service.eraseFeedback(a.keyId, a.anonymousId, NOW).duplicate, true);
     assert.equal(service.status().packages, 1);
     service.close();
+  });
+
+  test("任务来源合计与实际分母一致，新版不接受复用经验自荐，旧回放只计任务数", (t) => {
+    const a = newInstall(),
+      b = newInstall();
+    const service = makeService([a, b]);
+    t.after(() => service.close());
+    const packet = pkgFor(a, "today", { failures: 0 });
+    const traffic = { direct: 1, scheduled: 0, reuse: 0, fallback: 0, human: 0, uncertain: 0 };
+    const ctx = { now: NOW, publicKeys: { [a.keyId]: a.publicPem } };
+    for (const patch of [
+      { direct: 0 },
+      { direct: 0, reuse: 1 },
+      { direct: 2 },
+      { direct: -1, fallback: 2 },
+      { note: "private" },
+    ]) {
+      packet.stats.traffic = { ...traffic, ...patch };
+      const forged = resign(packet, a);
+      assert.equal(validateCloudPackage(forged, ctx).ok, false);
+      assert.equal(ingest(service, forged).body.status, "rejected");
+    }
+    packet.stats.traffic = traffic;
+    assert.equal(ingest(service, resign(packet, a)).body.status, "accepted");
+    const legacy = pkgFor(b, "old", { failures: 0 });
+    legacy.cases![0]!.playbookFingerprint = "ref-" + "a".repeat(24);
+    assert.equal(ingest(service, resign(legacy, b)).body.status, "accepted");
+    const result = service.overview({ name: "test", role: "viewer" });
+    assert.deepEqual(result.versions[0]?.traffic, { ...traffic, unknown: 1 });
+    assert.equal(result.totals?.runs, 2);
+    assert.equal(result.candidates[0]?.installs, 1);
+    assert.equal(result.releases.length, 0);
   });
 
   test("按观测日筛选近十四天正反例，完整统计仍保留，端云同时拒绝越界日期", (t) => {

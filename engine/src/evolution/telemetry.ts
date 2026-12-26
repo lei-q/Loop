@@ -175,6 +175,7 @@ export interface SuccessExperience {
 }
 
 export interface EvolutionSnapshot {
+  traffic?: import("../feedback/traffic.ts").Traffic;
   schema: 1;
   generatedAt: string;
   window: { from: string | null; to: string | null };

@@ -1,3 +1,4 @@
+import { trafficCounts } from "./traffic.ts";
 import { validFailure, validNavigation } from "./navigation-sample.ts";
 
 /** 联调域只允许固定的导航词与统计事实。用户文字、任意控件、观察内容不能成为云端技能。 */
@@ -172,6 +173,14 @@ export function validProjection(pkg: unknown): boolean {
     )
   )
     return false;
+  if (s.traffic !== undefined) {
+    const t = s.traffic;
+    if (!record(t) || !counts(t, Object.keys(trafficCounts()).join(" ")) ||
+        Object.values(t).reduce<number>((n, value) => n + Number(value), 0) !== s.runs ||
+        (Array.isArray(pkg.cases) && pkg.cases.length > Number(t.direct) + Number(t.scheduled)) ||
+        (Array.isArray(s.successExperiences) && s.successExperiences.length) ||
+        (Array.isArray(pkg.successExperiences) && pkg.successExperiences.length)) return false;
+  }
   const firstDay = pkg.sampleWindow.from.slice(0, 10);
   const lastDay = pkg.sampleWindow.to.slice(0, 10);
   const createdDay = pkg.createdAt.slice(0, 10);

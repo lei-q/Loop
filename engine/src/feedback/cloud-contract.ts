@@ -1,3 +1,4 @@
+import { trafficSource } from "./traffic.ts";
 import { NAV_LABELS, privacyText, validProjection } from "./cloud-profile.ts";
 import { navigationEvidence, type NavigationFailure, type NavigationSample } from "./navigation-sample.ts";
 import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes, sign, verify, type KeyObject } from "node:crypto";
@@ -148,6 +149,7 @@ const INTEGRITY_FIELDS = new Set(["algorithm", "digest", "signature"]);
 const SIGNATURE_FIELDS = new Set(["algorithm", "keyId", "value"]);
 const CASE_FIELDS = new Set(["observedDay", "sampleId", "runId", "events", "expected", "outcome", "failureTag", "rootOperation", "playbookFingerprint", "knowledgeVersion", "navigation", "navigationFailure"]);
 const SNAPSHOT_FIELDS = new Set([
+  "traffic",
   "schema",
   "generatedAt",
   "window",
@@ -456,7 +458,10 @@ export interface CloudPackageFromTelemetryInput {
 export function buildCloudPackageFromTelemetry(input: CloudPackageFromTelemetryInput): CloudEvolutionPackage {
   const t = input.telemetry;
   const createdAt = t.createdAt;
-  const cases: CloudSampleInput[] = t.cases.map((c) => {
+  const cases: CloudSampleInput[] = t.cases.filter(c => {
+    const source = trafficSource(c.events);
+    return source === "direct" || source === "scheduled";
+  }).map((c) => {
     let failureTag: FailureTag | null = null;
     let playbookFingerprint: string | null = null;
     for (const e of c.events) {

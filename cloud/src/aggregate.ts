@@ -1,3 +1,4 @@
+import { trafficCounts, type Traffic } from "../../engine/src/feedback/traffic.ts";
 import { crossAppChanges, regressionTarget } from "./regression.ts";
 import type { CloudEvolutionPackage, FailureCluster } from "./protocol.ts";
 import { canonicalJson, cmpVersion, shortHash } from "./protocol.ts";
@@ -22,6 +23,7 @@ export interface PackageContribution {
 }
 
 export interface AggregateBucket {
+  traffic: Traffic & { unknown: number };
   key: string;
   engineVersion: string;
   clientVersion: string;
@@ -252,6 +254,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     if (!b) {
       b = {
         bucket: {
+          traffic: { ...trafficCounts(), unknown: 0 },
           key: bucketKey,
           engineVersion: pkg.installation.engineVersion,
           clientVersion: pkg.installation.clientVersion,
@@ -273,6 +276,9 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     b.bucket.packages++;
     b.installs.add(installationId);
     b.bucket.runs += stats.runs;
+    if (stats.traffic) {
+      for (const key of Object.keys(trafficCounts()) as (keyof Traffic)[]) b.bucket.traffic[key] += stats.traffic[key];
+    } else b.bucket.traffic.unknown += stats.runs;
     b.bucket.success += stats.success;
     b.bucket.failure += stats.failure;
     b.bucket.partial += stats.partial;
@@ -362,7 +368,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
 
     const runs = new Set<string>();
     for (const c of pkg.cases ?? []) {
-      if (runs.has(c.runId)) continue;
+      if (c.playbookFingerprint || runs.has(c.runId)) continue;
       runs.add(c.runId);
       const day = c.observedDay ? c.observedDay + "T00:00:00.000Z" : pkg.sampleWindow.from;
       const first = firstObserved?.get(c.runId);
@@ -440,7 +446,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
       const latest = latestAppVersion[row.app];
       if (row.installs.length < opts.minInstalls) row.status = "observing";
       else if (latest && row.appVersions.length > 0 && !row.appVersions.includes(latest)) row.status = "compatibility_check";
-      else if (row.runs >= 2 && row.weightedSuccessRate >= 0.8) row.status = "candidate";
+      // 旧版流程汇总缺少独立执行来源，只作观察。
       else row.status = "observing";
       return row;
     })

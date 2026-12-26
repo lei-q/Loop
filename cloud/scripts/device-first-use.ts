@@ -3,9 +3,10 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createEngine } from "../../engine/scripts/host/engine.ts";
-import { authorizedRuns, authorizedTelemetry } from "../../engine/src/evolution/cycle.ts";
+import { readSummaries } from "../../engine/src/evolution/cycle.ts";
+import { analyzeSummaries } from "../../engine/src/evolution/analyzer.ts";
 import {
-  buildCloudPackageFromTelemetry,
+  buildCloudPackage,
   ed25519Signer,
   newInstallation,
 } from "../../engine/src/feedback/cloud-contract.ts";
@@ -117,11 +118,13 @@ function prepare(root: string) {
   const cloud = new EvolutionCloudService(config);
   try {
     for (const i of sources) {
-      const telemetry = authorizedTelemetry(join(root, i.name, "trajectory"), 1, Date.now(), true);
-      if (!telemetry || telemetry.cases.length !== 1) throw Error("贡献轨迹不符合要求");
-      const sample = navigationSample(telemetry.cases[0]!.events);
+      // 只读试验只在本次进程内构造测试证据，正式用户反馈通道排除这类运行。
+      const rows = readSummaries(join(root, i.name, "trajectory"));
+      assert.equal(rows.length, 1);
+      const { summary, events: trace } = rows[0]!;
+      assert.equal(trace.find(e => e.type === "RunStarted")?.payload.read_only, true);
+      const sample = navigationSample(trace);
       if (!sample) {
-        const trace = telemetry.cases[0]!.events;
         const evidence = trace.slice(0, 16).map((e) => {
           if (e.type === "ObservationTaken") return { page: e.payload.fingerprint, features: e.payload.features };
           if (e.type === "RunStarted") return { env: e.payload.app_environment, origin: e.payload.origin };
@@ -137,8 +140,14 @@ function prepare(root: string) {
         throw Error("未能提炼已验证的搜索入口");
       }
       console.log(i.name, sample.from.skeleton, sample.to.skeleton, sample.version, sample.language);
-      const pkg = buildCloudPackageFromTelemetry({
-        telemetry,
+      const createdAt = new Date().toISOString();
+      const analysis = analyzeSummaries([summary], createdAt);
+      const pkg = buildCloudPackage({
+        createdAt,
+        stats: analysis.snapshot,
+        failureClusters: analysis.failureClusters,
+        cases: [{ runId: summary.runId, events: trace, outcome: "success" }],
+        sampleWindow: { from: summary.at, to: summary.at, runCount: 1 },
         scope: "app",
         app: { packageName: app, version: sample.version },
         installationSecret: i.secret,
@@ -209,7 +218,7 @@ function verifyRollback(root: string) {
 function trial(root: string, name: string) {
   const dir = join(root, name);
   const trajectory = join(dir, "trajectory");
-  const runs = authorizedRuns(trajectory, 1, Date.now());
+  const runs = readSummaries(trajectory);
   assert.equal(runs.length, 1);
   const { summary, events } = runs[0]!;
   const first = events.find((e) => e.type === "ObservationTaken");

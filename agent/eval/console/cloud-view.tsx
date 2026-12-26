@@ -276,9 +276,14 @@ export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:st
         <article><span>待审核更新</span><b>{data.releases.filter(r => !r.expired && r.stage === "pending").length}</b><small>共 {data.releases.length} 个包</small></article>
       </div>
       <details className="cloudVersions"><summary>按版本查看任务表现</summary>
-        <div className="table"><table><thead><tr><th>应用</th><th>客户端</th><th>引擎</th><th>安装数</th><th>完成 / 总计</th><th>失败</th><th>中止</th></tr></thead>
+        <div className="table"><table><thead><tr><th>应用</th><th>客户端</th><th>引擎</th><th>安装数</th><th>完成 / 总计</th><th>失败</th><th>中止</th><th>任务来源</th></tr></thead>
           <tbody>{data.versions.map(r => <tr key={r.group}><td>{r.app} {r.version ?? ""}</td><td>{r.clientVersion}</td><td>{r.engineVersion}</td><td>{r.installs}</td>
-            <td>{r.success} / {r.runs}{r.runs < 20 && " · 样本不足"}</td><td>{r.failure}</td><td>{r.aborted}</td></tr>)}</tbody></table></div>
+            <td>{r.success} / {r.runs}{r.runs < 20 && " · 样本不足"}</td><td>{r.failure}</td><td>{r.aborted}</td>
+            <td>{r.traffic && r.traffic.unknown < r.runs ? <details><summary>查看来源</summary>
+              <p>直接执行 {r.traffic.direct} · 计划任务 {r.traffic.scheduled}<br/>知识复用 {r.traffic.reuse} · 模型补做 {r.traffic.fallback}
+                <br/>人工介入 {r.traffic.human} · 结果未知 {r.traffic.uncertain}
+                {r.traffic.unknown > 0 && <><br/>未记录 {r.traffic.unknown}</>}</p>
+            </details> : "未记录"}</td></tr>)}</tbody></table></div>
       </details>
       {!!data.changes?.length && <section><h2>跨应用研发提案</h2>
         {data.changes.map(change => <ChangeReview key={change.id} change={change}/>)}

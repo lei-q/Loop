@@ -63,6 +63,7 @@ const CASE_FIELDS = new Set([
   "knowledgeVersion",
 ]);
 const SNAPSHOT_FIELDS = new Set([
+  "traffic",
   "schema",
   "generatedAt",
   "window",

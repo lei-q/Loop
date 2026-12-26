@@ -7,7 +7,7 @@ import type { TrajectoryReporter, TelemetryPackage } from "../feedback/telemetry
 import { KnowledgeStore } from "../knowledge/store.ts";
 import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
 import { TrajectoryWriter } from "../trajectory/writer.ts";
-import { effectsFor, runEvolutionCycle } from "./cycle.ts";
+import { effectsFor, feedbackSnapshots, runEvolutionCycle } from "./cycle.ts";
 import { summarizeRun } from "./telemetry.ts";
 import { ProcessedLedger } from "./evolver.ts";
 import { ProposalQueue } from "./proposals.ts";
@@ -67,6 +67,56 @@ test("搜索对照含未命中、接管、中止与环境故障，排除旧授�
   assert.equal(effects.length, 1);
   const [r] = effects;
   assert.deepEqual([r!.eligible, r!.hit, r!.verified, r!.human, r!.aborted, r!.environment], [4, 0, 1, 1, 1, 1]);
+});
+
+test("真实任务来源互斥，模型补做与回放只计总量，实验和复验排除", () => {
+  function row(runId: string, start: object, events: object[] = []) {
+    const trace = [
+      { type: "RunStarted", payload: { trigger: "user", target_app: APP, origin: "chat", ...start } },
+      ...events,
+      { type: "RunFinished", ts: new Date(NOW).toISOString(), payload: { outcome: "success", steps: 1, cost: 0 } },
+    ] as AnyTrajectoryEvent[];
+    return { events: trace, summary: summarizeRun({ runId, events: trace })! };
+  }
+  const deviation = {
+    type: "Escalated",
+    payload: { replay: { kind: "skill", id: "demo", version: "1", total: 1, step: 1 } },
+  };
+  const model = { type: "ModelCalled", payload: { role: "execution_decision" } };
+  const rows = [
+    row("chat", {}),
+    row("chat", {}),
+    row("job", { origin: "job" }),
+    row("old", { playbook_id: "pb" }),
+    row("partial", {}, [deviation, model]),
+    row("late", {}, [model, deviation]),
+    row("manual", {}, [{ type: "TakeoverStarted", payload: {} }]),
+    row("uncertain", {}, [{ type: "ActionExecuted", payload: { outcome_unknown: true } }]),
+    row("via", {}, [{ type: "ActionRequested", payload: { via_skill: { skill_id: "x" } } }]),
+    row("trial", { trigger: "revalidation" }),
+    row("shadow", { origin: "shadow" }),
+    row("experiment", { read_only: true }),
+    row("demo", { demonstration_run_id: "human" }),
+    row("submit", { trigger: "submission" }),
+  ];
+  for (const samples of [true, false]) {
+    const { telemetry } = feedbackSnapshots(rows, APP, samples, NOW)[0]!;
+    assert.deepEqual(telemetry.stats.traffic, {
+      direct: 1,
+      scheduled: 1,
+      reuse: 3,
+      fallback: 1,
+      human: 1,
+      uncertain: 1,
+    });
+    assert.equal(telemetry.stats.runs, 8);
+    assert.equal(telemetry.stats.success, 8);
+    assert.deepEqual(telemetry.stats.successExperiences, []);
+    assert.deepEqual(
+      telemetry.cases.map((c) => c.runId),
+      samples ? ["chat", "job"] : [],
+    );
+  }
 });
 
 function writeRun(root: string, runId: string, outcome: "success" | "fail", tag: string | null): void {
