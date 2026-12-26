@@ -968,12 +968,14 @@ describe("桌面对话：核验与学习", () => {
     const updated = await run("upgrade", { appEnvironment: { ...env, version: "2.0" } });
     assert.equal(updated.events.find(e => e.type === "ActionRequested")!.payload["via_skill"], null);
     const info = async (version: string) => conn.host.request("knowledge.inventory", { app, version, locale: env.locale }) as Promise<{
-      pages: number; covered: number; attempts: number; independent: number; skills: { id: string; verified: boolean }[];
+      recent: { eligible:number; completed:number }; pages: number; covered: number; attempts: number; independent: number; skills: { id: string; verified: boolean }[];
     }>;
     const first = await info(env.version);
     assert.equal(first.pages, 2);
     assert.equal(first.covered, 1);
     assert.equal(first.attempts, 1);
+    assert.equal(first.recent.eligible, 4);
+    assert.equal(first.recent.completed, 1);
     assert.equal(first.independent, 1);
     assert.equal(first.skills[0]?.verified, true);
     assert.equal((await info("2.0")).skills[0]?.verified, false);

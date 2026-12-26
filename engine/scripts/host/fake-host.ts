@@ -260,6 +260,8 @@ if (argv.includes("--demonstrate-search") && deviceKind === "fake") {
   console.log(JSON.stringify(saved));
 }
 if (argv.includes("--inventory")) {
+  const reports = await endpoint.request("feedback.diagnostic", { op: "list", app: flag("--app") ?? "com.demo.app", origin: "https://example.invalid" });
+  assertMessage("feedback.diagnostic.reply", reports);
   const erase = await endpoint.request("feedback.eraseRequest", { origin: "https://example.invalid", throughMs: Date.now() });
   assertMessage("feedback.eraseRequest.reply", erase);
   const result = await endpoint.request("knowledge.inventory", { app: flag("--app") ?? "com.demo.app",

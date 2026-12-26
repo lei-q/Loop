@@ -1130,7 +1130,11 @@ const handlers: Record<string, (a: any) => any> = {
     const demo = checked === undefined ? [] : [{ id: "fix.demo.mock", version: "demo1", name: "打开搜索入口", steps: 1,
       source: "demonstration", trial: "fix.demo.mock", verified: !!checked, verifiedAt: checked || null, verifiedApp: checked ? a.version : null }];
     if (a.accountId || q0.has("emptyKnowledge")) return { ...base, pages: 0, paths: 0, profiles: 0, attempts: 0, independent: 0, covered: 0, templates: 0, skills: demo };
-    return { ...base, pages: 7, paths: 5, profiles: 4, attempts: 8, independent: 6, covered: 2, templates: 3, skills: [
+    const recent = a.package === "com.xingin.xhs" ? { eligible: 12, completed: 3, tasks: [
+      { name:"搜索并查看结果", tasks:6, passed:5, independent:2 }, { name:"整理笔记列表", tasks:2, passed:1, independent:0 },
+      { name:"读取个人数据", tasks:2, passed:2, independent:1 }, { name:"读取笔记评论", tasks:0, passed:0, independent:0 },
+    ] } : undefined;
+    return { ...base, recent, pages: 7, paths: 5, profiles: 4, attempts: 8, independent: 6, covered: 2, templates: 3, skills: [
       ...demo,
       { id: "fix.1", version: "v3", name: "设置", steps: 1, source: "local", trial: "demo", verified,
         verifiedAt: verified ? Date.now() : now - 2 * H, verifiedApp: verified ? a.version : "8.60.0" },

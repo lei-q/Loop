@@ -176,6 +176,7 @@ export interface AppAbility {
 }
 export interface AppKnowledge {
   app: string; version: string; scope: string; profiles: number; paths: number; pages: number;
+  recent?: { eligible: number; completed: number; tasks: { name: string; tasks: number; passed: number; independent: number }[] };
   covered: number; templates: number; attempts: number; independent: number; skills: AppAbility[];
 }
 /** A phone as adb sees it right now (`list_devices`). `state`: device | unauthorized | offline | absent (known but not connected) … */

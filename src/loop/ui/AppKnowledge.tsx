@@ -1,3 +1,4 @@
+import { representativeTasks } from "../../../shared/representative-tasks";
 import { useEffect, useRef, useState } from "react";
 import type { Ctx } from "../LoopApp";
 import { loop, type AccountView, type AppAbility, type AppKnowledge, type PhoneApp, type PhoneView } from "../api";
@@ -59,6 +60,8 @@ function KnowledgeSheet({ ctx, phone, app, accounts, locale, accountId, close }:
     if (await startTeach(ctx, phone.id, app.package, account || undefined)) close();
     else setBusy(false);
   }
+  const recent = data?.recent ?? (data && !data.templates && !data.attempts && !data.pages && !data.skills.length
+    ? { eligible: 0, completed: 0, tasks: representativeTasks(data.app) } : undefined);
   const verified = data?.skills.filter(s => s.verified).length;
   const pending = data?.skills.filter(s => !s.verified && s.trial).length;
   return <Sheet title="应用知识" sub={[phone.name, app.name || app.package, app.version].filter(Boolean).join(" · ")}
@@ -86,8 +89,21 @@ function KnowledgeSheet({ ctx, phone, app, accounts, locale, accountId, close }:
       {data && <>
         <strong>{verified} 项已验证 · {pending} 项待复验</strong>
         <div>当前版本的页面特征 {data.profiles} 组 · 本机已识别 {data.pages} 个页面、{data.paths} 条路径</div>
-        <div>已验证任务类型 {data.templates ? data.covered + " / " + data.templates : "暂无样本"} · 近 30 天独立复用成功率 {data.attempts ?
-          Math.round(100 * data.independent / data.attempts) + "%（" + data.independent + " / " + data.attempts + " 次）" : "暂无复用记录"}</div>
+        {recent && <div className="knowledge-results">
+          <strong>近 30 天独立完成率　{recent.eligible ?
+            Math.round(100 * recent.completed / recent.eligible) + "%（" + recent.completed + " / " + recent.eligible + " 次）" : "暂无任务"}</strong>
+          <small className="dim">统计当前版本的对话任务。全部操作由已有知识完成且通过核验，才计为独立完成。</small>
+          {!!recent.tasks.length && <details key={data.scope}>
+            <summary>代表任务已通过 {recent.tasks.filter(t => t.passed > 0).length} / {recent.tasks.length} 类</summary>
+            <table><thead><tr><th>任务</th><th>尝试</th><th>核验通过</th><th>独立完成</th></tr></thead>
+              <tbody>{recent.tasks.map(t => <tr key={t.name}><td>{t.name}</td><td>{t.tasks || "未尝试"}</td>
+                <td>{t.tasks ? t.passed : "—"}</td><td>{t.tasks ? t.independent : "—"}</td></tr>)}</tbody>
+            </table>
+            <small className="dim">核验通过包含模型协助完成的任务，人工介入仅计入尝试。</small>
+          </details>}
+        </div>}
+        <div>已验证任务模板 {data.templates ? data.covered + " / " + data.templates : "暂无样本"} · 近 30 天流程或片段独立复用 {data.attempts ?
+          data.independent + " / " + data.attempts + " 次" : "暂无复用记录"}</div>
         {!data.skills.length && <span className="dim">还没有可用的技能。可以在手机上打开这个应用，示范一次操作。</span>}
         {data.skills.map(s => <article key={s.id + s.version}>
           <div><strong>{s.name}</strong> · {s.steps} 步 · {source[s.source]}

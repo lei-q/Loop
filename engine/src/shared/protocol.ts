@@ -401,6 +401,9 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     name: "knowledge.inventory.reply", direction: "engine->host",
     fields: { app: { type: S() }, version: { type: S() }, pages: { type: N }, paths: { type: N }, profiles: { type: N },
       templates: { type: N }, covered: { type: N }, attempts: { type: N }, independent: { type: N },
+      recent: { type: obj({ eligible:{type:N}, completed:{type:N}, tasks:{type:arr(obj({
+        name:{type:S()}, tasks:{type:N}, passed:{type:N}, independent:{type:N},
+      }))} }), optional:true },
       skills: { type: arr(obj({ id: { type: S() }, name: { type: S() }, version: { type: S() }, steps: { type: N },
         source: { type: S(["local", "user", "maintainer", "public", "demonstration"]) }, verified: { type: B }, verifiedApp: { type: nullable(S()) },
         verifiedAt: { type: nullable(N) }, trial: { type: nullable(S()) } })) } },

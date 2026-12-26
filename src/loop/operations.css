@@ -208,6 +208,11 @@
 .app-knowledge .tin { width:auto; max-width:100%; }
 .app-knowledge article { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-top:12px; border-top:1px solid var(--line); }
 .app-knowledge small { display:block; margin-top:4px; }
+.knowledge-results { padding:12px; background:var(--panel2); border-radius:var(--radius-control-sm); }
+.knowledge-results summary { margin-top:10px; cursor:pointer; }
+.knowledge-results table { width:100%; margin-top:8px; text-align:right; font-variant-numeric:tabular-nums; }
+.knowledge-results :is(th,td) { padding:5px 2px; font-size:12px; }
+.knowledge-results :is(th,td):first-child { text-align:left; }
 .management .app-view .op-line >button:first-child { width:145px; overflow-wrap:anywhere; }
 .op-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }
 .op-stats>div { display:grid; gap:6px; }

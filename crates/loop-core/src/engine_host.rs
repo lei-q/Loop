@@ -1721,6 +1721,21 @@ pub async fn knowledge_inventory(engine_root: &Path, data_dir: &Path, serial: &s
     anyhow::ensure!(result["app"] == app && result["version"] == version && result["skills"].is_array()
         && ["pages", "paths", "profiles", "templates", "covered", "attempts", "independent"].iter()
             .all(|key| result[*key].is_u64()), "应用知识应答不匹配");
+    if let Some(recent) = result.get("recent") {
+        let total = recent["eligible"].as_u64().context("缺少近期任务总数")?;
+        let completed = recent["completed"].as_u64().context("缺少独立完成数")?;
+        let tasks = recent["tasks"].as_array().context("缺少代表任务")?;
+        let mut remaining = total;
+        anyhow::ensure!(completed <= total && tasks.len() <= 32, "近期统计不匹配");
+        for row in tasks {
+            let count = row["tasks"].as_u64().context("缺少代表任务总数")?;
+            let passed = row["passed"].as_u64().context("缺少代表任务通过数")?;
+            let independent = row["independent"].as_u64().context("缺少代表任务独立完成数")?;
+            anyhow::ensure!(row["name"].is_string() && independent <= passed && passed <= count
+                && independent <= completed && count <= remaining, "代表任务统计不匹配");
+            remaining -= count;
+        }
+    }
     Ok(result)
 }
 
@@ -3804,6 +3819,8 @@ exec sleep 15
         let inventory = || knowledge_inventory(&dir.0, &part.dir, "fixture", &part.app, "1.2.3", "zh-CN");
         let before = inventory().await?;
         assert_eq!(before["attempts"], 1);
+        assert_eq!(before["recent"]["eligible"], 4);
+        assert_eq!(before["recent"]["completed"], 1);
         assert_eq!(before["independent"], 1);
         let skill = &before["skills"][0];
         assert_eq!(skill["verified"], false, "{before}");

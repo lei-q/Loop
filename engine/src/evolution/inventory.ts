@@ -1,3 +1,5 @@
+import { representativeTasks } from "../../../shared/representative-tasks.ts";
+import { representativeTask } from "./representative-tasks.ts";
 import { join } from "node:path";
 import { localTrials } from "./navigation-skills.ts";
 import { demonstratedSearches } from "./demonstrated-search.ts";
@@ -52,21 +54,36 @@ export function inventory(dataDir: string, hostVersion: string, app: string, ver
   const root = join(dataDir, "trajectory");
   const counted = new Set<string>();
   let independent = 0;
+  let attempts = 0;
+  let completed = 0;
+  const tasks = representativeTasks(app);
   for (const scope of listScopes(root)) {
     for (const runId of listRuns(root, scope)) {
       if (counted.has(runId)) continue;
       const { events, corruptLines } = readRun(root, scope, runId);
       const start = events.find(e => e.type === "RunStarted")?.payload;
       if (corruptLines || start?.origin !== "chat" || start.trigger !== "user" || start.target_app !== app ||
-          start.app_environment?.version !== version || start.demonstration_run_id) continue;
+          !version || start.app_environment?.version !== version || start.read_only || start.demonstration_run_id) continue;
       const summary = summarizeRun({ runId, events });
       if (!summary?.usage || !(Date.parse(summary.at) >= now - 30 * 86_400_000 && Date.parse(summary.at) <= now)) continue;
       const replay = summary.usage.replays.filter(r => r.attempted > 0);
-      if (!replay.length) continue;
       counted.add(runId);
-      if (summary.usage.verification === "passed" && replay.every(r => r.independent)) independent++;
+      if (replay.length) attempts++;
+      const passed = summary.outcome === "success" && summary.usage.verification === "passed" && !summary.usage.uncertain;
+      const reused = passed && replay.length > 0 && replay.every(r => r.independent);
+      if (reused) independent++;
+      // 入口片段可以独立走通，整项任务还要排除后续由模型接手的设备动作。
+      const full = reused && events.every(e => e.type !== "ActionRequested" || e.payload.replay);
+      if (full) completed++;
+      const name = representativeTask(app, start.task_text);
+      const row = tasks.find(t => t.name === name);
+      if (row) {
+        row.tasks++;
+        if (passed && !summary.usage.human) row.passed++;
+        if (full) row.independent++;
+      }
     }
   }
   return { app, version, pages: pages.length, paths: paths.length, profiles: profiles.length,
-    templates: known.size, covered: covered.size, attempts: counted.size, independent, skills };
+    templates: known.size, covered: covered.size, attempts, independent, recent: { eligible: counted.size, completed, tasks }, skills };
 }

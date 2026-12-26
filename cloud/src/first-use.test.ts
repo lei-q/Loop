@@ -1,3 +1,4 @@
+import { inventory } from "../../engine/src/evolution/inventory.ts";
 import { navigationChecks } from "./navigation-checks.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
@@ -253,6 +254,16 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   const c = await run("c", "cold", "书桌", true);
   const d = await run("d", "control", "书桌");
   assert.equal(d - c, 1);
+  // 入口片段独立命中，后续输入与提交仍由模型完成。全程和片段两种分母分开核对。
+  for (const name of ["c", "d"]) {
+    const stats = inventory(join(root, name), version, app, env.version, env.locale, Date.now());
+    assert.equal(stats.recent.eligible, 1);
+    assert.equal(stats.recent.completed, 0);
+    assert.equal(stats.independent, name === "c" ? 1 : 0);
+    assert.deepEqual(stats.recent.tasks.filter(row => row.tasks), [
+      { name: "搜索并查看结果", tasks: 1, passed: 1, independent: 0 },
+    ]);
+  }
   const usage = bundleUsage(join(dir, "trajectory"), 1, Date.now()).get(bundleId)!;
   assert.equal(usage.success, 1);
   assert.equal(usage.decisions, 3);
