@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { parseModelsConfig } from "../../src/models/config.ts";
 import { evaluate, prepare, type Corpus, type Case } from "./specialists.ts";
@@ -53,6 +56,73 @@ test("授权、样本去重、按场景留出与冲突拒绝", () => {
   assert.equal(prepare({ ...data, revoked: ["approved"] }, Date.now(), [endpoint]).holdout.length, 0);
   data.cases.push({ ...data.cases[0]!, expected: 0 });
   assert.throws(report, /冲突/);
+});
+
+test("同题交换选项顺序后仍只计一次，冲突答案和跨组泄漏都拒绝", () => {
+  const data = examples();
+  const report = () => prepare(data, Date.now(), [endpoint]);
+  const before = report();
+  const original = before.holdout[0]!.row;
+  const reordered = { ...original, choices: [...original.choices].reverse(), expected: 0 };
+  data.cases.push(reordered);
+  const deduped = report();
+  assert.equal(deduped.holdout.length, before.holdout.length);
+  data.cases.reverse();
+  assert.deepEqual(report(), deduped);
+  reordered.expected = 1;
+  assert.throws(report, /冲突/);
+  reordered.expected = 0;
+  reordered.group = data.cases.find(row => !before.holdout.some(x => x.row.group === row.group))!.group;
+  assert.throws(report, /冲突/);
+});
+
+test("截断后重试的用量和费用按整道题累计", async () => {
+  const data = examples();
+  data.cases = [prepare(data, Date.now(), [endpoint]).holdout[0]!.row];
+  const report = await evaluate(data, models("old"), models("new"), () => ({
+    async complete(request) {
+      const retry = request.maxTokens === 2048;
+      return { text: retry ? "1" : "", tokens: { input: 10, output: retry ? 1 : 7 }, cost: 0, error: retry ? null : "输出被截断" };
+    },
+  }));
+  const score = report.byTask[0]!.candidate;
+  assert.equal(score.total, 1);
+  assert.equal(score.correct, 1);
+  assert.equal(score.tokens, 28);
+  assert.equal(score.totalUsd, 20 / 1e6);
+});
+
+test("一次尝试缺少用量时只计已知 Token，整题费用记为缺测", async () => {
+  const data = examples();
+  data.cases = [prepare(data, Date.now(), [endpoint]).holdout[0]!.row];
+  const report = await evaluate(data, models("old"), models("new"), () => ({
+    async complete(request) {
+      if (request.maxTokens === 1024) return { text: "", tokens: { input: 0, output: 0 }, cost: 0, error: "输出被截断" };
+      return { text: "1", tokens: { input: 10, output: 1 }, cost: 0, error: null };
+    },
+  }));
+  const score = report.byTask[0]!.candidate;
+  assert.equal(score.tokens, 11);
+  assert.equal(score.missingCost, 1);
+  assert.equal(score.totalUsd, null);
+});
+
+test("截断后修改评测集撤销授权，阻止重试与另一路调用", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "specialist-corpus-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "corpus.json");
+  const data: Corpus = examples();
+  writeFileSync(path, JSON.stringify(data));
+  let calls = 0;
+  await assert.rejects(evaluate(path, models("old"), models("new"), () => ({
+    async complete() {
+      calls++;
+      data.revoked.push("approved");
+      writeFileSync(path, JSON.stringify(data));
+      return { text: "", tokens: { input: 1, output: 2 }, cost: 0, error: "输出被截断" };
+    },
+  })), /评测集已变更/);
+  assert.equal(calls, 1);
 });
 
 test("五类模型按同题交替评测，缺失费用单列，输出只含指标与模型回退版本", async () => {

@@ -22,7 +22,10 @@ export interface ModelResponse {
   text: string;
   error: string | null;
   model: string;
+  /** 路由层各次尝试中已知的累计用量。 */
   tokens: { input: number; output: number };
+  /** 重试过程中有请求未返回用量。 */
+  incompleteUsage?: boolean;
   /** 按配置的单价算出的费用（美元）；未配置单价时为 0。 */
   cost: number;
   latencyMs: number;

@@ -1455,6 +1455,7 @@ describe("输出截断：半截 JSON 也要判为截断并翻倍重试（真机 
     const r = await new ModelRouter(cfg, piClient).call("execution_decision", { system: "s", parts: [{ type: "text", text: "hi" }] });
     assert.equal(bodies.length, 2, "应翻倍重试一次");
     assert.equal(r.retried, true);
+    assert.deepEqual(r.tokens, { input: 2000, output: 4146 });
     assert.equal(r.ok, true);
     assert.equal(r.text, '{"action":"wait","reason":"r"}');
     const cap = (b: string) => JSON.parse(b).max_completion_tokens ?? JSON.parse(b).max_tokens;

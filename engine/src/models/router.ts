@@ -38,7 +38,7 @@ export class ModelRouter {
     return this.cfg.consent.uiTree;
   }
 
-  async call(role: ModelRole, req: ModelRequest): Promise<ModelResponse> {
+  async call(role: ModelRole, req: ModelRequest, beforeAttempt?: () => void): Promise<ModelResponse> {
     const resolved = resolveRole(this.cfg, role);
     if (!resolved) return fail("", `角色 ${role} 没有配置模型`, 0, false);
     const { role: rc, endpoint } = resolved;
@@ -55,15 +55,24 @@ export class ModelRouter {
     const policy = retryPolicy(role);
     let totalCost = 0;
     let totalLatency = 0;
+    const tokens = { input: 0, output: 0 };
+    let incompleteUsage = false;
     let retried = false;
     let retryIndex = 0;
     let truncationRetries = 0;
     for (;;) {
+      // 授权可能在退避等待中失效。检查失败直接终止，不能作为服务端错误继续重试。
+      beforeAttempt?.();
       const r = await this.attempt(rc, endpoint, client, { ...req, role }, parts, attemptMaxTokens);
       totalCost += r.cost;
       totalLatency += r.latencyMs;
+      tokens.input += r.tokens.input;
+      tokens.output += r.tokens.output;
+      if (!r.tokens.input && !r.tokens.output) incompleteUsage = true;
       const merged = (x: ModelResponse): ModelResponse => ({
         ...x,
+        tokens,
+        ...(incompleteUsage && retried ? { incompleteUsage: true } : {}),
         cost: totalCost,
         latencyMs: totalLatency,
         ...(retried ? { retried: true } : {}),

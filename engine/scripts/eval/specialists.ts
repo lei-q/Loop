@@ -103,16 +103,23 @@ export function prepare(data: Corpus, now: number, destinations: string[] | Map<
     const choices = row.choices.map(normalize);
     if (new Set(choices).size !== choices.length) throw Error("同一题的选项重复");
     const context = normalize(row.context);
+    // 按选项集合去重，实际评测保留一份原有顺序和对应正确下标。
+    const key = hash([row.app, row.version, row.task, context, [...choices].sort()]);
     const id = hash([row.app, row.version, row.task, context, choices]);
     const split = parseInt(hash(row.group).slice(0, 8), 16) % 5 === 0 ? "holdout" : "development";
-    const prior = cases.get(id);
+    const prior = cases.get(key);
     if (prior) {
-      if (prior.row.group !== row.group || prior.row.expected !== row.expected)
+      if (prior.row.group !== row.group || prior.row.choices[prior.row.expected] !== choices[row.expected])
         throw Error("同一样本有冲突的标注或分组");
       prior.training = prior.training && grant.training === true;
-      prior.row.occurrences = Math.max(row.occurrences, prior.row.occurrences);
+      const occurrences = Math.max(row.occurrences, prior.row.occurrences);
+      if (id < prior.id || (id === prior.id && row.consent < prior.row.consent)) {
+        prior.row = { ...row, context, choices };
+        prior.id = id;
+      }
+      prior.row.occurrences = occurrences;
     } else
-      cases.set(id, {
+      cases.set(key, {
         row: { ...row, context, choices },
         split,
         training: grant.training === true && split !== "holdout",
@@ -156,11 +163,13 @@ function summarize(rows: Measure[]) {
 }
 
 export async function evaluate(
-  data: Corpus,
+  source: Corpus | string,
   baseline: ModelsConfig,
   candidate: ModelsConfig,
   factory: ClientFactory = piClient,
 ) {
+  const snapshot = typeof source === "string" ? readFileSync(source, "utf8") : source;
+  const data: Corpus = typeof snapshot === "string" ? JSON.parse(snapshot) : snapshot;
   const configs = [baseline, candidate] as const;
   if (configs.some((c) => !c.consent.uiTree)) throw Error("两组模型均需获准使用结构化界面文字");
   const targets = new Map<Task, string[]>();
@@ -196,17 +205,26 @@ export async function evaluate(
       ],
     };
     const scores = results.get(row.task) ?? { before: [], after: [], failures: 0 };
-    for (const arm of i % 2 ? [1, 0] : [0, 1]) {
-      const grant = data.grants.find((g) => g.id === row.consent);
-      if (!grant || !(Date.parse(grant.until) > Date.now()) || data.revoked.includes(row.consent))
-        throw Error("评测授权已暂停或过期");
+    let checkMs = 0;
+    function checkGrant() {
       const start = performance.now();
-      const res = await routers[arm]!.call(role, request);
-      const priced = !!resolveRole(configs[arm]!, role)?.role.price && res.tokens.input + res.tokens.output > 0;
+      if (typeof source === "string" && readFileSync(source, "utf8") !== snapshot)
+        throw Error("评测集已变更，请核对授权和题目后重新评测");
+      const grant = data.grants.find((g) => g.id === row.consent);
+      if (grant?.evaluate !== true || !(Date.parse(grant.until) > Date.now()) || data.revoked.includes(row.consent) ||
+          targets.get(row.task)!.some(url => !grant.destinations.includes(url)))
+        throw Error("评测授权已暂停或过期");
+      checkMs += performance.now() - start;
+    }
+    for (const arm of i % 2 ? [1, 0] : [0, 1]) {
+      checkMs = 0;
+      const start = performance.now();
+      const res = await routers[arm]!.call(role, request, checkGrant);
+      const priced = !res.incompleteUsage && !!resolveRole(configs[arm]!, role)?.role.price && res.tokens.input + res.tokens.output > 0;
       (arm === 0 ? scores.before : scores.after).push({
         correct: res.ok && res.text.trim() === String(row.expected),
         error: !res.ok,
-        ms: Math.round(performance.now() - start),
+        ms: Math.round(performance.now() - start - checkMs),
         tokens: res.tokens.input + res.tokens.output,
         cost: priced ? res.cost : null,
       });
@@ -242,6 +260,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const [file, a, b] = process.argv.slice(2);
   if (!file || !a || !b)
     throw Error("用法：node scripts/eval/specialists.ts <评测集.json> <基线路由.json> <候选路由.json>");
-  const data = JSON.parse(readFileSync(file, "utf8")) as Corpus;
-  console.log(JSON.stringify(await evaluate(data, loadModelsConfig(a), loadModelsConfig(b)), null, 2));
+  console.log(JSON.stringify(await evaluate(file, loadModelsConfig(a), loadModelsConfig(b)), null, 2));
 }
