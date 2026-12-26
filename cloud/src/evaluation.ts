@@ -79,5 +79,12 @@ export function compare(report: Evaluation, bundle: BuiltinBundle) {
   const passed = !missing.length && !failedChecks.length && !regressions &&
     (candidate.passed > baseline.passed || candidate.decisions < baseline.decisions);
   return { reportId: report.reportId, dataset: report.dataset, mode: report.mode, baseline, candidate,
+    firstUse: {
+      pairs: report.pairs.length,
+      passedDelta: candidate.passed - baseline.passed,
+      savedDecisions: baseline.decisions - candidate.decisions,
+      savedMedianMs: baseline.medianMs !== null && candidate.medianMs !== null ? baseline.medianMs - candidate.medianMs : null,
+      missingCostPairs: report.pairs.filter(p => p.baseline.costMicros === null || p.candidate.costMicros === null).length,
+    },
     hits: report.pairs.filter(p => p.hit).length, improvements: improved.length, regressions, missing, failedChecks, passed };
 }

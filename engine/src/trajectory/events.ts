@@ -107,6 +107,7 @@ export interface Payloads {
     step: "replan" | "navigate_back" | "downgrade" | "assist" | "report";
     reason: string;
     conflict?: NavigationConflict;
+    landing_mismatch?: boolean;
     replay?: ReplayRef;
   };
   RunInterrupted: { last_seq: number; detected_at: string };

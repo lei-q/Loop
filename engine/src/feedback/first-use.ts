@@ -119,7 +119,7 @@ export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVers
             !view.lastExecution.screenChanged || view.lastDecision?.verdict !== "allow" || view.lastDecision.riskTier !== "R0") {
           const reason = "搜索入口未到达预期页面，按当前画面继续";
           view.recordDeviation?.({ kind: "skill", id: trial.skill.id, version: trial.bundleId,
-            ...(trial.local ? {} : { bundle_id: trial.bundleId }), step: 1, total: 1, from: nav.from.skeleton, to: nav.to.skeleton }, reason);
+            ...(trial.local ? {} : { bundle_id: trial.bundleId }), step: 1, total: 1, from: nav.from.skeleton, to: nav.to.skeleton }, reason, !!view.lastExecution?.ok && !matchesPage(obs, nav.to));
           return inner.next({ ...view, feedback: reason });
         }
       }

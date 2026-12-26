@@ -2365,6 +2365,9 @@ where
                             }})
                         }
                     };
+                    if method == "device.act" && start["origin"] == "shadow" {
+                        metrics.dispatch(params, &response["result"]);
+                    }
                     stage = if assistance.deadline.is_some() {prior} else {"等待引擎下一步"};
                     if device.halted {
                         // 仅接收收尾事件，让引擎把本次回执落盘、任务卡记录核对提示。
@@ -2378,7 +2381,7 @@ where
                     anyhow::ensure!(accepted && (rid == device.run_id.as_str()), "收到不匹配的结束通知");
                     let mut result = params.clone();
                     if start["origin"] == "shadow" {
-                        result["metrics"] = json!(metrics);
+                        result["metrics"] = metrics.report();
                         result["appEnvironment"] = start["appEnvironment"].clone();
                     }
                     if device.halted {

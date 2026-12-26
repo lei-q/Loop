@@ -98,7 +98,8 @@ describe("技能规划器：声明式步骤接入执行路径", () => {
     assert.equal(step.action.replay?.bundle_id, "b1");
     let recorded = false;
     await p.next(view(o, { lastExecution: { primitive: "act.tap", ok: true, error: null },
-      recordDeviation(ref, reason) {
+      recordDeviation(ref, reason, landingMismatch) {
+        assert.equal(landingMismatch, true);
         assert.deepEqual(ref, step.action.replay);
         assert.match(reason, /终点/);
         recorded = true;

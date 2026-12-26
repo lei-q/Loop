@@ -64,10 +64,10 @@ export class ReplayPlanner implements Planner {
     return null;
   }
 
-  private handover(view: PlannerView, reason?: string, index = this.replayed + 1): Promise<Step> {
+  private handover(view: PlannerView, reason?: string, index = this.replayed + 1, landingMismatch = false): Promise<Step> {
     if (reason) this.deviation = { step: index, reason };
     this.handedOver = true;
-    if (this.deviation) view.recordDeviation?.(this.reference(this.deviation.step), this.deviation.reason);
+    if (this.deviation) view.recordDeviation?.(this.reference(this.deviation.step), this.deviation.reason, landingMismatch);
     const note = this.deviation
       ? `${this.options.name}执行到第 ${this.deviation.step} 步时走偏（${this.deviation.reason}），接下来由你接手`
       : `${this.options.name}执行完全部 ${this.replayed} 步。先判断任务是否已经完成：要的信息若已在屏幕上，直接 done 并在 reason 里写出；只有确实还没完成才继续操作`;
@@ -84,7 +84,8 @@ export class ReplayPlanner implements Planner {
     }
     const node = pages?.lookup(o.package, o.fingerprint, o.sketch, o.activity)?.nodeId ?? null;
     const failed = this.checkPrevious(view, node);
-    if (failed) return this.handover(view, failed, this.replayed);
+    const landingMismatch = !!this.lastIssued?.step.to && !!view.lastExecution?.ok && node !== this.lastIssued.step.to;
+    if (failed) return this.handover(view, failed, this.replayed, landingMismatch);
     this.lastIssued = null;
     this.navigating = false;
     const step = steps[this.replayed];
@@ -95,7 +96,7 @@ export class ReplayPlanner implements Planner {
       return this.handover(view);
     }
     if (app && o.package !== app) return this.handover(view, `当前前台不是技能适用的 app（${app}）`);
-    if (step.from && node !== step.from) return this.handover(view, "当前页面与这一步的起点不符");
+    if (step.from && node !== step.from) return this.handover(view, "当前页面与这一步的起点不符", this.replayed + 1, landingMismatch);
     const target = locateTarget(step.target ?? null, o, source.kind === "skill", step.args?.longPress === true);
     if (target && "reason" in target) return this.handover(view, target.reason);
     let args = { ...step.args };

@@ -234,7 +234,7 @@ pub struct CheckOut {
     pub got: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
     pub id: String,
@@ -490,25 +490,8 @@ async fn run_shadow_task(
         id: task.id.clone(),
         tag: task.tag.clone(),
         status: "error".into(),
-        pass: false,
-        false_done: false,
-        checks: vec![],
-        steps: 0,
-        asked: 0,
-        sent_back: 0,
-        retries: 0,
-        cost_cny: None,
-        cost_usd: None,
         exchange_rate,
-        metrics: Value::Null,
-        app_environment: Value::Null,
-        failure_tag: Value::Null,
-        secs: 0.0,
-        waited_secs: 0.0,
-        result: None,
-        error: None,
-        errand_id: None,
-        labels: vec![],
+        ..Default::default()
     };
     match crate::shadow_engine::run_eval(dev, root, out, routes, task, options).await {
         Ok(result) => {
@@ -518,7 +501,8 @@ async fn run_shadow_task(
                 _ => "failed",
             }
             .into();
-            outcome.steps = result["steps"].as_u64().unwrap_or_default() as usize;
+            outcome.steps = result["metrics"]["executedSteps"].as_u64()
+                .or_else(|| result["steps"].as_u64()).unwrap_or_default() as usize;
             outcome.errand_id = result["runId"].as_str().map(str::to_owned);
             outcome.metrics = result["metrics"].clone();
             outcome.app_environment = result["appEnvironment"].clone();
@@ -624,14 +608,23 @@ pub fn report_json(
     let n = ms.len();
     let total = |field: &str| outs.iter().filter_map(|o| o.metrics[field].as_u64()).sum::<u64>();
     let count = |field: &str| outs.iter().filter(|o| o.metrics[field] == true).count();
-    let independent = outs.iter().filter(|o| o.pass && o.metrics["human"] == false
-        && o.metrics["modelTakeover"] == false && o.metrics["uncertain"] == false).count();
+    let passed = outs.iter().filter(|o| o.pass).count();
+    let environment = |o: &Outcome| o.failure_tag == "environment" || o.metrics["environmentFailure"] == true;
+    let independent = outs.iter().filter(|o| {
+        o.pass && o.status == "done" && !environment(o) && o.metrics["human"] == false
+            && o.metrics["modelTakeover"] == false && o.metrics["uncertain"] == false
+            && o.metrics["replayAttempts"].as_u64().is_some_and(|v| v > 0 && v == o.steps as u64)
+            && o.metrics["replayDeviations"] == 0 && o.metrics["duplicateActions"] == 0
+            && o.metrics["allReplayStepsPassed"] == true
+    }).count();
+    let rate = |num: usize| (n > 0).then(|| num as f64 / n as f64);
     let summary = json!({
-        "runs":n,"passed":outs.iter().filter(|o|o.pass).count(),
-        "independent":independent,"missingMetrics":outs.iter().filter(|o|o.metrics.is_null()).count(),
+        "runs":n,"passed":passed,"machinePassRate":rate(passed),"passRate":rate(passed),
+        "independent":independent,"independentRate":rate(independent),
+        "missingMetrics":outs.iter().filter(|o|o.metrics.is_null()).count(),
         "modelTakeover":count("modelTakeover"),"human":count("human"),"uncertain":count("uncertain"),
         "aborted":outs.iter().filter(|o|o.status=="stopped").count(),
-        "environmentFailures":outs.iter().filter(|o|o.failure_tag=="environment").count(),
+        "environmentFailures":outs.iter().filter(|o|environment(o)).count(),
         "harnessErrors":outs.iter().filter(|o|o.status=="error").count(),
         "steps":outs.iter().map(|o|o.steps).sum::<usize>(),"screenshots":total("screenshots"),"decisions":total("decisions"),
         "reviews":total("reviews"),"inputTokens":total("inputTokens"),"outputTokens":total("outputTokens"),
@@ -641,6 +634,9 @@ pub fn report_json(
         "medianMs":(n>0).then(||(ms[(n-1)/2] as f64+ms[n/2] as f64)/2.0),
         "p95Ms":(n>0).then(||ms[(n*95).div_ceil(100)-1]),
         "duplicateReceipts":total("duplicateReceipts"),"navigationFailures":total("navigationFailures"),
+        "repeatedRequests":total("repeatedRequests"),"duplicateActions":total("duplicateActions"),
+        "wrongNavigation":total("wrongNavigation"),"knowledgeRecoveries":total("knowledgeRecoveries"),
+        "replayAttempts":total("replayAttempts"),"replayDeviations":total("replayDeviations"),
         "recovered":total("recovered"),"guardBlocks":total("guardBlocks"),
     });
     json!({ "label": label, "at": loop_core::runlog::now_ms(), "model": model, "harness": harness, "verify": verify,
@@ -659,6 +655,34 @@ mod tests {
         let report = report_json("test", "fixture", "loop-node", true, &[]);
         assert!(report["summary"]["p95Ms"].is_null());
         assert!(report["summary"]["medianMs"].is_null());
+    }
+
+    #[test]
+    fn rates_include_misses_takeovers_and_unknown_costs() {
+        let pass = || Outcome {
+            pass: true, status: "done".into(), steps: 2, cost_usd: Some(0.02), cost_cny: Some(0.14),
+            metrics: json!({"human":false,"modelTakeover":false,"uncertain":false,"replayAttempts":2,
+                "replayDeviations":0,"duplicateActions":0,"allReplayStepsPassed":true}),
+            ..Default::default()
+        };
+        let mut partial = pass();
+        partial.metrics["replayAttempts"] = json!(1);
+        let mut model = pass();
+        model.metrics["modelTakeover"] = json!(true);
+        model.metrics["wrongNavigation"] = json!(1);
+        let mut human = pass();
+        human.metrics["human"] = json!(true);
+        let failure = Outcome { status:"stopped".into(), failure_tag:json!("environment"), ..Default::default() };
+        let report = report_json("test", "fixture", "loop-node", true, &[pass(),partial,model,human,failure]);
+        let m = &report["summary"];
+        assert_eq!(m["runs"],5);
+        assert_eq!(m["independentRate"],0.2);
+        assert_eq!(m["passRate"],0.8);
+        assert_eq!(m["missingCost"],1);
+        assert!(m["totalUsd"].is_null());
+        for field in ["aborted","human","environmentFailures","modelTakeover","wrongNavigation"] {
+            assert_eq!(m[field],1);
+        }
     }
 
     #[test]

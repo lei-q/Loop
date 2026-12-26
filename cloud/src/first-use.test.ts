@@ -242,6 +242,9 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
   assert.equal(comparison?.candidate.decisions, 9);
   assert.equal(comparison?.baseline.decisions, 12);
   assert.equal(comparison?.candidate.missingCost, 3);
+  assert.equal(comparison?.firstUse.savedDecisions, 3);
+  assert.equal(comparison?.firstUse.passedDelta, 0);
+  assert.equal(comparison?.firstUse.missingCostPairs, 3);
   assert.equal(service.manage({ ...approve, revision: 2 }, reviewer).status, 200);
   assert.equal(service.manage(approve, reviewer).status, 409);
   assert.equal(service.manage({ bundleId, revision: 3, action: "publish" }, publisher).status, 200);
