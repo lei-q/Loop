@@ -220,6 +220,18 @@ describe("模型输出解析", () => {
     assert.match(parseDecision('{"action":"swipe","direction":"diagonal"}') as string, /direction/);
   });
 
+  test("单一嵌套滑动等价于标准方向，混入其他动作、参数或矛盾方向时拒绝", () => {
+    for (const direction of ["up", "down"]) {
+      assert.deepEqual(parseDecision(JSON.stringify({ action: { swipe: direction } })),
+        parseDecision(JSON.stringify({ action: "swipe", direction })));
+    }
+    for (const action of [{ swipe: "down", tap: 1 }, { swipe: "sideways" }, { tap: 1 }, { swipe: ["up"] }]) {
+      assert.equal(typeof parseDecision(JSON.stringify({ action })), "string");
+    }
+    assert.equal(typeof parseDecision('{"action":{"swipe":"down"},"direction":"up"}'), "string");
+    assert.equal(typeof parseDecision('{"action":{"swipe":"down"},"element":2}'), "string");
+  });
+
   test("没有屏幕元素时可以按截图坐标点击（千分比），必须写明点的是什么（真机：美团外卖首页控件树抓不到）", () => {
     const obs = { package: "p", activity: null, fingerprint: null, texts: [], inputFocused: false, composerText: null, pageKind: null, elements: [], screen: { width: 720, height: 1612 }, raw: { treeXml: null, png: new Uint8Array([1]) } } as Observation;
     const view = {} as PlannerView;
@@ -396,11 +408,11 @@ function rankedTask(text: string): TaskSpec {
   return { ...searchTask("ranked"), taskText: text, subgoals: [{ id: "task", description: text, acceptanceRules: c.rules, accept: () => false, plannerMayAccept: true, checkClaim: c.check }] };
 }
 
-function rankedPhone(screens: string[], pkg = "com.ss.android.ugc.aweme"): Phone {
+function rankedPhone(screens: string[], pkg = "com.ss.android.ugc.aweme", activity = "results"): Phone {
   const phone = new Phone();
   const perception = new Perception();
   phone.observe = async () => perception.observe({
-    pkg, activity: "results", screen: phone.screen, png: new Uint8Array([137, 80, 78, 71]),
+    pkg, activity, screen: phone.screen, png: new Uint8Array([137, 80, 78, 71]),
     treeXml: `<hierarchy><node bounds="[0,0][1080,2400]">${screens[Math.min(phone.swipes.length, screens.length - 1)]}</node></hierarchy>`,
   });
   return phone;
@@ -444,6 +456,69 @@ test("双列视频清单丢失上一屏末项时停止追加，回到相连位�
   for (const swipe of phone.swipes) {
     assert.ok(Math.abs(Number(swipe.y1) - Number(swipe.y2)) < phone.screen.height * 0.35);
     assert.ok(Number(swipe.durationMs) >= 500);
+  }
+});
+
+const resultHeader = (query = "露营", tab = "综合") =>
+  '<node class="android.widget.EditText" focused="true" text="' + query + '" bounds="[100,10][900,120]"/>' +
+  '<node text="综合" selected="' + (tab === "综合") + '" bounds="[40,150][220,240]"/>' +
+  '<node text="视频" selected="' + (tab === "视频") + '" bounds="[230,150][410,240]"/>';
+
+test("同一抖音搜索页上滑断档时仅回滑一次，经守卫派发并等到首尾相连才交付", async () => {
+  const header = resultHeader();
+  const first = card("首条", 10, "甲", "1") + card("第二条", 550, "乙", "2");
+  const phone = rankedPhone([
+    header + first,
+    header + card("第五条", 10, "戊", "5") + card("第六条", 550, "己", "6"),
+    header + card("第二条", 10, "乙", "2") + card("第三条", 550, "丙", "3"),
+  ], "com.ss.android.ugc.aweme", ".SearchResultActivity");
+  const client = new FakeClient(['{"action":{"swipe":"up"}}', '{"action":"done"}']);
+  const task = rankedTask("搜「露营」，把前 3 个视频的标题、作者、点赞数整理给我");
+  task.targetApp = "com.ss.android.ugc.aweme";
+  const result = await run(phone, client, task);
+  assert.equal(result.claims[0]?.evidence, "1. 首条 · 甲 · 1\n2. 第二条 · 乙 · 2\n3. 第三条 · 丙 · 3");
+  assert.equal(client.requests.length, 2);
+  assert.deepEqual(phone.swipes.map(s => Number(s.y1) > Number(s.y2)), [true, false]);
+  assert.ok(phone.swipes.every(s => Math.abs(Number(s.y1) - Number(s.y2)) < phone.screen.height * 0.18));
+  const events = readRun(root, ACC, task.runId).events;
+  assert.equal(events.filter(e => e.type === "GuardDecided" && e.payload.verdict === "allow").length, 2);
+  assert.doesNotMatch(JSON.stringify(client.requests[0]!.parts), /附加 rows/);
+});
+
+test("搜索词或分类改变时停止自动回滑，不能将新列表接到旧清单", async () => {
+  for (const [i, header] of [resultHeader("旅行"), resultHeader("露营", "视频")].entries()) {
+    const phone = rankedPhone([
+      resultHeader() + card("首条", 10, "甲", "1"),
+      header + card("首条", 10, "甲", "1") + card("换页", 550, "乙", "2"),
+    ], "com.ss.android.ugc.aweme", ".SearchResultActivity");
+    const client = new FakeClient(['{"action":"swipe","direction":"up"}', '{"action":"done"}', '{"action":"fail"}']);
+    const task = rankedTask("搜「露营」，把前两个视频的标题、作者、点赞数整理给我");
+    task.runId += "-changed-" + i;
+    task.targetApp = "com.ss.android.ugc.aweme";
+    const result = await run(phone, client, task);
+    assert.equal(result.claims.length, 0);
+    assert.equal(phone.swipes.length, 1);
+  }
+});
+
+test("清单回滑仍断档时交还规划器，明确限制滑动时不自动补滑", async () => {
+  for (const limited of [false, true]) {
+    const phone = rankedPhone([
+      resultHeader() + card("首条", 10, "甲", "1"),
+      resultHeader() + card("第五条", 10, "戊", "5"),
+      resultHeader() + card("第四条", 10, "丁", "4"),
+    ], "com.ss.android.ugc.aweme", ".SearchResultActivity");
+    const task = rankedTask("搜「露营」，把前两个视频的标题、作者、点赞数整理给我");
+    task.targetApp = "com.ss.android.ugc.aweme";
+    if (limited) {
+      task.runId += "-limited";
+      task.taskText += "，只上滑一次";
+    }
+    const client = new FakeClient(['{"action":"swipe","direction":"up"}', '{"action":"partial","reason":"缺少第二条"}']);
+    const result = await run(phone, client, task);
+    assert.equal(result.outcome, "partial");
+    assert.equal(phone.swipes.length, limited ? 1 : 2);
+    assert.equal(client.requests.length, 2);
   }
 });
 

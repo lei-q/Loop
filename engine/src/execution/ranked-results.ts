@@ -1,5 +1,6 @@
 import type { RankedRow } from "../device/ranked-screen.ts";
 import type { Observation } from "./loop.ts";
+import { videoResultTab } from "./navigation.ts";
 
 /** 只识别明确要求逐条读取的任务。计数、搜索词、互动指令不是结果清单。 */
 export interface RankedRequest {
@@ -61,6 +62,8 @@ export class RankedResults {
   readonly request: RankedRequest;
   private readonly rows: RankedRow[] = [];
   private page: string | null = null;
+  private initialTab?: string;
+  private currentTab?: string;
   private readonly visible = new Set<number>();
   /** 当屏每一行明确显示出来的点赞数（没有数字时为空串）；补录只能照它核对 0。 */
   private readonly screenLikes = new Map<number, string>();
@@ -78,6 +81,7 @@ export class RankedResults {
   observe(obs: Observation, previousPrimitive?: string): void {
     this.visible.clear();
     this.screenLikes.clear();
+    this.currentTab = undefined;
     // 笔记详情页：列表卡片上没有的字段（常见是点赞数只有「赞」），从这条笔记的详情补。
     if (/NoteDetail/i.test(obs.activity ?? "")) {
       this.fillFromDetail(obs);
@@ -88,8 +92,13 @@ export class RankedResults {
     this.sawCards = true;
     const page = `${obs.package}/${obs.activity ?? ""}`;
     if (this.page && this.page !== page) return;
-    // 首屏用搜索词确认页面；滚动后搜索框会滚出屏幕，后续同页不再复查，否则整屏条目会被丢掉。
+    // 部分应用滚动后搜索框会离屏。抖音已识别出分类时，必须持续核对关键词及选中分类。
     if (this.request.query && this.rows.length === 0 && !obs.elements?.some((e) => e.text === this.request.query)) return;
+    if (screen.kind === "视频" && this.request.query) {
+      this.currentTab = videoResultTab(obs, this.request.query);
+      if (!this.page) this.initialTab = this.currentTab;
+      if (this.initialTab && this.currentTab !== this.initialTab) return;
+    }
     const sameCard = (a: RankedRow, b: RankedRow) => a.title === b.title && (!a.author || !b.author || a.author === b.author);
     const overlap = screen.rows.some(row => this.rows.some(existing => sameCard(existing, row)));
     if (this.rows.length && !overlap) {
@@ -124,6 +133,11 @@ export class RankedResults {
 
   get needsOverlap(): boolean {
     return this.gap && this.rows.length < this.request.limit;
+  }
+
+  get verifiedVideoList(): boolean {
+    return this.rows.length > 0 && this.currentTab === this.initialTab &&
+      (this.currentTab === "综合" || this.currentTab === "视频");
   }
 
   get visibleIndices(): number[] {

@@ -31,8 +31,8 @@ export function searchDestination(task: TaskSpec): Record<string, string> | null
 const CATEGORIES = new Set(["综合", "视频", "直播", "用户"]);
 
 /** 抖音结果页可能在分类栏下另有同名内容筛选。只认搜索框下方的第一排分类文字。 */
-function searchTabs(o: Observation, keyword: unknown): ScreenElement[] {
-  if (o.package !== DOUYIN || o.inputFocused || o.popup || o.popupDismiss || o.screenOnly || isCaptureScreen(o) ||
+function searchTabs(o: Observation, keyword: unknown, purpose: "navigation" | "read_cards" = "navigation"): ScreenElement[] {
+  if (o.package !== DOUYIN || (o.inputFocused && purpose === "navigation") || o.popup || o.popupDismiss || o.screenOnly || isCaptureScreen(o) ||
       typeof keyword !== "string" || !keyword.trim()) return [];
   const elements = o.elements ?? [];
   const height = o.screen?.height;
@@ -48,6 +48,13 @@ function searchTabs(o: Observation, keyword: unknown): ScreenElement[] {
   const row = tabs.filter(e => e.bounds[1] < first.bounds[3]);
   if (row.length < 2 || new Set(row.map(e => e.text)).size !== row.length || row.filter(e => e.selected).length > 1) return [];
   return row;
+}
+
+/** 部分抖音版本展示结果时仍保留搜索框焦点。只用于核对视频清单所属分类。 */
+export function videoResultTab(o: Observation, query: string): string | undefined {
+  if (o.rankedScreen?.kind !== "视频" || !o.activity?.endsWith(".SearchResultActivity") || !o.screen || !o.fingerprint) return;
+  if (o.inputFocused && o.composerText !== query) return;
+  return searchTabs(o, query, "read_cards").find(tab => tab.selected)?.text;
 }
 
 export function searchLanding(args: Record<string, unknown>, o: Observation): boolean {
