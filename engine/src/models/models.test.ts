@@ -1492,10 +1492,10 @@ describe("输出截断重试（P1-8）", () => {
     assert.deepEqual([r.ok, r.retried], [true, true]);
   });
 
-  test("连续两次截断：只重试一次，如实失败", async () => {
-    const client = new FakeClient([truncated, truncated]);
+  test("连续三次截断：按有界预算扩展，不会无限重试", async () => {
+    const client = new FakeClient([truncated, truncated, truncated, truncated]);
     const r = await router(client).call("execution_decision", { system: "", parts: [] });
-    assert.equal(client.requests.length, 2, "不会无限重试");
+    assert.equal(client.requests.length, 4, "不会无限重试");
     assert.equal(r.ok, false);
     assert.match(r.error ?? "", /截断/);
   });

@@ -97,7 +97,8 @@ export class ModelRouter {
       // 输出被截断：翻倍重试。裁判模型的提示包含轨迹和多张截图，允许多次翻倍，
       // 避免思考过程耗尽 1024/2048 后直接让复核失败。
       if (!r.timedOut && TRUNCATED.test(r.error ?? "")) {
-        const maxTruncationRetries = role === "judging" ? 3 : 1;
+        // Vision planners often spend the first output budget on reasoning.
+        const maxTruncationRetries = role === "guard_judgment" ? 0 : 3;
         if (truncationRetries < maxTruncationRetries) {
           const bigger = Math.min(attemptMaxTokens * 2, MAX_TOKENS);
           if (bigger <= attemptMaxTokens) return merged({ ...r, errorKind: "truncated" });
