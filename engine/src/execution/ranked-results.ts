@@ -126,7 +126,7 @@ export class RankedResults {
     if (this.rows.length && !overlap) {
       if (screen.kind === "评论") return;
       // 搜索加载过程中可能先展示缓存结果：首次滑动前原地等待，整屏已换，重建首屏。
-      if (previousPrimitive === "act.wait" && this.lastSwipe === null && !screen.missingTitle && this.rows.every(row => !row.likes || !row.author)) {
+      if (previousPrimitive === "act.wait" && this.lastSwipe === null && !screen.missingTitle) {
         this.rows.length = 0;
         this.rowSources.clear();
       }
