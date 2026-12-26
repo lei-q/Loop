@@ -147,6 +147,18 @@ export function launchOnly(text: string): boolean {
   return rest.every(part => /^(?:只打开|只启动)$/.test(part) || stay.test(part) || nothingElse.test(part) || forbidden.test(part));
 }
 
+/** 明确指定推荐流浏览时长时，按目标前台的实际观察间隔验收。 */
+export function feedDurationMs(text: string): number | undefined {
+  const goal = goalOnly(text).replace(/「[^」]*」|“[^”]*”|"[^"]*"/g, "");
+  const match = /(?:刷|浏览)\s*(?:推荐视频|推荐流)?\s*([1-9]\d*|[一两二三四五六七八九十])\s*(分钟|秒)(?:钟)?/.exec(goal);
+  if (!match || !/推荐视频|推荐流/.test(goal)) return;
+  const clause = goal.slice(0, match.index).split(/[，,。；;\n]/).at(-1)!;
+  if (/不要|不用|禁止|不能|别|最多|如果|若|搜索|查找|避免/.test(clause)) return;
+  const value = Number(match[1]) || "零一二三四五六七八九十".indexOf(match[1]!.replace("两", "二"));
+  const ms = value * (match[2] === "分钟" ? 60_000 : 1000);
+  return Number.isSafeInteger(ms) ? ms : undefined;
+}
+
 /** 仅限制明确的一次手势，不将搜索词、否定句或多个手势合并成一次。 */
 export function singleSwipe(text: string): boolean {
   const goal = goalOnly(text).replace(/「[^」]*」|“[^”]*”|"[^"]*"/g, "");
@@ -161,6 +173,18 @@ export function criteriaFor(text: string): CompletionCriteria {
   const kinds: TaskKind[] = [];
   const rules: string[] = [GENERAL];
   const checks: Array<(claim: string, ctx: ClaimContext) => string | null> = [];
+
+  let previousEnd = 0;
+  for (const match of taskText.matchAll(/“([^”]*)”|"([^"]*)"|「([^」]*)」/g)) {
+    const clause = taskText.slice(previousEnd, match.index).split(/[，,。；;\n]/).at(-1)!;
+    previousEnd = match.index + match[0].length;
+    if (!/搜索框(?:里|中|内)?\s*(?:输入|键入)\s*$/.test(clause) || /不要|不用|禁止|不能|别|无需|避免|如果|若/.test(clause)) continue;
+    const query = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+    if (!query) continue;
+    rules.push("需要在搜索框实际输入指定文字，点击历史词不能代替输入。");
+    checks.push((_claim, ctx) => ctx.trail.some(step => step.ok && step.primitive === "act.input" && step.args.text === query)
+      ? null : "缺少指定搜索词的成功输入回执，请核对输入步骤。");
+  }
 
   const ranked = rankedRequest(taskText);
   if (ranked) {

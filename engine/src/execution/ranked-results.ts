@@ -65,6 +65,7 @@ export class RankedResults {
   /** 当屏每一行明确显示出来的点赞数（没有数字时为空串）；补录只能照它核对 0。 */
   private readonly screenLikes = new Map<number, string>();
   private sawCards = false;
+  private gap = false;
 
   get needsEvidence(): boolean {
     return this.sawCards && !this.evidence;
@@ -89,28 +90,40 @@ export class RankedResults {
     if (this.page && this.page !== page) return;
     // 首屏用搜索词确认页面；滚动后搜索框会滚出屏幕，后续同页不再复查，否则整屏条目会被丢掉。
     if (this.request.query && this.rows.length === 0 && !obs.elements?.some((e) => e.text === this.request.query)) return;
-    const overlap = screen.rows.some((row) => this.rows.some((r) => r.title === row.title && (!row.author || !r.author || r.author === row.author)));
+    const sameCard = (a: RankedRow, b: RankedRow) => a.title === b.title && (!a.author || !b.author || a.author === b.author);
+    const overlap = screen.rows.some(row => this.rows.some(existing => sameCard(existing, row)));
     if (this.rows.length && !overlap) {
       if (screen.kind === "评论") return;
       // 搜索加载过程中可能先展示缓存结果：首次滑动前原地等待，整屏已换，重建首屏。
-      if (previousPrimitive === "act.wait" && this.lastSwipe === null) this.rows.length = 0;
+      if (previousPrimitive === "act.wait" && this.lastSwipe === null && !screen.missingTitle) this.rows.length = 0;
     }
+    // 双列视频底部往往仅有封面，滑动后须再看到上一屏末项，才能按顺序追加。
+    const tail = this.rows.at(-1);
+    const video = screen.kind === "视频";
+    let connected = !video || !tail;
+    this.gap = !!screen.missingTitle;
     this.page = page;
     for (const row of screen.rows) {
-      const matches = this.rows.filter((r) => r.title === row.title && (!row.author || !r.author || r.author === row.author));
+      const matches = this.rows.filter(r => sameCard(r, row));
       if (matches.length === 1) {
         const existing = matches[0]!;
+        if (existing === tail) connected = true;
         existing.author ||= row.author;
         existing.likes ||= row.likes;
         const index = this.rows.indexOf(existing) + 1;
         this.visible.add(index);
         this.screenLikes.set(index, row.likes);
-      } else if (!matches.length && this.rows.length < this.request.limit) {
+      } else if (!matches.length && connected && this.rows.length < this.request.limit) {
         this.rows.push({ ...row });
         this.visible.add(this.rows.length);
         this.screenLikes.set(this.rows.length, row.likes);
       }
     }
+    if (!connected) this.gap = true;
+  }
+
+  get needsOverlap(): boolean {
+    return this.gap && this.rows.length < this.request.limit;
   }
 
   get visibleIndices(): number[] {
@@ -166,6 +179,7 @@ export class RankedResults {
 
   /** 自报完成被驳回时交给规划方的具体补法。 */
   get hint(): string {
+    if (this.needsOverlap) return "视频列表中间有缺项，请小幅回滑，找到上一条已记录的标题后再继续。";
     const parts = this.missing.slice(0, 6).map((m) => `第 ${m.index} 行「${m.title.slice(0, 18)}」缺${m.fields.join("和")}`);
     if (parts.length) return `还需要补齐：${parts.join("；")}。逐条点开这些笔记的详情读，读完返回；列表卡片上的「赞」不是数字。`;
     return `清单还差 ${this.request.limit - this.rows.length} 条，先回到列表顶部按顺序补。`;

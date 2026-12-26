@@ -214,6 +214,37 @@ test("小红书搜索入口等待聚焦后结束，公共技能与普通点击�
   }
 });
 
+test("限时刷推荐按有效前台画面计时，排除启动、离开与重试间隔，提前总结要继续", async () => {
+  const phone = new FakePhone();
+  const targetApp = "com.ss.android.ugc.aweme";
+  const goal = "在抖音刷两分钟推荐视频，正常上下滑，不要点赞，最后总结";
+  let count = 0;
+  phone.observe = async () => {
+    count++;
+    clock += count === 1 ? 140_000 : 60_000;
+    const feed = count !== 1 && count !== 4;
+    return {
+      package: feed ? targetApp : "launcher", activity: feed ? ".SplashActivity" : ".Home", fingerprint: String(count),
+      texts: feed ? ["首页", "推荐", "消息", "我", "视频" + count] : ["推荐"],
+      inputFocused: false, composerText: null, pageKind: null,
+    };
+  };
+  phone.execute = async () => { phone.executions++; return { ok: true, error: null }; };
+  const spans: number[] = [];
+  const planner: Planner = { async next(view) {
+    spans.push(view.browse?.elapsedMs ?? -1);
+    if (count === 3 || count === 5 || count === 6) return { kind: "claim_done", evidence: "观察到宠物视频" };
+    if (count === 4) return { kind: "subgoal_failed", reason: "需要重新进入" };
+    return { kind: "act", action: { primitive: "act.swipe", channel: "L0", args: { x1: 100, y1: 600, x2: 100, y2: 250 }, target: null, targetKey: null, inverse: null } };
+  } };
+  const task = { ...replyTask("browse-duration"), targetApp, taskText: goal,
+    subgoals: [{ id: "task", description: goal, acceptanceRules: [], accept: () => false, plannerMayAccept: true }] };
+  const result = await runTask(deps(phone, planner), task);
+  assert.equal(result.outcome, "success");
+  assert.deepEqual(spans.map(ms => Math.floor(ms / 1000)), [0, 0, 60, 60, 60, 120]);
+  assert.equal(phone.executions, 2);
+});
+
 test("单次上滑：旧树只补读，不重复派发，也不允许零次就报完成", async () => {
   const phone = new FakePhone();
   let readsAfterSwipe = 0;

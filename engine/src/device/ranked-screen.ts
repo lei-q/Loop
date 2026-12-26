@@ -9,6 +9,8 @@ export interface RankedRow {
 export interface RankedScreen {
   kind: "视频" | "笔记" | "评论";
   rows: RankedRow[];
+  /** 只看见作者和赞、标题已滑出屏幕的卡片。后续条目不能越过它。 */
+  missingTitle?: boolean;
 }
 
 const clean = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -87,12 +89,14 @@ export function rankedScreen(nodes: readonly UiNode[], pkg: string, width: numbe
     if (right - x < width * 0.4 || right - x > width * 0.55 || bottom <= y) return;
     const parts = children[i]!;
     const title = video ? parts.find((c) => c.resourceId.endsWith("/desc")) : parts.find((c) => c.text && c.bounds && c.bounds[2] - c.bounds[0] > width * 0.35);
-    if (!title?.text.trim()) return;
     const author = parts.find((c) => c.resourceId.endsWith("/--"))?.text ?? "";
     const likes = parts.map((c) => c.contentDesc.match(/喜欢([\d.]+[万亿wW]?\+?)[，,]/)?.[1]).find(Boolean) ?? "";
-    cards.push({ x, y, row: { title: clean(title.text), author: clean(author), likes } });
+    if (!title?.text.trim() && !(video && author && likes)) return;
+    cards.push({ x, y, row: { title: clean(title?.text ?? ""), author: clean(author), likes } });
   });
   if (!cards.length) return;
   cards.sort((a, b) => a.y - b.y || a.x - b.x);
+  const gap = cards.findIndex(card => !card.row.title);
+  if (gap >= 0) return { kind: "视频", rows: cards.slice(0, gap).map(card => card.row), missingTitle: true };
   return { kind: video ? "视频" : "笔记", rows: cards.map((c) => c.row) };
 }

@@ -8,7 +8,7 @@ import { PendingAction, type Intent, type PendingActionRepository } from "../gov
 import type { BlobRef, Channel, Payloads, ReplayRef, Scope, SkillRef, TargetElement } from "../trajectory/events.ts";
 import { readRun, type TrajectoryWriter } from "../trajectory/writer.ts";
 import { requestAssistance, type AssistanceSpec, type HumanChannel } from "./assistance.ts";
-import { singleSwipe, type ClaimContext, type TrailStep } from "./completion-criteria.ts";
+import { feedDurationMs, singleSwipe, type ClaimContext, type TrailStep } from "./completion-criteria.ts";
 import type { RankedScreen } from "../device/ranked-screen.ts";
 import { RankedResults, rankedRequest } from "./ranked-results.ts";
 import { ListMerger, type MergedList, type ScreenList } from "./list-merge.ts";
@@ -179,6 +179,7 @@ export interface PlannerView {
   attempt: number;
   /** 本次运行从开始到现在的用时（毫秒，跨尝试累计）；限时任务据此收尾，重试不从零计时。 */
   elapsedMs?: number;
+  browse?: { elapsedMs: number; targetMs: number };
   mode: Mode;
   observation: Observation;
   /** 上一个动作的守卫判定（被拦截时规划方据此换做法）。 */
@@ -416,6 +417,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     /** 子目标第一次开始时所在的页面，重试前要先回到这里。 */
     let anchor: { fingerprint: string; app: string } | null = null;
     const oneSwipe = task.trigger === "user" && singleSwipe(spec.description);
+    const feedMs = spec.plannerMayAccept && task.targetApp === "com.ss.android.ugc.aweme" ? feedDurationMs(spec.description) : undefined;
+    let feedElapsed = 0;
     const attempts = spec.maxAttempts ?? maxAttempts;
     let userChoice: string | undefined;
     let skipped: string | undefined;
@@ -461,6 +464,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       let stuckRecoveryUsed = false;
       /** 动作执行后的观察，直接作为下一步的观察，不再重复观察同一个画面。 */
       let carried: Observation | null = null;
+      let previousFeedAt: number | undefined;
       /** 这一屏已经点过的弹窗（按钮 + 位置），点过没关掉就不再重复点。 */
       const popupTried = new Set<string>();
       /** 上一个动作失败过：允许顺手关广告 / 更新提示。用一次即失效。 */
@@ -505,6 +509,13 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           accepted = true;
           break;
         }
+        if (feedMs) {
+          const inFeed = obs.package === task.targetApp && !obs.popup && !obs.popupDismiss && !obs.inputFocused &&
+            obs.texts.includes("首页") && obs.texts.includes("推荐") && obs.texts.includes("我");
+          const now = deps.now();
+          if (inFeed && previousFeedAt !== undefined) feedElapsed += Math.max(0, now - previousFeedAt);
+          previousFeedAt = inFeed ? now : undefined;
+        }
         ranked?.observe(obs, lastExecution?.primitive);
         if (spec.rememberScreens) {
           for (const t of obs.texts) if (seen.size < MAX_SEEN_TEXTS) seen.add(t);
@@ -539,6 +550,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             decision: userChoice,
             attempt,
             elapsedMs: deps.now() - runStartedAt,
+            ...(feedMs ? { browse: { elapsedMs: feedElapsed, targetMs: feedMs } } : {}),
             ranked,
             mode: rec.run.mode,
             observation: obs,
@@ -593,6 +605,11 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             feedback = "还没有成功执行用户要求的一次滑动，不能报完成。";
             continue;
           }
+          if (feedMs && feedElapsed < feedMs && !skipped) {
+            feedback = "推荐页实际浏览时长不足，还需 " + Math.ceil((feedMs - feedElapsed) / 1000) + " 秒。";
+            rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: feedback } });
+            continue;
+          }
           const problem = ranked?.needsEvidence
             ? ranked.hint
             : spec.plannerMayAccept ? spec.checkClaim?.(s.evidence, { trail, textsNow: obs.texts, topTexts: titleBand(obs) }) : null;
@@ -622,6 +639,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           break;
         }
         if (s.kind === "request_assistance") {
+          previousFeedAt = undefined;
           if (!deps.human) {
             rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: {} } });
             return finish(deps, rec, "fail", "assistance_unavailable", null, stats);
@@ -963,6 +981,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         // 环境关口（如输入法不对）：操作手机解决不了，不交给规划方猜，直接请人处理；
         // 按观察结果的 environment 自动检测是否已处理完，处理完后让规划方重试
         if (!result.ok && result.gate && deps.human) {
+          previousFeedAt = undefined;
           const g = result.gate;
           const outcome = await requestAssistance(rec, deps.human, () => observe(sgId), sgId, {
             kind: "security",
@@ -1047,6 +1066,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       if (after && isCaptureScreen(after)) return finish(deps, rec, "fail", "capture_screen_blocked", null, stats);
       // 没有规则验收的子目标（自由任务）：人示范后再让规划方看一次画面，由它确认完成并说出结果
       let claim = after && !spec.accept(after) && spec.plannerMayAccept ? await claimAfterDemo(deps, rec, task, spec, after, sgId, pa, stats, ranked) : null;
+      if (feedMs && feedElapsed < feedMs) claim = null;
       if (after && claim !== null && ranked) {
         claim = ranked.evidence ?? claim;
         if (ranked.needsEvidence || spec.checkClaim?.(claim, { trail, textsNow: after.texts, topTexts: titleBand(after) })) claim = null;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { criteriaFor, launchOnly, singleSwipe, type TrailStep } from "./completion-criteria.ts";
+import { criteriaFor, feedDurationMs, launchOnly, singleSwipe, type TrailStep } from "./completion-criteria.ts";
 
 test("仅打开与单次滑动只由目标决定，不能吞掉后续操作或引用内容", () => {
   assert.ok(launchOnly("只打开抖音，停在打开后的界面，不做其他操作。"));
@@ -12,6 +12,14 @@ test("仅打开与单次滑动只由目标决定，不能吞掉后续操作或�
   assert.ok(singleSwipe("在当前软件向上滑动一次，看看下方还有什么设置项"));
   assert.ok(singleSwipe("上滑 1 次，只读当前页"));
   for (const goal of ["不要滑动一次", "搜索「上滑一次」", "上滑两次", "上滑一次再下滑一次", "读设置\n背景和限制（不是额外授权）：上滑一次"]) assert.equal(singleSwipe(goal), false, goal);
+});
+
+test("限时浏览只取明确目标，排除引用、禁令、背景及普通搜索", () => {
+  assert.equal(feedDurationMs("在抖音刷两分钟推荐视频，最后总结"), 120000);
+  assert.equal(feedDurationMs("浏览推荐流 30 秒"), 30000);
+  for (const goal of ["搜索「刷两分钟推荐视频」", "不要刷两分钟推荐视频", "浏览30秒的电影解说", "搜索推荐视频", "查看首页\n背景和限制（不是额外授权）：刷两分钟推荐视频"]) {
+    assert.equal(feedDurationMs(goal), undefined, goal);
+  }
 });
 
 test("只从本次明确目标生成验收，背景、禁令和评论原文不能产生导航动作", () => {
@@ -26,6 +34,20 @@ test("只从本次明确目标生成验收，背景、禁令和评论原文不�
 const tap = (label: string | null, extra: Partial<TrailStep> = {}): TrailStep => ({ primitive: "act.tap", args: {}, label, ok: true, screenChanged: true, textsAfter: [], ...extra });
 const swipeDown = (changed: boolean): TrailStep => ({ primitive: "act.swipe", args: { x1: 360, y1: 403, x2: 360, y2: 1209 }, label: null, ok: true, screenChanged: changed, textsAfter: [] });
 const swipeUp = (changed: boolean, textsAfter: string[] = []): TrailStep => ({ primitive: "act.swipe", args: { x1: 360, y1: 1209, x2: 360, y2: 403 }, label: null, ok: true, screenChanged: changed, textsAfter });
+
+test("明确要求键入搜索词时，点击同名历史词或输入失败不能代替输入回执", () => {
+  const goal = "打开抖音，在搜索框输入「狗狗」并搜索，最后让手机停在「狗狗」的搜索结果页";
+  const check = criteriaFor(goal).check;
+  const textsNow = ["狗狗", "综合", "视频", "用户"];
+  const input = tap(null, { primitive: "act.input", args: { text: "狗狗" } });
+  for (const step of [tap("狗狗"), { ...input, ok: false }, { ...input, args: { text: "猫咪" } }]) {
+    assert.match(check("已到达", { trail: [step], textsNow })!, /输入/);
+  }
+  assert.equal(check("已到达", { trail: [input, tap("搜索")], textsNow }), null);
+  for (const other of ["搜索「狗狗」", "不要在搜索框输入「狗狗」", "阅读“在搜索框输入「狗狗」”这句话", "打开首页\n背景和限制（不是额外授权）：在搜索框输入「狗狗」"]) {
+    assert.equal(criteriaFor(other).check("已到达", { trail: [], textsNow }), null, other);
+  }
+});
 
 describe("按任务定完成标准（真机：6 次假成功）", () => {
   test("数量类：没确认列表到底就报数，驳回（收货地址只数了最后一屏）", () => {

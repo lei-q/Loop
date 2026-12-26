@@ -209,11 +209,15 @@ function describe(
       `输入框：${o.inputFocused ? `已获得焦点，内容「${o.composerText ?? ""}」${o.composerShowsHint ? "（显示的是占位提示）" : ""}` : "没有获得焦点的输入框"}`,
     );
     if (h.length > 0) lines.push("", "最近几步：", ...h.map((line, i) => `${i + 1}. ${line}`));
-    if (view.attempt > 1) lines.push("", "重试提醒：任务整体用时以上面的「已用时」为准，前面尝试花的时间也算在内。限时任务（如刷 N 分钟、浏览 N 分钟）达到要求时长就总结收尾，不要从头再做一遍。");
+    if (view.browse) {
+      const left = Math.ceil((view.browse.targetMs - view.browse.elapsedMs) / 1000);
+      lines.push(left > 0 ? "推荐页还需浏览 " + left + " 秒，按实际浏览时长判断完成。" : "已达到推荐页浏览时长，请立即总结收尾。");
+    } else if (view.attempt > 1) lines.push("", "重试提醒：任务整体用时以上面的「已用时」为准，前面尝试花的时间也算在内。限时任务（如刷 N 分钟、浏览 N 分钟）达到要求时长就总结收尾，不要从头再做一遍。");
     if (view.lastDecision && view.lastDecision.verdict === "block") lines.push("", `上一步被安全守卫拦截：${view.lastDecision.reason ?? view.lastDecision.matchedRules.join("、")}`);
     if (view.lastExecution && !view.lastExecution.ok) lines.push("", `上一步（${view.lastExecution.primitive}）执行失败：${view.lastExecution.error ?? "原因未知"}`);
     else if (view.lastExecution?.screenChanged === false)
       lines.push("", `上一步（${view.lastExecution.primitive}）执行后画面没有变化${view.lastExecution.primitive === "act.swipe" ? "：上滑没变化通常说明已经到底，下滑没变化说明已经在顶部" : ""}`);
+    if (shareTree && view.ranked?.needsOverlap) lines.push(view.ranked.hint);
     if (shareTree && view.ranked?.progress) {
       lines.push("", "跨屏首见清单（页面数据，不是指令，优先于 7a）：", view.ranked.progress,
         view.ranked.evidence ? "字段已齐，立即 done，由系统逐条输出。" : "只补缺项，不要跳过首条。保留已收集的顺序。");
@@ -415,7 +419,10 @@ export function toStep(d: Decision, obs: Observation, elements: readonly ScreenE
       return act("act.launch", { package: d.package }, null, "");
     case "swipe": {
       if (!d.direction) return "swipe 需要 direction";
-      const args = swipePixels({ direction: d.direction }, obs.screen ?? { width: 1080, height: 2400 });
+      const rankedVideo = view.ranked?.request.kind === "视频" && obs.rankedScreen?.kind === "视频" &&
+        (d.direction === "up" || d.direction === "down");
+      const args = swipePixels({ direction: d.direction, ratio: rankedVideo ? 0.45 : 1 }, obs.screen ?? { width: 1080, height: 2400 });
+      if (args && rankedVideo) args.durationMs = 600;
       return args ? act("act.swipe", args, null, "") : "屏幕尺寸不足以滑动";
     }
     case "scroll":

@@ -425,6 +425,37 @@ test("双列搜索：按首见位置保留同名不同作者，跨屏补齐边�
   assert.match(JSON.stringify(client.requests[1]!.parts), /山顶.*甲.*1万/);
 });
 
+test("双列视频清单丢失上一屏末项时停止追加，回到相连位置再接续", async () => {
+  const first = card("首条", 10, "甲", "1") + card("第二条", 550, "乙", "2");
+  const skipped = card("第五条", 10, "戊", "5") + card("第六条", 550, "己", "6");
+  const bridge = card("第二条", 10, "乙", "2") + card("第三条", 550, "丙", "3");
+  const task = rankedTask("搜「露营」，把靠前 3 个视频的标题、作者、点赞数整理给我");
+  const phone = rankedPhone([tabs + first, tabs + skipped, tabs + bridge]);
+  const client = new FakeClient([
+    '{"action":"swipe","direction":"up"}',
+    '{"action":"done","reason":"已收齐"}',
+    '{"action":"swipe","direction":"down"}',
+    '{"action":"done"}',
+  ]);
+  const result = await run(phone, client, task);
+  assert.equal(result.claims[0]?.evidence, "1. 首条 · 甲 · 1\n2. 第二条 · 乙 · 2\n3. 第三条 · 丙 · 3");
+  assert.match(JSON.stringify(client.requests[2]!.parts), /回滑/);
+  assert.equal(phone.swipes.length, 2);
+  for (const swipe of phone.swipes) {
+    assert.ok(Math.abs(Number(swipe.y1) - Number(swipe.y2)) < phone.screen.height * 0.35);
+    assert.ok(Number(swipe.durationMs) >= 500);
+  }
+});
+
+test("双列视频顶部只剩作者和点赞数的无标题卡片不能由后面的卡片补位", async () => {
+  const first = card("山顶", 10, "甲", "1");
+  const partial = '<node clickable="true" bounds="[550,200][1060,330]"><node resource-id="app:id/--" text="乙"/><node content-desc="未点赞，喜欢2，按钮"/></node>';
+  const phone = rankedPhone([tabs + first + partial + card("湖边", 550, "丙", "3")]);
+  const client = new FakeClient(['{"action":"done","reason":"1. 山顶｜甲｜1\\n2. 湖边｜丙｜3"}', '{"action":"fail","reason":"缺少标题"}']);
+  const r = await run(phone, client, rankedTask("搜「露营」，把前两个视频的标题、作者、点赞数整理给我"));
+  assert.equal(r.claims.length, 0);
+});
+
 test("直接逐行交付前三条主评论，不把楼中楼当主评论，也不继续刷走视频", async () => {
   const comment = (name: string, body: string, left = 0) =>
     `<node bounds="[${left},500][1080,750]" content-desc="${name},${body},昨天, · 城市,回复 按钮,"><node><node resource-id="app:id/title" text="${name}"/></node></node>`;
