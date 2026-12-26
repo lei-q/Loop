@@ -131,7 +131,8 @@ pub struct Orchestrator<A: Agent + 'static> {
     providers: Mutex<std::collections::BTreeMap<String,mcp::Provider>>,
     takeovers: Mutex<HashMap<String, Takeover>>,
     /// Phones something else is using (交代的一件事): no runs start on them.
-    reserved: Mutex<std::collections::HashSet<String>>,
+    // None is an exclusive foreground reservation. Idle work can be asked to yield.
+    reserved: Mutex<HashMap<String, Option<Takeover>>>,
     /// Earliest time each phone may start its next run (switch gap).
     gap_until: Mutex<HashMap<String, (i64, Option<String>)>>,
     events: Mutex<Vec<Event>>,
@@ -170,17 +171,51 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// Keep runs off a phone while something else uses it (an errand). False if it is already
     /// reserved. Call [`Self::make_room`] next, then [`Self::unreserve`] when done.
     pub fn reserve(&self, phone_id: &str) -> bool {
-        self.reserved.lock().unwrap().insert(phone_id.to_string())
+        let mut reserved = self.reserved.lock().unwrap();
+        if reserved.contains_key(phone_id) {
+            return false;
+        }
+        reserved.insert(phone_id.to_owned(), None);
+        true
     }
 
     pub fn unreserve(&self, phone_id: &str) {
-        if self.reserved.lock().unwrap().remove(phone_id) {
+        if self.reserved.lock().unwrap().remove(phone_id).is_some() {
             self.emit("released", None, phone_id, "phone free for runs again");
         }
     }
 
     pub fn is_reserved(&self, phone_id: &str) -> bool {
-        self.reserved.lock().unwrap().contains(phone_id)
+        self.reserved.lock().unwrap().contains_key(phone_id)
+    }
+
+    /// Reserve without preempting a queued or active task. The owner releases only after stopping.
+    pub fn reserve_idle(&self, phone_id: &str) -> Option<Takeover> {
+        if self.takeover(phone_id).is_held() || self.next_queued(phone_id, now_ms()).ok()?.is_some() {
+            return None;
+        }
+        let busy = self.busy.lock().unwrap();
+        let mut reserved = self.reserved.lock().unwrap();
+        if busy.contains_key(phone_id) || reserved.contains_key(phone_id) {
+            return None;
+        }
+        let stop = Takeover::default();
+        reserved.insert(phone_id.to_owned(), Some(stop.clone()));
+        Some(stop)
+    }
+
+    pub fn interrupt_idle(&self, phone_id: &str) -> bool {
+        if let Some(Some(stop)) = self.reserved.lock().unwrap().get(phone_id) {
+            stop.take();
+            return true;
+        }
+        false
+    }
+
+    pub fn stop_idle_checks(&self) {
+        for stop in self.reserved.lock().unwrap().values().flatten() {
+            stop.take();
+        }
     }
 
     /// Ask the run going on a phone (if any) to stop at its next safe point, and wait until the
@@ -483,12 +518,16 @@ impl<A: Agent + 'static> Orchestrator<A> {
 
     fn execute_queued(self: &Arc<Self>, now: i64) -> Result<()> {
         for phone in self.phones()? {
-            if self.takeover(&phone.id).is_held() || self.is_reserved(&phone.id) {
+            if self.takeover(&phone.id).is_held() {
                 continue;
             }
             let Some(next) = self.next_queued(&phone.id, now)? else {
                 continue;
             };
+            if self.is_reserved(&phone.id) {
+                self.interrupt_idle(&phone.id);
+                continue;
+            }
             // Busy phone: ask the running skill to yield if something more urgent is due.
             if let Some(b) = self.busy.lock().unwrap().get(&phone.id) {
                 if next.priority < b.priority && !b.yield_flag.swap(true, Ordering::SeqCst) {
@@ -582,6 +621,10 @@ impl<A: Agent + 'static> Orchestrator<A> {
     fn start(self: &Arc<Self>, phone: PhoneRow, run: QueuedRun) {
         let yield_flag = Arc::new(AtomicBool::new(false));
         let mut busy = self.busy.lock().unwrap();
+        if self.is_reserved(&phone.id) || busy.contains_key(&phone.id) {
+            self.interrupt_idle(&phone.id);
+            return;
+        }
         if run.thread_id.is_some()
             && !self
                 .store

@@ -234,6 +234,7 @@ pub(crate) fn set_idle_learning_impl(
         serde_json::to_value(&config).map_err(e)?,
     );
     settings::save(&path, &s).map_err(e)?;
+    state.engine.orch.stop_idle_checks();
     idle_learning_view(state, config)
 }
 

@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-#[derive(Default, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Metrics {
     screenshots: u64,
@@ -13,6 +13,8 @@ pub(super) struct Metrics {
     input_tokens: u64,
     output_tokens: u64,
     missing_cost: bool,
+    #[serde(skip)]
+    cost_usd: f64,
     human: bool,
     uncertain: bool,
     guard_blocks: u64,
@@ -41,13 +43,20 @@ impl Metrics {
         match event["type"].as_str().unwrap_or_default() {
             "ObservationTaken" => {
                 self.screenshots += u64::from(!p["frame"].is_null());
-                self.first_page.get_or_insert_with(|| json!({
-                    "package": p["package"], "activity": p["activity"],
-                    "fingerprint": p["fingerprint"], "screen": p["screen"]
-                }));
+                self.first_page.get_or_insert_with(|| {
+                    json!({
+                        "package": p["package"], "activity": p["activity"],
+                        "fingerprint": p["fingerprint"], "screen": p["screen"]
+                    })
+                });
             }
             "ModelCalled" => {
                 self.model_calls += 1;
+                if let Some(cost) = p["cost"].as_f64().filter(|v| v.is_finite() && *v >= 0.) {
+                    self.cost_usd += cost;
+                } else {
+                    self.missing_cost = true;
+                }
                 let role = p["role"].as_str().unwrap_or_default();
                 let config = roles.get(role).unwrap_or(&roles["default"]);
                 let price = &config["price"];
@@ -90,9 +99,39 @@ impl Metrics {
     }
 }
 
+/// Holds only metering events already received, including when the caller cancels the task.
+#[derive(Debug, Default, Clone)]
+pub struct RevalidationCost(std::sync::Arc<std::sync::Mutex<Metrics>>);
+
+impl RevalidationCost {
+    pub(super) fn add(&self, event: &Value, roles: &Value) {
+        if event["type"] == "ModelCalled" {
+            self.0.lock().unwrap().add(event, roles);
+        }
+    }
+    pub fn observed(&self) -> (f64, bool) {
+        let totals = self.0.lock().unwrap();
+        (totals.cost_usd, totals.missing_cost)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_revalidation_cost_survives_cancel_without_double_counting() {
+        let meter = RevalidationCost::default();
+        let run = meter.clone();
+        let event = json!({"event_id":"a","type":"ModelCalled","payload":{"cost":0.07}});
+        run.add(&event, &json!({}));
+        run.add(&event, &json!({}));
+        run.add(
+            &json!({"event_id":"b","type":"ModelCalled","payload":{"cost":0}}),
+            &json!({}),
+        );
+        drop(run);
+        assert_eq!(meter.observed(), (0.07, true));
+    }
     #[test]
     fn counts_distinct_events_not_repeated_delivery() {
         let mut metrics = Metrics::default();

@@ -423,6 +423,24 @@ async fn plan_once_later_and_now() {
 }
 
 #[tokio::test]
+async fn idle_check_yields_to_due_work_but_retains_exclusivity_until_stopped() {
+    let e = env(("00:00", "00:00"));
+    let stop = e.orch.reserve_idle("B").unwrap();
+    assert!(!e.orch.reserve("B"));
+    let id = e.orch.enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0).unwrap();
+    e.orch.tick(now_ms()).unwrap();
+    assert!(stop.is_held());
+    assert!(e.orch.is_reserved("B"));
+    assert_eq!(status(&e.store, &id), "queued");
+    e.orch.unreserve("B");
+    assert!(e.orch.reserve_idle("B").is_none());
+    assert!(e.orch.reserve("B"));
+    assert!(!e.orch.interrupt_idle("B"));
+    e.orch.stop_idle_checks();
+    assert!(e.orch.is_reserved("B"));
+}
+
+#[tokio::test]
 async fn reserved_phone_starts_no_runs_and_make_room_waits_for_the_running_one() {
     let e = env(("00:00", "00:00"));
     let slow = e

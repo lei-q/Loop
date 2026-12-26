@@ -16,6 +16,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 mod target;
 mod wait;
 mod metrics;
+pub use metrics::RevalidationCost;
 #[cfg(test)]
 mod first_use_test;
 pub mod android;
@@ -136,6 +137,7 @@ struct ShadowDevice<P: Phone> {
     halted: bool,
     policy: Option<ShadowPolicy>,
     search_app: Option<String>,
+    revalidation_cost: Option<RevalidationCost>,
 }
 
 impl<P: Phone> ShadowDevice<P> {
@@ -185,6 +187,7 @@ impl<P: Phone> ShadowDevice<P> {
             halted: false,
             policy: None,
             search_app: None,
+            revalidation_cost: None,
         })
     }
 
@@ -1173,6 +1176,7 @@ pub enum RunOrigin<'a> {
         playbook_id: &'a str,
         trial_skill_id: Option<&'a str>,
         manual_version: Option<&'a str>,
+        cost: Option<&'a RevalidationCost>,
         max_cost: Option<f64>,
     },
 }
@@ -1262,6 +1266,28 @@ pub async fn run_budgeted_revalidation<P: Phone>(
     timeout: Duration,
     max_cost: Option<f64>,
 ) -> Result<Value> {
+    run_metered_revalidation(phone, takeover, engine_root, output, routes, task_text, app,
+        playbook_id, trial_skill_id, max_steps, scope, data_dir, timeout, max_cost, &RevalidationCost::default()).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_metered_revalidation<P: Phone>(
+    phone: P,
+    takeover: Takeover,
+    engine_root: &Path,
+    output: &Path,
+    routes: Value,
+    task_text: &str,
+    app: &str,
+    playbook_id: &str,
+    trial_skill_id: Option<&str>,
+    max_steps: u32,
+    scope: &str,
+    data_dir: &Path,
+    timeout: Duration,
+    max_cost: Option<f64>,
+    cost: &RevalidationCost,
+) -> Result<Value> {
     anyhow::ensure!(max_cost.is_none_or(|v| v.is_finite() && v > 0.), "本次复验费用预算无效");
     run_engine(
         phone,
@@ -1281,6 +1307,7 @@ pub async fn run_budgeted_revalidation<P: Phone>(
             playbook_id,
             trial_skill_id,
             manual_version: None,
+            cost: Some(cost),
             max_cost,
         },
         None,
@@ -1366,6 +1393,9 @@ async fn run_engine<P: Phone>(
         read_only,
     )?;
     device.policy = Some(policy.clone());
+    if let RunOrigin::Revalidation { cost, .. } = origin {
+        device.revalidation_cost = cost.cloned();
+    }
     let mut primitives = policy.primitives().to_vec();
     if matches!(origin, RunOrigin::Chat { .. }) && !read_only {
         primitives.push("act.longPress");
@@ -1752,7 +1782,7 @@ pub async fn verify_local_skill<P: Phone>(phone: P, takeover: Takeover, root: &P
     part: &crate::idle::Partition, trial: &LocalTrial, limit: Duration) -> Result<Value> {
     anyhow::ensure!(trial.skill_id.starts_with("fix.") && !trial.version.is_empty(), "请选择本机导航技能");
     let origin = RunOrigin::Revalidation { data_dir:&part.dir, playbook_id:&trial.playbook_id,
-        trial_skill_id:Some(&trial.skill_id), manual_version:Some(&trial.version), max_cost:None };
+        trial_skill_id:Some(&trial.skill_id), manual_version:Some(&trial.version), cost:None, max_cost:None };
     run_engine(phone, takeover, root, out, offline_routes(), "只读复验导航技能", &part.app, 7,
         &part.scope, ShadowPolicy::batch(&part.app), limit, false, origin, None, true).await
 }
@@ -2357,11 +2387,14 @@ where
                     rid == device.run_id.as_str()
                 } {
                     let event = &params["event"];
-                    if start["origin"] == "shadow" && event.get("run_id").is_none_or(|id| id == &params["runId"]) {
+                    if event.get("run_id").is_some_and(|id| id != &params["runId"]) { continue; }
+                    if start["origin"] == "shadow" {
                         metrics.add(event, &hello["modelRoutes"]["roles"]);
                     }
+                    if let Some(cost) = &device.revalidation_cost {
+                        cost.add(event, &hello["modelRoutes"]["roles"]);
+                    }
                     if let Some(chat) = &desktop {
-                        if event.get("run_id").is_some_and(|id| id != &params["runId"]) { continue; }
                         if event["type"] == "AssistanceResolved" { assistance.deadline = None; waiting_since = None; stage = "等待引擎下一步"; }
                         (chat.events)(event)?;
                     }
@@ -3048,6 +3081,25 @@ mod tests {
             .map(|line| serde_json::from_str::<Value>(line).unwrap()["phase"].clone())
             .collect();
         assert_eq!(phases, vec!["started", "unknown"]);
+    }
+
+    #[tokio::test]
+    async fn revalidation_cost_retained_on_eof_for_current_run_only() -> Result<()> {
+        let dir = TestDir::new();
+        let mut device = ShadowDevice::new(FakePhone::default(), Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let meter = RevalidationCost::default();
+        device.revalidation_cost = Some(meter.clone());
+        let replies = r#"{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}
+{"jsonrpc":"2.0","id":2,"result":{"accepted":true,"runId":"r1"}}
+{"jsonrpc":"2.0","method":"run.event","params":{"runId":"r1","event":{"type":"ModelCalled","event_id":"a","payload":{"cost":0.12}}}}
+{"jsonrpc":"2.0","method":"run.event","params":{"runId":"r1","event":{"type":"ModelCalled","event_id":"a","payload":{"cost":0.12}}}}
+{"jsonrpc":"2.0","method":"run.event","params":{"runId":"r1","event":{"type":"ModelCalled","event_id":"b","run_id":"other","payload":{"cost":0.3}}}}
+"#;
+        let result = run_stdio(&mut device, replies.as_bytes(), tokio::io::sink(), json!({}),
+            json!({"runId":"r1","origin":"revalidation"}), Duration::from_secs(5), None).await;
+        assert!(result.is_err());
+        assert_eq!(meter.observed(), (0.12, false));
+        Ok(())
     }
 
     #[tokio::test]

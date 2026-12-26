@@ -199,6 +199,7 @@ export interface PlannerView {
   mergedList?: MergedList;
   /** 只在当前子目标内共享，按首见顺序收集的前 N 条记录。 */
   ranked?: RankedResults;
+  canPlan?: () => boolean;
   /** 把一次模型调用写入轨迹（input_refs 由循环补上：当前观察的截图与控件树）。 */
   recordModelCall(p: Omit<Payloads["ModelCalled"], "input_refs">): void;
   recordDeviation?(replay: ReplayRef, reason: string): void;
@@ -531,6 +532,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
               rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
                 payload: { step: "replan", replay, reason } });
             },
+            canPlan: () => !deps.signal?.aborted && !budgetHit(),
             recordModelCall: (p) => {
               stats.cost += p.cost;
               rec.record({ type: "ModelCalled", source: "execution", causation_id: null, subgoal_id: sgId, payload: { ...p, input_refs: lastObsRefs } });
@@ -539,7 +541,10 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           });
         }
         // 模型等待期间可能已被停止，不能把迟到的决策交给动作网关。
-        if (deps.discardLatePlan && deps.signal?.aborted) return finish(deps, rec, "aborted", "cancelled", null, stats);
+        if ((deps.discardLatePlan || task.trigger === "revalidation") && deps.signal?.aborted) {
+          return finish(deps, rec, "aborted", "cancelled", null, stats);
+        }
+        if (task.trigger === "revalidation" && budgetHit()) return finish(deps, rec, "aborted", "budget_exceeded", null, stats);
         feedback = null;
         // A skipped proposal only allows a report. Even an erroneous replan cannot replay the declined operation.
         if (s.kind === "partial" || (skipped && s.kind !== "claim_done")) {

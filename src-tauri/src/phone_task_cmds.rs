@@ -388,6 +388,13 @@ pub(crate) async fn take_phone(
     engine: &Engine,
     phone: &str,
 ) -> Result<Gateway<Box<dyn loop_core::phone::Phone>>, String> {
+    if engine.orch.interrupt_idle(phone) {
+        // 等待空闲引擎退出和释放设备，不能让新任务与最后一次派发重叠。
+        for _ in 0..40 {
+            if !engine.orch.is_reserved(phone) { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
     if !engine.orch.reserve(phone) {
         return Err("这部手机正在做另一件交代的事".into());
     }

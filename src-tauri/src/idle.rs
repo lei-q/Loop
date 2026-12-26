@@ -33,18 +33,15 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         Err(e) => return Err(anyhow::anyhow!(e)),
     };
     let cfg = IdleLearning::from_settings(&settings);
+    if !cfg.enabled { return Ok(()); }
     let default_root = crate::phone_engine_settings::default_root();
     let config = crate::phone_engine_settings::resolve(&settings, &default_root);
-    let mut budget = if cfg.enabled {
-        let day_start = loop_core::billing::day_start(now_ms(), crate::engine::BUDGET_TZ_MIN);
-        let usage = idle::usage_since(&engine.store, day_start)?;
-        cfg.batch_limit(&usage)
-    } else {
-        0
-    };
+    let day_start = loop_core::billing::day_start(now_ms(), crate::engine::BUDGET_TZ_MIN);
+    let usage = idle::usage_since(&engine.store, day_start)?;
+    let mut budget = cfg.batch_limit(&usage);
     let partitions = idle::list_partitions(&engine.paths.runs.with_file_name("phone-engine"));
     for part in partitions {
-        if !phone_idle(engine, &part.phone_id) {
+        if !phone_idle(engine, &part.phone_id) || part.dir.is_symlink() {
             continue;
         }
         let Some(serial) = serial_of(engine, &part.phone_id) else {
@@ -126,11 +123,25 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             let today = loop_core::billing::day_start(now_ms(), crate::engine::BUDGET_TZ_MIN);
             let usage = idle::usage_since(&engine.store, today)?;
             if cfg.remaining_today(&usage) == 0 || !phone_idle(engine, &part.phone_id) { break; }
+            if cfg.daily_cost_cny > 0. && job.trial_skill_id.is_none() && !priced_decision(&config.routes) {
+                log::warn!("idle revalidation skipped: missing decision model price");
+                continue;
+            }
             let timeout = remaining_time(&cfg, &usage);
             if timeout.is_zero() { break; }
             let rate = exchange_rate(&settings);
             let remaining_usd = (cfg.daily_cost_cny > 0.).then(|| (cfg.daily_cost_cny - usage.cost_cny) / rate);
-            run_one(engine, config, &part, &job, timeout, remaining_usd, rate).await;
+            let Some(stop) = engine.orch.reserve_idle(&part.phone_id) else { break };
+            let _reservation = IdleReservation(engine, &part.phone_id);
+            // 先登记可中断的占用再核对设置，避免关闭开关与启动复验交错。
+            let current = crate::phone_engine_settings::load(&engine.paths.settings).map_err(anyhow::Error::msg)?;
+            if IdleLearning::from_settings(&current) != cfg || current.extra.get("idleFeedback") != settings.extra.get("idleFeedback") {
+                return Ok(());
+            }
+            let Ok(Some(latest)) = crate::phone_engine_settings::resolve(&current, &default_root) else { return Ok(()) };
+            if latest.root != config.root || latest.routes != config.routes || exchange_rate(&current) != rate { return Ok(()); }
+            let interrupted = run_one(engine, config, &part, &job, timeout, remaining_usd, rate, stop).await;
+            if interrupted { return Ok(()); }
             budget -= 1;
             if budget == 0 {
                 break;
@@ -138,6 +149,12 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         }
     }
     config.map(|_| ()).map_err(anyhow::Error::msg)
+}
+
+fn priced_decision(routes: &serde_json::Value) -> bool {
+    let roles = &routes["roles"];
+    let price = &roles.get("execution_decision").unwrap_or(&roles["default"])["price"];
+    ["input", "output"].iter().all(|key| price[*key].as_f64().is_some_and(|p| p.is_finite() && p >= 0.))
 }
 
 fn remaining_time(cfg: &IdleLearning, usage: &idle::Usage) -> Duration {
@@ -197,6 +214,14 @@ pub(crate) fn phone_idle(engine: &Arc<Engine>, phone_id: &str) -> bool {
         && !engine.orch.takeover(phone_id).is_held()
 }
 
+struct IdleReservation<'a>(&'a Engine, &'a str);
+impl Drop for IdleReservation<'_> {
+    fn drop(&mut self) {
+        self.0.orch.unreserve(self.1);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_one(
     engine: &Arc<Engine>,
     config: &crate::phone_engine_settings::EngineConfig,
@@ -205,18 +230,11 @@ async fn run_one(
     timeout: Duration,
     remaining_usd: Option<f64>,
     rate: f64,
-) {
+    stop: loop_core::gateway::Takeover,
+) -> bool {
     let started_at = now_ms();
-    let gw = match crate::phone_task_cmds::take_phone(engine, &part.phone_id).await {
-        Ok(gw) => gw,
-        Err(why) => {
-            log::info!("idle revalidation skipped {}: {why}", job.playbook_id);
-            return;
-        }
-    };
-    let serial = gw.serial().to_owned();
-    let takeover = gw.takeover().clone();
-    drop(gw);
+    let takeover = engine.orch.takeover(&part.phone_id);
+    let cost_meter = engine_host::RevalidationCost::default();
     let out = engine
         .paths
         .runs
@@ -224,12 +242,14 @@ async fn run_one(
         .join(loop_core::runlog::new_id("attempt"));
     let interrupted = takeover.clone();
     let run = async {
+        let handle = engine.orch.phone_handle(&part.phone_id)?;
+        handle.wake().await?;
         std::fs::create_dir_all(&out)?;
         let device = engine_host::single_dispatch(loop_device::device::Device::new(
-            serial,
+            handle.serial(),
             engine.mirrors.clone(),
         ));
-        engine_host::run_budgeted_revalidation(
+        engine_host::run_metered_revalidation(
             device,
             takeover,
             &config.root,
@@ -244,16 +264,17 @@ async fn run_one(
             &part.dir,
             timeout,
             remaining_usd,
+            &cost_meter,
         )
         .await
     };
     let result = tokio::select! {
         biased;
+        _ = stop.interrupted() => Ok(serde_json::json!({"outcome":"aborted"})),
         _ = interrupted.interrupted() => Ok(serde_json::json!({"outcome":"aborted"})),
         result = tokio::time::timeout(timeout, run) => result.unwrap_or_else(|_| Ok(serde_json::json!({"outcome":"aborted"}))),
     };
-    engine.orch.unreserve(&part.phone_id);
-    let (outcome, change, cost) = match &result {
+    let (outcome, mut change, cost) = match &result {
         Ok(summary) if job.trial_skill_id.is_some() => {
             let (outcome, _, cost) = verdict(summary);
             let change = match outcome.as_str() {
@@ -269,6 +290,10 @@ async fn run_one(
             (String::from("fail"), String::from("复验出错"), 0.0)
         }
     };
+    let (observed, missing_price) = cost_meter.observed();
+    let cost = cost.max(observed);
+    if missing_price { change.push_str(" · 部分调用缺少计价"); }
+    let interrupted = outcome == "aborted";
     let entry = idle::NewLearned {
         at: started_at,
         phone_id: part.phone_id.clone(),
@@ -283,7 +308,9 @@ async fn run_one(
     };
     if let Err(e) = idle::record_learned(&engine.store, &entry) {
         log::warn!("idle learning record: {e:#}");
+        return true;
     }
+    interrupted || (missing_price && remaining_usd.is_some())
 }
 
 /// 复验的结论要同时看运行结果和引擎的复用回写（`ReuseRecorded`）。
@@ -324,6 +351,14 @@ fn verdict(summary: &serde_json::Value) -> (String, String, f64) {
 mod tests {
     use super::{Duration, IdleLearning, RUN_TIMEOUT, idle, remaining_time, verdict};
     use serde_json::json;
+
+    #[test]
+    fn budgeted_trials_require_prices_for_the_selected_model() {
+        let valid = json!({"price":{"input":1,"output":0}});
+        assert!(super::priced_decision(&json!({"roles":{"default":valid}})));
+        assert!(!super::priced_decision(&json!({"roles":{"default":valid,"execution_decision":{}}})));
+        assert!(!super::priced_decision(&json!({"roles":{"execution_decision":{"price":{"input":1}}}})));
+    }
 
     #[test]
     fn remaining_daily_time_bounds_each_trial() {

@@ -120,6 +120,7 @@ export class ModelPlanner implements Planner {
     let budget = this.maxPromptChars;
     let compacted = false;
     for (let i = 0; i <= this.retries; i++) {
+      if (view.canPlan && !view.canPlan()) return { kind: "give_up", reason: "规划已中止或预算用尽" };
       const parts: Part[] = [{ type: "text", text: describe(view, hist, elements, note, this.router.mayShareUiTree, !!png, this.memory?.block ?? null, budget, this.skills?.block ?? null) }];
       if (png) parts.push({ type: "image", data: png, mimeType: "image/png" });
       const system = this.allowLongPress ? SYSTEM_PROMPT + "\n需要长按时用 long_press，用 element 或 locator 选择可长按控件。" : SYSTEM_PROMPT;

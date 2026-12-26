@@ -1134,5 +1134,9 @@ describe("运行级硬预算（P1-9）", () => {
     const r = await runTask(d, budgetTask("budget-cost"));
     assert.deepEqual([r.outcome, r.reason], ["aborted", "budget_exceeded"]);
     assert.equal(phone.executions, 1, "第一次动作照常执行，之后不再继续");
+    calls = 0;
+    const idle = await runTask(d, { ...budgetTask("budget-idle"), trigger:"revalidation", readOnly:true });
+    assert.deepEqual([idle.outcome, idle.reason], ["aborted", "budget_exceeded"]);
+    assert.equal(phone.executions, 1, "复验在规划超预算后不得继续派发");
   });
 });

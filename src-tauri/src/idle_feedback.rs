@@ -375,6 +375,7 @@ pub(crate) async fn loop_erase_feedback(
         };
         settings.extra.remove("idleFeedback");
         loop_core::settings::save(path, &settings).map_err(|_| "关闭同步失败，请重试")?;
+        state.engine.orch.stop_idle_checks();
         for part in loop_core::idle::list_partitions(&root) {
             if !part.dir.is_symlink() {
                 clear_pending(&part.dir).map_err(|_| "待发队列清理失败，请重试")?;
@@ -486,6 +487,7 @@ pub(crate) fn loop_learning_feedback(
         }
         loop_core::settings::save(path, &settings).map_err(|_| "反馈设置保存失败")?;
         if let Some(part) = previous {
+            state.engine.orch.interrupt_idle(&part.phone_id);
             clear_pending(&part.dir).map_err(|_| "设置已保存，旧队列已停用，清理待发文件失败")?;
         }
     }

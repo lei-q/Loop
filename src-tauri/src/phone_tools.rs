@@ -93,7 +93,7 @@ pub fn check_phone_in(store: &Store, orch: &Orchestrator<AgentSlot>, phone: &str
     {
         bail!("没有这部手机");
     }
-    if orch.is_reserved(phone) {
+    if orch.is_reserved(phone) && !orch.interrupt_idle(phone) {
         bail!("这部手机正在做另一件交代的事，等它做完再开始");
     }
     if orch.takeover(phone).is_held() {
