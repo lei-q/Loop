@@ -25,6 +25,7 @@ interface Receipt {
 interface SyncState {
   nextPoll: number;
   nextReport: number;
+  checkedIncident?: number;
   snapshotHashes?: Record<string, string>;
   pendingReceipt?: Receipt;
   acknowledged?: string;
@@ -35,6 +36,7 @@ interface SyncState {
 const POLL = 15 * 60_000;
 const RETRY = 5 * 60_000;
 const DAY = 86_400_000;
+const AWAITING_OFFER = "awaiting_offer";
 
 /** 独立于分析周期的空闲同步；私钥只读本机私有文件，不进入 RPC。 */
 export async function syncIdleFeedback(
@@ -62,13 +64,16 @@ export async function syncIdleFeedback(
   const dir = join(root, scope);
   const file = join(dir, "state.json");
   const state: SyncState = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { nextPoll: 0, nextReport: 0 };
-  if (state.nextPoll > now && state.nextPoll <= now + POLL) return { ran: false, reason: "not_due" };
+  const incidentAt = cfg.mode === "receive" ? 0 : KnowledgeStore.lastIncidentStart(join(dataDir, "knowledge"));
+  const urgent = incidentAt >= cfg.sinceMs && incidentAt <= now && incidentAt !== state.checkedIncident;
+  if (!urgent && state.nextPoll > now && state.nextPoll <= now + POLL) return { ran: false, reason: "not_due" };
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   function save() {
     writeFileSync(file + ".tmp", JSON.stringify(state), { mode: 0o600 });
     renameSync(file + ".tmp", file);
   }
   state.nextPoll = now + RETRY;
+  if (urgent) state.checkedIncident = incidentAt;
   save();
   const signer = ed25519Signer(identity.keyId, identity.privateKeyPem);
   const box = new CloudOutbox({
@@ -103,50 +108,6 @@ export async function syncIdleFeedback(
     try { runs = authorizedRuns(trajectory, cfg.sinceMs, now); }
     catch { warnings.push("trajectory"); }
   }
-  if (cfg.mode !== "receive" && now >= state.nextReport) {
-    try {
-      const groups = feedbackSnapshots(runs, app, cfg.mode === "samples", now);
-      const hashes = state.snapshotHashes ??= {};
-      for (const { telemetry, loop, version } of groups) {
-        const key = [loop, version].join("/");
-        const pkg = buildCloudPackageFromTelemetry({
-          telemetry,
-          ...(app ? { scope: "app", app: { packageName: app, version } } : {}),
-          installation: { anonymousId: identity.anonymousId, clientVersion: loop, engineVersion: loop, platform: process.platform },
-          consent: { mode: cfg.mode, policyVersion: CONSENT_POLICY_VERSION },
-          installationSecret: identity.secret,
-          signer,
-        });
-        // 未变更的旧版本不能靠每日同步刷新留存期限。
-        const content = [{ ...pkg.stats, generatedAt: undefined }, pkg.failureClusters, pkg.cases];
-        const hash = createHash("sha256").update(canonicalJson(content)).digest("hex");
-        if (hashes[key] === hash) continue;
-        const result = box.enqueue(pkg);
-        if (!result.ok) throw new Error(result.code);
-        hashes[key] = hash;
-        save();
-      }
-      state.nextReport = now + (groups.length ? DAY : POLL);
-      save();
-    } catch {
-      warnings.push("enqueue");
-    }
-  }
-  const uploads = cfg.mode === "receive" ? { uploaded: 0, duplicate: 0, retryable: 0, rejected: 0, skipped: 0 } : await box.uploadPending(
-    {
-      upload: async (pkg) => {
-        if (
-          pkg.consent.mode !== cfg.mode ||
-          pkg.installation.anonymousId !== identity.anonymousId ||
-          (app && pkg.app?.packageHash !== appHashOf(app)) ||
-          Date.parse(pkg.sampleWindow.from) < cfg.sinceMs
-        )
-          return { status: "rejected", code: "scope", reason: "不在本次授权内" };
-        return (await http("/v1/evolution/ingest", pkg)) as CloudIngestResponse;
-      },
-    },
-    1,
-  );
   let installed = 0;
   async function acknowledge(r: Receipt) {
     const response = await http(`/v1/evolution/bundles/${r.bundleId}/receipt`, {
@@ -159,16 +120,109 @@ export async function syncIdleFeedback(
       if (result?.error !== "not_in_cohort" && result?.error !== "unknown_bundle") throw new Error("回执失败");
       warnings.push("receipt_expired");
     }
-    if (result.ok && r.status === "installed") state.acknowledged = r.bundleId;
+    if (result.ok && r.status === "installed") {
+      state.acknowledged = r.bundleId;
+      // 留存清理后重新领到同一签名包，安装确认才能恢复这份使用回执。
+      if (state.usageHash?.[r.bundleId] === AWAITING_OFFER) delete state.usageHash[r.bundleId];
+    }
     if (r.status === "reverted") state.outstandingWithdrawals = state.outstandingWithdrawals?.filter(id => id !== r.bundleId);
     delete state.pendingReceipt;
     save();
   }
-  try {
-    if (state.pendingReceipt) {
-      try { await acknowledge(state.pendingReceipt); }
-      catch { warnings.push("receipt"); }
+  if (state.pendingReceipt) {
+    try { await acknowledge(state.pendingReceipt); }
+    catch { warnings.push("receipt"); }
+  }
+
+  const uploadReport = async () => {
+    if (cfg.mode !== "receive" && now >= state.nextReport) {
+      try {
+        const groups = feedbackSnapshots(runs, app, cfg.mode === "samples", now);
+        const hashes = state.snapshotHashes ??= {};
+        for (const { telemetry, loop, version } of groups) {
+          const key = [loop, version].join("/");
+          const pkg = buildCloudPackageFromTelemetry({
+            telemetry,
+            ...(app ? { scope: "app", app: { packageName: app, version } } : {}),
+            installation: { anonymousId: identity.anonymousId, clientVersion: loop, engineVersion: loop, platform: process.platform },
+            consent: { mode: cfg.mode, policyVersion: CONSENT_POLICY_VERSION },
+            installationSecret: identity.secret,
+            signer,
+          });
+          // 未变更的旧版本不能靠每日同步刷新留存期限。
+          const content = [{ ...pkg.stats, generatedAt: undefined }, pkg.failureClusters, pkg.cases];
+          const hash = createHash("sha256").update(canonicalJson(content)).digest("hex");
+          if (hashes[key] === hash) continue;
+          const result = box.enqueue(pkg);
+          if (!result.ok) throw new Error(result.code);
+          hashes[key] = hash;
+          save();
+        }
+        state.nextReport = now + (groups.length ? DAY : POLL);
+        save();
+      } catch {
+        warnings.push("enqueue");
+      }
     }
+    return cfg.mode === "receive" ? { uploaded: 0, duplicate: 0, retryable: 0, rejected: 0, skipped: 0 } : await box.uploadPending(
+      {
+        upload: async (pkg) => {
+          if (
+            pkg.consent.mode !== cfg.mode ||
+            pkg.installation.anonymousId !== identity.anonymousId ||
+            (app && pkg.app?.packageHash !== appHashOf(app)) ||
+            Date.parse(pkg.sampleWindow.from) < cfg.sinceMs
+          )
+            return { status: "rejected", code: "scope", reason: "不在本次授权内" };
+          return (await http("/v1/evolution/ingest", pkg)) as CloudIngestResponse;
+        },
+      },
+      1,
+    );
+  };
+
+  const hashes = state.usageHash ??= {};
+  const usage = bundleUsage(trajectory, cfg.sinceMs, now, runs);
+  let attempts = 0;
+  let incidentPending = false;
+  async function sendUsage(incidents: boolean) {
+    for (const [id, counters] of usage) {
+      if ((counters.incident > 0) !== incidents) continue;
+      if (hashes[id] === AWAITING_OFFER) continue;
+      const hash = createHash("sha256").update(canonicalJson(counters)).digest("hex");
+      if (hashes[id] === hash) continue;
+      if (incidents) incidentPending = true;
+      if (state.pendingReceipt?.status === "installed" && state.pendingReceipt.bundleId === id) continue;
+      if (attempts >= 3) {
+        warnings.push("usage_pending");
+        break;
+      }
+      attempts++;
+      try {
+        const result = await http(`/v1/evolution/bundles/${id}/receipt`, {
+          installationId: identity.anonymousId, status: "usage", counters, sinceMs: cfg.sinceMs, throughMs: now,
+        }) as { ok: boolean; error?: string };
+        if (result.ok !== true) {
+          if (!["erased", "not_in_cohort", "unknown_bundle"].includes(result.error ?? "")) throw Error("使用回执失败");
+          warnings.push("receipt_expired");
+        }
+        if (!result.ok && result.error === "not_in_cohort") {
+          hashes[id] = AWAITING_OFFER;
+          if (state.acknowledged === id) delete state.acknowledged;
+        } else {
+          hashes[id] = hash;
+        }
+        save();
+      } catch {
+        warnings.push("usage");
+      }
+    }
+  }
+
+  // 事故会触发 Cloud 保护性撤回。同轮先取签名撤回单，再处理常规上报。
+  await sendUsage(true);
+  const uploadsBeforePull = incidentPending ? undefined : await uploadReport();
+  try {
     const query = new URLSearchParams({ installationId: identity.anonymousId, clientVersion, engineMajor: clientVersion.split(".")[0]! });
     if (app) query.set("appHash", appHashOf(app));
     const { bundles, withdrawals, opportunity } = (await http(`/v1/evolution/bundles?${query}`)) as {
@@ -176,7 +230,6 @@ export async function syncIdleFeedback(
       opportunity?: SignedOpportunity;
       withdrawals?: { kind: string; keyId: string; ids: string[]; signature: string };
     };
-    if (!Array.isArray(bundles) || bundles.length > 1) throw new Error("下发格式错误");
     if (withdrawals) {
       const { signature, ...body } = withdrawals;
       const key = publicKeys[body.keyId];
@@ -197,12 +250,19 @@ export async function syncIdleFeedback(
       }
       for (const bundleId of state.outstandingWithdrawals ?? []) {
         if (state.pendingReceipt) break;
+        // 队列先于知识事务落盘，进程若在中间退出，不能把未完成的回滚报成成功。
+        if (store.listBuiltinCandidates({ bundleId }).some(c => c.state !== "rolled_back") ||
+            store.pendingBuiltinProposals().some(c => c.bundleId === bundleId)) {
+          warnings.push("withdrawal_pending");
+          continue;
+        }
         state.pendingReceipt = { bundleId, status: "reverted" };
         save();
         await acknowledge(state.pendingReceipt);
       }
-      if (bundles[0] && body.ids.includes(bundles[0].bundleId)) throw new Error("下发包已撤回");
     }
+    if (!Array.isArray(bundles) || bundles.length > 1) throw new Error("下发格式错误");
+    if (bundles[0] && withdrawals?.ids.includes(bundles[0].bundleId)) throw new Error("下发包已撤回");
     if (cfg.mode === "samples" && app) {
       const windows = (state.windows ??= []);
       const prior = windows.at(-1);
@@ -244,23 +304,11 @@ export async function syncIdleFeedback(
   } catch {
     warnings.push(state.pendingReceipt ? "receipt" : "pull");
   }
+  const uploads = uploadsBeforePull ?? await uploadReport();
   const outbox = box.status();
   if (cfg.mode !== "receive") {
+    await sendUsage(false);
     try {
-      const hashes = state.usageHash ??= {};
-      const rows = bundleUsage(trajectory, cfg.sinceMs, now, runs);
-      let sent = 0;
-      for (const [id, counters] of [...rows].sort((a,b) => b[1].incident - a[1].incident)) {
-        const hash = createHash("sha256").update(canonicalJson(counters)).digest("hex");
-        if (hashes[id] === hash) continue;
-        const result = await http(`/v1/evolution/bundles/${id}/receipt`, {
-          installationId: identity.anonymousId, status: "usage", counters, sinceMs: cfg.sinceMs, throughMs: now,
-        }) as { ok: boolean; error?: string };
-        if (!result.ok && !["erased", "not_in_cohort", "unknown_bundle"].includes(result.error ?? "")) throw Error("进化效果回执失败");
-        hashes[id] = hash;
-        save();
-        if (++sent >= 3) break;
-      }
       if (cfg.mode === "samples" && app && state.windows) {
         let effectsSent = 0;
         for (const window of [...state.windows]) {

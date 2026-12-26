@@ -32,6 +32,7 @@ import { ProposalQueue } from "../../src/evolution/proposals.ts";
 import { eligibleSkills, trialPlanner, trialSucceeded, type SkillTrial } from "../../src/feedback/skill-trial.ts";
 import { firstUsePlanner, recordFirstUse } from "../../src/feedback/first-use.ts";
 import { syncIdleFeedback, type IdleSyncConfig } from "../../src/feedback/idle-sync.ts";
+import { trafficSource } from "../../src/feedback/traffic.ts";
 import { diagnostic, type DiagnosticOp } from "../../src/feedback/diagnostic-report.ts";
 import { eraseRequest } from "../../src/feedback/cloud-request.ts";
 import { runEvolutionCycle } from "../../src/evolution/cycle.ts";
@@ -634,8 +635,10 @@ export class Engine {
       try {
         const events = readRun(prep.root, req.scope, req.runId).events;
         const usage = summarizeRun({ runId: req.runId, events })?.usage;
+        const start = events.find(event => event.type === "RunStarted");
+        const startedAt = start && trafficSource(events) ? Date.parse(start.ts) : undefined;
         for (const replay of usage?.replays ?? []) {
-          if (replay.bundleId && replay.incident) prep.knowledge.suspendBuiltin(replay.bundleId);
+          if (replay.bundleId && replay.incident) prep.knowledge.suspendBuiltin(replay.bundleId, startedAt);
         }
       } catch { failure = "无法核对本机公共包状态，请先检查记录"; }
     }

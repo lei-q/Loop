@@ -1,6 +1,6 @@
 import { edgeDependencies, edgeVersion, nodeVersion, playbookVersion, revision, verifyEnvironment, type VerifiedEnvironment } from "./revision.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { readSnapshot, withSnapshot } from "./persistence.ts";
+import { readJson, readSnapshot, withSnapshot } from "./persistence.ts";
 import { join } from "node:path";
 import type { PageKind } from "../shared/page-kind.ts";
 
@@ -460,17 +460,29 @@ export class KnowledgeStore {
     return this.builtin.suspended?.includes(id) ?? false;
   }
 
+  /** 空闲轮询只读这一项，按当前授权时间判断是否提前检查轨迹。 */
+  static lastIncidentStart(dir: string): number {
+    try {
+      const at = readJson(join(dir, "incident-start.json"), 0);
+      return Number.isSafeInteger(at) ? at : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   /** 严重偏离先在本机停止使用，不依赖是否授权贡献或能否联网。 */
-  suspendBuiltin(id: string): void {
-    if (!this.writes) return this.transaction(s => s.suspendBuiltin(id));
+  suspendBuiltin(id: string, startedAt?: number): void {
+    if (!this.writes) return this.transaction(s => s.suspendBuiltin(id, startedAt));
     if (!this.builtin.signed?.[id] || this.isSuspended(id)) return;
     (this.builtin.suspended ??= []).push(id);
     this.persistBuiltin();
+    if (startedAt && Number.isSafeInteger(startedAt)) this.writes.set("incident-start.json", JSON.stringify(startedAt));
   }
 
   /** 只有实际只读运行的结果可以激活自动召回；不复制到可被 curator 编辑的本地技能库。 */
   recordBuiltinTrial(id: string, bundleId: string, playbookId: string, runId: string, passed: boolean, at: number, graph?: GraphSnapshot): boolean {
     if (!this.writes) return this.transaction(s => s.recordBuiltinTrial(id, bundleId, playbookId, runId, passed, at, graph));
+    if (this.isSuspended(bundleId)) return false;
     const c = this.builtin.candidates.find(c => c.id === id && c.bundleId === bundleId && c.kind === "skill" && c.state !== "rolled_back");
     if (!c || c.validation?.runId === runId || (c.validation && c.validation.at > at)) return false;
     c.validation = {playbookId,runId,at,passed,failures: passed ? 0 : (c.validation?.failures ?? 0) + 1};
@@ -521,6 +533,7 @@ export class KnowledgeStore {
     if (matching.length > 1) return { ok: false, error: "请指定候选来源包" };
     const cand = matching[0];
     if (!cand) return { ok: false, error: `没有这个内置候选：${id}` };
+    if (this.isSuspended(cand.bundleId)) return { ok: false, error: "来源包已停用" };
     if (cand.state !== "candidate") return { ok: false, error: `候选 ${id} 当前是 ${cand.state}，不能再次晋升` };
     if (cand.kind === "skill") {
       cand.state = "promoted";

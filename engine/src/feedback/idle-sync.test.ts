@@ -132,6 +132,55 @@ test("灰度分组必须经签发方确认且匹配应用与安装，汇总档�
   assert.deepEqual(result.warnings, []);
 });
 
+test("授权前启动的事故和仅接收档的停用不提前轮询，迟到的验证也不能晋升停用包", async (t) => {
+  const { dir, bundle } = setup(t);
+  const calls: string[] = [];
+  const tick = (mode: IdleSyncConfig["mode"], at: number) => syncIdleFeedback(dir, "0.2.42", { ...cfg, mode }, async (req) => {
+    if (req.path.includes("bundles?")) {
+      calls.push("pull");
+      return { bundles: [bundle] };
+    }
+    calls.push(JSON.parse(req.body).status);
+    return { ok: true };
+  }, at);
+  await tick("aggregate", now);
+  await tick("receive", now);
+  const dirKnowledge = join(dir, "knowledge");
+  const stale = KnowledgeStore.open(dirKnowledge);
+  KnowledgeStore.open(dirKnowledge).suspendBuiltin(bundle.bundleId, cfg.sinceMs - 1);
+  assert.deepEqual(await tick("aggregate", now + 60_000), { ran: false, reason: "not_due" });
+  writeFileSync(join(dirKnowledge, "incident-start.json"), JSON.stringify(now + 1000));
+  assert.deepEqual(await tick("receive", now + 60_000), { ran: false, reason: "not_due" });
+  assert.deepEqual(calls, ["pull", "installed", "pull", "installed"]);
+  const id = bundle.candidates[0]!.id;
+  assert.equal(stale.recordBuiltinTrial(id, bundle.bundleId, "flow", "late", true, now + 2000), false);
+  assert.equal(stale.promoteBuiltinCandidate(id, { now: now + 2000, bundleId: bundle.bundleId }).ok, false);
+  assert.equal(stale.listBuiltinCandidates({ state: "promoted" }).length, 0);
+});
+
+test("仅接收时独立验签撤回单，同批更新格式错误仍执行有效撤回", async (t) => {
+  const { dir, run, release, bundle } = setup(t);
+  run(now - 500, "private");
+  const config = { ...cfg, mode: "receive" as const };
+  const body = { kind: "withdrawals", keyId: "release", ids: [bundle.bundleId] };
+  const signature = sign(null, Buffer.from(canonicalJson(body)), release.privateKey).toString("base64");
+  const calls: string[] = [];
+  const tick = (at: number, proof?: string) => syncIdleFeedback(dir, "0.2.42", config, async (req) => {
+    if (req.path.includes("bundles?")) {
+      return proof ? { bundles: null, withdrawals: { ...body, signature: proof } } : { bundles: [bundle] };
+    }
+    calls.push(JSON.parse(req.body).status);
+    return { ok: true };
+  }, at);
+  const state = () => KnowledgeStore.open(join(dir, "knowledge")).listBuiltinCandidates()[0]?.state;
+  assert.equal((await tick(now)).installed, 1);
+  assert.deepEqual((await tick(now + 900_000, "invalid")).warnings, ["pull"]);
+  assert.equal(state(), "candidate");
+  assert.deepEqual((await tick(now + 1_200_000, signature)).warnings, ["pull"]);
+  assert.equal(state(), "rolled_back");
+  assert.deepEqual(calls, ["installed", "reverted"]);
+});
+
 test("已被清退的旧回执不会阻止同次同步接收新包", async t => {
   const { dir, bundle, release } = setup(t);
   const config = { ...cfg, mode: "receive" as const };

@@ -3,14 +3,18 @@ import { spawnSync } from "node:child_process";
 import { privacyScan } from "./validate.ts";
 import assert from "node:assert/strict";
 import { createPrivateKey, generateKeyPairSync } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import { analyzeSummaries } from "../../engine/src/evolution/analyzer.ts";
 import { feedbackSnapshots } from "../../engine/src/evolution/cycle.ts";
 import { summarizeRun, type RunSummary } from "../../engine/src/evolution/telemetry.ts";
 import { checkBundleSafety, verifyBuiltinBundle } from "../../engine/src/feedback/builtin-bundle.ts";
+import { syncIdleFeedback, type CloudTransport } from "../../engine/src/feedback/idle-sync.ts";
+import { eligibleSkills } from "../../engine/src/feedback/skill-trial.ts";
+import { KnowledgeStore } from "../../engine/src/knowledge/store.ts";
+import { TrajectoryWriter } from "../../engine/src/trajectory/writer.ts";
 import {
   buildCloudPackageFromTelemetry,
   ed25519Signer,
@@ -950,6 +954,125 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.equal(service.manage({ bundleId, revision: 2, action: "publish" }, admin).status, 200);
     return { admin, current, bundleId };
   }
+
+  async function incidentClient(t: TestContext, loseReceipt: boolean) {
+    const sources = [newInstall(), newInstall()];
+    const client = newInstall();
+    client.keyId = "inst-" + client.anonymousId.slice(5);
+    let now = NOW;
+    const service = makeService([...sources, client], {
+      now: () => now,
+      retentionDays: 1,
+      rollout: { internal: [client.anonymousId] },
+    });
+    const dir = mkdtempSync(join(tmpdir(), "incident-client-"));
+    t.after(() => {
+      service.close();
+      rmSync(service.dataDir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    });
+    for (const source of sources) {
+      const packet = buildCloudPackageFromTelemetry(searchSnapshot(source, ["entered"]));
+      assert.equal(ingest(service, packet).body.status, "accepted");
+    }
+    const { bundleId, current } = publishNavigation(service);
+    const { anonymousId, secret, keyId, privatePem } = client;
+    mkdirSync(join(dir, "cloud"));
+    writeFileSync(join(dir, "scope.json"), JSON.stringify({ app: APP }));
+    writeFileSync(join(dir, "cloud/identity.json"), JSON.stringify({ anonymousId, secret, keyId, privateKeyPem: privatePem }));
+    writeFileSync(join(dir, "cloud/keys.json"), JSON.stringify({ [CLOUD_KEY_ID]: CLOUD_PUBLIC }));
+    const calls: string[] = [];
+    let offline = loseReceipt;
+    let dropReply = loseReceipt;
+    const transport: CloudTransport = async ({ path, body }) => {
+      if (path.includes("bundles?")) {
+        calls.push("pull");
+        const query = new URLSearchParams(path.split("?")[1]);
+        const result = service.pullBundles({ ...Object.fromEntries(query), engineMajor: Number(query.get("engineMajor")) });
+        return { ...result, withdrawals: service.withdrawals() };
+      }
+      if (path.endsWith("/ingest")) {
+        calls.push("ingest");
+        throw Error("普通上报不可用");
+      }
+      const receipt = JSON.parse(body);
+      calls.push(receipt.status);
+      if (offline) throw Error("回执未送达");
+      const result = service.receipt(bundleId, receipt);
+      if (receipt.status === "reverted" && dropReply) {
+        dropReply = false;
+        throw Error("服务已确认但响应丢失");
+      }
+      return result;
+    };
+    const version = "0.2.42";
+    const tick = (elapsed: number) => {
+      calls.length = 0;
+      now += elapsed;
+      return syncIdleFeedback(dir, version, { mode: "aggregate", sinceMs: NOW, port: 18787 }, transport, now);
+    };
+    const open = () => KnowledgeStore.open(join(dir, "knowledge"));
+    const env = { version: "9.49.0", locale: "zh-CN" };
+    const candidates = () => eligibleSkills(open(), dir, version, "candidate", now, env);
+    assert.deepEqual((await tick(0)).warnings, loseReceipt ? ["receipt"] : []);
+    assert.equal(candidates().length, 1);
+    const id = candidates()[0]!.skill.id;
+    const writer = new TrajectoryWriter({ root: join(dir, "trajectory"), now: () => NOW + 1000, fsync: false });
+    let actionId = "";
+    for (const event of searchRuns(["unchanged"], env.version)[0]!.events) {
+      if (event.type === "ActionRequested") {
+        event.payload.replay = { kind: "skill", id, version: bundleId, bundle_id: bundleId, step: 1, total: 1 };
+        actionId = writer.append(event).event_id;
+        continue;
+      }
+      if (event.causation_id === "first") event.causation_id = actionId;
+      if (actionId && event.type === "ObservationTaken") event.payload.package = "other.app";
+      writer.append(event);
+    }
+    open().suspendBuiltin(bundleId, NOW + 1000);
+    assert.deepEqual(candidates(), []);
+    return {
+      tick, calls, service, current, bundleId, open, candidates,
+      reconnect() { offline = false; },
+    };
+  }
+
+  test("补发安装回执后优先报告跨应用事故，同轮撤回，重启补发撤回回执", async (t) => {
+    const { tick, calls, service, current, bundleId, open, candidates, reconnect } = await incidentClient(t, true);
+    assert.deepEqual((await tick(60_000)).warnings, ["receipt"]);
+    assert.deepEqual(calls, ["installed", "pull"]);
+    assert.deepEqual(await tick(60_000), { ran: false, reason: "not_due" });
+    reconnect();
+    const recovered = await tick(900_000);
+    assert.deepEqual(calls, ["installed", "usage", "pull", "reverted", "ingest"]);
+    assert.deepEqual(recovered.warnings, ["receipt"]);
+    assert.equal(recovered.outbox?.pending, 1);
+    assert.equal(current().stage, "withdrawn");
+    assert.equal(current().metrics.incident, 1);
+    assert.equal(open().listBuiltinCandidates({ bundleId, state: "rolled_back" }).length, 1);
+    assert.deepEqual((await tick(300_000)).warnings, []);
+    assert.deepEqual(calls, ["reverted", "ingest", "pull"]);
+    assert.equal(current().metrics.reverted, 1);
+    assert.equal(service.auditLog().filter(e => e.kind === "receipt" && e.detail?.status === "reverted").length, 1);
+    assert.deepEqual(candidates(), []);
+  });
+
+  test("留存清理后重新领到原包，补齐安装凭据再报告事故，停用期间不可召回", async (t) => {
+    const { tick, calls, service, current, candidates } = await incidentClient(t, false);
+    const elapsed = 86_400_001;
+    service.rebuild(NOW + elapsed);
+    assert.equal(current().metrics.installed, 0);
+    assert.deepEqual((await tick(elapsed)).warnings, ["receipt_expired"]);
+    assert.deepEqual(calls, ["usage", "pull", "installed", "ingest"]);
+    assert.deepEqual(candidates(), []);
+    assert.equal(current().metrics.installed, 1);
+    assert.equal(current().metrics.incident, 0);
+    assert.deepEqual((await tick(300_000)).warnings, []);
+    assert.deepEqual(calls, ["usage", "pull", "reverted", "ingest"]);
+    assert.equal(current().stage, "withdrawn");
+    assert.equal(current().metrics.incident, 1);
+    assert.equal(current().metrics.reverted, 1);
+  });
 
   test("最新快照中只剩未抽中的反例，仍能匹配正在发布的入口并暂停", (t) => {
     const a = newInstall(),
