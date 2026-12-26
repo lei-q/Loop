@@ -1781,10 +1781,10 @@ pub struct ReflectionCall {
 }
 
 /// One queued reflection per invocation. This worker has no access to a device.
-pub async fn reflect_pending(root: &Path, routes: &Value, data: &Path) -> Result<Vec<ReflectionCall>> {
+pub async fn reflect_pending(root: &Path, routes: &Value, data: &Path, account: &str) -> Result<Vec<ReflectionCall>> {
     let reply = tokio::time::timeout(
         Duration::from_secs(150),
-        ask_engine_once(root, routes, data, "", "memory.reflectPending", json!({})),
+        ask_engine_once(root, routes, data, "", "memory.reflectPending", json!({"account":account})),
     ).await.context("后台反思超时")??;
     let calls: Vec<ReflectionCall> = serde_json::from_value(reply["calls"].clone())?;
     anyhow::ensure!(calls.len() <= 1 && calls.iter().all(|call| call.cost.is_finite()
@@ -4771,10 +4771,11 @@ read -r hello
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1,"capabilities":["memory.reflectPending"]}}'
 read -r req
 case "$req" in *'"method":"memory.reflectPending"'*) ;; *) exit 3;; esac
+case "$req" in *'"account":"fixture"'*) ;; *) exit 4;; esac
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"calls":[{"runId":"r","model":"learner","cost":0.02,"input":10,"output":5,"ms":20,"ok":true}]}}'
 "##)?;
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
-        let calls = reflect_pending(&dir.0, &json!({}), &dir.0).await?;
+        let calls = reflect_pending(&dir.0, &json!({}), &dir.0, "fixture").await?;
         assert_eq!(calls.len(), 1);
         assert_eq!((calls[0].cost, calls[0].input, calls[0].output), (0.02, 10, 5));
         Ok(())

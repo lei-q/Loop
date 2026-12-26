@@ -61,6 +61,21 @@ const completeText = (s: string) => !!s && !/^(?:未知|不详|未显示|未获�
 export class RankedResults {
   readonly request: RankedRequest;
   private readonly rows: RankedRow[] = [];
+  private readonly rowSources = new Map<RankedRow, Partial<Record<keyof RankedRow,number>>>();
+  private frame?: number;
+
+  get sources() {
+    return this.rows.map(row => ({...this.rowSources.get(row)}));
+  }
+
+  private markSources(row: RankedRow) {
+    if (this.frame === undefined) return;
+    const sources = this.rowSources.get(row) ?? {};
+    for (const field of ["title", "author", "likes"] as const) {
+      if (row[field]) sources[field] ??= this.frame;
+    }
+    this.rowSources.set(row,sources);
+  }
   private page: string | null = null;
   private initialTab?: string;
   private currentTab?: string;
@@ -78,7 +93,8 @@ export class RankedResults {
     this.request = request;
   }
 
-  observe(obs: Observation, previousPrimitive?: string): void {
+  observe(obs: Observation, previousPrimitive?: string, seq?: number): void {
+    this.frame = seq;
     this.visible.clear();
     this.screenLikes.clear();
     this.currentTab = undefined;
@@ -104,7 +120,10 @@ export class RankedResults {
     if (this.rows.length && !overlap) {
       if (screen.kind === "评论") return;
       // 搜索加载过程中可能先展示缓存结果：首次滑动前原地等待，整屏已换，重建首屏。
-      if (previousPrimitive === "act.wait" && this.lastSwipe === null && !screen.missingTitle) this.rows.length = 0;
+      if (previousPrimitive === "act.wait" && this.lastSwipe === null && !screen.missingTitle) {
+        this.rows.length = 0;
+        this.rowSources.clear();
+      }
     }
     // 双列视频底部往往仅有封面，滑动后须再看到上一屏末项，才能按顺序追加。
     const tail = this.rows.at(-1);
@@ -119,11 +138,13 @@ export class RankedResults {
         if (existing === tail) connected = true;
         existing.author ||= row.author;
         existing.likes ||= row.likes;
+        this.markSources(existing);
         const index = this.rows.indexOf(existing) + 1;
         this.visible.add(index);
         this.screenLikes.set(index, row.likes);
       } else if (!matches.length && connected && this.rows.length < this.request.limit) {
         this.rows.push({ ...row });
+        this.markSources(this.rows.at(-1)!);
         this.visible.add(this.rows.length);
         this.screenLikes.set(this.rows.length, row.likes);
       }
@@ -155,12 +176,14 @@ export class RankedResults {
       if (typeof author === "string" && author.length <= 80 && !/[\r\n]/.test(author) && completeText(author.trim())) {
         if (row.author && row.author !== author.trim()) continue;
         row.author ||= author.trim();
+        this.markSources(row);
       }
       if ((typeof likes === "string" || typeof likes === "number") && LIKE_COUNT.test(String(likes))) {
         const value = String(likes);
         // 屏幕上只有「赞」没有数字时，0 不是看到的值；只有该行当屏明确写着 0 才接受补录。
         if (value === "0" && this.screenLikes.get(index) !== "0") continue;
         row.likes ||= value;
+        this.markSources(row);
       }
     }
   }
@@ -173,12 +196,16 @@ export class RankedResults {
     if (!like) return;
     // 详情页的标题常常是截断的（「这露营装备够了吗？」），清单里还带话题和空格；按去空白/井号后的前 8 字匹配。
     const key = (s: string) => s.replace(/[#＃\s]+/g, "").slice(0, 8);
-    const row = this.rows.find((r) => {
-      if (r.likes || r.title.length < 4) return false;
+    const matches = this.rows.filter((r) => {
+      if (r.title.length < 4) return false;
       const k = key(r.title);
       return k.length >= 4 && texts.some((t) => t.length >= 4 && (key(t).startsWith(k) || k.startsWith(key(t))));
     });
-    if (row) row.likes = like;
+    const row = matches.length === 1 ? matches[0] : undefined;
+    if (row && !row.likes) {
+      row.likes = like;
+      this.markSources(row);
+    }
   }
 
   /** 还缺字段的行（给规划方点名用）。 */

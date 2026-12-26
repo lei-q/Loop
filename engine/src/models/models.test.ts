@@ -1317,6 +1317,16 @@ describe("裁判看过程画面（P1-1）", () => {
     assert.doesNotMatch(JSON.stringify(client.requests[0]!.parts), /仅控件树可见的标题/);
   });
 
+  test("补查按行号和缺失字段找早期来源帧", async () => {
+    const client = new FakeClient(['{"verdict":"pass","reason":"可见"}']);
+    const judge = new ModelJudge(new ModelRouter(cfgWith(true), () => client));
+    const claim = {type:"SubgoalAccepted",payload:{subgoal_id:"task",rule_results:{ranked_tree:true},
+      claim:"1. 山谷 · 甲 · 5", sources:[{title:1,author:1,likes:2}]}} as never;
+    const observations = Array.from({length:12},(_,i)=>obs(i+1,"A.main","fp","p"+i,"x"+i));
+    await judge.review("r",[started,...observations,claim],blobs as never,{stopped:()=>false,record:()=>{},missing:"第 1 条点赞数不明确"});
+    assert.match(JSON.stringify(client.requests[0]!.parts),/过程中第 2 步/);
+  });
+
   test("同一页面只留最后一张；过程画面单独标注，最后一幅另起", async () => {
     const client = new FakeClient(['{"verdict":"pass","reason":"对上了"}']);
     const judge = new ModelJudge(new ModelRouter(cfgWith(true), () => client));

@@ -18,6 +18,9 @@ async fn restore_start(device: &Device, expected: &mut Option<StartLayout>) -> R
         let activity = frame.foreground.as_deref().unwrap_or_default();
         if activity.ends_with(".IndexActivityV2") {
             let tree = frame.tree.context("未取得首页控件树")?;
+            // The profile tab uses the same activity and has its own search button.
+            let home = tree.interesting().any(|n| n.package == APP && n.selected
+                && (n.text == "首页" || n.desc == "首页"));
             let targets = tree
                 .interesting()
                 .filter(|n| {
@@ -33,7 +36,7 @@ async fn restore_start(device: &Device, expected: &mut Option<StartLayout>) -> R
                 .into_iter()
                 .map(|n| (n.depth, n.class, n.id))
                 .collect();
-            if targets == 1
+            if home && targets == 1
                 && previous.as_ref() == Some(&layout)
                 && expected.as_ref().is_none_or(|base| base == &layout)
             {
@@ -56,7 +59,7 @@ async fn restore_start(device: &Device, expected: &mut Option<StartLayout>) -> R
         gw.act(&Action::Back).await?;
         tokio::time::sleep(Duration::from_millis(1100)).await;
     }
-    anyhow::bail!("未取得与基线一致的稳定首页")
+    anyhow::bail!("请核对底部首页已选中、全局搜索入口唯一且布局与基线一致")
 }
 
 #[tokio::test]

@@ -1156,7 +1156,10 @@ describe("桌面对话：核验与学习", () => {
     assert.equal(d.requests.length,3);
     assert.equal(fin["learningPending"],true);
     const resumed = await connect(options);
-    const consume = () => resumed.host.request("memory.reflectPending",{}) as Promise<{calls:{cost:number;model:string}[]}>;
+    const consume = (account = "fake") => resumed.host.request("memory.reflectPending",{account}) as Promise<{calls:{cost:number;model:string}[]}>;
+    assert.equal((await consume("other")).calls.length,0);
+    assert.equal(d.requests.length,3);
+    await assert.rejects(resumed.host.request("memory.reflectPending",{}), /account/);
     const [a,b] = await Promise.all([consume(),consume()]);
     const calls = [...a.calls,...b.calls];
     assert.equal(calls.length,1);

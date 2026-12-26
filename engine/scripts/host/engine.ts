@@ -250,7 +250,7 @@ export class Engine {
     this.endpoint.on("memory.reflectPending", async raw => {
       assertMessage("memory.reflectPending", raw);
       if (!this.hello || this.active) throw new RpcError(RPC_ERRORS.refused,"请在空闲时处理学习队列");
-      const calls = await this.reflectPending();
+      const calls = await this.reflectPending((raw as {account:string}).account);
       assertMessage("memory.reflectPending.reply", {calls});
       return {calls};
     });
@@ -395,6 +395,7 @@ export class Engine {
       const manager = SkillManager.open(root);
       const now = Date.now();
       const report: Record<string, unknown> = { ...runCurator(manager, root, { now, dryRun }) };
+      report["learningPending"] = ProcessedLedger.open(join(this.hello.dataDir,"evolution","reflections.json")).hasPendingReflection();
       if (merge === true) {
         const models = this.models;
         const role = models?.roles.learning ?? models?.roles.evolution;
@@ -852,7 +853,8 @@ export class Engine {
       }
       if (inconclusive(events) || events.some(e => e.type === "ObservationTaken" && isCaptureScreen(e.payload))) return false;
       if (req.origin === "chat" && this.hello.primitiveManifest.includes("memory.reflectPending")) {
-        const queue = this.reflectionQueue();
+        if (req.scope.kind !== "account") return false;
+        const queue = this.reflectionQueue(req.scope.account_id);
         if (!queue) return false;
         queue.ledger.defer([req.runId], "reflection", "queued", Date.now(), queue.route);
         return true;
@@ -867,18 +869,22 @@ export class Engine {
     return false;
   }
 
-  private reflectionQueue() {
+  private reflectionQueue(account: string) {
     const models = this.models;
     const learning = models?.roles.learning ?? models?.roles.evolution;
     if (!models || !learning || !this.hello || !models.consent.uiTree) return;
     const endpoint = models.endpoints[learning.endpoint]!;
-    const route = createHash("sha256").update(JSON.stringify([endpoint.baseUrl,endpoint.protocol,learning.model,models.consent])).digest("hex");
+    const research = models.roles.evolution ?? learning;
+    const route = createHash("sha256").update(JSON.stringify([
+      account, endpoint.baseUrl, endpoint.protocol, learning.model, models.consent,
+      models.endpoints[research.endpoint]?.baseUrl, research.model,
+    ])).digest("hex");
     const ledger = ProcessedLedger.open(join(this.hello.dataDir,"evolution","reflections.json"));
     return {ledger, route, learning, models, dir:this.hello.dataDir};
   }
 
-  private async reflectPending() {
-    const queue = this.reflectionQueue();
+  private async reflectPending(account: string) {
+    const queue = this.reflectionQueue(account);
     if (!queue) return [];
     const {ledger,route,learning,models,dir} = queue;
     const root = join(dir,"trajectory");
@@ -887,9 +893,10 @@ export class Engine {
     const release = ledger.claim(runId);
     if (!release) return [];
     try {
-      const found = findRun(root,runId);
-      const run = found && readRun(root,found.scope,runId);
-      if (!run || run.corruptLines || found?.started.origin !== "chat" || inconclusive(run.events) ||
+      const run = readRun(root,{kind:"account",account_id:account},runId);
+      const first = run.events[0];
+      if (run.corruptLines || first?.type !== "RunStarted" || first.payload.origin !== "chat" ||
+          first.scope.kind !== "account" || first.scope.account_id !== account || first.run_id !== runId || inconclusive(run.events) ||
           !run.events.some(e => e.type === "RunFinished") || run.events.some(e => e.type === "ObservationTaken" && isCaptureScreen(e.payload))) {
         ledger.add(runId,false,Date.now());
         return [];

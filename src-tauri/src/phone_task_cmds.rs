@@ -401,9 +401,8 @@ async fn drive_with_engine(
         session.into_inner().unwrap().finish(result)?;
         if pending {
             let engine = engine.clone();
-            let account = start.account_id.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = crate::idle::reflect(&engine, &data, account.as_deref()).await {
+                if let Err(error) = crate::idle::reflect(&engine, &data).await {
                     log::warn!("后台反思待重试：{error:#}");
                 }
             });

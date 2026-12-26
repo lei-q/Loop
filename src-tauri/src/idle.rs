@@ -64,11 +64,6 @@ pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             }
             continue;
         };
-        if budget > 0 && part.dir.join("evolution/reflections-pending.json").metadata().is_ok_and(|m| m.len() > 2)
-            && let Err(error) = reflect(engine, &part.dir, None).await
-        {
-            log::warn!("恢复后台反思：{error:#}");
-        }
         // 空闲维护合并成一次短生命周期的引擎进程：技能库整理（P3）+ 失败研究（P4）+ 复验队列。
         // 技能库维护不占空闲学习预算；失败研究按引擎侧 24 小时间隔门控；预算为 0 时不取队列。
         let queue_limit = (budget > 0).then(|| u32::try_from(budget).unwrap_or(u32::MAX));
@@ -85,6 +80,11 @@ pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
                 .map(|f| f as &dyn engine_host::IdleFeedback),
         )
         .await?;
+        if budget > 0 && house.curator.as_ref().is_ok_and(|reply| reply["report"]["learningPending"] == true)
+            && let Err(error) = reflect(engine, &part.dir).await
+        {
+            log::warn!("恢复后台反思：{error:#}");
+        }
         if let Err(e) = house.curator {
             log::warn!("skills curator ({}): {e}", part.scope);
         }
@@ -162,13 +162,34 @@ pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
     config.map(|_| ()).map_err(anyhow::Error::msg)
 }
 
-pub(crate) async fn reflect(engine: &Engine, data: &std::path::Path, account: Option<&str>) -> anyhow::Result<()> {
+fn reflection_owner(store: &loop_core::Store, data: &std::path::Path) -> anyhow::Result<Option<String>> {
+    let path = data.join(idle::MANIFEST);
+    anyhow::ensure!(!data.is_symlink() && !path.is_symlink(), "学习分区无效");
+    let manifest: idle::ScopeManifest = serde_json::from_slice(&std::fs::read(path)?)?;
+    let scope = data.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    let selected = match manifest.accounts.as_slice() {
+        [id] => Some(id.as_str()),
+        _ => None,
+    };
+    for account in [None, selected] {
+        let (current, accounts) = crate::phone_task_cmds::app_scope(store, &manifest.phone_id, &manifest.app, account)?;
+        if current == scope && accounts == manifest.accounts {
+            return Ok(account.map(str::to_owned));
+        }
+    }
+    anyhow::bail!("学习分区的设备或账号绑定已变更")
+}
+
+pub(crate) async fn reflect(engine: &Engine, data: &std::path::Path) -> anyhow::Result<()> {
+    let owner = reflection_owner(&engine.store, data)?;
+    let account = owner.as_deref();
+    let scope = account.or_else(|| data.file_name()?.to_str()).ok_or_else(|| anyhow::anyhow!("缺少学习分区"))?;
     loop_core::billing::check(&engine.store, account, crate::engine::BUDGET_TZ_MIN)?;
     let settings = crate::phone_engine_settings::load(&engine.paths.settings).map_err(anyhow::Error::msg)?;
     let Some(config) = crate::phone_engine_settings::resolve(&settings, &crate::phone_engine_settings::default_root())
         .map_err(anyhow::Error::msg)? else { return Ok(()) };
     let rate = exchange_rate(&settings);
-    for call in engine_host::reflect_pending(&config.root, &config.routes, data).await? {
+    for call in engine_host::reflect_pending(&config.root, &config.routes, data, scope).await? {
         let usage = loop_core::agent::Usage {
             input_tokens: Some(call.input as i64),
             output_tokens: Some(call.output as i64),
@@ -382,6 +403,25 @@ fn verdict(summary: &serde_json::Value) -> (String, String, f64) {
 mod tests {
     use super::{Duration, IdleLearning, RUN_TIMEOUT, idle, remaining_time, verdict};
     use serde_json::json;
+
+    #[test]
+    fn reflection_preserves_account_scope_and_rejects_stale_binding() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        store.ensure_dev_phone("usb")?;
+        store.ensure_dev_account("usb", "a")?;
+        let root = std::env::temp_dir().join(loop_core::runlog::new_id("reflect-scope"));
+        for owner in [None, Some("a")] {
+            let (scope,accounts) = crate::phone_task_cmds::app_scope(&store,"usb","demo",owner)?;
+            let data = root.join(scope);
+            std::fs::create_dir_all(&data)?;
+            idle::write_scope_manifest(&data,"usb","demo",&accounts)?;
+            assert_eq!(super::reflection_owner(&store,&data)?.as_deref(),owner);
+            idle::write_scope_manifest(&data,"usb","other",&accounts)?;
+            assert!(super::reflection_owner(&store,&data).is_err());
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn budgeted_trials_require_prices_for_the_selected_model() {

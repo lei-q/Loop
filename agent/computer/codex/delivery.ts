@@ -22,20 +22,34 @@ export async function deliveredFiles(dir: string): Promise<string[]> {
 }
 
 // Older callers only provide the goal. Never follow a path from the final model answer.
-function requestedFormats(goal: string): string[] {
-  const outputs = goal.split(/[。！？；\n]/).filter(part =>
-    !/(?:无需|不要|不必|不用|不需要|不)(?:再)?(?:生成|制作|导出|保存|写入|修改|创建|输出|交付)/.test(part) &&
-    /(?:生成|制作|做一|导出|另存|保存|写入|修改|新建|创建|输出|交付|转为|转成|create|export|save|generate|write|update)/i.test(part));
-  const text = outputs.join(" ");
-  const formats: string[] = [];
-  if (/excel|xlsx/i.test(text)) formats.push("xlsx");
-  if (/csv/i.test(text)) formats.push("csv");
-  if (/word\b|docx/i.test(text)) formats.push("docx");
-  if (/pptx?|powerpoint/i.test(text)) formats.push("pptx");
-  if (/pdf/i.test(text)) formats.push("pdf");
-  if (!formats.length && /表格文件|电子表格/.test(text)) formats.push("sheet");
-  if (!formats.length && /(?:生成|新建|创建|导出|交付).{0,18}文件(?!夹)/.test(text)) formats.push("file");
-  return formats;
+function inferDelivery(goal: string) {
+  const formats = new Set<string>();
+  const requirements: Requirement[] = [];
+  for (const clause of goal.split(/[。！？；\n]/)) {
+    // The source in “读取 Excel 导出 PDF” is not a deliverable.
+    const action = [...clause.matchAll(/生成|制作|做一|导出|另存|保存|写入|修改|编辑|新建|创建|输出|交付|整理成|转(?:换)?[为成]|\b(?:create|export|save|generate|write|update|edit|convert to)\b/gi)].at(-1);
+    if (!action || /(?:无需|不要|不必|不用|不需要|不|do not|don't)(?:再)?\s*$/i.test(clause.slice(0,action.index))) continue;
+    const output = clause.slice(action.index! + action[0].length).trim();
+    const file = output.match(/^(?:为|到|名为)?\s*[“「"']?([\w.\-\/\p{Script=Han}]+\.[a-z][\w]{0,7})(?=$|[”」"'\s，,、])/iu)?.[1];
+    if (file && !file.startsWith(".")) {
+      const existing = /修改|编辑|写入|update|edit/i.test(action[0]);
+      requirements.push({path:existing ? "./" + file : file});
+      continue;
+    }
+    if (/excel|xlsx/i.test(output)) formats.add("xlsx");
+    if (/csv/i.test(output)) formats.add("csv");
+    if (/\bword\b|docx/i.test(output)) formats.add("docx");
+    if (/pptx?|powerpoint/i.test(output)) formats.add("pptx");
+    if (/pdf/i.test(output)) formats.add("pdf");
+    if (/表格/.test(output) && !/excel|xlsx|csv|pdf|word|docx/i.test(output)) formats.add("sheet");
+    if (/文件(?!夹)/.test(output)) formats.add("file");
+  }
+  return {formats, requirements};
+}
+
+export function requiresDelivery(goal: string) {
+  const {formats, requirements} = inferDelivery(goal);
+  return formats.size > 0 || requirements.length > 0;
 }
 
 const inside = (root: string, path: string) => {
@@ -149,7 +163,7 @@ export async function prepareDelivery(workdir: string, taskId: string, goal: str
   const root = await realpath(workdir);
   const dir = join(root, "交付-" + taskId);
   if (!inside(root, dir)) throw Error("交付目录超出工作区");
-  const requirements = expected == null ? [] : deliverySchema.parse(expected);
+  const {requirements, formats} = expected == null ? inferDelivery(goal) : { requirements: deliverySchema.parse(expected), formats: [] };
   const targets = new Map<string,Requirement>();
   for (const item of requirements) {
     const file = resolve(basename(item.path) === item.path ? dir : root, item.path);
@@ -175,7 +189,7 @@ export async function prepareDelivery(workdir: string, taskId: string, goal: str
       await verifyContent(file,stat.size,targets.get(file));
       files.push(file);
     }
-    for (const format of requestedFormats(goal)) {
+    for (const format of formats) {
       const matches = (path:string) => format === "file" || (format === "sheet" ? /\.(xlsx|csv|tsv)$/i.test(path) : extname(path).toLowerCase() === "." + format);
       if (!files.some(matches)) throw Error("未找到符合本次要求的交付文件（" + format + "）");
     }

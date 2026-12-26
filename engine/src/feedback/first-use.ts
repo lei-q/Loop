@@ -2,6 +2,7 @@ import { canonicalJson } from "./cloud-contract.ts";
 import { inconclusive } from "../trajectory/learning-evidence.ts";
 import type { Observation, Planner, PlannerView, TaskSpec } from "../execution/loop.ts";
 import { pageFeatures } from "../execution/page-features.ts";
+import { profileSearchMismatch } from "../execution/search-tap.ts";
 import { SkillPlanner } from "../execution/skill-planner.ts";
 import { navigationIntent } from "../evolution/navigation-skills.ts";
 import { demonstratedSearches, recordDemonstrationTrial } from "../evolution/demonstrated-search.ts";
@@ -28,6 +29,7 @@ function matchesFeatures(fingerprint: string | null, features: PageFeatures | un
 /** 一条入口由实际控件和落点共同确定。同一入口跨包重复出现时只保留优先级最高的证据。 */
 export function chooseSearchEntry(trials: readonly SkillTrial[], view: PlannerView, now: number): SkillTrial | null {
   const obs = view.observation;
+  if (profileSearchMismatch(obs, view.task.taskText)) return null;
   const elements = obs.elements?.filter((e) => e.text === "搜索" || e.desc === "搜索") ?? [];
   const el = elements[0];
   if (

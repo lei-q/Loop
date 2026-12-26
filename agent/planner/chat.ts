@@ -19,6 +19,7 @@ import { loopTools, type Turn, webStep } from "../skills/loop-tools";
 
 import { withRetry } from "../models/retry";
 import { toolFailed } from "./tool-outcome";
+import { requiresDelivery } from "../computer/codex/delivery";
 import { type Route, type Router, cost } from "../models/router";
 import { webTools } from "../research/web";
 import { runAgent, type HarnessTool, type ToolRecord } from "./harness";
@@ -30,7 +31,7 @@ import { dirname } from "node:path";
 import { runHooks, type HookDef } from "../mcp/hooks";
 import { installExtension } from "../mcp/install";
 import { type PiRoute, piRoute } from "../models/pi-models";
-import { claudeAdaptive, isRequestRefused, learnFromTurn, THINK_EXTRA_TOKENS, thinkingCaps, thinkingModel, type Learned, type ThinkLevel } from "../models/thinking";
+import { claudeAdaptive, isRequestRefused, rejectsThinking, learnFromTurn, THINK_EXTRA_TOKENS, thinkingCaps, thinkingModel, type Learned, type ThinkLevel } from "../models/thinking";
 import { accountApp, fits, flowApp, isAccountSkill, phoneTarget, type App, type Target } from "../phone/phone-target";
 import { modelKey } from "../models/temperature";
 import { randomUUID } from "node:crypto";
@@ -638,6 +639,13 @@ function goalProgress(req: ChatRequest) {
   const unfinished = new Set<number>();
   const pending = new Set<string>();
   const failures = new Set<string>();
+  const task = turnContext(req);
+  const goal = task.instructions.at(-1) ?? "";
+  const needsPhone = task.target !== undefined && /打开|启动|进入|切换|搜索|发送|发给|发布|滑动|点击|查看消息/.test(goal);
+  const needsFile = requiresDelivery(goal);
+  const successful = new Set<string>();
+  if (req.wake?.completed?.length) successful.add("phone_task");
+  if (req.wake && req.latestComputer?.status === "done" && req.latestComputer.goal === goal) successful.add("computer_task");
   function update(step: { seq: number; status: string }) {
     if (step.status === "done" || step.status === "skipped") unfinished.delete(step.seq);
     else unfinished.add(step.seq);
@@ -667,6 +675,7 @@ function goalProgress(req: ChatRequest) {
     if (name === "plan_update" && receipt?.step) update(receipt.step);
     if (name in STARTS_WORK && receipt?.status !== "done" && receipt?.status !== "completed") pending.add(name);
     if (receipt?.pending || receipt?.status === "asking") pending.add(name);
+    if (!pending.has(name)) successful.add(name);
   }
   const tools = {
     goal_status: tool({
@@ -683,6 +692,12 @@ function goalProgress(req: ChatRequest) {
           if (!input.evidence.trim()) return { error: "请提供实际核对过的结果。" };
           if (unfinished.size) return { error: "请先处理工作单未完成项", steps: [...unfinished] };
           if (failures.size) return { error: "有失败的操作尚未核实，请查证或报告阻碍。", failed: [...failures] };
+          if (needsPhone && !["phone_task","run_skill","run_sma","account_task"].some(name => successful.has(name))) {
+            return {error:"缺少本次手机任务的完成回执，请核对任务状态和结果。"};
+          }
+          if (needsFile && !["computer_task","files_write","files_edit"].some(name => successful.has(name))) {
+            return {error:"缺少本次交付文件的回执，请核对文件和必要字段。"};
+          }
         }
         status = input.status;
         evidence = input.evidence.trim().slice(0, 1000);
@@ -850,7 +865,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
       } catch (e) {
         if (!asked || toolsRan || !isRequestRefused(e)) throw e;
         asked = null;
-        refused = /thinking|reasoning|effort|思考|推理/i.test(String(e));
+        refused = rejectsThinking(e);
         return run();
       }
     }, 4, retryBaseMs, signal);
@@ -1236,7 +1251,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       retryBaseMs,
       withoutThinking: error => {
         asked = null;
-        refused = /thinking|reasoning|effort|思考|推理/i.test(error.message);
+        refused = rejectsThinking(error);
         thought.clear();
         stream?.("", true);
         return route.model;

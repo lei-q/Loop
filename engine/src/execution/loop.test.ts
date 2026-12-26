@@ -247,6 +247,27 @@ test("微信旧页面图标成搜索页时，当前会话输入框的回车仍�
   assert.equal(phone.executions, 0);
 });
 
+test("小红书全局搜索不误用个人页的同名搜索，明确搜索个人笔记时保留入口", async () => {
+  for (const local of [false,true]) {
+    const phone = new FakePhone();
+    const read = phone.observe.bind(phone);
+    const element = (desc:string, top:number) => ({desc, text:"",clickable:true,focused:false,editable:false,
+      selected:desc === "我",bounds:[0,top,100,top+60] as [number,number,number,number]});
+    phone.observe = async () => ({...await read(), activity:".IndexActivityV2",screen:{width:1080,height:2000},
+      elements:[element("我",1900),element("首页",1900),element("搜索",160)]});
+    const goal = local ? "在我的笔记中搜索「露营」" : "在小红书搜索「露营」";
+    let decisions = 0;
+    const planner: Planner = {async next(v) {
+      if (decisions++) return {kind:"give_up",reason:v.feedback ?? "没有反馈"};
+      return {kind:"act",action:{primitive:"act.tap",channel:"L1",args:{},target:{content_desc:"搜索",bounds:[0,160,100,220]},targetKey:null,inverse:null}};
+    }};
+    const result = await runTask(deps(phone,planner),{...replyTask("profile-search-"+local),taskText:goal,
+      subgoals:[{id:"task",description:goal,accept:()=>false,acceptanceRules:[]}]});
+    assert.equal(phone.executions,local ? 1 : 0);
+    if (!local) assert.match(result.reason,/首页/);
+  }
+});
+
 test("小红书搜索入口等待聚焦后结束，公共技能与普通点击读取相同帧数", async () => {
   for (const via of [false, true]) {
     const phone = new FakePhone();

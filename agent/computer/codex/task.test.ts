@@ -27,6 +27,16 @@ test("文件验收核对指定路径、表头和数据行，忽略历史产物",
     expect(await delivery.verify()).toEqual([await realpath(path)]);
     await expect(prepareDelivery(root,"task","生成文件",[{path:"../out.csv"}])).rejects.toThrow("工作区");
     expect(await (await prepareDelivery(root,"q","查阅 Excel 并说明结论")).verify()).toEqual([]);
+    for (const goal of ["生成销量表格", "修改 README.md", "生成 report.md", "将表格整理成 Excel"]) {
+      await expect((await prepareDelivery(root,"absent",goal)).verify()).rejects.toThrow();
+    }
+    const modify = await prepareDelivery(root,"edit","修改 README.md");
+    await writeFile(join(root,"README.md"),"完成");
+    expect(await modify.verify()).toEqual([await realpath(join(root,"README.md"))]);
+    const convert = await prepareDelivery(root,"convert","把 Excel 转成 CSV");
+    await mkdir(join(root,"交付-convert"));
+    await writeFile(join(root,"交付-convert","output.csv"),"姓名,城市\n甲,杭州");
+    expect(await convert.verify()).toHaveLength(1);
     const excel = await prepareDelivery(root,"xlsx","生成 Excel 表格");
     await mkdir(join(root,"交付-xlsx"));
     await writeFile(join(root,"交付-xlsx","result.xlsx"),"pretend");

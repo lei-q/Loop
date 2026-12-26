@@ -193,7 +193,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
       demonstrationRunId: { type: nullable(S()), optional: true },
     },
   },
-  { name: "memory.reflectPending", direction: "host->engine", fields: {} },
+  { name: "memory.reflectPending", direction: "host->engine", fields: {account:{type:S()}} },
   { name: "run.stop", direction: "host->engine", fields: { runId: { type: S() }, reason: { type: S() } } },
   {
     name: "android.plan", direction: "host->engine",

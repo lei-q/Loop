@@ -178,6 +178,12 @@ export function forgetThinkingMisses() {
   misses.clear();
 }
 
+export function rejectsThinking(error: unknown): boolean {
+  const text = String(error instanceof Error ? error.message : error);
+  return /thinking|reasoning(?:_effort)?|思考|推理/i.test(text) &&
+    /unsupported|not supported|does not support|not allowed|unknown parameter|unrecognized|不支持|不可用|未知参数/i.test(text);
+}
+
 /** A provider's error that a request can be retried for: the request itself was refused (4xx). */
 export function isRequestRefused(e: unknown): boolean {
   const any = e as any;

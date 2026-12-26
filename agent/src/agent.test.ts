@@ -1112,6 +1112,13 @@ describe("对话 on pi-agent-core", () => {
   });
 
   test("目标完成需要证据，待做工作和已登记任务不能凭一句话完成", async () => {
+    const empty = faux();
+    empty.core.setResponses([
+      fauxAssistantMessage([fauxToolCall("goal_status", {status:"done",evidence:"完成"})], {stopReason:"toolUse"}),
+      fauxAssistantMessage("没有执行"),
+    ]);
+    const noReceipt = await chatPi({} as never, req("打开微信，查看消息", {goalMode:true}), "chat", undefined, undefined, empty.route);
+    expect("goalStatus" in noReceipt && noReceipt.goalStatus).toBe("continue");
     for (const [evidence, plan, expected] of [
       [" ", "", "continue"],
       ["已查手机电量", "1. [待做] 导出记录", "continue"],

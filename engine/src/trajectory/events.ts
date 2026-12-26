@@ -204,7 +204,11 @@ export interface Payloads {
   // 3.4 子目标与回退
   SubgoalStarted: { subgoal_id: string; description: string; acceptance_rules: string[] };
   /** claim：规划方自报完成时的说明（没有规则验收），由运行后的裁判核实。 */
-  SubgoalAccepted: { subgoal_id: string; rule_results: Record<string, boolean>; claim?: string };
+  SubgoalAccepted: {
+    subgoal_id: string; rule_results: Record<string, boolean>; claim?: string;
+    /** Observation sequence for each field, in the same order as the claimed rows. */
+    sources?: {title?: number; author?: number; likes?: number}[];
+  };
   SubgoalFailed: { subgoal_id: string; rule_results: Record<string, boolean> };
   NavigationFallback: { level: 1 | 2 | 3 | 4; target_node_id: string | null; ok: boolean };
   CompensationExecuted: { for_event_id: string; ok: boolean; error: string | null; outcome_unknown?: boolean };

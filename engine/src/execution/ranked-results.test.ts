@@ -86,7 +86,7 @@ test("列表卡片缺点赞时，详情页明确显示的点赞数可以补上",
   r.observe(observation([
     { title: "山谷露营", author: "甲", likes: "" },
     { title: "水边营地", author: "乙", likes: "1" },
-  ]));
+  ]), undefined, 2);
   const detail = {
     package: "com.xingin.xhs",
     activity: "com.xingin.matrix.notedetail.NoteDetailActivity",
@@ -98,7 +98,8 @@ test("列表卡片缺点赞时，详情页明确显示的点赞数可以补上",
     elements: [],
     screen: { width: 1440, height: 2560 },
   } as Observation;
-  r.observe(detail);
+  r.observe(detail, "act.tap", 15);
+  assert.deepEqual(r.sources, [{title:2,author:2,likes:15},{title:2,author:2,likes:2}]);
   assert.match(r.progress, /山谷露营 · 甲 · 0/);
   assert.ok(r.evidence);
 });

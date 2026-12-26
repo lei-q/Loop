@@ -43,7 +43,7 @@ const VALID: Record<string, unknown> = {
     templates: 0, covered: 0, attempts: 0, independent: 0, skills: [] },
   "skills.curator": { dryRun: false, merge: false },
   "evolution.research": { limit: 3, dryRun: false },
-  "memory.reflectPending": {},
+  "memory.reflectPending": {account:"fake"},
   "memory.reflectPending.reply": { calls:[{runId:"r",model:"learner",cost:0.01,input:100,output:10,ms:30,ok:true}] },
   "evolution.cycle": { dryRun: false, rebuild: false, maxRuns: 50 },
   "evolution.cycle.reply": { report: { cycleId: "cyc-1", processed: 0 } },

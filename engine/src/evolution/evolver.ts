@@ -83,6 +83,10 @@ export class ProcessedLedger {
       .sort(([,a],[,b]) => a.at.localeCompare(b.at)).map(([id]) => id);
   }
 
+  hasPendingReflection(): boolean {
+    return Object.values(this.pending).some(item => item.kind === "reflection");
+  }
+
   defer(runIds: string[], kind: DeferredReview["kind"], reason: DeferredReview["reason"], now: number, route?: string) {
     if (!runIds.length) return;
     this.pending = withSnapshot(dirname(this.file), writes => {

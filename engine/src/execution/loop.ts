@@ -15,7 +15,7 @@ import { ListMerger, type MergedList, type ScreenList } from "./list-merge.ts";
 import { LOOSENING_KINDS } from "../shared/page-kind.ts";
 import { pageFeatures } from "./page-features.ts";
 import { isCaptureScreen } from "../shared/screen-privacy.ts";
-import { SEARCH_TAP_FEEDBACK, unsafeSearchTap } from "./search-tap.ts";
+import { SEARCH_TAP_FEEDBACK, profileSearchMismatch, unsafeSearchTap } from "./search-tap.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import type { PageIndex } from "./knowledge-adapters.ts";
 import { knowledgeBaseline } from "../knowledge/app-profile.ts";
@@ -392,6 +392,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
 
   /** 最近一次观察写入的截图与控件树，模型调用事件引用它们。 */
   let lastObsRefs: BlobRef[] = [];
+  let lastObsSeq: number | undefined;
   /** 用知识补上页面类型，并把观察写入轨迹（带上匹配到的节点）。 */
   const enrich = (obs: Observation, subgoalId: string | null): Observation => {
     const page = deps.pages?.lookup(obs.package, obs.fingerprint, obs.sketch, obs.activity) ?? null;
@@ -401,7 +402,10 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     const typed = page && kindUsable && obs.pageKind === null ? { ...obs, pageKind: page.kind } : obs;
     const out = page ? { ...typed, nodeId: page.nodeId } : typed;
     const ev = recordObservation(rec, out, subgoalId, page?.nodeId ?? null);
-    if (ev.type === "ObservationTaken") lastObsRefs = [ev.payload.frame, ev.payload.tree].filter((r): r is BlobRef => r !== null);
+    if (ev.type === "ObservationTaken") {
+      lastObsSeq = ev.seq ?? undefined;
+      lastObsRefs = [ev.payload.frame, ev.payload.tree].filter((r): r is BlobRef => r !== null);
+    }
     return out;
   };
 
@@ -529,7 +533,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           if (inFeed && previousFeedAt !== undefined) feedElapsed += Math.max(0, now - previousFeedAt);
           previousFeedAt = inFeed ? now : undefined;
         }
-        ranked?.observe(obs, lastExecution?.primitive);
+        ranked?.observe(obs, lastExecution?.primitive, lastObsSeq);
         if (spec.rememberScreens) {
           for (const t of obs.texts) if (seen.size < MAX_SEEN_TEXTS) seen.add(t);
           if (obs.list) {
@@ -643,7 +647,9 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             continue;
           }
           if (spec.plannerMayAccept) {
-            rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { planner_claimed: true, ...(collected ? { ranked_tree: true } : {}) }, claim: s.evidence } });
+            rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId,
+              payload: { subgoal_id: sgId, rule_results: { planner_claimed: true, ...(collected ? { ranked_tree: true } : {}) },
+                claim: s.evidence, ...(collected && ranked ? {sources:ranked.sources} : {}) } });
             stats.claims.push({ subgoalId: sgId, evidence: s.evidence });
             accepted = true;
             break;
@@ -732,6 +738,13 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           continue;
         }
         const spot = a.primitive === "act.tap" ? tapSpot(a) : null;
+        if (a.primitive === "act.tap" && profileSearchMismatch(obs, spec.description) &&
+            (a.target?.text === "搜索" || a.target?.content_desc === "搜索" || (spot && obs.elements?.some(e =>
+              (e.text === "搜索" || e.desc === "搜索") && overlaps(e.bounds,spot))))) {
+          feedback = "当前选中了「我」，这个搜索只查个人笔记。请先切到「首页」再找全局搜索。";
+          rec.record({type:"Escalated",source:"execution",causation_id:null,subgoal_id:sgId,payload:{step:"replan",reason:feedback}});
+          continue;
+        }
         // 经验回放、示范动作等不一定经过模型的 toStep，派发前按当前帧再次核对。
         if (spot && unsafeSearchTap(obs, (spot[0] + spot[2]) / 2, (spot[1] + spot[3]) / 2)) {
           feedback = SEARCH_TAP_FEEDBACK;

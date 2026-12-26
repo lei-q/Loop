@@ -1,5 +1,14 @@
 import type { Observation } from "./loop.ts";
 
+/** Home and profile share IndexActivityV2 and both have a button named 搜索. */
+export function profileSearchMismatch(obs: Observation, goal: string): boolean {
+  if (obs.package !== "com.xingin.xhs" || !obs.activity?.endsWith(".IndexActivityV2") || !obs.screen) return false;
+  const action = goal.split("\n")[0]!.replace(/「[^」]*」|“[^”]*”|"[^"]*"/g, "…");
+  if (!/搜|查找/.test(action) || /个人|主页|我的|收藏|搜自己的|本页|当前页/.test(action)) return false;
+  const bottom = obs.screen.height * 0.85;
+  return !!obs.elements?.some(e => e.selected && e.bounds[1] >= bottom && (e.text === "我" || e.desc === "我"));
+}
+
 export const SEARCH_TAP_FEEDBACK = "搜索框旁的无标签按钮可能打开扫码，不是清除。要聚焦请点输入框本身；已经聚焦时用 clear 或 input，提交搜索请点文字「搜索」。";
 
 /** 按实际落点判断，不能相信规划方给坐标起的名字。保留明确标注的清空按钮。 */

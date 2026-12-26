@@ -123,11 +123,19 @@ function toAgentTool(t: HarnessTool, answered: () => boolean): AgentTool<any> {
     parameters: (t.jsonSchema ??= jsonSchema(t.schema)) as any,
     executionMode: t.independentRead ? "parallel" : "sequential",
     execute: async (_id, params, signal) => {
+      let out: unknown;
+      try {
+        out = await t.execute(params, signal);
+      } catch (error) {
+        const reason = String(error instanceof Error ? error.message : error);
+        if (!/timed?\s*out|ETIMEDOUT|EPIPE|ECONNRESET|disconnected|connection closed|socket|断开|断连|超时/i.test(reason)) throw error;
+        const details = {outcomeUnknown:true, error:"未收到执行回执，请只读核实结果，避免重复操作。"};
+        return {content:[{type:"text",text:JSON.stringify(details)}],details,isError:true};
+      }
       if (t.raw) {
-        const r = (await t.execute(params, signal)) as { content: (TextContent | ImageContent)[]; isError?: boolean };
+        const r = out as { content: (TextContent | ImageContent)[]; isError?: boolean };
         return { content: r.content, details: undefined as any, isError: r.isError === true };
       }
-      const out = await t.execute(params, signal);
       const isError = toolFailed(out);
       return { content: [{ type: "text", text: JSON.stringify(out ?? null) }], details: out, isError, terminate: !isError && !!t.final && answered() };
     },
@@ -316,7 +324,7 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
   const { route } = o;
   const dispatched = new Set<string>();
   const protectedCalls = new Set<string>();
-  const permitted = new Set<string>();
+  const permitted = new Map<string,string>();
   let turns = 0;
   const toolCalls: { name: string; args: unknown }[] = [];
   const tools: RunResult["tools"] = [];
@@ -331,6 +339,10 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
   let stopRetry = false;
   let blocked: string | undefined;
   let incomplete: RunResult["incomplete"];
+  const summaryOnly = () => turns >= o.maxTurns - 1 || rewrite;
+  const summaryInstruction = () => rewrite
+    ? "上次回复被截断。请用更短的完整答复重新交付，保留关键证据及缺项。"
+    : "本轮已到操作上限。请只依据已有回执总结实际结果，列出尚未核实的项目。";
   // Whether the message whose tools are running already has text for the user.
   const answered = () => {
     const m = said[said.length - 1];
@@ -359,6 +371,7 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
     toolExecution: "parallel",
     beforeToolCall: async ({ toolCall, args }) => {
       const { id, name } = toolCall;
+      if (summaryOnly()) return {block:true,reason:summaryInstruction()};
       const key = operationKey(name, args);
       const denial = protectedCalls.has(key)
         ? { block: true as const, reason: "恢复前已派发过相同操作，本次未执行。请使用已有回执，结果未知时只读核实。" }
@@ -368,7 +381,7 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
         return denial;
       }
       if (!o.isReadOnly?.(name)) dispatched.add(key);
-      permitted.add(id);
+      permitted.set(id,key);
     },
     afterToolCall: o.guard?.after
       ? async ({ toolCall, args, result, isError }) => {
@@ -394,12 +407,9 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
     },
     // Tools added during the run: into the context of the next request.
     prepareNextTurnWithContext: ({ context }) => {
-      if (turns >= o.maxTurns - 1 || rewrite) {
+      if (summaryOnly()) {
         agent.state.tools = [];
-        const instruction = rewrite
-          ? "上次回复被截断。请用更短的完整答复重新交付，保留关键证据及缺项。"
-          : "本轮已到操作上限。请只依据已有回执总结实际结果，列出尚未核实的项目。";
-        return { context: { ...context, tools: [] }, messages: [{ role: "system", content: instruction, timestamp: Date.now() }] };
+        return { context: { ...context, tools: [] }, messages: [{ role: "system", content: summaryInstruction(), timestamp: Date.now() }] };
       }
       const late = (o.lateTools ?? []).splice(0);
       const have = new Set((context.tools ?? []).map((t) => t.name));
@@ -422,9 +432,11 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
       o.onToolResult?.(ev.toolName,asked.get(ev.toolCallId),ev.result?.details,ev.isError===true,ev.toolCallId);
       const details = ev.result?.details;
       const unknown = details?.outcomeUnknown === true || details?.timedOut === true;
-      const outcome = !permitted.delete(ev.toolCallId) ? "not_executed"
+      const key = permitted.get(ev.toolCallId);
+      permitted.delete(ev.toolCallId);
+      const outcome = !key ? "not_executed"
         : unknown ? "unknown" : ev.isError ? "failed" : "succeeded";
-      if (unknown && !o.isReadOnly?.(ev.toolName)) protectedCalls.add(operationKey(ev.toolName, asked.get(ev.toolCallId)));
+      if (unknown && key && !o.isReadOnly?.(ev.toolName)) protectedCalls.add(key);
       tools.push({ id: ev.toolCallId, name: ev.toolName, ms: Math.round(ev.durationMs ?? 0), isError: ev.isError === true, outcome });
       log.push(toolRecord(ev.toolName, asked.get(ev.toolCallId), ev.result, ev.isError === true));
       asked.delete(ev.toolCallId);
@@ -449,6 +461,11 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
     await withRetry(async () => {
       for (;;) {
         o.signal?.throwIfAborted();
+        // A fresh Pi continuation skips prepareNextTurnWithContext on its first request.
+        if (summaryOnly()) {
+          agent.state.tools = [];
+          agent.state.messages.push({role:"system",content:summaryInstruction(),timestamp:Date.now()});
+        }
         if (first) await agent.prompt(userMessage(o.prompt));
         else await agent.continue();
         first = false;

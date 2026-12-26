@@ -13,6 +13,28 @@ const run = (route: never, extra: Partial<Parameters<typeof runAgent>[0]> = {}) 
   runAgent({ system: "s", history: [], prompt: { role: "user", text: "再说一遍" }, tools: [], route, maxTurns: 4, ...extra });
 
 describe("what an earlier answer looked up", () => {
+  test("外部写入回执超时后只允许核对，拒绝重发", async () => {
+    const {core,route} = faux();
+    let writes = 0;
+    const send = () => fauxAssistantMessage([fauxToolCall("write", {record:1})], {stopReason:"toolUse"});
+    core.setResponses([send(),send(),fauxAssistantMessage("待核对")]);
+    const result = await run(route, {tools:[{...tool("write",null),raw:true,execute:async()=>{
+      writes++;
+      throw new Error("response timed out after dispatch");
+    }}]});
+    expect(writes).toBe(1);
+    expect(result.tools.map(t=>t.outcome)).toEqual(["unknown","not_executed"]);
+  });
+
+  test("服务重试进入末轮后禁止写入", async () => {
+    const {core,route} = faux();
+    let writes = 0;
+    core.setResponses([fauxAssistantMessage("",{stopReason:"error",errorMessage:"503 overloaded"}),
+      fauxAssistantMessage([fauxToolCall("write",{})],{stopReason:"toolUse"})]);
+    const result = await run(route, {maxTurns:2,retryBaseMs:0,tools:[{...tool("write",null),execute:async()=>++writes}]});
+    expect(writes).toBe(0);
+    expect(result.incomplete).toBe("turn_limit");
+  });
   test("上下文超限时压缩旧历史并保留本轮证据，业务失败进入错误标记", async () => {
     const { core, route } = faux();
     let seen = "";
