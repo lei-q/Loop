@@ -1,4 +1,4 @@
-import { ensureInstallation } from "../src/feedback/cloud-request.ts";
+import { ensureInstallation, manageInstallation } from "../src/feedback/cloud-request.ts";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { installBuiltinBundle, type BuiltinBundle } from "../src/feedback/builtin-bundle.ts";
@@ -21,6 +21,24 @@ async function main() {
     console.log(
       "联调：--installation <file> --print-public-key 或 --cloud http://127.0.0.1:<port> --mode push|pull|exchange [--telemetry <file|dir> --consent samples|aggregate] [--bundle-keys <file>] [--adb-transport <编号>]",
     );
+    console.log("管理已注册身份：--phone-engine <分区根目录> --cloud <服务源地址> --mode rotate|revoke");
+    return;
+  }
+  const mode = arg("mode") ?? "exchange";
+  if (mode === "rotate" || mode === "revoke") {
+    const dir = resolve(required("phone-engine"), ".management");
+    const origin = required("cloud");
+    await manageInstallation(dir, origin, mode, async r => {
+      const response = await fetch(origin + r.path, {
+        method: "POST", body: r.body, redirect: "error", signal: AbortSignal.timeout(12000),
+        headers: { "Content-Type": "application/json", "X-Client-Key-Id": r.keyId,
+          "X-Request-Time": r.at, "X-Request-Signature": r.signature },
+      });
+      if (response.status !== 200) return response.status;
+      if ((await response.json()).ok !== true) throw Error("身份变更未确认");
+      return response.status;
+    });
+    console.log(JSON.stringify({ mode, ok: true }));
     return;
   }
   if (process.argv.includes("--promote")) throw new Error("联调不能代替只读复验，仅允许安装候选");
@@ -28,7 +46,6 @@ async function main() {
   const inst = ensureInstallation(file);
   const { anonymousId, publicKeyPem, keyId } = inst;
   if (process.argv.includes("--print-public-key")) return console.log(JSON.stringify({ anonymousId, publicKeyPem, keyId }));
-  const mode = arg("mode") ?? "exchange";
   if (!["push", "pull", "exchange"].includes(mode)) throw new Error("模式不合法");
   const base = dirname(file);
   const transport = arg("adb-transport");

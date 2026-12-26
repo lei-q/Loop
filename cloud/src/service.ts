@@ -135,6 +135,11 @@ export class EvolutionCloudService {
     return { installationId: this.cfg.clientInstallations[keyId]!, publicKey: this.cfg.clientPublicKeys[keyId]!, revoked: false };
   }
 
+  revokedIdentity(keyId: string) {
+    const record = this.store.identity(keyId);
+    return record?.revoked ? record : null;
+  }
+
   register(keyId: string, installationId: string, publicKey: string): boolean {
     if (!this.cfg.registration || !/^anon-[a-f0-9]{24}$/.test(installationId) || keyId !== "inst-" + installationId.slice(5)) return false;
     return this.store.transaction(() => {
@@ -149,7 +154,9 @@ export class EvolutionCloudService {
   changeIdentity(keyId: string, previousKey: string, nextKey?: string): boolean {
     return this.store.transaction(() => {
       const current = this.resolveIdentity(keyId);
-      if (!current || current.publicKey !== previousKey) return false;
+      if (!current) return !nextKey && this.revokedIdentity(keyId)?.publicKey === previousKey;
+      if (current.publicKey !== previousKey) return false;
+      if (nextKey === current.publicKey) return true;
       this.store.saveIdentity(keyId, { ...current, publicKey: nextKey ?? current.publicKey, revoked: !nextKey });
       this.store.audit({ kind: nextKey ? "rotate" : "revoke", installationId: current.installationId, at: new Date(this.now()).toISOString() });
       return true;

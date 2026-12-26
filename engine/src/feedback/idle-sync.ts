@@ -70,7 +70,11 @@ export async function syncIdleFeedback(
   }
   state.nextPoll = now + RETRY;
   save();
-  const box = new CloudOutbox({ dir: join(dir, "outbox"), publicKeys: { [identity.keyId]: identity.publicKeyPem }, now: () => now });
+  const signer = ed25519Signer(identity.keyId, identity.privateKeyPem);
+  const box = new CloudOutbox({
+    dir: join(dir, "outbox"), publicKeys: { [identity.keyId]: identity.publicKeyPem }, now: () => now,
+    rotation: { anonymousId: identity.anonymousId, previousKeys: identity.previousKeys, signer },
+  });
   const http = (path: string, body?: unknown) => transport(signCloudRequest(identity, path, body));
   if (cfg.origin) {
     // 公钥变更后即使登记遇到网络故障，也停止信任旧公钥。
@@ -111,7 +115,7 @@ export async function syncIdleFeedback(
           installation: { anonymousId: identity.anonymousId, clientVersion: loop, engineVersion: loop, platform: process.platform },
           consent: { mode: cfg.mode, policyVersion: CONSENT_POLICY_VERSION },
           installationSecret: identity.secret,
-          signer: ed25519Signer(identity.keyId, identity.privateKeyPem),
+          signer,
         });
         // 未变更的旧版本不能靠每日同步刷新留存期限。
         const content = [{ ...pkg.stats, generatedAt: undefined }, pkg.failureClusters, pkg.cases];

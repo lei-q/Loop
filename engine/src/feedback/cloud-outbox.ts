@@ -7,6 +7,7 @@ import {
   type CloudEvolutionPackage,
   type CloudIngestResponse,
   type CloudRejectCode,
+  type CloudSigner,
 } from "./cloud-contract.ts";
 
 /**
@@ -27,6 +28,7 @@ export interface CloudOutboxOptions {
   now?: () => number;
   publicKeys?: Record<string, KeyObject | string>;
   requireSignature?: boolean;
+  rotation?: { anonymousId: string; signer: CloudSigner; previousKeys: {publicKey:string; until:number}[] };
   maxPending?: number;
   maxPendingBytes?: number;
   maxPackageBytes?: number;
@@ -118,6 +120,7 @@ export class CloudOutbox {
   private readonly now: () => number;
   private readonly publicKeys: Record<string, KeyObject | string>;
   private readonly requireSignature: boolean;
+  private readonly rotation: CloudOutboxOptions["rotation"];
   private readonly maxPending: number;
   private readonly maxPendingBytes: number;
   private readonly maxPackageBytes: number;
@@ -130,6 +133,7 @@ export class CloudOutbox {
     this.now = opts.now ?? (() => Date.now());
     this.publicKeys = opts.publicKeys ?? {};
     this.requireSignature = opts.requireSignature ?? true;
+    this.rotation = opts.rotation;
     this.maxPending = opts.maxPending ?? DEFAULTS.maxPending;
     this.maxPendingBytes = opts.maxPendingBytes ?? DEFAULTS.maxPendingBytes;
     this.maxPackageBytes = opts.maxPackageBytes ?? MAX_CLOUD_PACKAGE_BYTES;
@@ -204,6 +208,25 @@ export class CloudOutbox {
     writeAtomic(join(this.dir, "state.json"), JSON.stringify(state));
   }
 
+  /** 只迁移当前安装原先已签名的待发包。完整校验旧包，再签同一摘要，保留原幂等编号。 */
+  private validatePending(pkg: CloudEvolutionPackage) {
+    const checked = this.validate(pkg);
+    const rotation = this.rotation;
+    if (checked.ok || checked.code !== "bad_signature" || !rotation ||
+        pkg.installation.anonymousId !== rotation.anonymousId || pkg.integrity.signature?.keyId !== rotation.signer.keyId)
+      return checked;
+    const now = this.now();
+    const keyId = rotation.signer.keyId;
+    for (const previous of rotation.previousKeys) {
+      if (previous.until <= now || !validateCloudPackage(pkg, {
+        now, publicKeys: { [keyId]: previous.publicKey }, maxBytes: this.maxPackageBytes, requireSignature: true,
+      }).ok) continue;
+      pkg.integrity.signature.value = rotation.signer.sign(Buffer.from(pkg.integrity.digest, "utf8"));
+      return this.validate(pkg);
+    }
+    return checked;
+  }
+
   /** 处理 pending 队列：按 packageId 顺序逐个上传；受每日上限与退避约束。 */
   async uploadPending(uploader: CloudUploader, limit = Infinity): Promise<OutboxUploadSummary> {
     const summary: OutboxUploadSummary = { uploaded: 0, duplicate: 0, retryable: 0, rejected: 0, skipped: 0 };
@@ -223,7 +246,7 @@ export class CloudOutbox {
         summary.rejected++;
         continue;
       }
-      const checked = this.validate(pkg);
+      const checked = this.validatePending(pkg);
       if (!checked.ok) {
         this.quarantine(pendingFile, id, checked.code, checked.reason);
         summary.rejected++;

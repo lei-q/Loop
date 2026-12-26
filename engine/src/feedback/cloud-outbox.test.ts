@@ -108,6 +108,29 @@ describe("云端 outbox（Task 8）", () => {
     assert.equal(existsSync(join(badDir, "pending")), false, "非法包不落盘");
   });
 
+  test("轮换后拒绝签名不匹配、已失效和其他安装的旧队列", async () => {
+    const next = generateKeyPairSync("ed25519");
+    const signer = ed25519Signer("test-key", next.privateKey);
+    for (const mode of ["tampered", "expired", "other"]) {
+      const dir = root();
+      const packet = pkg(mode);
+      assert.ok(outbox(dir).enqueue(packet).ok);
+      if (mode === "tampered") {
+        packet.integrity.signature!.value = "a".repeat(86) + "==";
+        writeFileSync(join(dir, "pending", packet.packageId + ".json"), JSON.stringify(packet));
+      }
+      const rotated = outbox(dir, () => NOW, {
+        publicKeys: { "test-key": next.publicKey },
+        rotation: { signer, anonymousId: mode === "other" ? newInstallation().anonymousId : INSTALL.anonymousId,
+          previousKeys: [{ publicKey: PUBLIC_PEM, until: mode === "expired" ? NOW : NOW + 1 }] },
+      });
+      const up = uploader(() => ({ status: "accepted", feedbackId: "fb-1" }));
+      assert.equal((await rotated.uploadPending(up)).rejected, 1);
+      assert.equal(up.calls.length, 0);
+      assert.equal(rotated.status().quarantine, 1);
+    }
+  });
+
   test("accepted 移到 sent 并记回执；duplicate 也移到 sent；不重复发送", async () => {
     const dir = root();
     const box = outbox(dir);

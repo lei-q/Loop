@@ -79,7 +79,7 @@ export function createCloudServer(config: CloudServiceConfig) {
       const key = String(req.headers["x-client-key-id"] ?? "");
       const at = String(req.headers["x-request-time"] ?? "");
       const signature = String(req.headers["x-request-signature"] ?? "");
-      const identity = service.resolveIdentity(key);
+      const identity = service.resolveIdentity(key) ?? (revoke ? service.revokedIdentity(key) : null);
       const registration = register ? JSON.parse(body) : null;
       const erasure = erase ? JSON.parse(body) : null;
       const id = identity?.installationId ?? registration?.installationId ?? erasure?.installationId;
@@ -124,6 +124,8 @@ export function createCloudServer(config: CloudServiceConfig) {
       if (rotate || revoke) {
         const change = JSON.parse(body);
         if (change?.installationId !== id) return send(res, 403, { ok: false });
+        if (Object.keys(change).sort().join(" ") !== (rotate ? "installationId publicKey" : "installationId"))
+          return send(res, 400, { ok: false });
         const next = rotate ? publicKey(change.publicKey) : undefined;
         if (rotate && !next) return send(res, 400, { ok: false });
         const ok = service.changeIdentity(key, pem, next ?? undefined);

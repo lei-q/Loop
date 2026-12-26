@@ -10,8 +10,9 @@ import { promisify } from "node:util";
 import { trialSmoke } from "../scripts/trial-smoke.ts";
 import { createCloudServer } from "./server.ts";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { deploymentIdentity, eraseRequest, readInstallation, signCloudRequest } from "../../engine/src/feedback/cloud-request.ts";
+import { manageInstallation, deploymentIdentity, eraseRequest, readInstallation, signCloudRequest } from "../../engine/src/feedback/cloud-request.ts";
 import { appHashOf, canonicalJson, sha256Hex } from "./protocol.ts";
+import { TrajectoryWriter } from "../../engine/src/trajectory/writer.ts";
 import { syncIdleFeedback } from "../../engine/src/feedback/idle-sync.ts";
 
 test("主动诊断绑定已预览版本，按安装撤回并隔离训练用途和留存", async (t) => {
@@ -160,6 +161,119 @@ test("新安装仅接收更新，服务保留公钥；轮换、吊销和调试�
   assert.equal((await request(signCloudRequest(rotated, path + "/revoke", body))).status, 200);
   assert.equal(service.resolveIdentity(id.keyId), null);
   assert.equal((await request(signCloudRequest(id, path, { ...body, publicKey: id.publicKeyPem }))).status, 403);
+});
+
+test("轮换和吊销丢失应答后跨进程恢复，原离线队列验证旧签名后延续同一编号", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "loop-identity-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const keys = generateKeyPairSync("ed25519");
+  const { server, service } = createCloudServer({
+    registration: true,
+    dataDir: join(root, "cloud"),
+    clientInstallations: {},
+    clientPublicKeys: {},
+    bundleKeyId: "test",
+    bundlePrivateKeyPem: keys.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const origin = "http://127.0.0.1:" + addr.port;
+  const dir = join(root, "part");
+  const now = Date.now();
+  const writer = new TrajectoryWriter({ root: join(dir, "trajectory"), now: () => now - 1000 });
+  const base = {
+    run_id: "offline",
+    scope: { kind: "user" },
+    device_id: null,
+    source: "execution",
+    causation_id: null,
+    subgoal_id: null,
+  };
+  writer.append({
+    ...base,
+    type: "RunStarted",
+    payload: { trigger: "user", origin: "chat", task_text: "合成任务", mode: "learning", playbook_id: null },
+  } as never);
+  writer.append({ ...base, type: "RunFinished", payload: { outcome: "success", cost: 0, steps: 0 } } as never);
+  const http = async (r: ReturnType<typeof signCloudRequest>) => {
+    assert.doesNotMatch(r.body, /PRIVATE KEY|合成任务/);
+    return fetch(origin + r.path, {
+      method: r.body ? "POST" : "GET",
+      body: r.body || undefined,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Client-Key-Id": r.keyId,
+        "X-Request-Time": r.at,
+        "X-Request-Signature": r.signature,
+      },
+    });
+  };
+  const cfg = {
+    origin,
+    port: addr.port,
+    mode: "aggregate" as const,
+    sinceMs: 1,
+    releaseKeys: { test: keys.publicKey.export({ type: "spki", format: "pem" }).toString() },
+  };
+  const tick = (at: number) =>
+    syncIdleFeedback(
+      dir,
+      "0.2.39",
+      cfg,
+      async (req) => {
+        const res = await http(req);
+        assert.equal(res.status, 200);
+        if (req.path.endsWith("ingest") && at === now) throw Error("lost after acceptance");
+        return res.json();
+      },
+      at,
+    );
+  assert.equal((await tick(now)).outbox?.pending, 1);
+  const original = deploymentIdentity(dir, origin);
+  const lost = async (r: ReturnType<typeof signCloudRequest>) => {
+    assert.equal((await http(r)).status, 200);
+    throw Error("lost reply");
+  };
+  const cli = fileURLToPath(new URL("../../engine/scripts/cloud-exchange.ts", import.meta.url));
+  async function retry(mode: string) {
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      cli,
+      "--phone-engine",
+      root,
+      "--cloud",
+      origin,
+      "--mode",
+      mode,
+    ]);
+    assert.deepEqual(JSON.parse(stdout), { mode, ok: true });
+  }
+  await assert.rejects(manageInstallation(dir, origin, "rotate", lost), /lost reply/);
+  assert.throws(() => deploymentIdentity(dir, origin), /尚未确认/);
+  await assert.rejects(manageInstallation(dir, origin, "revoke", lost), /上一次/);
+  await retry("rotate");
+  const current = deploymentIdentity(dir, origin);
+  assert.equal(current.anonymousId, original.anonymousId);
+  assert.notEqual(current.publicKeyPem, original.publicKeyPem);
+  assert.equal(service.resolveIdentity(current.keyId)?.publicKey, current.publicKeyPem);
+  const sent = await tick(now + 600000);
+  assert.equal(sent.uploads?.duplicate, 1);
+  assert.equal(sent.outbox?.quarantine, 0);
+  assert.equal(service.status().packages, 1);
+  await assert.rejects(manageInstallation(dir, origin, "revoke", lost), /lost reply/);
+  await retry("revoke");
+  await retry("revoke");
+  assert.throws(() => deploymentIdentity(dir, origin), /已吊销/);
+  assert.equal(service.resolveIdentity(current.keyId), null);
+  assert.deepEqual(
+    service
+      .auditLog()
+      .filter((r) => r.kind === "rotate" || r.kind === "revoke")
+      .map((r) => r.kind),
+    ["rotate", "revoke"],
+  );
 });
 
 test("HTTP + 独立 CLI：签名上报、下发候选、重试和安装回执", async (t) => {
