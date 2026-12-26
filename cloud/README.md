@@ -2,6 +2,12 @@
 
 服务监听 `127.0.0.1`。Node ≥22.18，类型检查复用 `engine` 的开发依赖。以下联调用合成样本，公网上线和真实灰度另行验收。
 
+## HTTPS 客户端网关
+
+- 发布服务继续监听回环地址。为生产配置启用 `registration`、配置管理成员和独立的 `clientServiceToken`（32 至 128 位随机字母、数字、下划线或短横线）。签发私钥及成员凭据由发布服务托管。成员凭据只用于内部管理 API。
+- 使用独立进程运行 `node cloud/scripts/serve.ts --gateway --config <网关私有配置> --host <监听地址> --port <端口>`。网关配置只含 `upstream`（同机发布服务的回环 HTTP 源地址）、同一客户端服务凭据 `clientServiceToken`、HTTPS 证书链 `cert` 和 TLS 私钥 `key`，后两项为 PEM 文本。网关只转发固定的客户端路径与安装签名头。调试台在内网访问发布服务。联调配置可以省略服务凭据，继续使用原回环模式。
+- 本地验收使用 `LOOP_TEST_TLS=1 pnpm --dir cloud test`，需要 OpenSSL。临时证书只由该用例信任。覆盖仅接收、汇总签名上报、撤回单验签、超限请求和权限隔离。
+
 ## 受控试点
 
 1. 服务端用 `node cloud/scripts/serve.ts --config <私有配置文件>` 启动。配置 `dataDir`、`bundleKeyId` 和 `bundlePrivateKeyPem`。私钥仅交付签发服务。设置 `registration: true` 允许新安装登记公钥，或沿用预登记模式。管理成员为 `members` 数组，每项包含唯一名称 `name`、`role` 和独立的 `token`（至少 24 字符）。角色与入口见 [调试台](../doc/LOOP_CONSOLE.md)。

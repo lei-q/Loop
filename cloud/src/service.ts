@@ -25,6 +25,7 @@ import { DEFAULT_ROLLOUT, initialRelease, inCohort, pauseIfRegressed, releaseDec
  */
 
 export interface CloudServiceConfig {
+  clientServiceToken?: string;
   registration?: boolean;
   members?: Array<Member & { token: string }>;
   rollout?: Partial<RolloutPolicy>;
@@ -113,6 +114,9 @@ export class EvolutionCloudService {
         !Number.isSafeInteger(this.policy.observationMs) || this.policy.observationMs < 0 ||
         !Number.isFinite(this.policy.minSuccessRate) || !(this.policy.minSuccessRate > 0 && this.policy.minSuccessRate <= 1)) throw Error("无效的灰度策略");
     const members = config.members ?? [];
+    if (config.clientServiceToken !== undefined &&
+        (typeof config.clientServiceToken !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(config.clientServiceToken) || members.some(m => m.token === config.clientServiceToken) ||
+          !config.registration || !members.length)) throw Error("生产网关需要独立凭据、安装登记和管理成员");
     if (members.some(m => typeof m.name !== "string" || !m.name.trim() || typeof m.token !== "string" || m.token.length < 24 ||
           !["viewer", "reviewer", "publisher"].includes(m.role)) ||
         new Set(members.map(m => m.name)).size !== members.length || new Set(members.map(m => m.token)).size !== members.length) {

@@ -63,6 +63,8 @@ export function createCloudServer(config: CloudServiceConfig) {
         const result = service.manage(op, actor);
         return send(res, result.status, result);
       }
+      if (config.clientServiceToken && req.headers.authorization !== "Bearer " + config.clientServiceToken)
+        return send(res, 401, { error: "缺少客户端网关授权" });
       const diagnostic = method === "POST" && /^\/v1\/evolution\/diagnostics\/(history|submit|withdraw)$/.exec(path);
       const ingest = method === "POST" && path === "/v1/evolution/ingest";
       const register = config.registration && method === "POST" && path === "/v1/evolution/installations";
@@ -133,6 +135,7 @@ export function createCloudServer(config: CloudServiceConfig) {
       }
       if (ingest) {
         const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v[0] : v]));
+        if (JSON.parse(body)?.integrity?.signature?.keyId !== key) return send(res, 403, { error: "wrong_installation" });
         const r = service.ingest({ headers, rawBody: body });
         return send(res, r.httpStatus, r.body);
       }

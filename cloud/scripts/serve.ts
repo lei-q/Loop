@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createClientGateway, type GatewayConfig } from "../src/gateway.ts";
 import { createCloudServer } from "../src/server.ts";
 import type { CloudServiceConfig } from "../src/service.ts";
 
@@ -16,6 +17,7 @@ function arg(name: string): string | undefined {
 
 if (process.argv.includes("--help")) {
   console.log("用法：node scripts/serve.ts --config <json> [--port 8787] [--host 127.0.0.1] [--data <dir>]");
+  console.log("HTTPS 网关：--gateway --config <网关配置> [--port 8443] [--host 127.0.0.1]");
   process.exit(0);
 }
 
@@ -24,27 +26,31 @@ if (!configFile || !existsSync(configFile)) {
   console.error("缺少 --config 配置文件（不存在或未提供）");
   process.exit(1);
 }
-const raw = JSON.parse(readFileSync(resolve(configFile), "utf8")) as Partial<CloudServiceConfig>;
-const dataDir = arg("data") ?? raw.dataDir ?? "./cloud-data";
-const config: CloudServiceConfig = {
-  ...raw,
-  dataDir,
-  clientPublicKeys: raw.clientPublicKeys ?? {},
-  clientInstallations: raw.clientInstallations ?? {},
-  bundleKeyId: raw.bundleKeyId ?? "cloud-bundle-key",
-  bundlePrivateKeyPem: raw.bundlePrivateKeyPem ?? "",
-};
-if (!config.bundlePrivateKeyPem) {
-  console.error("配置缺少 bundlePrivateKeyPem（云端反馈包签名私钥）");
-  process.exit(1);
+function start(file: string) {
+  const raw = JSON.parse(readFileSync(resolve(file), "utf8"));
+  const host = arg("host") ?? "127.0.0.1";
+  if (process.argv.includes("--gateway")) {
+    if (Object.keys(raw).sort().join(" ") !== "cert clientServiceToken key upstream") throw Error("需要独立的 HTTPS 网关配置");
+    const server = createClientGateway(raw as GatewayConfig);
+    const port = Number(arg("port") ?? "8443");
+    server.listen(port, host, () => console.log("client gateway listening https://" + host + ":" + port));
+    return server;
+  }
+  const config: CloudServiceConfig = {
+    ...raw,
+    dataDir: arg("data") ?? raw.dataDir ?? "./cloud-data",
+    clientPublicKeys: raw.clientPublicKeys ?? {},
+    clientInstallations: raw.clientInstallations ?? {},
+    bundleKeyId: raw.bundleKeyId ?? "cloud-bundle-key",
+  };
+  if (!config.bundlePrivateKeyPem) throw Error("配置缺少云端反馈包签名私钥");
+  const port = Number(arg("port") ?? "8787");
+  if (host !== "127.0.0.1") throw new Error("发布服务仅允许回环地址");
+  const { server } = createCloudServer(config);
+  server.listen(port, host, () => console.log("cloud listening http://" + host + ":" + port + " data=" + config.dataDir));
+  return server;
 }
-const port = Number(arg("port") ?? "8787");
-const host = arg("host") ?? "127.0.0.1";
-if (host !== "127.0.0.1") throw new Error("联调服务仅允许回环地址");
-const { server } = createCloudServer(config);
-server.listen(port, host, () => {
-  console.log(`cloud listening http://${host}:${port} data=${dataDir}`);
-});
+const server = start(configFile);
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {
     server.close(() => process.exit(0));
