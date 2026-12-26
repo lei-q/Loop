@@ -339,6 +339,115 @@ async fn demonstrated_search_trial() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires LOOP_ANDROID_TEST_PHONE on a Douyin video with a scrollable comments panel"]
+async fn douyin_comment_panel() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use loop_core::{engine_host, gateway::Gateway};
+    use loop_device::device::{Action, Device, ObserveMode};
+    use std::time::Duration;
+    let (state, home, _) = isolated_phones().await?;
+    let serial = std::env::var("LOOP_ANDROID_TEST_PHONE")?;
+    let app = "com.ss.android.ugc.aweme";
+    let result = async {
+        let phone = loop_core::view::phones(&state.store)?
+            .into_iter()
+            .find(|p| p.serial == serial)
+            .context("测试手机未连接")?
+            .id;
+        let device = Device::new(serial, state.mgr.clone());
+        let env = device.app_environment(app).await?;
+        let gw = Gateway::read_only(
+            engine_host::single_dispatch(device),
+            state.engine.orch.takeover(&phone),
+        );
+        let entry = async || -> anyhow::Result<_> {
+            let frame = gw.observe(ObserveMode::Tree).await?;
+            ensure!(frame.is_in_foreground(app), "请先打开抖音推荐视频");
+            let tree = frame.tree.context("读屏失败")?;
+            ensure!(loop_core::popups::find(&tree, Some(app), &[], &[], true).is_none());
+            ensure!(
+                !tree
+                    .nodes
+                    .iter()
+                    .any(|n| n.password || n.short_class() == "EditText" && n.focused)
+            );
+            let label = regex::Regex::new(r"^评论[0-9.万]+，按钮$")?;
+            let candidates: Vec<_> = tree
+                .interesting()
+                .filter(|n| {
+                    n.package == app
+                        && n.enabled
+                        && n.clickable
+                        && label.is_match(&n.desc)
+                        && n.bounds.left > tree.root_bounds().width() * 3 / 4
+                })
+                .collect();
+            ensure!(candidates.len() == 1, "未找到唯一的评论计数按钮");
+            let n = candidates[0];
+            Ok((frame.foreground, n.id.clone(), n.bounds))
+        };
+        let initial = gw.observe(ObserveMode::Tree).await?;
+        if initial
+            .tree
+            .as_ref()
+            .and_then(loop_core::popups::comment_panel)
+            .is_none()
+        {
+            let first = entry().await?;
+            ensure!(entry().await? == first, "评论入口变化");
+            let (x, y) = first.2.center();
+            gw.act(&Action::Tap { x, y }).await?;
+            tokio::time::sleep(Duration::from_millis(1400)).await;
+        }
+        let panel = async || -> anyhow::Result<_> {
+            let frame = gw.observe(ObserveMode::Tree).await?;
+            ensure!(frame.is_in_foreground(app), "前台已变化");
+            let tree = frame.tree.context("读屏失败")?;
+            let (list, _) = loop_core::popups::comment_panel(&tree).context("无法确认评论区")?;
+            let b = list.bounds;
+            let content: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.package == app
+                        && n.bounds.top >= b.top
+                        && n.bounds.bottom <= b.bottom
+                        && !n.text.is_empty()
+                })
+                .map(|n| n.text.clone())
+                .collect();
+            ensure!(content.len() >= 3, "评论区内容不足");
+            Ok((frame.foreground, list.id.clone(), b, content))
+        };
+        let (activity, id, b, before) = panel().await?;
+        crate::android_bridge::call(
+            &state,
+            json!({"tool":"scroll","phoneId":phone,"package":app,
+            "bounds":[b.left,b.top,b.right,b.bottom],"direction":"up"}),
+        )
+        .await?;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let (after_activity, after_id, after_bounds, after) = panel().await?;
+        ensure!(
+            activity == after_activity && id == after_id && b == after_bounds && before != after,
+            "评论列表未滚动或页面发生变化"
+        );
+        ensure!(!state.engine.orch.is_reserved(&phone));
+        eprintln!(
+            "douyin {} panel={b:?} text_count={}→{} released=true",
+            env.version,
+            before.len(),
+            after.len()
+        );
+        Ok(())
+    }
+    .await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 #[ignore = "requires a foreground Meituan fixture with one visible scroll container"]
 async fn android_meituan_scroll() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};

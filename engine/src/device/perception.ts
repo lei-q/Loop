@@ -9,7 +9,7 @@
  */
 
 import type { Observation } from "../execution/loop.ts";
-import { findPopup } from "./popups.ts";
+import { commentPanel, findPopup } from "./popups.ts";
 import { rankedScreen } from "./ranked-screen.ts";
 import { isCaptureScreen } from "../shared/screen-privacy.ts";
 import { fingerprint, focusedInput, listItems, parseUiTreeSafe, screenElements, screenSize, skeletonSketch, visibleTexts, type UiNode } from "./ui-tree.ts";
@@ -70,6 +70,8 @@ export class Perception {
       this.pendingHint = null;
       return { package: pkg, activity, captureBlocked: true, fingerprint: null, texts: [], inputFocused: false, composerText: null, pageKind: null };
     }
+    const panel = commentPanel(nodes, pkg);
+    if (panel) panel.list.scrollable = true;
     const input = focusedInput(nodes);
     const key = input ? inputKeyOf(pkg, input) : null;
     if (key !== null && this.pendingHint && key === this.pendingHint.key) {

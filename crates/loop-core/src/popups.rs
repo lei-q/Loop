@@ -141,7 +141,15 @@ fn button<'t>(
     exact_only: bool,
     commits: &[Selector],
 ) -> Option<(&'t Node, (i32, i32))> {
+    let panel_close = if !exact_only && word == "关闭" {
+        comment_panel(tree).map(|(_, close)| close.idx)
+    } else {
+        None
+    };
     let hit = |n: &&Node| {
+        if panel_close == Some(n.idx) {
+            return false;
+        }
         let (t, d) = label(n);
         let exact = t == word || d == word;
         let countdown = !exact_only
@@ -164,6 +172,69 @@ fn button<'t>(
             .any(|c| c.bounds == target.bounds || c.bounds == node.bounds)
     });
     (!is_commit).then_some((node, p))
+}
+
+/// 抖音评论抽屉的返回键属于当前面板。列表加载后部分版本仍报告 scrollable=false。
+pub fn comment_panel(tree: &UiTree) -> Option<(&Node, &Node)> {
+    const APP: &str = "com.ss.android.ugc.aweme";
+    if tree.package() != Some(APP)
+        || tree
+            .nodes
+            .iter()
+            .any(|n| n.password || (!n.package.is_empty() && n.package != APP))
+    {
+        return None;
+    }
+    let screen = tree.root_bounds();
+    let mut lists = tree.interesting().filter(|n| {
+        n.package == APP
+            && n.enabled
+            && !n.id.is_empty()
+            && n.short_class() == "RecyclerView"
+            && n.bounds.width() > screen.width() * 3 / 4
+            && n.bounds.top > screen.height() / 5
+            && n.bounds.height() > screen.height() / 4
+    });
+    let list = lists.next()?;
+    if lists.next().is_some() {
+        return None;
+    }
+    let mut inputs = tree
+        .nodes
+        .iter()
+        .filter(|n| n.short_class() == "EditText" && !n.bounds.is_empty());
+    let input = inputs.next()?;
+    if input.package != APP
+        || !input.enabled
+        || input.focused
+        || !input.text.is_empty()
+        || input.bounds.top < list.bounds.bottom
+        || inputs.next().is_some()
+    {
+        return None;
+    }
+    let title = tree.interesting().find(|n| {
+        n.package == APP
+            && n.bounds.bottom <= list.bounds.top
+            && n.text.strip_prefix("评论").is_some_and(|count| {
+                let count = count.trim();
+                count.starts_with(|c: char| c.is_ascii_digit())
+                    && count
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '万'))
+            })
+    })?;
+    let mut buttons = tree.interesting().filter(|n| {
+        n.package == APP
+            && n.enabled
+            && n.clickable
+            && n.short_id() == "back_btn"
+            && n.desc == "关闭"
+            && n.bounds.bottom <= title.bounds.top
+            && n.bounds.left > screen.width() * 3 / 4
+    });
+    let close = buttons.next()?;
+    buttons.next().is_none().then_some((list, close))
 }
 
 /// Something covering the screen and the button that clears it, if any.
@@ -343,6 +414,32 @@ mod tests {
             &[("允许", "", [100, 1000, 980, 1100], true)],
         );
         assert_eq!(find(&inapp, None, &[], &[], true), None);
+    }
+
+    #[test]
+    fn comment_panel_excludes_its_own_close_control_only() {
+        let app = "com.ss.android.ugc.aweme";
+        let list = r#"<node class="androidx.recyclerview.widget.RecyclerView" package="com.ss.android.ugc.aweme" resource-id="com.ss.android.ugc.aweme:id/list" bounds="[0,500][720,1120]"/>"#;
+        let xml = format!(
+            r#"<hierarchy><node package="{app}" bounds="[0,0][720,1280]">
+            <node package="{app}" content-desc="关闭" clickable="true" resource-id="{app}:id/back_btn" bounds="[640,300][700,370]"/>
+            <node package="{app}" text="评论 12" bounds="[20,380][120,460]"/>{list}
+            <node package="{app}" class="android.widget.EditText" focused="false" bounds="[20,1150][610,1260]"/>
+        </node></hierarchy>"#
+        );
+        let tree = UiTree::parse(&xml).unwrap();
+        assert!(comment_panel(&tree).is_some());
+        assert!(find(&tree, Some(app), &[], &[], true).is_none());
+        for other in [
+            xml.replace("评论 12", "评论设置"),
+            xml.replace("false", "true"),
+            xml.replace(list, &list.repeat(2)),
+        ] {
+            assert!(comment_panel(&UiTree::parse(&other).unwrap()).is_none());
+        }
+        let overlay = xml.replace(list, &format!(r#"{list}<node package="{app}" text="关闭" clickable="true" bounds="[400,500][500,600]"/>"#));
+        let hit = find(&UiTree::parse(&overlay).unwrap(), Some(app), &[], &[], true).unwrap();
+        assert_eq!((hit.x, hit.y), (450, 550));
     }
 
     #[test]

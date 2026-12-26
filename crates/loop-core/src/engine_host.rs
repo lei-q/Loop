@@ -907,9 +907,11 @@ fn tap_on_system_dialog(frame: &Observation, raw: &Value) -> bool {
 fn scroll_container<'a>(raw: &Value, frame: &'a Observation) -> Option<&'a str> {
     let tree = frame.tree.as_ref()?;
     let [left, top, right, bottom] = serde_json::from_value::<[i32; 4]>(raw["container"].clone()).ok()?;
+    let panel = crate::popups::comment_panel(tree).map(|(list, _)| list.idx);
+    if panel.is_some() && crate::popups::find(tree, frame.foreground_package(), &[], &[], true).is_some() { return None; }
     let mut hits = tree.nodes.iter().filter(|n| {
         let b = n.bounds;
-        n.scrollable && n.enabled && !n.password && frame.is_in_foreground(&n.package)
+        (n.scrollable || panel == Some(n.idx)) && n.enabled && !n.password && frame.is_in_foreground(&n.package)
             && [b.left,b.top,b.right,b.bottom] == [left,top,right,bottom]
     });
     let node = hits.next()?;
@@ -920,7 +922,7 @@ fn scroll_container<'a>(raw: &Value, frame: &'a Observation) -> Option<&'a str> 
         return None;
     }
     // 读屏和派发之间若展开了新的半屏列表，终止原列表上的手势。
-    for other in tree.interesting().filter(|n| n.scrollable && n.enabled && n.idx != node.idx) {
+    for other in tree.interesting().filter(|n| (n.scrollable || panel == Some(n.idx)) && n.enabled && n.idx != node.idx) {
         let b = other.bounds;
         if b.left <= left && b.top <= top && b.right >= right && b.bottom >= bottom { continue; }
         if x1.max(x2) >= b.left && x1.min(x2) < b.right && y1.max(y2) >= b.top && y1.min(y2) < b.bottom {

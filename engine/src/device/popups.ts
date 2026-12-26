@@ -130,13 +130,35 @@ function button(
   exactOnly: boolean,
   avoid: readonly string[],
 ): { n: UiNode; x: number; y: number } | null {
+  const panelClose = !exactOnly && word === "关闭" ? commentPanel(nodes, nodes[0]?.packageName ?? "")?.close : undefined;
   for (const n of nodes) {
-    if (n.enabled === false || !small(n, screen) || isAvoided(n, avoid)) continue;
+    if (n === panelClose || n.enabled === false || !small(n, screen) || isAvoided(n, avoid)) continue;
     if (!matches(n, word, exactOnly)) continue;
     const p = pointOf(nodes, n, screen);
     if (p) return { n, x: p[0], y: p[1] };
   }
   return null;
+}
+
+/** 与宿主同步核对评论标题、列表、底部空输入框和面板自身的关闭键。 */
+export function commentPanel(nodes: readonly UiNode[], pkg: string) {
+  const screen = nodes[0]?.bounds;
+  if (pkg !== "com.ss.android.ugc.aweme" || !screen || nodes[0]?.packageName !== pkg ||
+      nodes.some(n => n.password || (n.packageName && n.packageName !== pkg))) return;
+  const width = screen[2] - screen[0], height = screen[3] - screen[1];
+  const lists = nodes.filter(n => n.packageName === pkg && n.enabled !== false && n.resourceId && n.bounds &&
+    n.className.endsWith("RecyclerView") && n.bounds[2]-n.bounds[0] > width*0.75 &&
+    n.bounds[1] > height/5 && n.bounds[3]-n.bounds[1] > height/4);
+  const list = lists[0];
+  if (lists.length !== 1 || !list?.bounds) return;
+  const fields = nodes.filter(n => n.className.endsWith("EditText") && n.bounds);
+  const field = fields[0];
+  if (fields.length !== 1 || !field?.bounds || field.packageName !== pkg || field.enabled === false || field.focused || field.text || field.bounds[1] < list.bounds[3]) return;
+  const title = nodes.find(n => n.packageName === pkg && n.bounds && n.bounds[3] <= list.bounds![1] && /^评论\s*[0-9][0-9.万]*$/.test(n.text));
+  if (!title?.bounds) return;
+  const close = nodes.filter(n => n.packageName === pkg && n.enabled !== false && n.clickable && n.bounds &&
+    n.resourceId.endsWith(":id/back_btn") && n.contentDesc === "关闭" && n.bounds[3] <= title.bounds![1] && n.bounds[0] > width*0.75);
+  if (close.length === 1) return {list, close:close[0]!};
 }
 
 /**

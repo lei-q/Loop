@@ -91,6 +91,7 @@ fn describe(
     } else {
         tree.interesting().collect()
     };
+    let panel = crate::popups::comment_panel(tree).map(|(list, _)| list.idx);
     let visible: Vec<&Node> = nodes
         .into_iter()
         .filter(|n| {
@@ -102,7 +103,7 @@ fn describe(
         let b = n.bounds;
         json!({
             "text": clip(&n.text), "desc": clip(&n.desc), "id": clip(&n.id),
-            "enabled": n.enabled, "selected": n.selected, "scrollable": n.scrollable, "bounds": [b.left,b.top,b.right,b.bottom]
+            "enabled": n.enabled, "selected": n.selected, "scrollable": n.scrollable || panel == Some(n.idx), "bounds": [b.left,b.top,b.right,b.bottom]
         })
     }).collect();
     Ok(
