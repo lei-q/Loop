@@ -1,4 +1,21 @@
 import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
+import { knowledgeBaseline } from "../knowledge/app-profile.ts";
+
+/** 微信旧轨迹缺少完整输入语义。含会话或无法核对的页面只计任务汇总，避免退回通用点击样本。 */
+export function canSamplePages(events: readonly AnyTrajectoryEvent[]): boolean {
+  const app = "com.tencent.mm";
+  const start = events.find(e => e.type === "RunStarted")?.payload;
+  const wechat = start?.target_app === app;
+  if (wechat && start.knowledge_version !== knowledgeBaseline(app)) return false;
+  let observed = false;
+  for (const event of events) {
+    if (event.type !== "ObservationTaken" || event.payload.package !== app) continue;
+    const frame = event.payload;
+    if (!wechat || !frame.features || !frame.screen_visible || frame.activity?.endsWith(".ChattingUI")) return false;
+    observed = true;
+  }
+  return !wechat || observed;
+}
 
 export function trafficCounts() {
   return { direct: 0, scheduled: 0, reuse: 0, fallback: 0, human: 0, uncertain: 0 };

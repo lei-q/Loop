@@ -2,8 +2,9 @@ import { ANCHORS, layoutOf, scrollRegion, type PageFeatures, type Region } from 
 import type { Observation } from "./loop.ts";
 
 export function pageFeatures(obs: Observation): PageFeatures | undefined {
-  if (obs.package === "com.tencent.mm" && (obs.pageKind === "chat" ||
-    (obs.elements?.some(e => e.editable) && obs.inputRole !== "search"))) return;
+  if (obs.excludePageFeatures) return;
+  if (obs.package === "com.tencent.mm" && (obs.pageKind === "chat" || obs.activity?.endsWith(".ChattingUI") ||
+    ((obs.inputFocused || obs.elements?.some(e => e.editable)) && obs.inputRole !== "search"))) return;
   if (!obs.fingerprint || obs.screenOnly || obs.popup || obs.popupDismiss || obs.captureBlocked || !obs.elements?.length) return;
   const names = new Set<string>();
   const regions = new Set<Region>();
@@ -18,6 +19,7 @@ export function pageFeatures(obs: Observation): PageFeatures | undefined {
     regions.add(scrollRegion(el.bounds, obs.screen));
   }
   const anchors = ANCHORS.filter(a => names.has(a));
+  if (obs.inputRole === "search" && !input) return;
   if (!anchors.length && !regions.size && !input) return;
   return { layout: layoutOf(obs.screen), anchors, containers: [...regions].sort(), input, dynamic: false };
 }

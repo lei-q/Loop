@@ -58,6 +58,47 @@ test("微信聊天输入框与搜索框分离，同名搜索文字和输入内�
   assert.equal(inspect(".FTSMainUI", 32, '<node text="发送" package="com.tencent.mm" bounds="[500,980][720,1060]"/>').inputRole, undefined);
 });
 
+test("微信语音输入、聊天过渡页和超长会话均不产生公共页面特征", () => {
+  const pkg = "com.tencent.mm";
+  const observe = (activity: string, extra: string) => new Perception().observe(frame({
+    pkg, activity,
+    treeXml: '<hierarchy><node package="com.tencent.mm" bounds="[0,0][720,1280]">' +
+      '<node package="com.tencent.mm" text="搜索" clickable="true" bounds="[540,15][700,90]"/>' + extra + '</node></hierarchy>',
+  }));
+  const voice = '<node package="com.tencent.mm" content-desc="按住 说话" bounds="[80,1000][530,1150]"/>';
+  const messages = '<node package="com.tencent.mm" text="消息" bounds="[40,140][500,210]"/>'.repeat(130);
+  const editor = '<node package="com.tencent.mm" class="android.widget.EditText" focused="true" bounds="[20,940][590,1040]"/>';
+  const home = observe(".LauncherUI", "");
+  assert.deepEqual(pageFeatures(home)?.anchors, ["搜索"]);
+  for (const page of [observe(".ChattingUI", ""), observe(".LauncherUI", voice), observe(".LauncherUI", messages + editor)]) {
+    assert.equal(pageFeatures(page), undefined);
+  }
+});
+
+test("微信搜索角色要求焦点和可见控件属于同一页面，排除越界、禁用和遮盖输入", () => {
+  const pkg = "com.tencent.mm";
+  const field = '<node package="com.tencent.mm" class="android.widget.EditText" bounds="[20,20][480,100]"/>';
+  const cancel = '<node package="com.tencent.mm" text="取消" bounds="[500,20][700,100]"/>';
+  const labels = '<node package="com.tencent.mm" text="联系人" bounds="[0,160][320,230]"/>';
+  const overlay = '<node package="other.app" class="android.widget.EditText" focused="true" bounds="[50,500][620,580]"/>';
+  const inspect = (body: string) => new Perception().observe(frame({
+    pkg, activity: ".FTSMainUI",
+    treeXml: '<hierarchy><node package="com.tencent.mm" bounds="[0,0][720,1280]">' + body + '</node></hierarchy>',
+  }));
+  assert.equal(inspect(field + cancel + labels).inputRole, "search");
+  for (const body of [
+    field + cancel + labels + overlay,
+    field + cancel + labels.replace("320,230", "0,160"),
+    field + cancel.replace('text="取消"', 'text="取消" enabled="false"') + labels,
+    field.replace("20,20][480,100", "800,20][920,100") + cancel + labels,
+    field + cancel + labels + '<node package="com.tencent.mm" password="true" bounds="[0,260][620,360]"/>',
+  ]) {
+    const page = inspect(body);
+    assert.equal(page.inputRole, undefined);
+    assert.equal(pageFeatures(page), undefined);
+  }
+});
+
 describe("感知：读屏失败时只有截图", () => {
   test("没有控件树但有截图：标记 screenOnly", () => {
     const o = new Perception().observe(frame({ png: new Uint8Array([1, 2, 3]), screen: { width: 1080, height: 2400 } }));

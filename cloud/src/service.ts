@@ -1,4 +1,5 @@
 import { DIAGNOSTIC_TTL, validSubmission } from "../../engine/src/feedback/diagnostic-report.ts";
+import { legacyWechatSample, WECHAT_BASELINE } from "../../engine/src/feedback/cloud-profile.ts";
 import { aggregatePackages, DEFAULT_CANDIDATE_RATE, latestContributions, researchFromClusters, type AggregateResult, type PublishedRoute } from "./aggregate.ts";
 import { buildAppBundles, buildBundleFromAggregate } from "./bundle.ts";
 import { compare } from "./evaluation.ts";
@@ -124,12 +125,13 @@ export class EvolutionCloudService {
     this.cfg = config;
     this.store = new CloudStore(config.dataDir);
     this.now = config.now ?? (() => Date.now());
-    // 旧快照缺少其他落点。升级或调整候选门槛后，首次拉取前按当前窗口重算。
+    // 升级页面语义或调整候选门槛后，首次拉取前按当前窗口重算。
     try {
       this.store.transaction(() => {
         const last = this.store.latestAggregate() as AggregateResult | null;
         if (last && (last.navigationPolicy?.minInstalls !== (config.minInstalls ?? DEFAULTS.minInstalls) ||
-            last.navigationPolicy.minCandidateRate !== (config.minCandidateRate ?? DEFAULT_CANDIDATE_RATE))) {
+            last.navigationPolicy.minCandidateRate !== (config.minCandidateRate ?? DEFAULT_CANDIDATE_RATE) ||
+            last.navigationPolicy.wechatBaseline !== WECHAT_BASELINE)) {
           this.aggregate(this.now());
         }
       });
@@ -427,6 +429,13 @@ export class EvolutionCloudService {
       for (const { id, navigation } of record.bundle.candidates) {
         if (!navigation) continue;
         const scope = record.routes?.[id] ?? lastAggregate?.skills.find(s => s.id === id);
+        if (legacyWechatSample(appHash, scope?.knowledgeVersion)) {
+          if (release.stage !== "paused") {
+            releaseDecision(this.store, { action: "pause", bundleId: release.bundleId, revision: release.revision },
+              { role: "publisher", name: "微信入口需重新核对输入框语义" }, now, this.policy);
+          }
+          break;
+        }
         if (scope) published.push({ id, appHash, navigation, group: scope.group, knowledgeVersion: scope.knowledgeVersion });
       }
     }

@@ -18,7 +18,7 @@ import { isCaptureScreen } from "../shared/screen-privacy.ts";
 import { SEARCH_TAP_FEEDBACK, unsafeSearchTap } from "./search-tap.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import type { PageIndex } from "./knowledge-adapters.ts";
-import { KNOWLEDGE_BASELINE } from "../knowledge/app-profile.ts";
+import { knowledgeBaseline } from "../knowledge/app-profile.ts";
 import { navigateTo, searchLanding, type NavigationKnowledge } from "./navigation.ts";
 import { recordObservation } from "./observation-record.ts";
 import { actionOutcome, RunRecorder, UNKNOWN_OUTCOME, type Mode, type Trigger } from "./run.ts";
@@ -51,6 +51,8 @@ export interface Observation {
   pageKind: PageKind;
   /** 当帧输入语义只用于规划提示，不能授予提交权限。 */
   inputRole?: "chat" | "search";
+  /** 完整控件树中发现会话或不明输入，不参与公共页面特征提取。 */
+  excludePageFeatures?: boolean;
   /** 匹配到的页面图节点（有知识时由循环补上）。 */
   nodeId?: string | null;
   /** 屏幕上的元素（给规划方看）；假设备可以不提供。 */
@@ -363,7 +365,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       trigger: task.trigger,
       task_template: null,
       task_text: task.taskText,
-      knowledge_version: KNOWLEDGE_BASELINE,
+      knowledge_version: knowledgeBaseline(task.targetApp),
       ...(task.loopVersion ? { loop_version: task.loopVersion } : {}),
       ...(task.targetApp ? { target_app: task.targetApp } : {}),
       ...(task.appEnvironment ? { app_environment: task.appEnvironment } : {}),

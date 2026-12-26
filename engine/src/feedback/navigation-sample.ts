@@ -1,5 +1,6 @@
 import type { AnyTrajectoryEvent, Payloads } from "../trajectory/events.ts";
 import { ANCHORS, type PageFeatures } from "../shared/page-features.ts";
+import { canSamplePages } from "./traffic.ts";
 
 /** 公共导航片段 v1。页面身份来自去文字的稳定骨架，附加条件使用有限词表。 */
 export interface NavigationPage extends PageFeatures {
@@ -89,7 +90,7 @@ export function navigationEvidence(events: readonly AnyTrajectoryEvent[]): { nav
   const start = events.find(e => e.type === "RunStarted")?.payload;
   const end = events.find(e => e.type === "RunFinished")?.payload;
   if (start?.trigger !== "user" || start.origin !== "chat" || !start.target_app || !start.app_environment ||
-      !end || end.prelim_failure_tag === "environment" || start.demonstration_run_id || start.playbook_id) return {};
+      !end || end.prelim_failure_tag === "environment" || start.demonstration_run_id || start.playbook_id || !canSamplePages(events)) return {};
   const verified = end.outcome === "success" && end.verification === "passed";
   if (!verified && end.outcome !== "fail") return {};
   if (events.some(e => e.type === "AssistanceRequested" || e.type === "TakeoverStarted" || e.type === "LeakDetected" ||

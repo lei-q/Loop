@@ -33,6 +33,10 @@ test("微信现场验证只返回输入框语义与守卫结论，焦点不明�
     assert.equal(inspectPage(scene, { ...page, treeXml: page.treeXml.replace('focused="true"', "") }), null);
   }
   assert.equal(inspectPage("search", chat), null);
+  const foreignFocus = '<node package="other.app" class="android.widget.EditText" focused="true" bounds="[20,580][500,680]"/>';
+  assert.equal(inspectPage("search", {
+    ...search, treeXml: search.treeXml.replace('focused="true"', "").replace("</hierarchy>", foreignFocus + "</hierarchy>"),
+  }), null);
   assert.equal(
     inspectPage("search", { ...search, treeXml: search.treeXml.replace("</hierarchy>", send + "</hierarchy>") }),
     null,

@@ -27,6 +27,7 @@ import type { AnyTrajectoryEvent } from "../../engine/src/trajectory/events.ts";
 import { appHashOf, canonicalJson, packageDigest, shortHash, signEd25519 } from "./protocol.ts";
 import { EvolutionCloudService, type CloudServiceConfig } from "./service.ts";
 import { CloudStore } from "./store.ts";
+import { CloudOutbox } from "../../engine/src/feedback/cloud-outbox.ts";
 
 const AT = "2026-12-17T02:00:00.000Z";
 const NOW = Date.parse("2026-12-17T03:00:00.000Z");
@@ -428,6 +429,75 @@ describe("云端服务：校验、隐私门、幂等与限额", () => {
     assert.equal(calibrateNavigation(path, options).results[0]?.status, "meets_target");
     assert.equal(calibrateNavigation(path, { ...options, minCandidateRate: 0.800000001 }).selected, 0);
     assert.equal(calibrateNavigation(path, { ...options, targetRate: 0.950000001 }).results[0]?.status, "below_target");
+  });
+
+  test("微信旧样本在断网续传时隔离，历史库重算只保留任务分母，新版搜索可提名", async (t) => {
+    const clients = [newInstall(), newInstall()];
+    const root = mkdtempSync(join(tmpdir(), "wx-baseline-"));
+    const dataDir = join(root, "cloud");
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const app = "com.tencent.mm";
+    const packet = (client: Install) => {
+      const run = searchRuns(["entered"], "8.0.80")[0]!;
+      for (const event of run.events) {
+        if (event.type === "RunStarted") {
+          event.payload.target_app = app;
+          event.payload.knowledge_version = "kv-2";
+        }
+        if (event.type === "ObservationTaken") event.payload.package = app;
+      }
+      const { telemetry } = feedbackSnapshots([{ events: run.events, summary: summarizeRun(run)! }], app, true, NOW)[0]!;
+      return buildCloudPackageFromTelemetry({ ...searchSnapshot(client, ["entered"]), telemetry,
+        app: { packageName: app, version: "8.0.80" } });
+    };
+    const oldPackets = clients.map(client => {
+      const old = packet(client);
+      old.cases![0]!.knowledgeVersion = "kv-1";
+      delete old.stats.navigationCounts;
+      old.packageId = "pkg-" + shortHash(client.anonymousId, 20);
+      return resign(old, client);
+    });
+    // 构造升级前已经签发的历史快照和在发包，首次拉取前应重新核对其证据。
+    const seed = makeService(clients, { dataDir: join(root, "seed") });
+    for (const client of clients) assert.equal(ingest(seed, packet(client)).body.status, "accepted");
+    const stale = seed.status().aggregate!;
+    const skill = stale.skills[0]!;
+    skill.knowledgeVersion = "kv-1";
+    stale.navigationPolicy.wechatBaseline = "kv-1";
+    const bundle = seed.bundleRecords()[0]!;
+    seed.close();
+    const store = new CloudStore(dataDir);
+    store.saveAggregate(stale);
+    store.saveBundle({ bundleId: bundle.bundleId, bundle, createdAt: AT,
+      routes: { [skill.id]: { group: skill.group, knowledgeVersion: "kv-1" } } });
+    store.saveRelease({ bundleId: bundle.bundleId, stage: "live", percent: 100, revision: 3, at: AT });
+    for (const old of oldPackets) {
+      store.appendPackage({ pkg: old, installationId: old.installation.anonymousId, packageId: old.packageId,
+        receivedAt: AT, feedbackId: "fb-" + shortHash(old.packageId), duplicateSamples: 0 });
+    }
+    store.close();
+    const service = makeService(clients, { dataDir });
+    t.after(() => service.close());
+    assert.deepEqual(service.pullBundles({ installationId: clients[0]!.anonymousId }).bundles, []);
+    const release = service.overview({ name: "test", role: "viewer" }).releases[0]!;
+    assert.equal(release.stage, "paused");
+    assert.match(release.pauseReason!, /微信入口/);
+    const old = oldPackets[0]!;
+    const dir = join(root, "queue");
+    mkdirSync(join(dir, "pending"), { recursive: true });
+    writeFileSync(join(dir, "pending", old.packageId + ".json"), JSON.stringify(old));
+    const box = new CloudOutbox({ dir, now: () => NOW, publicKeys: { [clients[0]!.keyId]: clients[0]!.publicPem } });
+    let uploads = 0;
+    await box.uploadPending({ async upload() { uploads++; return { status: "duplicate", feedbackId: "fb-old" }; } });
+    assert.equal(uploads, 0);
+    assert.equal(box.status().quarantine, 1);
+    assert.equal(ingest(service, old).body.status, "rejected");
+    const { aggregate } = service.status();
+    assert.equal(aggregate?.totals.success, 2);
+    assert.equal(aggregate?.skills.length, 0);
+    for (const client of clients) assert.equal(ingest(service, packet(client)).body.status, "accepted");
+    assert.equal(service.status().aggregate?.skills[0]?.knowledgeVersion, "kv-2");
+    assert.equal(service.status().aggregate?.skills[0]?.status, "candidate");
   });
 
   test("导航计数仅限选定应用及版本的样本档，客户端与服务端拒绝错桶和非法计数", (t) => {

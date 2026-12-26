@@ -1,5 +1,6 @@
 import { navigationKey, navigationSince } from "../../engine/src/feedback/navigation-counts.ts";
 import { trafficCounts, type Traffic } from "../../engine/src/feedback/traffic.ts";
+import { legacyWechatSample, WECHAT_BASELINE } from "../../engine/src/feedback/cloud-profile.ts";
 import { crossAppChanges, regressionTarget } from "./regression.ts";
 import type { CloudEvolutionPackage, FailureCluster } from "./protocol.ts";
 import { canonicalJson, cmpVersion, shortHash } from "./protocol.ts";
@@ -156,7 +157,7 @@ export interface AggregateResult {
   experiences: CandidateExperience[];
   skills: SkillDraft[];
   navigationIssues: NavigationIssue[];
-  navigationPolicy: { minInstalls: number; minCandidateRate: number };
+  navigationPolicy: { minInstalls: number; minCandidateRate: number; wechatBaseline: string };
   landingConflicts: Record<string, number>;
   latestAppVersion: Record<string, string>;
   totals: {
@@ -309,7 +310,11 @@ function countRecovery({ issue, recoveries }: RouteFailures, installationId: str
 export function aggregatePackages(contributions: readonly PackageContribution[], opts: AggregateOptions): AggregateResult {
   // 候选和反例使用同一窗口，完整任务分母仍按原始快照统计。
   const since = navigationSince(Date.parse(opts.generatedAt));
-  const navigationPolicy = { minInstalls: opts.minInstalls, minCandidateRate: opts.minCandidateRate ?? DEFAULT_CANDIDATE_RATE };
+  const navigationPolicy = {
+    minInstalls: opts.minInstalls,
+    minCandidateRate: opts.minCandidateRate ?? DEFAULT_CANDIDATE_RATE,
+    wechatBaseline: WECHAT_BASELINE,
+  };
   const installs = new Set<string>();
   const buckets = new Map<string, { bucket: AggregateBucket; installs: Set<string> }>();
   const clusters = new Map<string, { row: Omit<CrossClientCluster, "installs" | "status">; installs: Set<string> }>();
@@ -488,6 +493,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
       );
       if (apps.size !== 1 || (pkg.app && !apps.has(pkg.app.packageHash))) continue;
       const appHash = [...apps][0]!;
+      if (legacyWechatSample(appHash, c.knowledgeVersion)) continue;
       if (c.navigationFailure) {
         const key = sourceKey(bucketKey, appHash, c.knowledgeVersion, c.navigationFailure);
         const group = routeGroup(counterexamples, key, appHash, c.knowledgeVersion, c.navigationFailure);

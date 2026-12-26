@@ -12,6 +12,10 @@ import type { Scope, TargetElement } from "../trajectory/events.ts";
 import { readRun, TrajectoryWriter } from "../trajectory/writer.ts";
 import { runTask, screenSignature, submittedContent, titleBand, type LoopDeps, type Observation, type Observer, type Planner, type PlannerView, type ScreenElement, type Step, type TaskSpec } from "./loop.ts";
 import { Run } from "./run.ts";
+import { Perception } from "../device/perception.ts";
+import { feedbackSnapshots } from "../evolution/cycle.ts";
+import { summarizeRun } from "../evolution/telemetry.ts";
+import { buildCloudPackageFromTelemetry, newInstallation } from "../feedback/cloud-contract.ts";
 
 const ACC: Scope = { kind: "account", account_id: "acc-1" };
 const USER: Approval = { by: "user", at: "2026-12-08T10:00:00.000Z" };
@@ -174,6 +178,58 @@ function deps(phone: FakePhone, planner: Planner, notices: LeakNotification[] = 
     sleep: async (ms) => { clock += ms; },
   };
 }
+
+test("微信模拟执行只从已核对的搜索页生成入口，旧轨迹与语音聊天仅计汇总", async () => {
+  const app = "com.tencent.mm";
+  const env = { version: "8.0.80", locale: "zh-CN" };
+  const view = (activity: string, body: string) => new Perception().observe({
+    pkg: app, activity, png: null, screen: null,
+    treeXml: '<hierarchy><node package="com.tencent.mm" bounds="[0,0][720,1280]">' + body + '</node></hierarchy>',
+  });
+  const entry = '<node package="com.tencent.mm" text="搜索" clickable="true" bounds="[550,20][700,110]"/>';
+  const search = view(".FTSMainUI",
+    '<node package="com.tencent.mm" class="android.widget.EditText" focused="true" bounds="[20,20][480,100]"/>' +
+    '<node package="com.tencent.mm" text="取消" bounds="[500,20][700,100]"/>' +
+    '<node package="com.tencent.mm" text="联系人" bounds="[0,160][320,230]"/>');
+  const run = async (runId: string, voice: boolean) => {
+    const phone = new FakePhone();
+    const start = view(".LauncherUI", entry + (voice ? '<node package="com.tencent.mm" text="按住说话" bounds="[70,900][470,1010]"/>' : ""));
+    phone.observe = async () => phone.executions ? search : start;
+    phone.execute = async () => { phone.executions++; return { ok: true, error: null }; };
+    const context = deps(phone, { async next() {
+      if (phone.executions) return { kind: "claim_done", evidence: "搜索页已就绪" };
+      return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: tap("搜索"), targetKey: null, inverse: null } };
+    } });
+    context.verifyCompletion = async () => ({ pass: true, reason: "模拟核验" });
+    const result = await runTask(context, { ...replyTask(runId), targetApp: app, taskText: "搜索「测试」", origin: "chat",
+      appEnvironment: env, loopVersion: "0.2.42", subgoals: [
+        { id: "find", description: "打开搜索页", acceptanceRules: [], accept: () => false, plannerMayAccept: true },
+      ] });
+    assert.equal(result.outcome, "success");
+    assert.equal(phone.executions, 1);
+    return readRun(root, ACC, runId).events;
+  };
+  const valid = await run("wx-search", false);
+  const voice = await run("wx-voice", true);
+  const legacy = await run("wx-legacy", false);
+  legacy.find(e => e.type === "RunStarted")!.payload.knowledge_version = "kv-1";
+  const rows = [valid, voice, legacy].map(events => ({
+    events, summary: summarizeRun({ runId: events[0]!.run_id!, events })!,
+  }));
+  const { telemetry } = feedbackSnapshots(rows, app, true, clock)[0]!;
+  assert.equal(telemetry.stats.success, 3);
+  assert.equal(telemetry.cases.length, 1);
+  assert.deepEqual(telemetry.navigation?.counts.map(row => row.count), [1]);
+  const installation = newInstallation();
+  const pkg = buildCloudPackageFromTelemetry({
+    telemetry, scope: "app", app: { packageName: app, version: env.version }, installationSecret: installation.secret,
+    consent: { mode: "samples", policyVersion: "2026-12-16" },
+    installation: { anonymousId: installation.anonymousId, clientVersion: "0.2.42", engineVersion: "0.2.42", platform: "darwin" },
+  });
+  assert.equal(pkg.cases?.[0]?.navigation?.operation, "open_search");
+  assert.equal(pkg.cases?.[0]?.knowledgeVersion, "kv-2");
+  assert.doesNotMatch(JSON.stringify(pkg), /按住说话|联系人|LauncherUI|com.tencent.mm|测试/);
+});
 
 test("微信旧页面图标成搜索页时，当前会话输入框的回车仍需经过提交检查", async () => {
   const phone = new FakePhone();

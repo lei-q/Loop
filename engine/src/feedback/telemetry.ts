@@ -6,6 +6,7 @@ import type { EvolutionSnapshot } from "../evolution/telemetry.ts";
 import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
 import { deidentifyEvents, scrubIdentity, stripEvidence, type RedactionHits } from "./deidentify.ts";
 import type { ProposalCase } from "./proposal.ts";
+import { canSamplePages } from "./traffic.ts";
 
 /**
  * 进化周期上报包与脱敏 outbox（12-15 计划 Task 6）。
@@ -52,8 +53,9 @@ export function buildTelemetryPackage(input: {
   maxFailure?: number;
   maxSuccess?: number;
 }): TelemetryPackage {
-  const failures = input.runs.filter((r) => r.outcome === "fail").slice(0, input.maxFailure ?? MAX_FAILURE_CASES);
-  const successes = input.runs.filter((r) => r.outcome === "success").slice(0, input.maxSuccess ?? MAX_SUCCESS_CASES);
+  const eligible = input.runs.filter(r => canSamplePages(r.events));
+  const failures = eligible.filter((r) => r.outcome === "fail").slice(0, input.maxFailure ?? MAX_FAILURE_CASES);
+  const successes = eligible.filter((r) => r.outcome === "success").slice(0, input.maxSuccess ?? MAX_SUCCESS_CASES);
   const picked = [...failures, ...successes];
   const hits = emptyHits();
   const cases: ProposalCase[] = [];

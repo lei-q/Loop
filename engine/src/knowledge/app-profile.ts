@@ -14,6 +14,11 @@ export interface AppProfile {
 /** 随客户端发布的页面语义基线。控件语义或受控特征表变化时独立递增。 */
 export const KNOWLEDGE_BASELINE = "kv-1";
 
+/** 微信从第二版开始用完整控件树排除聊天和不明输入页。其他应用保留已有证据分组。 */
+export function knowledgeBaseline(app?: string): string {
+  return app === "com.tencent.mm" ? "kv-2" : KNOWLEDGE_BASELINE;
+}
+
 /** 随包发布的默认 profile：只放已经真机验证过的。 */
 export const DEFAULT_PROFILES: readonly AppProfile[] = [
   { app: "com.xingin.xhs", sectionTabs: ["笔记", "评论", "收藏", "赞过"] },

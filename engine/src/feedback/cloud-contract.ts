@@ -1,5 +1,5 @@
-import { trafficSource } from "./traffic.ts";
-import { NAV_LABELS, privacyText, validProjection } from "./cloud-profile.ts";
+import { canSamplePages, trafficSource } from "./traffic.ts";
+import { appHashOf, NAV_LABELS, privacyText, validProjection } from "./cloud-profile.ts";
 import { navigationEvidence, type NavigationFailure, type NavigationSample } from "./navigation-sample.ts";
 import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes, sign, verify, type KeyObject } from "node:crypto";
 import type { FailureCluster } from "../evolution/analyzer.ts";
@@ -7,6 +7,8 @@ import type { EvolutionSnapshot, SuccessExperience } from "../evolution/telemetr
 import type { AnyTrajectoryEvent, FailureTag } from "../trajectory/events.ts";
 import { deidentifyEvents, residualPii, stripEvidence } from "./deidentify.ts";
 import type { ProposalCase } from "./proposal.ts";
+
+export { appHashOf };
 
 /**
  * 云端大回流协议（12-15 计划 Task 8，P0：只做契约与合成数据，不接真实云端）。
@@ -225,10 +227,6 @@ export function canonicalJson(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
 }
 
-export function appHashOf(app: string): string {
-  return `app-${createHash("sha256").update(`app:${app}`).digest("hex").slice(0, 16)}`;
-}
-
 /** 新建安装身份：随机安装级 ID 再做不可逆哈希；secret 留在本地，不上传。 */
 export function newInstallation(opts: { secret?: string } = {}): { anonymousId: string; secret: string } {
   const secret = opts.secret ?? randomBytes(32).toString("base64url");
@@ -396,7 +394,8 @@ export function buildCloudPackage(input: BuildCloudPackageInput): CloudEvolution
 
   let cases: CloudCase[] | undefined;
   if (input.consent.mode === "samples" && input.cases && input.cases.length > 0) {
-    const ordered = [...input.cases].sort((a, b) => (a.outcome === b.outcome ? 0 : a.outcome === "fail" ? -1 : 1));
+    const ordered = input.cases.filter(c => canSamplePages(c.events))
+      .sort((a, b) => (a.outcome === b.outcome ? 0 : a.outcome === "fail" ? -1 : 1));
     cases = ordered.slice(0, MAX_CLOUD_CASES).map((c) => {
       const events = cloudEvents(c.events);
       const evidence = navigationEvidence(c.events);
@@ -412,7 +411,7 @@ export function buildCloudPackage(input: BuildCloudPackageInput): CloudEvolution
         failureTag: c.failureTag ?? null,
         rootOperation: c.rootOperation === undefined ? rootOperationOf(events) : c.rootOperation,
         playbookFingerprint: c.playbookFingerprint ? fingerprint(c.playbookFingerprint) : null,
-        knowledgeVersion: c.knowledgeVersion ?? input.knowledgeVersion ?? null,
+        knowledgeVersion: c.events.find(e => e.type === "RunStarted")?.payload.knowledge_version ?? c.knowledgeVersion ?? input.knowledgeVersion ?? null,
       };
     });
   }
@@ -435,7 +434,7 @@ export function buildCloudPackage(input: BuildCloudPackageInput): CloudEvolution
     stats,
     failureClusters,
     successExperiences,
-    ...(cases ? { cases } : {}),
+    ...(cases?.length ? { cases } : {}),
   };
   const digest = digestBody(body);
   const signature = input.signer ? { algorithm: "ed25519" as const, keyId: input.signer.keyId, value: input.signer.sign(Buffer.from(digest, "utf8")) } : undefined;

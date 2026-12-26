@@ -1,6 +1,20 @@
 import { countKey, MAX_NAVIGATION_COUNTS, navigationKey, navigationSince } from "./navigation-counts.ts";
 import { trafficCounts } from "./traffic.ts";
 import { validFailure, validNavigation } from "./navigation-sample.ts";
+import { createHash } from "node:crypto";
+import { knowledgeBaseline } from "../knowledge/app-profile.ts";
+
+export function appHashOf(app: string): string {
+  return `app-${createHash("sha256").update(`app:${app}`).digest("hex").slice(0, 16)}`;
+}
+
+const wechatHash = appHashOf("com.tencent.mm");
+export const WECHAT_BASELINE = knowledgeBaseline("com.tencent.mm");
+
+/** 旧微信样本已去除上下文，无法补做会话核对。 */
+export function legacyWechatSample(appHash: unknown, version: unknown): boolean {
+  return appHash === wechatHash && version !== WECHAT_BASELINE;
+}
 
 /** 联调域只允许固定的导航词与统计事实。用户文字、任意控件、观察内容不能成为云端技能。 */
 const hash = /^app-[a-f0-9]{16}$/;
@@ -205,6 +219,7 @@ export function validProjection(pkg: unknown): boolean {
           (c.knowledgeVersion === null || match(c.knowledgeVersion, /^kv-\d{1,8}$/)) &&
           Array.isArray(c.events) &&
           c.events.every(validEvent) &&
+          !c.events.some(e => e.type === "ObservationTaken" && legacyWechatSample(e.payload.package, c.knowledgeVersion)) &&
           validFailureEvents(c) &&
           c.events.at(-1)?.type === "RunFinished" &&
           c.events.at(-1)?.payload.outcome === c.outcome,

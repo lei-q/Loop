@@ -31,18 +31,30 @@ export function inputKeyOf(pkg: string, n: UiNode): string {
   return `${pkg}|${n.resourceId || `${n.className}@${n.bounds?.join(",") ?? ""}`}`;
 }
 
-/** 微信聊天与全局搜索可能共用前台。仅用同帧输入框位置和公共控件识别。 */
-function wechatInput(pkg: string, activity: string | null, nodes: UiNode[], height?: number): Observation["inputRole"] {
-  if (pkg !== "com.tencent.mm" || !height) return;
-  const fields = nodes.filter(n => n.packageName === pkg && n.className.endsWith("EditText") && n.bounds && !n.password && n.enabled);
-  if (fields.length !== 1) return;
-  const [, top, , bottom] = fields[0]!.bounds!;
-  const labels = new Set(nodes.filter(n => n.packageName === pkg && !n.password && !n.className.endsWith("EditText") && n.bounds)
-    .flatMap(n => [n.text, n.contentDesc]));
-  const chat = activity?.endsWith(".ChattingUI") || ["发送", "切换到按住说话", "按住 说话", "表情"].some(t => labels.has(t));
-  if (chat && top >= height * 0.45) return "chat";
-  if (!chat && top >= 0 && bottom <= height * 0.25 && labels.has("取消") &&
-      ["搜索指定内容", "联系人", "群聊", "聊天记录", "搜一搜"].some(t => labels.has(t))) return "search";
+/** 微信聊天与全局搜索可能共用前台。先检查完整树，再裁剪规划器的元素列表。 */
+function wechatPage(activity: string | null, nodes: UiNode[], screen: RawFrame["screen"]):
+  Pick<Observation, "inputRole" | "excludePageFeatures"> {
+  const excluded = { excludePageFeatures: true };
+  if (!screen || nodes.some(n => n.password)) return excluded;
+  const { width, height } = screen;
+  const visible = (n: UiNode) => {
+    if (n.packageName !== "com.tencent.mm" || !n.bounds || n.enabled === false) return false;
+    const [left, top, right, bottom] = n.bounds;
+    return left >= 0 && top >= 0 && right > left && bottom > top && right <= width && bottom <= height;
+  };
+  const fields = nodes.filter(n => n.className.endsWith("EditText"));
+  const labels = new Set(nodes.filter(n => visible(n) && !n.className.endsWith("EditText"))
+    .flatMap(n => [n.text.trim(), n.contentDesc.trim()]));
+  const chat = activity?.endsWith(".ChattingUI") ||
+    ["发送", "切换到按住说话", "切换到键盘", "按住 说话", "按住说话", "表情"].some(t => labels.has(t));
+  if (!fields.length) return chat ? excluded : {};
+  const field = fields[0]!;
+  if (fields.length !== 1 || !visible(field)) return excluded;
+  const [, top, , bottom] = field.bounds!;
+  if (chat && top >= height * 0.45) return { ...excluded, inputRole: "chat" };
+  if (!chat && bottom <= height * 0.25 && labels.has("取消") &&
+      ["搜索指定内容", "联系人", "群聊", "聊天记录", "搜一搜"].some(t => labels.has(t))) return { inputRole: "search" };
+  return excluded;
 }
 
 export class Perception {
@@ -90,7 +102,7 @@ export class Perception {
     const screen = screenSize(nodes) ?? raw.screen;
     const showsHint = !!input && input.text !== "" && key !== null && (this.hints.get(key)?.has(input.text) ?? false);
     const shown = showsHint ? nodes.map((n) => (n === input ? { ...n, text: "" } : n)) : nodes;
-    const inputRole = wechatInput(pkg, activity, shown, screen?.height);
+    const page = pkg === "com.tencent.mm" ? wechatPage(activity, shown, screen) : {};
     const environment = raw.environment ?? null;
     // 弹窗：系统权限框任何时候都可以点；广告/更新提示只探测、不急着点（循环在一步没做成之后才用）。
     const popup = nodes.length > 0 ? findPopup(nodes, pkg, { generic: false }) : null;
@@ -104,8 +116,8 @@ export class Perception {
       inputFocused: input !== null,
       composerText: input && !input.password ? (showsHint ? "" : input.text) : null,
       composerShowsHint: showsHint,
-      pageKind: inputRole === "chat" ? "chat" : null,
-      ...(inputRole ? { inputRole } : {}),
+      pageKind: page.inputRole === "chat" ? "chat" : null,
+      ...page,
       elements: screenElements(shown),
       ...(nodes.length > 0 ? { list: listItems(shown) } : {}),
       ...(screen ? { rankedScreen: rankedScreen(shown, pkg, screen.width) } : {}),
