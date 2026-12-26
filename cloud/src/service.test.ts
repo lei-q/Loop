@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { analyzeSummaries } from "../../engine/src/evolution/analyzer.ts";
-import type { RunSummary } from "../../engine/src/evolution/telemetry.ts";
+import { feedbackSnapshots } from "../../engine/src/evolution/cycle.ts";
+import { summarizeRun, type RunSummary } from "../../engine/src/evolution/telemetry.ts";
 import { checkBundleSafety, verifyBuiltinBundle } from "../../engine/src/feedback/builtin-bundle.ts";
 import {
   buildCloudPackageFromTelemetry,
@@ -209,8 +210,8 @@ function resign(pkg: CloudEvolutionPackage, install: Install): CloudEvolutionPac
 
 type SearchResult = "entered" | "unchanged" | "recovered" | "environment" | "later_failure";
 
-function searchPackage(client: Install, results: SearchResult[], version = "9.49.0") {
-  const runs = results.map((result, index) => {
+function searchRuns(results: SearchResult[], version: string) {
+  return results.map((result, index) => {
     const runId = "search-" + index;
     const outcome = result === "entered" || result === "recovered" ? "success" as const : "fail" as const;
     const tag: RunSummary["failureTag"] = result === "environment" ? "environment" : outcome === "fail" ? "perception" : null;
@@ -230,10 +231,14 @@ function searchPackage(client: Install, results: SearchResult[], version = "9.49
       frame("a", false), ...tap("first", direct || result === "recovered"),
       ...(result === "recovered" ? [frame("b", false), ...tap("second", true)] : []),
       outcome === "success" || direct ? frame("c", true) : frame("a", false),
-      ev(runId, "RunFinished", { outcome, verification: outcome === "success" ? "passed" : "failed", prelim_failure_tag: tag }),
+      ev(runId, "RunFinished", { outcome, cost: 0, verification: outcome === "success" ? "passed" : "failed", prelim_failure_tag: tag }),
     ];
     return { runId, outcome, events, tag };
   });
+}
+
+function searchPackage(client: Install, results: SearchResult[], version = "9.49.0") {
+  const runs = searchRuns(results, version);
   const analysis = analyzeSummaries(runs.map(r => summary(r.runId, r.outcome, r.tag, null)), AT);
   return buildCloudPackageFromTelemetry({
     telemetry: buildTelemetryPackage({ analysis, runs, createdAt: AT }),
@@ -243,7 +248,137 @@ function searchPackage(client: Install, results: SearchResult[], version = "9.49
   });
 }
 
+function searchSnapshot(client: Install, results: SearchResult[], version = "9.49.0") {
+  const rows = searchRuns(results, version).map(({ runId, events }) => ({
+    events,
+    summary: summarizeRun({ runId, events })!,
+  }));
+  const { telemetry } = feedbackSnapshots([...rows, rows[0]!], APP, true, NOW)[0]!;
+  return {
+    telemetry,
+    scope: "app" as const,
+    app: { packageName: APP, version },
+    installation: {
+      anonymousId: client.anonymousId,
+      clientVersion: "0.2.39",
+      engineVersion: "0.2.39",
+      platform: "darwin",
+    },
+    consent: { mode: "samples" as const, policyVersion: "2026-12-16" },
+    installationSecret: client.secret,
+    signer: ed25519Signer(client.keyId, client.privatePem),
+  };
+}
+
 describe("云端服务：校验、隐私门、幂等与限额", () => {
+  test("按抽样前入口次数等权，遗漏的恢复反例计入分母，计数不能独立提名或续发", (t) => {
+    const a = newInstall(),
+      b = newInstall(),
+      c = newInstall();
+    const service = makeService([a, b, c]);
+    t.after(() => service.close());
+    const entered = Array<SearchResult>(9).fill("entered");
+    const first = buildCloudPackageFromTelemetry(searchSnapshot(a, [...entered, "unchanged"]));
+    assert.equal(first.stats.runs, 10);
+    assert.equal(first.cases?.length, 4);
+    assert.doesNotMatch(JSON.stringify(first), /私人关键词|com.example.demo|SERIAL-ABC|search-0/);
+    assert.equal(ingest(service, first).body.status, "accepted");
+    assert.equal(ingest(service, first).body.status, "duplicate");
+    const second = buildCloudPackageFromTelemetry(searchSnapshot(b, [...entered, "recovered"]));
+    assert.equal(second.cases?.length, 3);
+    assert.equal(second.stats.success, 10);
+    assert.equal(ingest(service, second).body.status, "accepted");
+    const active = service.status().aggregate!;
+    const draft = active.skills.find((s) => s.navigation)!;
+    assert.equal(draft.successRate, 0.9);
+    assert.deepEqual([draft.successRuns, draft.failRuns, draft.failedInstalls, draft.status], [18, 2, 2, "candidate"]);
+    assert.deepEqual(active.navigationIssues[0]?.reasons, { unchanged: 1, missing_input: 1 });
+    assert.equal(draft.sampleEvents.length, 2);
+    const extra = buildCloudPackageFromTelemetry(searchSnapshot(c, ["entered", "unchanged", "unchanged"]));
+    delete extra.cases;
+    assert.equal(ingest(service, resign(extra, c)).body.status, "accepted");
+    const weaker = service.status().aggregate!.skills.find((s) => s.navigation)!;
+    assert.equal(weaker.successRate, (0.9 + 0.9 + 1 / 3) / 3);
+    assert.equal(weaker.status, "observing");
+    assert.equal(weaker.installs.length, 2);
+    assert.equal(weaker.evidenceAt[c.anonymousId], undefined);
+    const expired = service.rebuild(NOW + 14 * 86400000).aggregate;
+    assert.equal(expired.navigationIssues.length, 0);
+    assert.equal(expired.skills.length, 0);
+    assert.equal(expired.totals.runs, 23);
+  });
+
+  test("导航计数仅限选定应用及版本的样本档，客户端与服务端拒绝错桶和非法计数", (t) => {
+    const client = newInstall();
+    const service = makeService([client]);
+    t.after(() => service.close());
+    const input = searchSnapshot(client, ["entered", "entered", "unchanged"]);
+    for (const patch of [
+      { consent: { ...input.consent, mode: "aggregate" as const } },
+      { scope: "global" as const },
+      { app: { ...input.app, version: "9.50.0" } },
+      { app: { ...input.app, packageName: "com.other" } },
+    ]) {
+      assert.equal(buildCloudPackageFromTelemetry({ ...input, ...patch }).stats.navigationCounts, undefined);
+    }
+    const original = buildCloudPackageFromTelemetry(input);
+    const invalid: Array<(pkg: CloudEvolutionPackage) => void> = [
+      (pkg) => {
+        pkg.consent.mode = "aggregate";
+        delete pkg.cases;
+      },
+      (pkg) => {
+        pkg.app!.version = "9.50.0";
+      },
+      (pkg) => {
+        pkg.stats.traffic!.direct--;
+        pkg.stats.traffic!.reuse++;
+      },
+      (pkg) => {
+        pkg.stats.navigationCounts!.push(pkg.stats.navigationCounts![0]!);
+      },
+      (pkg) => {
+        pkg.cases![0]!.knowledgeVersion = "kv-2";
+      },
+      ...[
+        { count: 0 },
+        { count: 1 },
+        { count: -1 },
+        { count: 2.5 },
+        { count: 3 },
+        { source: "private" },
+        { day: "2026-12-18" },
+        { result: "missing_input" },
+        { hidden: "private" },
+      ].map((patch) => (pkg: CloudEvolutionPackage) => {
+        Object.assign(pkg.stats.navigationCounts![0]!, patch);
+      }),
+    ];
+    for (const change of invalid) {
+      const packet = structuredClone(original);
+      change(packet);
+      const forged = resign(packet, client);
+      assert.equal(
+        validateCloudPackage(forged, { now: NOW, publicKeys: { [client.keyId]: client.publicPem } }).ok,
+        false,
+      );
+      assert.equal(ingest(service, forged).body.status, "rejected");
+    }
+    assert.equal(ingest(service, original).body.status, "accepted");
+  });
+
+  test("入口计数超限保留任务汇总，单个来源不能在回放样本里选择性保留正例", () => {
+    const rows = searchRuns(Array<SearchResult>(257).fill("entered"), "9.49.0").map(({ runId, events }, index) => {
+      const start = events.find((e) => e.type === "RunStarted")!;
+      start.payload.knowledge_version = "kv-" + index;
+      return { events, summary: summarizeRun({ runId, events })! };
+    });
+    const { telemetry } = feedbackSnapshots(rows, APP, true, NOW)[0]!;
+    assert.equal(telemetry.stats.runs, 257);
+    assert.equal(telemetry.navigation, undefined);
+    assert.deepEqual(telemetry.cases, []);
+  });
+
   test("按安装等权关联同一版本入口反例，替代路径只作研究，环境和后续失败不扣分", t => {
     const a = newInstall(), b = newInstall(), c = newInstall(), d = newInstall();
     const service = makeService([a, b, c, d]);
@@ -720,28 +855,7 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     assert.deepEqual(service.pullBundles(query).bundles, []);
   });
 
-  test("导航包按更新组全部适用任务放量，过往批次、使用回执和对照组不能抬高成功率", (t) => {
-    const a = newInstall(),
-      b = newInstall(),
-      c = newInstall(),
-      d = newInstall();
-    let now = NOW;
-    const service = makeService([a, b, c, d], {
-      now: () => now,
-      members: [],
-      registration: true,
-      rollout: {
-        internal: [c.anonymousId],
-        internalControl: [d.anonymousId],
-        requireBaseline: true,
-        minInstalls: 1,
-        observationMs: 1000,
-        baselineCostMicros: 50,
-      },
-    });
-    t.after(() => service.close());
-    for (const client of [a, b])
-      assert.equal(ingest(service, searchPackage(client, ["entered"])).body.status, "accepted");
+  function publishNavigation(service: EvolutionCloudService) {
     const admin = { name: "publisher", role: "publisher" as const };
     const reviewer = { name: "reviewer", role: "reviewer" as const };
     const current = () => service.overview(admin).releases[0]!;
@@ -776,6 +890,76 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
       200,
     );
     assert.equal(service.manage({ bundleId, revision: 2, action: "publish" }, admin).status, 200);
+    return { admin, current, bundleId };
+  }
+
+  test("最新快照中只剩未抽中的反例，仍能匹配正在发布的入口并暂停", (t) => {
+    const a = newInstall(),
+      b = newInstall(),
+      c = newInstall();
+    let now = NOW;
+    const service = makeService([a, b, c], {
+      now: () => now,
+      bundleTtlDays: 21,
+      rollout: { internal: [c.anonymousId] },
+    });
+    t.after(() => service.close());
+    for (const client of [a, b]) {
+      const packet = buildCloudPackageFromTelemetry(searchSnapshot(client, ["entered"]));
+      assert.equal(ingest(service, packet).body.status, "accepted");
+    }
+    const { current, bundleId } = publishNavigation(service);
+    now += 14 * 86400000;
+    assert.equal(service.rebuild(now).aggregate.skills.length, 0);
+    function submit(version: string) {
+      const runs = searchRuns(
+        ["environment", "environment", "environment", "environment", "environment", "unchanged"],
+        version,
+      );
+      const rows = runs.map(({ runId, events }) => {
+        for (const event of events) event.ts = new Date(now).toISOString();
+        return { events, summary: summarizeRun({ runId, events })! };
+      });
+      const { telemetry } = feedbackSnapshots(rows, APP, true, now)[0]!;
+      const packet = buildCloudPackageFromTelemetry({ ...searchSnapshot(a, ["unchanged"], version), telemetry });
+      assert.equal(
+        packet.cases!.some((row) => row.navigationFailure),
+        false,
+      );
+      assert.equal(ingest(service, packet).body.status, "accepted");
+    }
+    submit("9.50.0");
+    assert.equal(current().stage, "internal");
+    submit("9.49.0");
+    assert.equal(current().bundleId, bundleId);
+    assert.equal(current().stage, "paused");
+    assert.match(current().pauseReason!, /入口反例/);
+    assert.equal(service.status().aggregate!.navigationIssues[0]?.count, 1);
+  });
+
+  test("导航包按更新组全部适用任务放量，过往批次、使用回执和对照组不能抬高成功率", (t) => {
+    const a = newInstall(),
+      b = newInstall(),
+      c = newInstall(),
+      d = newInstall();
+    let now = NOW;
+    const service = makeService([a, b, c, d], {
+      now: () => now,
+      members: [],
+      registration: true,
+      rollout: {
+        internal: [c.anonymousId],
+        internalControl: [d.anonymousId],
+        requireBaseline: true,
+        minInstalls: 1,
+        observationMs: 1000,
+        baselineCostMicros: 50,
+      },
+    });
+    t.after(() => service.close());
+    for (const client of [a, b])
+      assert.equal(ingest(service, searchPackage(client, ["entered"])).body.status, "accepted");
+    const { admin, current, bundleId } = publishNavigation(service);
     const advance = () => service.manage({ bundleId, action: "expand", revision: current().revision }, admin);
     function start(client: Install) {
       const installationId = client.anonymousId;

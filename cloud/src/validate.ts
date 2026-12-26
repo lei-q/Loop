@@ -64,6 +64,7 @@ const CASE_FIELDS = new Set([
 ]);
 const SNAPSHOT_FIELDS = new Set([
   "traffic",
+  "navigationCounts",
   "schema",
   "generatedAt",
   "window",

@@ -38,6 +38,7 @@ export interface AuditEntry {
 }
 
 export interface BundleRecord {
+  routes?: Record<string, { group: string; knowledgeVersion: string | null }>;
   renews?: string;
   successor?: string;
   bundleId: string;

@@ -1,5 +1,7 @@
+import { countKey, MAX_NAVIGATION_COUNTS, navigationKey, navigationSince, type NavigationCount } from "../feedback/navigation-counts.ts";
+import { navigationEvidence } from "../feedback/navigation-sample.ts";
 import { trafficSource, trafficCounts } from "../feedback/traffic.ts";
-import { rootOperationOf } from "../feedback/cloud-contract.ts";
+import { appHashOf, rootOperationOf } from "../feedback/cloud-contract.ts";
 import { navigationIntent } from "./navigation-skills.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import { effectKey, type Opportunity, type Effect } from "../feedback/effect.ts";
@@ -247,11 +249,18 @@ export function feedbackSnapshots(
   return [...groups.values()].map(({ loop, version, runs }) => ({
     loop,
     version,
-    telemetry: runTelemetry(runs, now, samples),
+    telemetry: runTelemetry(runs, now, samples, app && version ? { app, version } : undefined),
   }));
 }
 
-function runTelemetry(rows: ReturnType<typeof authorizedRuns>, now: number, samples: boolean): TelemetryPackage {
+function runTelemetry(
+  rows: ReturnType<typeof authorizedRuns>,
+  now: number,
+  samples: boolean,
+  scope?: { app: string; version: string },
+): TelemetryPackage {
+  const counts = new Map<string, NavigationCount>();
+  const since = navigationSince(now);
   const createdAt = new Date(now).toISOString();
   const traffic = trafficCounts();
   const summaries: RunSummary[] = [];
@@ -263,17 +272,33 @@ function runTelemetry(rows: ReturnType<typeof authorizedRuns>, now: number, samp
     if (!source || seen.has(runId)) continue;
     seen.add(runId);
     traffic[source]++;
-    const target = events.find(e => e.type === "RunStarted")?.payload.target_app;
+    const target = events.find((e) => e.type === "RunStarted")?.payload.target_app;
     const rootOperation = samples && outcome === "fail" ? rootOperationOf(events) : null;
     // 所有真实结果进入任务分母。复用只走效果回执，不能通过成功经验再次提名自己。
     summaries.push({ ...summary, app: target ?? summary.app, rootOperation, playbookId: null });
     if (samples && (source === "direct" || source === "scheduled") && (outcome === "success" || outcome === "fail")) {
       runs.push({ runId, events, outcome });
+      const day = summary.at.slice(0, 10);
+      if (!scope || source !== "direct" || day < since || counts.size > MAX_NAVIGATION_COUNTS) continue;
+      const evidence = navigationEvidence(events);
+      const entry = evidence.navigation ?? evidence.navigationFailure;
+      if (!entry) continue;
+      const knowledge = events.find((e) => e.type === "RunStarted")?.payload.knowledge_version ?? null;
+      const row = { day, ...navigationKey(entry, knowledge) };
+      const key = countKey(row);
+      const prior = counts.get(key);
+      if (prior) prior.count++;
+      else counts.set(key, { ...row, count: 1 });
     }
   }
   const analysis = analyzeSummaries(summaries, createdAt);
   analysis.snapshot.traffic = traffic;
-  return buildTelemetryPackage({ analysis, runs, createdAt });
+  // 超限时整组退回任务汇总，避免只保留部分入口或只按回放样本评分。
+  const overflow = counts.size > MAX_NAVIGATION_COUNTS;
+  const telemetry = buildTelemetryPackage({ analysis, runs: overflow ? [] : runs, createdAt });
+  if (scope && counts.size && !overflow)
+    telemetry.navigation = { appHash: appHashOf(scope.app), version: scope.version, counts: [...counts.values()] };
+  return telemetry;
 }
 
 export async function runEvolutionCycle(opts: EvolutionCycleOptions): Promise<{ report: CycleReport; analysis: AnalysisResult }> {

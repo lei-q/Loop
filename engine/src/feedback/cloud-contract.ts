@@ -150,6 +150,7 @@ const SIGNATURE_FIELDS = new Set(["algorithm", "keyId", "value"]);
 const CASE_FIELDS = new Set(["observedDay", "sampleId", "runId", "events", "expected", "outcome", "failureTag", "rootOperation", "playbookFingerprint", "knowledgeVersion", "navigation", "navigationFailure"]);
 const SNAPSHOT_FIELDS = new Set([
   "traffic",
+  "navigationCounts",
   "schema",
   "generatedAt",
   "window",
@@ -383,6 +384,7 @@ export function buildCloudPackage(input: BuildCloudPackageInput): CloudEvolution
     byApp: Object.fromEntries(Object.entries(input.stats.byApp).map(([app, row]) => [appHashOf(app), { ...row }])),
     successExperiences: input.stats.successExperiences.map(hashExperience),
   };
+  if (input.scope !== "app" || !input.app?.version || input.consent.mode !== "samples") delete stats.navigationCounts;
   const failureClusters: FailureCluster[] = input.failureClusters.map((c) => ({
     ...c,
     key: `${c.primary}|${c.app ? appHashOf(c.app) : "?"}`,
@@ -458,6 +460,10 @@ export interface CloudPackageFromTelemetryInput {
 export function buildCloudPackageFromTelemetry(input: CloudPackageFromTelemetryInput): CloudEvolutionPackage {
   const t = input.telemetry;
   const createdAt = t.createdAt;
+  const stats = { ...t.stats };
+  if (t.navigation && input.app && t.navigation.appHash === appHashOf(input.app.packageName) && t.navigation.version === input.app.version) {
+    stats.navigationCounts = t.navigation.counts;
+  }
   const cases: CloudSampleInput[] = t.cases.filter(c => {
     const source = trafficSource(c.events);
     return source === "direct" || source === "scheduled";
@@ -481,7 +487,7 @@ export function buildCloudPackageFromTelemetry(input: CloudPackageFromTelemetryI
     sampleWindow: { from: t.stats.window.from ?? createdAt, to: t.stats.window.to ?? createdAt, runCount: t.stats.runs },
     scope: input.scope ?? "global",
     app: input.app ?? null,
-    stats: t.stats,
+    stats,
     failureClusters: t.failureClusters,
     cases,
     installationSecret: input.installationSecret,

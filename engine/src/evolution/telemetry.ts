@@ -175,6 +175,7 @@ export interface SuccessExperience {
 }
 
 export interface EvolutionSnapshot {
+  navigationCounts?: import("../feedback/navigation-counts.ts").NavigationCount[];
   traffic?: import("../feedback/traffic.ts").Traffic;
   schema: 1;
   generatedAt: string;

@@ -1,3 +1,4 @@
+import { countKey, MAX_NAVIGATION_COUNTS, navigationKey, navigationSince } from "./navigation-counts.ts";
 import { trafficCounts } from "./traffic.ts";
 import { validFailure, validNavigation } from "./navigation-sample.ts";
 
@@ -188,7 +189,7 @@ export function validProjection(pkg: unknown): boolean {
     return day === undefined || (typeof day === "string" && day.length === 10 && iso(day + "T00:00:00.000Z") &&
       day >= firstDay && day <= lastDay && day <= createdDay);
   }
-  return (
+  const validCases = (
     pkg.cases === undefined ||
     (Array.isArray(pkg.cases) &&
       pkg.cases.every(
@@ -209,12 +210,76 @@ export function validProjection(pkg: unknown): boolean {
           c.events.at(-1)?.payload.outcome === c.outcome,
       ))
   );
+  if (!validCases || s.navigationCounts === undefined) return validCases;
+  if (
+    pkg.consent.mode !== "samples" ||
+    pkg.scope !== "app" ||
+    !record(pkg.app) ||
+    !pkg.app.version ||
+    !record(s.traffic) ||
+    !Array.isArray(s.navigationCounts) ||
+    !s.navigationCounts.length ||
+    s.navigationCounts.length > MAX_NAVIGATION_COUNTS ||
+    Object.keys(s.byApp).length !== 1 ||
+    Object.keys(s.byApp)[0] !== pkg.app.packageHash
+  )
+    return false;
+
+  const since = navigationSince(Date.parse(pkg.createdAt));
+  const remaining = new Map<string, number>();
+  const digest = /^nav-[a-f0-9]{24}$/;
+  let total = 0,
+    successes = 0;
+  for (const row of s.navigationCounts) {
+    if (
+      !exact(row, "day source result count") ||
+      typeof row.day !== "string" ||
+      !validDay(row.day) ||
+      row.day < since ||
+      typeof row.source !== "string" ||
+      !digest.test(row.source) ||
+      typeof row.result !== "string" ||
+      typeof row.count !== "number" ||
+      !count(row.count) ||
+      !row.count
+    )
+      return false;
+    if (digest.test(row.result)) successes += row.count;
+    else if (row.result !== "unchanged" && row.result !== "missing_input") return false;
+    const key = countKey({ day: row.day, source: row.source, result: row.result });
+    if (remaining.has(key)) return false;
+    remaining.set(key, row.count);
+    total += row.count;
+  }
+  if (
+    total > Number(s.traffic.direct) ||
+    total > Number(s.success) + Number(s.failure) ||
+    successes > Number(s.success)
+  )
+    return false;
+  // 每个抽中的近期案例都应出现在当天的入口计数里，恢复成功仍是首个入口的反例。
+  let recovered = 0,
+    failed = 0;
+  for (const c of Array.isArray(pkg.cases) ? pkg.cases : []) {
+    const entry = c.navigation ?? c.navigationFailure;
+    if (!entry) continue;
+    if (!c.observedDay || entry.version !== pkg.app.version || c.playbookFingerprint) return false;
+    if (c.observedDay < since) continue;
+    if (c.navigationFailure?.recovery) recovered++;
+    if (c.outcome === "fail") failed++;
+    const key = countKey({ day: c.observedDay, ...navigationKey(entry, c.knowledgeVersion) });
+    const available = remaining.get(key);
+    if (!available) return false;
+    remaining.set(key, available - 1);
+  }
+  return successes + recovered <= Number(s.success) && failed <= Number(s.failure);
 }
 
 /** 仅排除固定格式的摘要和签名，避免随机十六进制片段被当成手机号；其余字段仍须过白名单。 */
 export function privacyText(value: unknown): string {
   return JSON.stringify(value, (key, v) => {
     if (typeof v !== "string") return v;
+    if ((key === "source" || key === "result") && /^nav-[a-f0-9]{24}$/.test(v)) return "";
     if (key === "digest" && /^[0-9a-f]{64}$/.test(v)) return "";
     if (key === "value" && /^[A-Za-z0-9+/]{86}==$/.test(v)) return "";
     return v.replace(/\b(?:anon|smp|app|ref|pkg|inst|page)-[a-f0-9]{16,64}\b/g, "[摘要]");

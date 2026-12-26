@@ -17,6 +17,7 @@ import type { ProposalCase } from "./proposal.ts";
  */
 
 export interface TelemetryPackage {
+  navigation?: { appHash: string; version: string; counts: import("./navigation-counts.ts").NavigationCount[] };
   schema: 1;
   packageId: string;
   createdAt: string;

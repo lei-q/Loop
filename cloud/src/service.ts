@@ -1,5 +1,5 @@
 import { DIAGNOSTIC_TTL, validSubmission } from "../../engine/src/feedback/diagnostic-report.ts";
-import { aggregatePackages, researchFromClusters, type AggregateResult } from "./aggregate.ts";
+import { aggregatePackages, researchFromClusters, type AggregateResult, type PublishedRoute } from "./aggregate.ts";
 import { buildAppBundles, buildBundleFromAggregate } from "./bundle.ts";
 import { compare } from "./evaluation.ts";
 import { effectKey, searchProfiles, validEffect, type Effect, type Opportunity } from "../../engine/src/feedback/effect.ts";
@@ -433,12 +433,27 @@ export class EvolutionCloudService {
     }));
     const minInstalls = this.cfg.minInstalls ?? DEFAULTS.minInstalls;
     const researchMinCount = this.cfg.researchMinCount ?? DEFAULTS.researchMinCount;
-    const aggregate = aggregatePackages(contributions, { generatedAt: at, minInstalls, researchMinCount, minCandidateRate: this.cfg.minCandidateRate });
+    const published: PublishedRoute[] = [];
+    const lastAggregate = this.store.latestAggregate() as AggregateResult | null;
+    const active = this.store.releases().filter(r => r.stage === "live" || r.stage === "internal");
+    for (const release of active) {
+      const record = this.store.bundle(release.bundleId);
+      if (!record?.bundle.manifest || Date.parse(record.bundle.expiresAt) <= now) continue;
+      const { appHash } = record.bundle.manifest;
+      for (const { id, navigation } of record.bundle.candidates) {
+        if (!navigation) continue;
+        const scope = record.routes?.[id] ?? lastAggregate?.skills.find(s => s.id === id);
+        if (scope) published.push({ id, appHash, navigation, group: scope.group, knowledgeVersion: scope.knowledgeVersion });
+      }
+    }
+    const aggregate = aggregatePackages(contributions, {
+      generatedAt: at, minInstalls, researchMinCount, minCandidateRate: this.cfg.minCandidateRate, published,
+    });
     this.store.saveAggregate(aggregate);
-    const weakened = new Set(aggregate.skills.filter(s => s.navigation && s.failedInstalls && s.status === "observing").map(s => s.id));
+    const supported = new Set(aggregate.skills.filter(s => s.status === "candidate").map(s => s.id));
+    const weakened = new Set(aggregate.navigationIssues.flatMap(issue => issue.affected).filter(id => !supported.has(id)));
     if (weakened.size) {
-      for (const release of this.store.releases()) {
-        if (release.stage !== "live" && release.stage !== "internal") continue;
+      for (const release of active) {
         const current = this.store.bundle(release.bundleId);
         if (current?.bundle.candidates.some(c => weakened.has(c.id)) && Date.parse(current.bundle.expiresAt) > now) {
           releaseDecision(this.store, { action: "pause", bundleId: release.bundleId, revision: release.revision },
@@ -495,7 +510,10 @@ export class EvolutionCloudService {
         this.store.saveRelease(initialRelease(bundle));
       }
       issued.push(bundle.bundleId);
-      this.store.saveBundle({ bundleId: bundle.bundleId, bundle, createdAt: at, ...(previous ? { renews: previous.bundleId } : {}) });
+      const ids = new Set(bundle.candidates.map(c => c.id));
+      const routes = Object.fromEntries(aggregate.skills.filter(s => s.navigation && ids.has(s.id))
+        .map(({ id, group, knowledgeVersion }) => [id, { group, knowledgeVersion }]));
+      this.store.saveBundle({ bundleId: bundle.bundleId, bundle, routes, createdAt: at, ...(previous ? { renews: previous.bundleId } : {}) });
       this.store.audit({
         at,
         kind: "bundle",
