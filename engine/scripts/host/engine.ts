@@ -26,7 +26,7 @@ import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
 import { recoverRun } from "../../src/execution/recovery.ts";
 import { checkAcceptance, runEnvironment } from "../../src/evolution/abstraction.ts";
 import { abstractAll, ProcessedLedger } from "../../src/evolution/evolver.ts";
-import { localTrials, navigationIntent, shortNavigation } from "../../src/evolution/navigation-skills.ts";
+import { navigationHints, localTrials, navigationIntent, shortNavigation } from "../../src/evolution/navigation-skills.ts";
 import { recordReuseOutcome } from "../../src/evolution/reuse-feedback.ts";
 import { ProposalQueue } from "../../src/evolution/proposals.ts";
 import { eligibleSkills, trialPlanner, trialSucceeded, type SkillTrial } from "../../src/feedback/skill-trial.ts";
@@ -182,6 +182,7 @@ interface Prepared {
   /** 写轨迹 + 推给宿主的那层代理。 */
   tee: TrajectoryWriter;
   knowledge: KnowledgeStore;
+  navigation?: SkillTrial[];
   rulebook: RuleBook;
   observer: RpcObserver;
   gateway: PrimitiveGateway;
@@ -575,13 +576,13 @@ export class Engine {
     const prep = this.prepare(req.runId, req.deviceId);
     const { task, hit } = this.buildTask(req, prep.knowledge);
     const recall = this.recallFor(req, hit);
-    const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(req.targetApp ?? hit?.playbook.app ?? null);
+    const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(req.targetApp ?? hit?.playbook.app ?? null, task);
     if (skills) task.recommendedSkills = skills.refs;
     if (trial) {
       task.playbookId = null;
       task.subgoals = [{id:"task",description:"严格只读复验",acceptanceRules:["页面指纹逐步一致"],accept:()=>false,plannerMayAccept:true,maxAttempts:1}];
     }
-    const planner = trial ? trialPlanner(trial,prep.knowledge) : this.buildPlanner(task, prep.knowledge, req, hit, recall, skills);
+    const planner = trial ? trialPlanner(trial,prep.knowledge) : this.buildPlanner(task, prep, req, hit, recall, skills);
 
     const deps = this.loopDeps(prep, planner, req, signal);
     if (trial) {deps.strictTrial=true; delete deps.human;}
@@ -852,11 +853,16 @@ export class Engine {
   }
 
   /** 技能说明层召回（P3）：按当前 app 取可用技能的说明，进规划提示词；影子与复验不注入。 */
-  private skillsFor(app: string | null): ReturnType<typeof buildSkillBlock> | null {
+  private skillsFor(app: string | null, task: TaskSpec): ReturnType<typeof buildSkillBlock> | null {
     if (!this.hello) return null;
     try {
       const manager = SkillManager.open(join(this.hello.dataDir, "skills"));
-      const r = buildSkillBlock(manager, { app });
+      const key = templateKey(templateOf(task.taskText).template);
+      const r = buildSkillBlock(manager, { app, include: skill => {
+        if (skill.dependency) return false; // 固化技能按当前节点提供提示，避免把旧任务说明作为全程背景。
+        const template = skillTemplate(skill.content);
+        return (!skill.content.app || skill.content.app === app) && (!template || templateKey(template) === key);
+      } });
       return r.block ? r : null;
     } catch {
       return null;
@@ -879,7 +885,8 @@ export class Engine {
   }
 
   /** 规划方按需构造：注入了就用注入的；playbook 走不通退给模型，没有模型路由就明确报错。 */
-  private buildPlanner(task: TaskSpec, knowledge: KnowledgeStore, req: RunStartRequest, hit: PlaybookHit, memory: { block: string; count: number } | null = null, skills: { block: string; count: number } | null = null): Planner {
+  private buildPlanner(task: TaskSpec, prep: Prepared, req: RunStartRequest, hit: PlaybookHit, memory: { block: string; count: number } | null = null, skills: { block: string; count: number } | null = null): Planner {
+    const knowledge = prep.knowledge;
     const custom = this.hooks.plannerFactory?.({ task, knowledge, deviceId: req.deviceId }) ?? null;
     const manifest = this.hello!.primitiveManifest;
     const model = !custom && this.models ? new ModelPlanner({ router: new ModelRouter(this.models, piClient),
@@ -895,16 +902,33 @@ export class Engine {
     const promoted = !local && !custom && req.origin==="chat" && hit && this.hello
       ? eligibleSkills(knowledge,this.hello.dataDir,this.hello.hostVersion,"promoted").find(t=>t.playbook.id===hit.playbook.id) : null;
     const intent = navigationIntent(template);
-    const learned = !custom && req.origin === "chat" && !task.subgoals[0]?.launchOnly && req.targetApp && this.hello
-      ? localTrials(knowledge, this.hello.dataDir, Date.now()).find(t => {
-          if (!t.ready || t.playbook.app !== req.targetApp ||
-              (t.verifiedApp && req.appEnvironment?.version !== t.verifiedApp)) return false;
-          if (hit) return t.playbook.id === hit.playbook.id;
-          if (t.verifiedApp && t.playbook.outcomes.some(o => o.appVersion) && templateKey(t.playbook.template) === templateKey(template)) return true;
-          return !!intent && t.playbook.id.startsWith("fragment-") && t.playbook.template === "进入" + intent + "页" &&
-            (!req.appEnvironment || t.playbook.outcomes.some(o => o.success && o.appVersion === req.appEnvironment?.version));
-        }) : undefined;
-    const skill = local ?? learned?.skill ?? (promoted && { ...promoted.skill, environments: promoted.playbook.revision?.environments });
+    prep.navigation =
+      !custom && req.origin === "chat" && !task.subgoals[0]?.launchOnly && req.targetApp && this.hello
+        ? localTrials(knowledge, this.hello.dataDir, Date.now()).filter(
+            (t) => t.ready && t.playbook.app === req.targetApp,
+          )
+        : [];
+    const learned = prep.navigation.find((t) => {
+      if (t.verifiedApp && req.appEnvironment?.version !== t.verifiedApp) return false;
+      if (hit) return t.playbook.id === hit.playbook.id;
+      if (
+        t.verifiedApp &&
+        t.playbook.outcomes.some((o) => o.appVersion) &&
+        templateKey(t.playbook.template) === templateKey(template)
+      )
+        return true;
+      return (
+        !!intent &&
+        t.playbook.id.startsWith("fragment-") &&
+        t.playbook.template === "进入" + intent + "页" &&
+        (!req.appEnvironment ||
+          t.playbook.outcomes.some((o) => o.success && o.appVersion === req.appEnvironment?.version))
+      );
+    });
+    const skill =
+      local ??
+      learned?.skill ??
+      (promoted && { ...promoted.skill, environments: promoted.playbook.revision?.environments });
     const playback = { inner, pages: knowledge, navigator: startNavigatorFrom(knowledge, template), applies: (id: string) => id.startsWith("task") };
     if (skill) return new SkillPlanner({ skill, ...playback });
     if (!custom && hit) return new PlaybookPlanner({ playbook: hit.playbook, params, ...playback });
@@ -929,6 +953,8 @@ export class Engine {
 
   private loopDeps(prep: Prepared, planner: Planner, req: RunStartRequest, signal: AbortSignal): LoopDeps {
     const endpoint = this.endpoint;
+    const app = req.targetApp;
+    const navigation = prep.navigation ?? [];
     return {
       writer: prep.tee,
       gateway: prep.gateway,
@@ -949,7 +975,17 @@ export class Engine {
       signal,
       discardLatePlan: req.origin === "chat",
       pages: prep.knowledge,
-      appProfile: prep.knowledge,
+      appProfile: {
+        sectionTabs: pkg => prep.knowledge.sectionTabs(pkg),
+        pageHints: (pkg, fingerprint, env, screen, goal, now) => {
+          const profile = prep.knowledge.pageHints(pkg, fingerprint, env, screen, goal, now);
+          if (!navigation.length || !fingerprint || pkg !== app) return profile;
+          const node = prep.knowledge.graph(pkg)?.matchNode(fingerprint);
+          if (!node) return profile;
+          const extra = navigationHints(navigation, node.id, env, screen, goal);
+          return [...new Set([...profile, ...extra])];
+        },
+      },
       human: prep.human,
       maxStepsPerAttempt: req.origin === "chat" ? Math.min(req.budget.maxSteps ?? 15, 30) : 15,
       maxAttempts: 2,
@@ -997,7 +1033,7 @@ export class Engine {
     // 当时是哪种模式就按哪种续：不能因为今天命中了可信 playbook 就换掉
     task.mode = started.mode;
     task.trigger = started.trigger;
-    const planner = this.buildPlanner(task, prep.knowledge, req, hit);
+    const planner = this.buildPlanner(task, prep, req, hit);
 
     let result: Awaited<ReturnType<typeof runTask>> | null = null;
     let failure: string | null = null;

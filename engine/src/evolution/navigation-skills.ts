@@ -1,7 +1,9 @@
+import { acceptsEnvironment } from "../knowledge/revision.ts";
+import { layoutOf, type AppEnvironment } from "../shared/page-features.ts";
 import { join } from "node:path";
 import { NAV_LABELS } from "../feedback/cloud-profile.ts";
 import type { SkillTrial } from "../feedback/skill-trial.ts";
-import { playbookState, templateKey, type Playbook, type PlaybookStep } from "../knowledge/playbook.ts";
+import { playbookState, templateOf, templateKey, type Playbook, type PlaybookStep } from "../knowledge/playbook.ts";
 import { isSuspect } from "../knowledge/pollution.ts";
 import { isStale } from "../knowledge/staleness.ts";
 import type { KnowledgeStore } from "../knowledge/store.ts";
@@ -89,4 +91,26 @@ export function localTrials(store: KnowledgeStore, dataDir: string, now: number,
       ready, verifiedApp: usage.verifiedApp });
   }
   return trials;
+}
+
+
+/** 只提示已有导航原语的固定标签，技能正文、任务模板和账号信息不进页面提示。 */
+export function navigationHints(trials: readonly SkillTrial[], node: string, environment: AppEnvironment,
+  screen: {width:number;height:number} | undefined, goal:string) {
+  const template = templateKey(templateOf(goal).template);
+  const intent = navigationIntent(template);
+  const hints = new Set<string>();
+  for (const trial of trials) {
+    if (!trial.ready || trial.verifiedApp !== environment.version ||
+        !acceptsEnvironment(trial.skill.environments,environment,layoutOf(screen))) continue;
+    const book = trial.playbook;
+    if (templateKey(book.template) !== template && !(intent && book.id.startsWith("fragment-") && book.template === "进入"+intent+"页")) continue;
+    const steps = book.steps.filter(step=>step.from===node && navigationStep(step));
+    if (steps.length !== 1) continue;
+    const target = steps[0]!.action.target!;
+    const label = target.text ?? target.content_desc;
+    if (label) hints.add("本机验证过的下一步入口：「"+label+"」，请核对当前控件");
+    if (hints.size >= 2) break;
+  }
+  return [...hints];
 }

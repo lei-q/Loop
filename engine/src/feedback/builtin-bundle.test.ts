@@ -394,6 +394,9 @@ describe("签名反馈包（Task 10）", () => {
     assert.match(r.error ?? "", /已存在|指纹/);
     assert.equal(s.graph(APP)!.node("n-home")?.name, "本地首页", "本地可信节点没被覆盖");
     assert.equal(s.playbook("pb-bundle-open-settings"), undefined);
+    const conflict = s.listBuiltinCandidates().find(c => c.id === "cand-knowledge-1")?.conflict;
+    assert.equal(conflict?.code, "duplicate_node");
+    assert.equal(conflict?.at, NOW);
     assert.equal(s.listBuiltinCandidates().find((c) => c.id === "cand-knowledge-1")?.state, "candidate");
   });
 

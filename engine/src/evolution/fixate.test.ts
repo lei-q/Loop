@@ -43,7 +43,7 @@ function knowledgeWith(successes: number): KnowledgeStore {
 
 describe("固化：可信流程 → 技能候选", () => {
   test("同义搜索意图只共享已验证的导航前缀，保留数量和禁止条件", async () => {
-    const { candidateNavigations, navigationIntent } = await import("./navigation-skills.ts");
+    const { candidateNavigations, navigationIntent, navigationHints, localTrials } = await import("./navigation-skills.ts");
     const store = knowledgeWith(0);
     const JUDGED = { source: "exploration" as const, runId: "sample", judged: "dual_judge" as const };
     store.admit({ app: APP, fingerprints: [{ nodeId: "home", fingerprint: "fp-home" }, { nodeId: "mine", fingerprint: "fp-mine" }] }, JUDGED, NOW);
@@ -64,8 +64,41 @@ describe("固化：可信流程 → 技能候选", () => {
     assert.equal(fragment?.steps.length, 1);
     assert.equal(fragment?.outcomes.length, 3);
     assert.equal(fragment?.steps[0]?.action.primitive, "act.tap");
+    const dir = mkdtempSync(join(tmpdir(), "loop-nav-index-"));
+    const [candidate] = localTrials(store, dir, NOW, true);
+    assert.ok(candidate);
+    const manager = SkillManager.open(join(dir, "skills"));
+    assert.deepEqual(manager.get(candidate.skill.id)?.dependency?.sources, ["pb-search-0", "pb-search-1"]);
+    const environment = {
+      appVersion: "9.49.0",
+      locale: "zh-CN",
+      layout: "portrait" as const,
+      runId: "trial",
+      verifiedAt: NOW,
+    };
+    manager.recordOutcome(candidate.skill.id, {
+      ok: true,
+      trialVersion: candidate.skill.version,
+      at: NOW,
+      appVersion: environment.appVersion,
+      environment,
+    });
+    const hints = (node = "home", goal = "在小红书搜索「私人关键词」看视频", width = 720) =>
+      navigationHints(
+        localTrials(store, dir, NOW),
+        node,
+        { version: "9.49.0", locale: "zh-CN" },
+        { width, height: 1280 },
+        goal,
+      );
+    assert.match(hints().join(""), /本机验证.*搜索/);
+    assert.doesNotMatch(hints().join(""), /私人关键词|pb-search|看作者/);
+    assert.deepEqual(hints("mine"), []);
+    assert.deepEqual(hints("home", "打开设置"), []);
+    assert.deepEqual(hints("home", undefined, 1920), []);
     store.admit({ app: APP, invalidate: { nodes: ["mine"] } }, JUDGED, NOW);
     assert.deepEqual(candidateNavigations(store, NOW), []);
+    assert.deepEqual(hints(),[]);
   });
 
   test("步骤转成技能步骤：保留原语、参数与文字定位；不带坐标", () => {

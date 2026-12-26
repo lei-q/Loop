@@ -71,6 +71,7 @@ export interface BuiltinCandidateRecord {
   promotedAt?: string;
   /** 现场验证的公共导航子图，只通过验签后的技能使用，不混入独立学习的本机图。 */
   navigationGraph?: GraphSnapshot;
+  conflict?: { code: string; at: number };
   validation?: { playbookId: string; runId: string; at: number; passed: boolean; failures: number };
 }
 
@@ -538,8 +539,13 @@ export class KnowledgeStore {
     try {
       this.admit(change, provenance, opts.now);
     } catch (e) {
+      if (e instanceof KnowledgeError) {
+        cand.conflict = { code:e.code, at:opts.now };
+        this.persistBuiltin();
+      }
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
+    delete cand.conflict;
     const contribution =
       this.builtin.contributions.find((c) => c.rollbackId === cand.rollbackId) ??
       ({ rollbackId: cand.rollbackId, bundleId: cand.bundleId, apps: {}, playbooks: [] } satisfies RollbackContribution);

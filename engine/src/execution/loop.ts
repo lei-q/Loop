@@ -202,6 +202,7 @@ export interface PlannerView {
   canPlan?: () => boolean;
   /** 把一次模型调用写入轨迹（input_refs 由循环补上：当前观察的截图与控件树）。 */
   recordModelCall(p: Omit<Payloads["ModelCalled"], "input_refs">): void;
+  recordConflict?(conflict: import("../trajectory/events.ts").NavigationConflict): void;
   recordDeviation?(replay: ReplayRef, reason: string): void;
 }
 
@@ -528,6 +529,10 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             lastExecution,
             ...(spec.rememberScreens ? { seenTexts: [...seen], ...(mergers.has(pageKey(obs)) ? { mergedList: mergers.get(pageKey(obs))!.result() } : {}) } : {}),
             hints: knowledgeHints(deps, obs, task, spec.description),
+            recordConflict: conflict => {
+              rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
+                payload: { step:"replan", reason:conflict.selected ? "入口冲突，采用本机验证过的路径" : "入口冲突，交回规划器", conflict } });
+            },
             recordDeviation: (replay, reason) => {
               rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
                 payload: { step: "replan", replay, reason } });

@@ -64,6 +64,12 @@ export interface SkillRef {
   version: string;
 }
 
+export interface NavigationConflict {
+  from: string;
+  selected: string | null;
+  routes: Array<{ source: "demonstration" | "verified" | "candidate"; id:string; version:string; to:string }>;
+}
+
 export interface ReplayRef {
   kind: "playbook" | "skill";
   id: string;
@@ -100,6 +106,7 @@ export interface Payloads {
   Escalated: {
     step: "replan" | "navigate_back" | "downgrade" | "assist" | "report";
     reason: string;
+    conflict?: NavigationConflict;
     replay?: ReplayRef;
   };
   RunInterrupted: { last_seq: number; detected_at: string };

@@ -19,7 +19,8 @@ import { EvolutionCloudService } from "./service.ts";
 import { appHashOf, canonicalJson, sha256Hex, shortHash, signEd25519 } from "./protocol.ts";
 import { installBuiltinBundle, type BuiltinBundle } from "../../engine/src/feedback/builtin-bundle.ts";
 import type { Evaluation } from "./evaluation.ts";
-import { firstUsePlanner } from "../../engine/src/feedback/first-use.ts";
+import { eligibleSkills } from "../../engine/src/feedback/skill-trial.ts";
+import { firstUsePlanner, chooseSearchEntry } from "../../engine/src/feedback/first-use.ts";
 import { Perception } from "../../engine/src/device/perception.ts";
 import type { Observation, PlannerView, TaskSpec } from "../../engine/src/execution/loop.ts";
 
@@ -185,6 +186,22 @@ test("独立 A/B 搜索经验帮助空白 C，D 为同任务对照，错误版�
         subgoal: {id: "task", description: "搜索", acceptanceRules: [], accept: () => false},
         lastDecision: null, pendingAction: null, feedback: null, lastExecution: null, recordModelCall: () => {} });
       Object.assign(checks, await navigationChecks(planner, view(obs)));
+      const [original] = eligibleSkills(local, rootC, version, "candidate", Date.now(), env);
+      assert.ok(original?.navigation);
+      const alternative = structuredClone(original);
+      alternative.skill.id = "cloud.flow.111111111111";
+      alternative.navigation!.to.skeleton = "page-2222222222222222";
+      const conflicts: unknown[] = [];
+      const current = { ...view(obs), recordConflict: (e: unknown) => conflicts.push(e) };
+      assert.equal(chooseSearchEntry([original, alternative], current, Date.now()), null);
+      const verified = { ...original, ready: true };
+      assert.equal(chooseSearchEntry([alternative, verified], current, Date.now()), verified);
+      const demo = { ...alternative, local: true, ready: true };
+      assert.equal(chooseSearchEntry([verified, demo], current, Date.now()), demo);
+      assert.equal(chooseSearchEntry([verified, { ...alternative, ready: true }], current, Date.now()), null);
+      assert.equal(chooseSearchEntry([verified, { ...alternative, expires: 1 }], current, Date.now()), verified);
+      assert.equal(conflicts.length, 4);
+      assert.doesNotMatch(JSON.stringify(conflicts), /台灯|com.xingin|<node/);
       const hints: string[][] = [];
       const inspect = () => firstUsePlanner(local, rootC, version, task, { async next(v) {
         hints.push(v.hints ?? []);

@@ -116,7 +116,8 @@ export function eligibleSkills(
           steps: [{ from, to, action: { primitive: step.primitive, args: {}, target } }] };
         const skill = { id: c.id, version: b.bundleId, bundleId: b.bundleId,
           content: { app, name: "打开搜索入口", notes: "", description: "核对搜索页", steps: [step] } };
-        out.push({ skill, playbook, navigation, bundleId: b.bundleId, expires: Date.parse(b.expiresAt) });
+        out.push({ skill, playbook, navigation, bundleId: b.bundleId, expires: Date.parse(b.expiresAt),
+          ready: state === "promoted" && trial?.passed === true, checkedAt:trial?.at });
         continue;
       }
       const anchors = local.filter((p) => matches(p, content, store));

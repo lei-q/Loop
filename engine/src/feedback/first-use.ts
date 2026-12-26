@@ -1,5 +1,6 @@
+import { canonicalJson } from "./cloud-contract.ts";
 import { inconclusive } from "../trajectory/learning-evidence.ts";
-import type { Observation, Planner, TaskSpec } from "../execution/loop.ts";
+import type { Observation, Planner, PlannerView, TaskSpec } from "../execution/loop.ts";
 import { pageFeatures } from "../execution/page-features.ts";
 import { SkillPlanner } from "../execution/skill-planner.ts";
 import { navigationIntent } from "../evolution/navigation-skills.ts";
@@ -24,6 +25,61 @@ function matchesFeatures(fingerprint: string | null, features: PageFeatures | un
     expected.containers.every(c => features.containers.includes(c));
 }
 
+/** 一条入口由实际控件和落点共同确定。同一入口跨包重复出现时只保留优先级最高的证据。 */
+export function chooseSearchEntry(trials: readonly SkillTrial[], view: PlannerView, now: number): SkillTrial | null {
+  const obs = view.observation;
+  const elements = obs.elements?.filter((e) => e.text === "搜索" || e.desc === "搜索") ?? [];
+  const el = elements[0];
+  if (
+    elements.length !== 1 ||
+    !el?.clickable ||
+    el.enabled === false ||
+    el.checked !== undefined ||
+    el.editable ||
+    el.labelFromChildren ||
+    (el.text && el.text !== "搜索") ||
+    (el.desc && el.desc !== "搜索")
+  )
+    return null;
+  const priority = (t: SkillTrial) => (t.local ? 2 : t.ready ? 1 : 0);
+  const routes = new Map<string, SkillTrial>();
+  for (const trial of trials) {
+    const nav = trial.navigation;
+    if (
+      !nav ||
+      trial.expires <= now ||
+      trial.playbook.app !== obs.package ||
+      (trial.local && !trial.ready) ||
+      view.task.appEnvironment?.version !== nav.version ||
+      view.task.appEnvironment.locale.split(/[-_]/)[0] !== nav.language ||
+      !matchesPage(obs, nav.from) ||
+      (nav.label === "desc" ? el.desc : el.text) !== "搜索"
+    )
+      continue;
+    const key = canonicalJson(nav.to);
+    const existing = routes.get(key);
+    if (!existing || priority(trial) > priority(existing)) routes.set(key, trial);
+  }
+  const matches = [...routes.values()].sort((a, b) => priority(b) - priority(a));
+  if (matches.length < 2) return matches[0] ?? null;
+  const highest = Math.max(...matches.map(priority));
+  const winners = matches.filter((t) => priority(t) === highest);
+  const chosen = winners.length === 1 ? winners[0]! : null;
+  view.recordConflict?.({
+    from: matches[0]!.navigation!.from.skeleton,
+    selected: chosen?.skill.id ?? null,
+    routes: matches
+      .slice(0, 16)
+      .map((t) => ({
+        source: t.local ? "demonstration" : t.ready ? "verified" : "candidate",
+        id: t.skill.id,
+        version: t.bundleId,
+        to: t.navigation!.to.skeleton,
+      })),
+  });
+  return chosen;
+}
+
 /** 当前任务最多使用一次示范或签名包的只读入口。所有运行时参数仍由本机提供。 */
 export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVersion: string, task: TaskSpec, inner: Planner): Planner | null {
   if (task.origin !== "chat" || !task.targetApp || !task.appEnvironment || task.demonstrationRunId || task.subgoals[0]?.launchOnly ||
@@ -36,7 +92,7 @@ export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVers
   const model: Planner = {
     next(view) {
       const obs = view.observation;
-      if (obs.package !== task.targetApp || !obs.raw?.treeXml || view.hints?.length) return inner.next(view);
+      if (obs.package !== task.targetApp || !obs.raw?.treeXml) return inner.next(view);
       const features = pageFeatures(obs);
       if (!features) return inner.next(view);
       const pages = trials.filter(t => !t.local && t.expires > Date.now()).flatMap(t => [t.navigation!.from, t.navigation!.to])
@@ -45,7 +101,9 @@ export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVers
       // 同页多条路径只提示共同特征，仍走 Planner 的控件树授权门。
       const sets = pages.map(featureHints);
       const common = sets[0]!.filter(h => sets.every(lines => lines.includes(h)));
-      return inner.next({ ...view, hints: common.map(h => "公共页面参考 · " + h) });
+      const local = view.hints ?? [];
+      const extra = common.filter(h => !local.includes(h)).map(h => "公共页面参考 · " + h);
+      return inner.next({ ...view, hints: [...local,...extra].slice(0,8).map(h=>h.slice(0,160)) });
     },
   };
   let attempted = false;
@@ -68,20 +126,8 @@ export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVers
       if (attempted) return model.next(view);
       attempted = true;
       if (obs.package !== task.targetApp || obs.inputFocused || obs.composerText || obs.popup || obs.popupDismiss || obs.screenOnly) return model.next(view);
-      // 同一导航随多个版本分发时优先用本机验证过的版本，旧版撤回不影响新版。
-      const matches = new Map<string, SkillTrial>();
-      for (const trial of trials) {
-        if (!trial.local && matches.size && matches.values().next().value?.local) break;
-        if (!matches.has(trial.skill.id) && trial.expires > Date.now() && matchesPage(obs, trial.navigation!.from)) {
-          matches.set(trial.skill.id, trial);
-        }
-      }
-      const elements = obs.elements?.filter(e => e.text === "搜索" || e.desc === "搜索") ?? [];
-      const el = elements[0];
-      if (matches.size !== 1 || elements.length !== 1 || !el?.clickable || el.enabled === false || el.checked !== undefined ||
-          el.editable || el.labelFromChildren || (el.text && el.text !== "搜索") || (el.desc && el.desc !== "搜索")) return model.next(view);
-      const trial = matches.values().next().value!;
-      if ((trial.navigation!.label === "desc" ? el.desc : el.text) !== "搜索") return model.next(view);
+      const trial = chooseSearchEntry(trials,view,Date.now());
+      if (!trial) return model.next(view);
       active = trial;
       const planner = new SkillPlanner({ skill: trial.skill, inner, pages: {
         lookup: (app, fingerprint) => app === obs.package && fingerprint === obs.fingerprint

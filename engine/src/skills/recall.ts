@@ -18,7 +18,7 @@ function stateRank(s: SkillView): number {
 
 export function buildSkillBlock(
   manager: SkillManager,
-  opts: { app?: string | null; limit?: number; maxChars?: number } = {},
+  opts: { app?: string | null; limit?: number; maxChars?: number; include?: (skill: SkillView) => boolean } = {},
 ): { block: string; count: number; refs: Array<{ skill_id: string; version: string }> } {
   const limit = opts.limit ?? DEFAULT_SKILL_RECALL_LIMIT;
   const maxChars = opts.maxChars ?? DEFAULT_SKILL_RECALL_CHARS;
@@ -26,6 +26,7 @@ export function buildSkillBlock(
     .list()
     .filter((s) => s.usage.state !== "archived" && s.usage.state !== "stale")
     .filter((s) => !opts.app || s.content.app === null || s.content.app === opts.app)
+    .filter((s) => !opts.include || opts.include(s))
     .sort((a, b) => stateRank(a) - stateRank(b) || b.updatedAt - a.updatedAt);
 
   const lines: string[] = [];
