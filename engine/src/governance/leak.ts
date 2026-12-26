@@ -152,6 +152,7 @@ export function handleLeak(
   rulebook: RuleBook,
   writer: TrajectoryWriter,
   notified: boolean,
+  persistRule = true,
 ): LeakHandled {
   const ruleId = leak.rule?.id ?? null;
   const detected = writer.append({
@@ -169,6 +170,7 @@ export function handleLeak(
   if (leak.rule && !rulebook.learnedRules().some((r) => r.id === leak.rule!.id)) {
     const rule: GuardRule = { ...leak.rule, fromLeakEventId: detected.event_id };
     rulebook.addLearned(rule);
+    if (!persistRule) return { leakEventId: detected.event_id, ruleAdded: true, ruleId };
     writer.append({
       type: "LearnedRuleAdded",
       run_id: null,

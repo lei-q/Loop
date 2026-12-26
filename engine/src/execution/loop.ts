@@ -972,7 +972,10 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         if (leak) {
           stats.leaks++;
           const notified = await deps.notifier.leak(leak.notification);
-          handleLeak(leak, { runId: task.runId, scope: task.scope, deviceId: task.deviceId, actionRequestedEventId: req.event_id, actionExecutedEventId: exe.event_id }, deps.rulebook, deps.writer, notified);
+          handleLeak(leak, {
+            runId: task.runId, scope: task.scope, deviceId: task.deviceId,
+            actionRequestedEventId: req.event_id, actionExecutedEventId: exe.event_id,
+          }, deps.rulebook, deps.writer, notified, task.origin !== "shadow");
           // handleLeak 直接向本运行写入了 LeakDetected，聚合需要同步
           rec.catchUp();
           if (deps.strictTrial) return finish(deps, rec, "fail", "只读复验检测到异常", null, stats);

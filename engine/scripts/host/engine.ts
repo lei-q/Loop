@@ -582,7 +582,7 @@ export class Engine {
   }
 
   private async run(req: RunStartRequest, signal: AbortSignal, trial?: SkillTrial): Promise<void> {
-    const prep = this.prepare(req.runId, req.deviceId);
+    const prep = this.prepare(req.runId, req.deviceId, req.origin);
     const { task, hit } = this.buildTask(req, prep.knowledge);
     const recall = this.recallFor(req, hit);
     const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(req.targetApp ?? hit?.playbook.app ?? null, task);
@@ -702,11 +702,11 @@ export class Engine {
   // 运行：准备、执行、续跑、待确认
   // -------------------------------------------------------------------------
 
-  private prepare(runId: string, deviceId: string): Prepared {
+  private prepare(runId: string, deviceId: string, origin?: RunStartRequest["origin"]): Prepared {
     const root = join(this.hello!.dataDir, "trajectory");
     const writer = new TrajectoryWriter({ root });
     const knowledge = KnowledgeStore.open(join(this.hello!.dataDir, "knowledge"));
-    const rulebook = this.rulebook!;
+    const rulebook = origin === "shadow" ? this.rulebook!.forShadowRun() : this.rulebook!;
     const observable = new RpcObserver(this.endpoint, deviceId, this.hooks.rpcTimeoutMs);
     const executor = new RpcExecutor(this.endpoint, deviceId, runId, this.hello!.primitiveManifest, this.hooks.rpcTimeoutMs);
     const gateway = new PrimitiveGateway(
@@ -1051,7 +1051,7 @@ export class Engine {
       pendingActionId: started.pending_action_id,
       demonstrationRunId: null,
     };
-    const prep = this.prepare(runId, req.deviceId);
+    const prep = this.prepare(runId, req.deviceId, req.origin);
     const { task, hit } = this.buildTask(req, prep.knowledge);
     // 当时是哪种模式就按哪种续：不能因为今天命中了可信 playbook 就换掉
     task.mode = started.mode;

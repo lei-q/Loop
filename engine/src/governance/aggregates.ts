@@ -56,6 +56,12 @@ export class RuleBook {
     for (const r of learned) this.addLearned(r);
   }
 
+  /** 影子评测沿用现有守卫与签名热更新，新规则只在本次评测内生效。 */
+  forShadowRun(): RuleBook {
+    this.refreshConstitution();
+    return new RuleBook(this.constitution, this.learnedRules(), this.reload);
+  }
+
   /** 使用前检查签名快照。更新失败不触碰现行规则和习得规则。 */
   refreshConstitution(): number {
     if (!this.reload) return this.generation;

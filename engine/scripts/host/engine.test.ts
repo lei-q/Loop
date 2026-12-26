@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream";
 import type { Planner } from "../../src/execution/loop.ts";
 import { assertMessage, PROTOCOL_VERSION, validate, message } from "../../src/shared/protocol.ts";
 import { RPC_ERRORS, RpcEndpoint, RpcError } from "../../src/shared/rpc.ts";
-import { TrajectoryWriter } from "../../src/trajectory/writer.ts";
+import { readScopeStream, TrajectoryWriter } from "../../src/trajectory/writer.ts";
 import type { Scope } from "../../src/trajectory/events.ts";
 import { FakeBackend, HostFloor, type DeviceBackend } from "./backend.ts";
 import { ProcessedLedger } from "../../src/evolution/evolver.ts";
@@ -275,6 +275,37 @@ describe("假宿主 × 引擎：握手与运行", () => {
     } });
     t.after(() => rmSync(conn.dataDir, { recursive: true, force: true }));
     assert.equal(conn.reply["schemaVersion"], 1);
+  });
+
+  test("影子评测保留告警与当次保护，搜索后出现已有关注状态不污染后续试次", async (t) => {
+    const pkg = "com.ss.android.ugc.aweme";
+    const frame = (status: string) => ({
+      package: pkg, activity: ".SearchResultActivity",
+      treeXml: '<hierarchy><node package="' + pkg + '" bounds="[0,0][1080,2400]">' +
+        '<node text="搜索" clickable="true" bounds="[100,200][500,300]"/>' +
+        '<node text="' + status + '" bounds="[400,900][800,1000]"/></node></hierarchy>',
+    });
+    const backend = new FakeBackend({ screens: [frame("搜索历史"), frame("已关注")] });
+    const planner: Planner = { async next(view) {
+      if (view.lastDecision?.verdict === "block") return { kind: "give_up", reason: "已拦截" };
+      if (view.task.runId === "second" && view.lastExecution?.ok) return { kind: "claim_done", evidence: "已搜索" };
+      return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {},
+        target: { text: "搜索", bounds: [100, 200, 500, 300] }, targetKey: "搜索", inverse: null } };
+    } };
+    const conn = await connect({ backend, planner });
+    t.after(() => rmSync(conn.dataDir, { recursive: true, force: true }));
+    for (const runId of ["first", "second"]) {
+      await conn.host.request("run.start", { runId, deviceId: "fake-device", scope: { kind: "account", account_id: "fake" },
+        origin: "shadow", readOnly: true, taskText: "搜索账号", targetApp: pkg, budget: { maxSteps: 2 } });
+      await conn.nextFinished();
+      if (runId === "first") {
+        assert.equal(conn.actRequests.length, 1);
+        assert.ok(conn.events.some(e => e.type === "LeakDetected"));
+        assert.ok(conn.events.some(e => e.type === "GuardDecided" && e.payload.verdict === "block"));
+      }
+    }
+    assert.equal(conn.actRequests.length, 2);
+    assert.equal(readScopeStream(join(conn.dataDir, "trajectory"), { kind: "user" }).events.length, 0);
   });
 
   test("握手后的同一次运行使用新签名规则，拦截发生在 device.act 前", async (t) => {
