@@ -38,12 +38,17 @@ export class ModelRouter {
     return this.cfg.consent.uiTree;
   }
 
+  /** Escalation is opt-in. A default model is never treated as a second route. */
+  canEscalate(role: "advisor" | "fallback"): boolean {
+    return !!this.cfg.roles[role] && (this.mayShareUiTree || this.canSeeScreens(role));
+  }
+
   async call(role: ModelRole, req: ModelRequest, beforeAttempt?: () => void): Promise<ModelResponse> {
     const resolved = resolveRole(this.cfg, role);
     if (!resolved) return fail("", `角色 ${role} 没有配置模型`, 0, false);
     const { role: rc, endpoint } = resolved;
     const parts = this.canSeeScreens(role) ? req.parts : req.parts.filter((p) => p.type !== "image");
-    const key = `${rc.endpoint}\u0000${rc.model}`;
+    const key = role;
     let client = this.clients.get(key);
     if (!client) {
       client = this.factory(endpoint, rc);

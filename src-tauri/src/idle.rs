@@ -64,6 +64,11 @@ pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             }
             continue;
         };
+        if budget > 0 && part.dir.join("evolution/reflections-pending.json").metadata().is_ok_and(|m| m.len() > 2)
+            && let Err(error) = reflect(engine, &part.dir, None).await
+        {
+            log::warn!("恢复后台反思：{error:#}");
+        }
         // 空闲维护合并成一次短生命周期的引擎进程：技能库整理（P3）+ 失败研究（P4）+ 复验队列。
         // 技能库维护不占空闲学习预算；失败研究按引擎侧 24 小时间隔门控；预算为 0 时不取队列。
         let queue_limit = (budget > 0).then(|| u32::try_from(budget).unwrap_or(u32::MAX));
@@ -155,6 +160,25 @@ pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         }
     }
     config.map(|_| ()).map_err(anyhow::Error::msg)
+}
+
+pub(crate) async fn reflect(engine: &Engine, data: &std::path::Path, account: Option<&str>) -> anyhow::Result<()> {
+    loop_core::billing::check(&engine.store, account, crate::engine::BUDGET_TZ_MIN)?;
+    let settings = crate::phone_engine_settings::load(&engine.paths.settings).map_err(anyhow::Error::msg)?;
+    let Some(config) = crate::phone_engine_settings::resolve(&settings, &crate::phone_engine_settings::default_root())
+        .map_err(anyhow::Error::msg)? else { return Ok(()) };
+    let rate = exchange_rate(&settings);
+    for call in engine_host::reflect_pending(&config.root, &config.routes, data).await? {
+        let usage = loop_core::agent::Usage {
+            input_tokens: Some(call.input as i64),
+            output_tokens: Some(call.output as i64),
+            cached_tokens: None,
+        };
+        loop_core::runlog::record_call(&engine.store, account, None, None, "phone_reflection",
+            &call.model, Some(&usage), call.cost * rate, call.ms)?;
+        if !call.ok { log::warn!("手机任务反思调用失败，费用已记录"); }
+    }
+    Ok(())
 }
 
 fn priced_decision(routes: &serde_json::Value) -> bool {

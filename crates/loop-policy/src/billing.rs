@@ -144,6 +144,7 @@ pub struct BillingView {
 pub fn cap_label(cap: &str) -> &'static str {
     match cap {
         "phone" => "手机操作",
+        "phone_reflection" => "手机任务复盘",
         "locate" => "看懂屏幕 · 找按钮、App 改版后自动适应",
         "triage" => "看懂屏幕 · 弹窗、走错页时自己恢复",
         "extract" => "读出内容",

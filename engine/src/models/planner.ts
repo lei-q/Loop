@@ -101,7 +101,9 @@ export class ModelPlanner implements Planner {
     const hist = this.history.get(key) ?? (view.attempt > 1 ? [...(this.history.get(`${view.subgoal.id}#${view.attempt - 1}`) ?? [])] : []);
     const obs = view.observation;
     const elements = this.router.mayShareUiTree ? (obs.elements ?? []) : [];
-    const png = this.router.canSeeScreens("execution_decision") ? (obs.raw?.png ?? null) : null;
+    const interactive = view.task.trigger !== "revalidation" && view.task.origin !== "shadow";
+    let role: "execution_decision" | "advisor" | "fallback" = interactive && view.recovery && !view.closing &&
+      this.router.canEscalate("advisor") ? "advisor" : "execution_decision";
 
     let note: string | null = null;
     // 双列结果可能惯性滚过整行。只在刚才上滑成功且同页断档时回滑一次。
@@ -137,12 +139,14 @@ export class ModelPlanner implements Planner {
     let compacted = false;
     for (let i = 0; i <= this.retries; i++) {
       if (view.canPlan && !view.canPlan()) return { kind: "give_up", reason: "规划已中止或预算用尽" };
+      const png = this.router.canSeeScreens(role) ? (obs.raw?.png ?? null) : null;
       const parts: Part[] = [{ type: "text", text: describe(view, hist, elements, note, this.router.mayShareUiTree, !!png, this.memory?.block ?? null, budget, this.skills?.block ?? null) }];
       if (png) parts.push({ type: "image", data: png, mimeType: "image/png" });
       const system = this.allowLongPress ? SYSTEM_PROMPT + "\n需要长按时用 long_press，用 element 或 locator 选择可长按控件。" : SYSTEM_PROMPT;
-      const res = await this.router.call("execution_decision", { system, parts });
+      const advice = role === "advisor" ? "\n请独立核对最近失败的路径和缺失证据，选择不同且仍在原任务范围内的下一步。" : "";
+      const res = await this.router.call(role, { system: system + advice, parts });
       view.recordModelCall({
-        role: "execution_decision",
+        role,
         model: res.model,
         input_summary: `子目标 ${key}；截图：${png ? "有" : "无"}；元素 ${elements.length} 个${this.memory ? `；长期记忆 ${this.memory.count} 条` : ""}${this.skills ? `；可用技能 ${this.skills.count} 条` : ""}${compacted ? "；上下文压缩后重试" : ""}${note ? `；重问：${note}` : ""}`,
         output: res.ok ? res.text : `错误：${res.error}`,
@@ -153,6 +157,11 @@ export class ModelPlanner implements Planner {
       });
       if (!res.ok) {
         const kind = res.errorKind ?? classifyModelError(res.error ?? "", { timedOut: res.timedOut }).kind;
+        if (interactive && role !== "fallback" && i < this.retries &&
+            ["rate_limit", "overloaded", "server_error", "timeout", "quota"].includes(kind) && this.router.canEscalate("fallback")) {
+          role = "fallback";
+          continue;
+        }
         // 上下文超限：把提示词预算减半后重试一次（不把主任务杀掉）
         if (kind === "context_overflow" && !compacted && i < this.retries) {
           compacted = true;

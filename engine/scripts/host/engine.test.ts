@@ -80,6 +80,7 @@ const MODEL_ROUTES = {
 };
 
 interface HarnessOptions {
+  deferred?: boolean;
   longPress?: boolean;
   waitUntil?: (params: unknown) => unknown;
   dataDir?: string;
@@ -182,7 +183,7 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
     protocolVersion: PROTOCOL_VERSION,
     hostVersion: "test",
     deviceIds: ["fake-device"],
-    primitiveManifest: ["act.tap", ...(opts.waitUntil ? ["device.waitUntil"] : []), ...(opts.longPress ? ["act.longPress"] : [])],
+    primitiveManifest: ["act.tap", ...(opts.deferred ? ["memory.reflectPending"] : []), ...(opts.waitUntil ? ["device.waitUntil"] : []), ...(opts.longPress ? ["act.longPress"] : [])],
     safetyFloor: { commitWords: [], humanOnlyKinds: [], taintedPolicy: true },
     modelRoutes: opts.modelRoutes ?? MODEL_ROUTES,
     dataDir,
@@ -367,7 +368,7 @@ describe("假宿主 × 引擎：握手与运行", () => {
   test("握手应答符合契约，运行从 RunStarted 走到 RunFinished", async () => {
     const { reply, events, fin } = await runOnce();
     assert.equal(typeof reply["kernelVersion"], "string");
-    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch", "android.exploreSearch"]);
+    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch", "android.exploreSearch", "memory.reflectPending"]);
     assert.equal(events[0]?.type, "RunStarted");
     // ReuseRecorded 是回写结果，不属于运行轨迹；看轨迹最后一条是不是结束
     assert.equal(events.filter((e) => e.type !== "ReuseRecorded").at(-1)?.type, "RunFinished", "最后一条轨迹事件是结束");
@@ -1141,6 +1142,30 @@ describe("桌面对话：核验与学习", () => {
     assert.equal(d.knowledge().playbook(pb.id)!.outcomes.length, 5);
   });
 
+  test("桌面先回报执行费用，重启后反思按运行领取一次并单独记费", async t => {
+    const d = desktop(t);
+    const roles = d.modelRoutes.roles as Record<string,unknown>;
+    roles.learning = roles.execution_decision;
+    const options = {dataDir:d.dataDir,modelRoutes:d.modelRoutes,useModel:true,deferred:true};
+    const conn = await connect(options);
+    d.answers.push(tap,done,pass,{operations:[{target:"memory",action:"add",text:"搜索入口在顶部"}]});
+    await conn.host.request("run.start",{runId:"deferred",deviceId:"fake-device",scope:{kind:"account",account_id:"fake"},
+      taskText:"打开设置",targetApp:"com.demo.app",origin:"chat",budget:{maxSteps:6}});
+    const fin = await conn.nextFinished();
+    assert.equal(fin["cost"],0.003);
+    assert.equal(d.requests.length,3);
+    assert.equal(fin["learningPending"],true);
+    const resumed = await connect(options);
+    const consume = () => resumed.host.request("memory.reflectPending",{}) as Promise<{calls:{cost:number;model:string}[]}>;
+    const [a,b] = await Promise.all([consume(),consume()]);
+    const calls = [...a.calls,...b.calls];
+    assert.equal(calls.length,1);
+    assert.equal(calls[0]?.cost,0.001);
+    assert.equal((await consume()).calls.length,0);
+    assert.equal(d.requests.length,4);
+    assert.equal(MemoryStore.open(join(d.dataDir,"memory")).list()[0]?.text,"搜索入口在顶部");
+  });
+
   test("配置了 learning 角色：运行后反思把记忆写进 dataDir/memory；没配就不反思", async (t) => {
     const d = desktop(t);
     (d.modelRoutes.roles as Record<string, unknown>).learning = { endpoint: "local", model: "test-model", vision: false };
@@ -1152,6 +1177,19 @@ describe("桌面对话：核验与学习", () => {
     assert.equal(memory.list("memory")[0]!.text, "设置入口在「我」页");
     assert.equal(memory.list("memory")[0]!.app, "com.example");
     assert.equal(d.requests.length, 4, "规划 2 次 + 裁判 1 次 + 反思 1 次");
+  });
+
+  test("证据不足时只补读一次再裁决，不重放设备动作", async t => {
+    const d = desktop(t);
+    d.answers.push(tap, done, {verdict:"uncertain",reason:"缺少终点标题"}, pass);
+    const {fin,actRequests,events} = await d.run("reread");
+    assert.equal(fin["outcome"],"success");
+    assert.equal(actRequests.length,1);
+    assert.equal(d.requests.length,4);
+    assert.match(d.requests[3]!,/缺少终点标题/);
+    assert.equal(fin["cost"],0.004);
+    const first = events.findIndex(e => e.type === "ModelCalled" && e.payload["role"] === "judging");
+    assert.ok(first >= 0 && events.slice(first + 1).some(e => e.type === "ObservationTaken"));
   });
 
   test("裁判否定、拿不准或不可用：自报与运行终态区分，不产生经验", async (t) => {
@@ -1184,6 +1222,20 @@ describe("桌面对话：核验与学习", () => {
     d.answers.push(tap, done, pass);
     assert.equal((await d.run("vision")).fin["outcome"], "success");
     assert.ok(d.requests.at(-1)!.includes(d.frame));
+  });
+
+  test("最后一次点击用完动作预算仍可读屏验收，禁止再派发动作", async t => {
+    const d = desktop(t);
+    d.answers.push(tap, done, pass);
+    const reached = await d.run("last-action", "chat", {maxSteps:1});
+    assert.equal(reached.fin["outcome"], "success");
+    assert.equal(reached.actRequests.length, 1);
+    assert.equal(reached.fin["steps"], 1);
+    assert.equal(d.requests.length, 3);
+    d.answers.push(tap, tap);
+    const over = await d.run("last-action-block", "chat", {maxSteps:1});
+    assert.equal(over.fin["outcome"], "aborted");
+    assert.equal(over.actRequests.length, 1);
   });
 
   test("预算耗尽后不能再请求核验或把自报当成功", async (t) => {

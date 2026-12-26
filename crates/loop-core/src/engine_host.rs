@@ -1453,6 +1453,9 @@ async fn run_engine<P: Phone>(
         device.revalidation_cost = cost.cloned();
     }
     let mut primitives = policy.primitives().to_vec();
+    if matches!(origin, RunOrigin::Chat { errand_id: Some(_), .. }) {
+        primitives.push("memory.reflectPending");
+    }
     if matches!(origin, RunOrigin::Chat { .. }) && !read_only {
         primitives.push("act.longPress");
         if matches!(package, "com.xingin.xhs" | "com.ss.android.ugc.aweme")
@@ -1729,6 +1732,10 @@ async fn ask_engine_once(
             }
             match msg.get("id").and_then(Value::as_u64) {
                 Some(1) => {
+                    if method == "memory.reflectPending" {
+                        anyhow::ensure!(msg["result"]["capabilities"].as_array()
+                            .is_some_and(|caps| caps.iter().any(|cap| cap == method)), "引擎不支持后台反思");
+                    }
                     if method == "knowledge.inventory" {
                         anyhow::ensure!(supports_inventory(&msg), "请升级手机引擎后查看应用知识");
                     }
@@ -1761,6 +1768,29 @@ fn supports_android_plan(hello: &Value, params: &Value) -> bool {
             && (params["operation"] != "explore_search" || caps.iter().any(|cap| cap == "android.exploreSearch"))
             && (params["operation"] != "category" || caps.iter().any(|cap| cap == "android.category"))
     })
+}
+
+#[derive(serde::Deserialize)]
+pub struct ReflectionCall {
+    pub model: String,
+    pub cost: f64,
+    pub input: u64,
+    pub output: u64,
+    pub ms: u64,
+    pub ok: bool,
+}
+
+/// One queued reflection per invocation. This worker has no access to a device.
+pub async fn reflect_pending(root: &Path, routes: &Value, data: &Path) -> Result<Vec<ReflectionCall>> {
+    let reply = tokio::time::timeout(
+        Duration::from_secs(150),
+        ask_engine_once(root, routes, data, "", "memory.reflectPending", json!({})),
+    ).await.context("后台反思超时")??;
+    let calls: Vec<ReflectionCall> = serde_json::from_value(reply["calls"].clone())?;
+    anyhow::ensure!(calls.len() <= 1 && calls.iter().all(|call| call.cost.is_finite()
+        && call.cost >= 0. && call.input <= i64::MAX as u64 && call.output <= i64::MAX as u64
+        && call.ms <= i64::MAX as u64), "后台模型用量无效");
+    Ok(calls)
 }
 
 fn supports_inventory(hello: &Value) -> bool {
@@ -4727,6 +4757,26 @@ exec sleep 15
         assert_eq!(summary["reuseFeedback"]["recorded"], "success", "{summary}");
         assert_eq!(summary["reuseFeedback"]["playbookId"], "pb-1");
         assert!(output.0.join("host-audit.jsonl").is_file());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_reflection_reports_separate_usage() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let engine = dir.0.join("loop-engine");
+        std::fs::write(&engine, r##"#!/bin/sh
+read -r hello
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1,"capabilities":["memory.reflectPending"]}}'
+read -r req
+case "$req" in *'"method":"memory.reflectPending"'*) ;; *) exit 3;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"calls":[{"runId":"r","model":"learner","cost":0.02,"input":10,"output":5,"ms":20,"ok":true}]}}'
+"##)?;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+        let calls = reflect_pending(&dir.0, &json!({}), &dir.0).await?;
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0].cost, calls[0].input, calls[0].output), (0.02, 10, 5));
         Ok(())
     }
 

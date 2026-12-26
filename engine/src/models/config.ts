@@ -48,7 +48,7 @@ export interface ModelsConfig {
 
 export class ModelConfigError extends Error {}
 
-const ROLES: readonly (ModelRole | "default")[] = ["default", "execution_decision", "page_recognition", "guard_judgment", "learning", "judging", "evolution"];
+const ROLES: readonly (ModelRole | "default")[] = ["default", "execution_decision", "advisor", "fallback", "page_recognition", "guard_judgment", "learning", "judging", "evolution"];
 
 /** 校验配置；任何问题都抛 ModelConfigError，消息里不包含 API Key。 */
 export function parseModelsConfig(raw: unknown): ModelsConfig {

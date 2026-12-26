@@ -33,7 +33,7 @@ export function withSnapshot<T>(dir: string, work: (writes: Map<string, string>)
     const project = () => {
       for (const { file, content } of db.prepare("SELECT file, content FROM pending").all()) {
         if (typeof file !== "string" || !/^[a-zA-Z0-9_.-]+\.jsonl?$/.test(file) || typeof content !== "string") {
-          throw new Error("知识快照文件无效");
+          throw new Error("快照文件无效");
         }
         const path = join(dir, file);
         if (file === "admissions.jsonl") {

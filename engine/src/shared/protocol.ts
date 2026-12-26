@@ -193,6 +193,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
       demonstrationRunId: { type: nullable(S()), optional: true },
     },
   },
+  { name: "memory.reflectPending", direction: "host->engine", fields: {} },
   { name: "run.stop", direction: "host->engine", fields: { runId: { type: S() }, reason: { type: S() } } },
   {
     name: "android.plan", direction: "host->engine",
@@ -464,9 +465,14 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     fields: { path:{type:S()}, body:{type:S()}, at:{type:S()}, keyId:{type:S()}, signature:{type:S()} },
   },
   {
+    name: "memory.reflectPending.reply", direction: "engine->host",
+    fields: { calls: { type: arr(obj({ runId:{type:S()}, model:{type:S()}, cost:{type:N}, input:{type:N}, output:{type:N}, ms:{type:N}, ok:{type:B} })) } },
+  },
+  {
     name: "run.finished",
     direction: "engine->host",
     fields: {
+      learningPending: {type:B,optional:true},
       runId: { type: S() },
       outcome: { type: S(["success", "fail", "partial", "aborted"]) },
       result: { type: S() },

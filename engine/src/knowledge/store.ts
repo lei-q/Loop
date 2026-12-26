@@ -1,6 +1,6 @@
 import { edgeDependencies, edgeVersion, nodeVersion, playbookVersion, revision, verifyEnvironment, type VerifiedEnvironment } from "./revision.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { readJson, readSnapshot, withSnapshot } from "./persistence.ts";
+import { readJson, readSnapshot, withSnapshot } from "../shared/persistence.ts";
 import { join } from "node:path";
 import type { PageKind } from "../shared/page-kind.ts";
 

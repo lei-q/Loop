@@ -189,6 +189,8 @@ export interface PlannerView {
   pendingAction: PendingAction | null;
   /** 循环给规划方的反馈，例如“声明完成但验收规则不满足”。 */
   feedback: string | null;
+  recovery?: "cycle" | "stuck";
+  closing?: boolean;
   decision?: string;
   /** 以往经验：这个页面上对这类任务走过弯路的动作（负向标注），只作提示、不禁止。 */
   hints?: string[];
@@ -296,7 +298,9 @@ export interface LoopDeps {
   /** 桌面用户停止时丢弃尚未执行的规划；命令行 Ctrl-C 保留原有步边界。 */
   discardLatePlan?: boolean;
   /** 仅对自报完成做独立核验，不参与动作、草稿或人工确认。 */
-  verifyCompletion?(record: PlannerView["recordModelCall"], stopped: () => boolean): Promise<{ pass: boolean; reason: string }>;
+  verifyCompletion?(record: PlannerView["recordModelCall"], stopped: () => boolean, missing?: string): Promise<{
+    pass: boolean; reason: string; uncertain?: boolean; unavailable?: boolean;
+  }>;
 }
 
 export interface RunResult {
@@ -340,13 +344,14 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
   const runStartedAt = deps.now();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   /** 整条运行实际执行的设备动作数（含各子目标、各尝试）。 */
-  let actionsTaken = 0;
+  let actionsTaken = opts.resume?.run.executedSteps ?? 0;
   const submitted = new Set<string>();
   const stats: Stats = { leaks: 0, assisted: 0, claims: [], cost: 0 };
   /** 超出硬预算时返回原因；没超返回 null。 */
-  const budgetHit = (): string | null => {
+  const actionsExhausted = () => budget?.maxSteps !== undefined && actionsTaken >= budget.maxSteps;
+  const budgetHit = (includeActions = true): string | null => {
     if (!budget) return null;
-    if (budget.maxSteps !== undefined && actionsTaken >= budget.maxSteps) return `步数已达上限 ${budget.maxSteps}`;
+    if (includeActions && actionsExhausted()) return `步数已达上限 ${budget.maxSteps}`;
     if (budget.maxCostCny !== undefined && stats.cost >= budget.maxCostCny) return `花费已达上限 ${budget.maxCostCny}`;
     if (budget.maxMinutes !== undefined && deps.now() - runStartedAt >= budget.maxMinutes * 60_000) return `用时已达上限 ${budget.maxMinutes} 分钟`;
     return null;
@@ -444,6 +449,9 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     /** 这个子目标里被守卫拦下的点击位置（页面 + 控件范围）：换编号、坐标或标签再点同一个位置都不执行。 */
     const blockedSpots: Array<{ page: string; bounds: [number, number, number, number] }> = [];
     const pageKey = (o: Observation) => `${o.package}/${o.activity ?? ""}/${o.list?.page ?? ""}`;
+    const transitions: string[] = [];
+    let lastCycle: string | undefined;
+    let recovery: PlannerView["recovery"];
     for (let attempt = 1; attempt <= attempts && !accepted; attempt++) {
       const sgId = freshId(attempt === 1 ? spec.id : `${spec.id}#${attempt}`);
       if (attempt > 1 && rec.run.mode === "execution") {
@@ -471,9 +479,12 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       const popupTried = new Set<string>();
       /** 上一个动作失败过：允许顺手关广告 / 更新提示。用一次即失效。 */
       let dismissAllowed = false;
-      for (let step = 0; step < maxSteps; step++) {
+      // One observation/claim on the final action's frame. Never grant another dispatch.
+      const canClose = () => actionsExhausted() && !!carried && task.trigger !== "revalidation";
+      for (let step = 0; step < maxSteps || canClose(); step++) {
         // 硬预算：超了先收尾再结束，不半路丢弃运行（契约 §3.1）
-        const over = budgetHit();
+        const closing = canClose();
+        const over = budgetHit(!closing);
         if (over !== null) {
           rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "report", reason: `预算用尽：${over}` } });
           return finish(deps, rec, "aborted", "budget_exceeded", null, stats);
@@ -539,7 +550,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         if (deps.strictTrial && (obs.popup || obs.popupDismiss)) return finish(deps, rec, "fail", "复验遇到弹窗", null, stats);
         const swiped = oneSwipe && rec.run.swipeCount(spec.id) > 0;
         if (swiped) feedback = [feedback, "本次要求的滑动已成功执行一次，即使列表未变化也不要再滑。根据当前可见内容回答；不能确定的如实说明。"].filter(Boolean).join("；");
-        const popup = skipped ? null : popupToClose(obs, dismissAllowed, popupTried);
+        if (closing) feedback = [feedback, "动作次数已用完。只核对当前画面和已有证据，已达标用 done，仍有缺项用 partial 报告进展。"].filter(Boolean).join("；");
+        const popup = skipped || closing ? null : popupToClose(obs, dismissAllowed, popupTried);
         let s: Step;
         if (popup) {
           dismissAllowed = false;
@@ -547,6 +559,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           s = { kind: "act", action: popupTap(popup) };
         } else {
           s = await deps.planner.next({
+            recovery,
+            closing,
             task,
             subgoal: spec,
             decision: userChoice,
@@ -570,7 +584,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
               rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
                 payload: { step: "replan", replay, reason, ...(landingMismatch ? { landing_mismatch: true } : {}) } });
             },
-            canPlan: () => !deps.signal?.aborted && !budgetHit(),
+            canPlan: () => !deps.signal?.aborted && !budgetHit(!closing),
             recordModelCall: (p) => {
               stats.cost += p.cost;
               rec.record({ type: "ModelCalled", source: "execution", causation_id: null, subgoal_id: sgId, payload: { ...p, input_refs: lastObsRefs } });
@@ -582,7 +596,13 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         if ((deps.discardLatePlan || task.trigger === "revalidation") && deps.signal?.aborted) {
           return finish(deps, rec, "aborted", "cancelled", null, stats);
         }
-        if (task.trigger === "revalidation" && budgetHit()) return finish(deps, rec, "aborted", "budget_exceeded", null, stats);
+        if ((task.trigger === "revalidation" || closing) && budgetHit(!closing)) return finish(deps, rec, "aborted", "budget_exceeded", null, stats);
+        if (closing && s.kind !== "claim_done" && s.kind !== "partial") {
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
+            payload: { step: "report", reason: "预算用尽：" + budgetHit() } });
+          return finish(deps, rec, "aborted", "budget_exceeded", null, stats);
+        }
+        recovery = undefined;
         feedback = null;
         // A skipped proposal only allows a report. Even an erroneous replan cannot replay the declined operation.
         if (s.kind === "partial" || (skipped && s.kind !== "claim_done")) {
@@ -1007,6 +1027,29 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           continue;
         }
 
+        // An A-B-A or A-B-C-A route may change every frame without gaining evidence.
+        // Compare two complete traversals, including item identities and collected fields.
+        if (result.ok && changed && !feedMs && !a.commit && !commitKey && !deps.strictTrial &&
+            ["act.tap", "act.back", "act.home", "act.launch", "act.deeplink", "act.swipe"].includes(a.primitive)) {
+          const transition = createHash("sha256").update(JSON.stringify([
+            before, a.primitive, a.target, a.args, screenSignature(after), ranked?.progress, seen.size,
+          ])).digest("hex");
+          transitions.push(transition);
+          if (transitions.length > 8) transitions.shift();
+          const size = [2, 3, 4].find(n => transitions.length >= 2 * n &&
+            transitions.slice(-n).every((key, i) => key === transitions[transitions.length - 2 * n + i]));
+          if (size && !actionsExhausted()) {
+            const cycle = transitions.slice(-size).sort().join(":");
+            const route = trail.slice(-size).map(step => step.label || step.primitive).join(" → ");
+            const reason = "已重复走过相同路线且没有新证据：" + route + "。请核对缺项，换一条路径；若无法继续请报告已有进展。";
+            rec.record({ type:"Escalated", source:"execution", causation_id:null, subgoal_id:sgId, payload:{step:"replan",reason} });
+            if (lastCycle === cycle) return finish(deps, rec, "fail", "换路后仍在重复相同操作，已停止。", null, stats);
+            lastCycle = cycle;
+            recovery = "cycle";
+            feedback = reason;
+          }
+        } else if (a.primitive !== "act.wait") transitions.length = 0;
+
         // 卡死检测：连续多个动作界面都没变化，说明在原地打转，结束本次尝试。
         // 清空输入框、等待加载是准备动作，本来就不立刻改画面，不算「停滞」（真机 dy.search_stop：两次清空 + 一次搜索被凑成 3 次误判卡死）
         const preparatory = a.primitive === "act.clear_input" || a.primitive === "act.wait";
@@ -1016,6 +1059,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: stuckReason } });
           if (!stuckRecoveryUsed) {
             stuckRecoveryUsed = true;
+            recovery = "stuck";
             feedback = stuckReason;
             noChange = 0;
             continue;
@@ -1095,15 +1139,21 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     if (!accepted) return finish(deps, rec, "fail", subgoalFailedReason(spec.id, failureReason), null, stats);
   }
   if (deps.verifyCompletion && stats.claims.length > 0) {
-    const stopped = () => !!deps.signal?.aborted || budgetHit() !== null;
+    const stopped = () => !!deps.signal?.aborted || budgetHit(false) !== null;
     const stop = () => finish(deps, rec, "aborted", deps.signal?.aborted ? "cancelled" : "budget_exceeded", null, stats);
     if (stopped()) return stop();
-    const verdict = await deps.verifyCompletion((p) => {
+    const record: PlannerView["recordModelCall"] = p => {
       stats.cost += p.cost;
       rec.record({ type: "ModelCalled", source: "execution", causation_id: null, subgoal_id: null, payload: { ...p, input_refs: lastObsRefs } });
-    }, stopped);
+    };
+    let verdict = await deps.verifyCompletion(record, stopped);
+    if (verdict.uncertain && !stopped()) {
+      const frame = await observe(null);
+      if (isCaptureScreen(frame)) return finish(deps,rec,"fail","capture_screen_blocked",null,stats);
+      if (!stopped()) verdict = await deps.verifyCompletion(record, stopped, verdict.reason);
+    }
     if (stopped()) return stop();
-    stats.verification = verdict.pass ? "passed" : "failed";
+    if (!verdict.uncertain && !verdict.unavailable) stats.verification = verdict.pass ? "passed" : "failed";
     if (!verdict.pass) return finish(deps, rec, "fail", `完成核验未通过：${verdict.reason}`, null, stats);
     return finish(deps, rec, "success", stats.claims.at(-1)!.evidence || verdict.reason, null, stats);
   }

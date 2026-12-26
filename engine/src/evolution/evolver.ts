@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { inconclusive, failedAfterReplay } from "../trajectory/learning-evidence.ts";
 import { matchesStep } from "../knowledge/revision.ts";
 import { basename, dirname, join } from "node:path";
-import { readJson, readSnapshot, withSnapshot } from "../knowledge/persistence.ts";
+import { readJson, readSnapshot, withSnapshot } from "../shared/persistence.ts";
 import type { AdmissionResult, KnowledgeStore } from "../knowledge/store.ts";
 import { observedProfiles } from "../knowledge/page-profile.ts";
 import type { Scope } from "../trajectory/events.ts";
@@ -46,8 +46,9 @@ interface LedgerEntry {
 
 interface DeferredReview {
   at: string;
-  kind: "review" | "attribution" | "research";
-  reason: "unconfigured" | "unavailable";
+  kind: "review" | "attribution" | "research" | "reflection";
+  reason: "unconfigured" | "unavailable" | "queued";
+  route?: string;
 }
 
 /** 已处理过的运行：保证同一次运行只入库一次（否则成功次数会被重复计入置信度）。 */
@@ -77,13 +78,18 @@ export class ProcessedLedger {
     return Object.hasOwn(this.pending, runId) ? this.pending[runId] : undefined;
   }
 
-  defer(runIds: string[], kind: DeferredReview["kind"], reason: DeferredReview["reason"], now: number) {
+  pendingFor(route: string): string[] {
+    return Object.entries(this.pending).filter(([,item]) => item.route === route && item.kind === "reflection")
+      .sort(([,a],[,b]) => a.at.localeCompare(b.at)).map(([id]) => id);
+  }
+
+  defer(runIds: string[], kind: DeferredReview["kind"], reason: DeferredReview["reason"], now: number, route?: string) {
     if (!runIds.length) return;
     this.pending = withSnapshot(dirname(this.file), writes => {
       const entries = new Map(Object.entries(readJson<Record<string, DeferredReview>>(this.pendingFile, {})));
       const done = readJson<Record<string, LedgerEntry>>(this.file, {});
       for (const id of runIds) {
-        if (!Object.hasOwn(done, id)) entries.set(id, { kind, reason, at: new Date(now).toISOString() });
+        if (!Object.hasOwn(done, id)) entries.set(id, { kind, reason, at: new Date(now).toISOString(), ...(route ? {route} : {}) });
       }
       const pending = Object.fromEntries(entries);
       writes.set(basename(this.pendingFile), JSON.stringify(pending, null, 2));

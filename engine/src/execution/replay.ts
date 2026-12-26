@@ -89,6 +89,7 @@ export class ReplayPlanner implements Planner {
     this.lastIssued = null;
     this.navigating = false;
     const step = steps[this.replayed];
+    if (view.closing || view.recovery) return this.handover(view);
     if (!step) return this.handover(view);
     if (step.from && !this.replayed && navigator && node !== step.from) {
       const nav = this.navigateToStart(o, node);

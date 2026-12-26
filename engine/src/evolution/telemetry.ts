@@ -98,7 +98,7 @@ function runUsage(events: readonly AnyTrajectoryEvent[]): RunUsage {
         landing = undefined;
         break;
       case "ModelCalled":
-        if (event.payload.role === "execution_decision") {
+        if (["execution_decision", "advisor", "fallback"].includes(event.payload.role)) {
           usage.decisionCalls++;
           for (const item of deviations) item.modelFallback = true;
           deviations.clear();

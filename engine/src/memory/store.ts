@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { readSnapshot, withSnapshot } from "../shared/persistence.ts";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -117,6 +118,10 @@ export class MemoryStore {
 
   static open(dir: string, opts: { limits?: Partial<MemoryLimits> } = {}): MemoryStore {
     const limits = { ...DEFAULT_MEMORY_LIMITS, ...(opts.limits ?? {}) };
+    return readSnapshot(dir, () => new MemoryStore(dir, limits, MemoryStore.load(dir)));
+  }
+
+  private static load(dir: string): MemoryEntry[] {
     let entries: MemoryEntry[] = [];
     const file = join(dir, "memory.json");
     if (existsSync(file)) {
@@ -127,7 +132,7 @@ export class MemoryStore {
         entries = [];
       }
     }
-    return new MemoryStore(dir, limits, entries);
+    return entries;
   }
 
   list(target?: MemoryTarget): MemoryEntry[] {
@@ -148,6 +153,17 @@ export class MemoryStore {
     ops: readonly MemoryOp[],
     ctx: { now: number; runId?: string | null },
   ): MemoryApplyResult {
+    const result = withSnapshot(this.dir, writes => {
+      this.entries = MemoryStore.load(this.dir);
+      const applied = this.applyBatch(target, ops, ctx);
+      if (applied.ok && applied.changed) this.save(writes);
+      return applied;
+    });
+    if (result.ok && ops.length) this.appendLedger(target, ops, ctx);
+    return result;
+  }
+
+  private applyBatch(target: MemoryTarget, ops: readonly MemoryOp[], ctx: {now:number;runId?:string|null}): MemoryApplyResult {
     const current = this.list(target);
     if (!Array.isArray(ops) || ops.length === 0) return { ok: true, entries: current, changed: 0 };
     if (ops.length > MAX_MEMORY_OPS) return { ok: false, error: `一次最多 ${MAX_MEMORY_OPS} 个操作`, changed: 0 };
@@ -168,8 +184,6 @@ export class MemoryStore {
     }
     const others = this.list().filter((e) => e.target !== target);
     this.entries = [...others, ...working];
-    this.persist();
-    this.appendLedger(target, ops, ctx);
     return { ok: true, entries: working.map((e) => ({ ...e })), changed };
   }
 
@@ -177,28 +191,23 @@ export class MemoryStore {
   markUsed(ids: readonly string[], now: number): void {
     if (ids.length === 0) return;
     const set = new Set(ids);
-    let touched = false;
-    for (const e of this.entries) {
-      if (!set.has(e.id)) continue;
-      e.useCount += 1;
-      e.lastUsedAt = now;
-      touched = true;
-    }
-    if (touched) {
-      try {
-        this.persist();
-      } catch {
-        // 使用统计不是关键路径
-      }
+    try {
+      withSnapshot(this.dir, writes => {
+        this.entries = MemoryStore.load(this.dir);
+        const used = this.entries.filter(e => set.has(e.id));
+        for (const e of used) {
+          e.useCount += 1;
+          e.lastUsedAt = now;
+        }
+        if (used.length) this.save(writes);
+      });
+    } catch {
+      // 使用统计不是关键路径
     }
   }
 
-  private persist(): void {
-    mkdirSync(this.dir, { recursive: true });
-    const file = join(this.dir, "memory.json");
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, entries: this.entries } satisfies Snapshot, null, 2));
-    renameSync(tmp, file);
+  private save(writes: Map<string,string>): void {
+    writes.set("memory.json", JSON.stringify({ version: 1, entries: this.entries } satisfies Snapshot, null, 2));
   }
 
   private appendLedger(target: MemoryTarget, ops: readonly MemoryOp[], ctx: { now: number; runId?: string | null }): void {

@@ -80,6 +80,17 @@ describe("记忆存储：条目与上限", () => {
     assert.equal(s.list("memory").length, 0);
   });
 
+  test("后台反思与前台召回交错时保留两边的记忆和使用次数", () => {
+    const root = dir();
+    const foreground = MemoryStore.open(root);
+    foreground.apply("memory",[{action:"add",text:"第一条"}],{now:NOW});
+    const background = MemoryStore.open(root);
+    foreground.markUsed([foreground.list()[0]!.id],NOW + 1);
+    background.apply("memory",[{action:"add",text:"第二条"}],{now:NOW + 2});
+    foreground.markUsed([foreground.list()[0]!.id],NOW + 3);
+    assert.deepEqual(MemoryStore.open(root).list().map(e=>[e.text,e.useCount]),[["第一条",2],["第二条",0]]);
+  });
+
   test("两个存储互不干扰：user 与 memory 各算各的预算", () => {
     const s = MemoryStore.open(dir(), { limits: { memoryChars: 5, userChars: 20 } });
     assert.equal(s.apply("memory", [{ action: "add", text: "12345" }], { now: NOW }).ok, true);

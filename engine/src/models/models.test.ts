@@ -1247,6 +1247,28 @@ describe("数列表：把代码整理的条目和画面变化交给模型（小�
     return (client.requests[0]!.parts[0] as { text: string }).text;
   };
 
+  test("卡住用显式顾问，主路由过载后用后备模型，鉴权失败不切换", async () => {
+    const cfg = parseModelsConfig(rawConfig({roles:{
+      execution_decision:{endpoint:"main",model:"first",vision:true},
+      advisor:{endpoint:"main",model:"advisor"},
+      fallback:{endpoint:"main",model:"second"},
+    }}));
+    const error = (error:string) => ({text:"",error,cost:0.01,tokens:{input:10,output:0}});
+    const client = new FakeClient(['{"action":"back"}',error("503 overloaded"),error("503 overloaded"),error("503 overloaded"),'{"action":"done","reason":"核对完成"}',error("401 unauthorized")]);
+    const model = new ModelPlanner({router:new ModelRouter(cfg,()=>client,Date.now,{sleep:async()=>{}})});
+    const calls: string[] = [];
+    const recordModelCall: PlannerView["recordModelCall"] = r => { calls.push(r.model); };
+    const first = view({recovery:"cycle",recordModelCall});
+    first.observation.raw = {treeXml:null,png:new Uint8Array([1,2])};
+    await model.next(first);
+    assert.equal(client.requests[0]!.role,"advisor");
+    assert.ok(client.requests[0]!.parts.every(x=>x.type === "text"));
+    const result = await model.next(view({recordModelCall}));
+    assert.equal(result.kind,"claim_done");
+    await model.next(view({recordModelCall}));
+    assert.deepEqual(calls,["advisor","first","second","first"]);
+  });
+
   test("可靠的条目清单按编号列出，并要求以它为准；不可靠时退回各屏文字", async () => {
     const ok = await prompt(view({ mergedList: { items: [{ title: "账号与安全", texts: ["账号与安全"] }, { title: "自动刷新", texts: ["自动刷新", "开启后自动刷新"] }], headers: ["功能"], reliable: true, screens: 2 }, seenTexts: ["账号与安全"] }));
     assert.match(ok, /跨 2 屏合并去重的列表条目（共 2 条；分组标题不算条目：功能）/);

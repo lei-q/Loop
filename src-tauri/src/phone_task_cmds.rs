@@ -397,7 +397,18 @@ async fn drive_with_engine(
                 refresh(&engine.bus, &engine.store, id);
             }
         }.await;
-        session.into_inner().unwrap().finish(result)
+        let pending = result.as_ref().is_ok_and(|summary| summary["learningPending"] == true);
+        session.into_inner().unwrap().finish(result)?;
+        if pending {
+            let engine = engine.clone();
+            let account = start.account_id.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = crate::idle::reflect(&engine, &data, account.as_deref()).await {
+                    log::warn!("后台反思待重试：{error:#}");
+                }
+            });
+        }
+        Ok(())
     }.await;
     if let Err(err) = ran {
         let _ = phone_task::fail(&engine.store, id, &format!("{err:#}"));

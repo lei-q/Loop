@@ -1,4 +1,6 @@
 import { inconclusive } from "../../src/trajectory/learning-evidence.ts";
+import { createHash } from "node:crypto";
+import { isCaptureScreen } from "../../src/shared/screen-privacy.ts";
 /**
  * 引擎进程的装配（契约 §0–§3）：把 loop 内核接到 JSON-RPC 上。
  *
@@ -236,13 +238,21 @@ export class Engine {
       this.rulebook ??= loadRuleBook(join(cfg.dataDir, "trajectory"), { signed: this.hooks.constitution }).rulebook;
       this.models = models;
       this.hello = cfg;
-      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch", "android.exploreSearch"];
+      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch", "android.exploreSearch", "memory.reflectPending"];
       for (const feature of ["device.waitUntil", "act.longPress", "act.deeplink", "device.searchTab"]) {
         if (cfg.primitiveManifest.includes(feature)) capabilities.push(feature);
       }
       const reply = { kernelVersion: "0.1.0", capabilities, schemaVersion: 1 };
       assertMessage("engine.hello.reply", reply);
       return reply;
+    });
+
+    this.endpoint.on("memory.reflectPending", async raw => {
+      assertMessage("memory.reflectPending", raw);
+      if (!this.hello || this.active) throw new RpcError(RPC_ERRORS.refused,"请在空闲时处理学习队列");
+      const calls = await this.reflectPending();
+      assertMessage("memory.reflectPending.reply", {calls});
+      return {calls};
     });
 
     this.endpoint.on("run.start", (raw) => {
@@ -603,7 +613,7 @@ export class Engine {
       // 托管配置只下发 execution_decision；复用同一手机模型，独立上下文，不另找服务。
       const judging = models.roles.judging ?? models.roles.execution_decision ?? models.roles.default;
       const router = new ModelRouter({ ...models, roles: { ...models.roles, judging } }, piClient);
-      deps.verifyCompletion = async (record, stopped) => {
+      deps.verifyCompletion = async (record, stopped, missing) => {
         const { events, corruptLines } = readRun(prep.root, req.scope, req.runId);
         const rule = checkAcceptance(events);
         if (corruptLines || !rule.pass) return { pass: false, reason: rule.reasons.join("；") || "轨迹不完整" };
@@ -611,10 +621,14 @@ export class Engine {
           return { pass: false, reason: "宿主安全底线已拒绝动作" };
         }
         const vision = router.canSeeScreens("judging");
-        if (!judging || (!vision && !router.mayShareUiTree)) return { pass: false, reason: "没有获准使用的核验路由或屏幕证据" };
+        if (!judging || (!vision && !router.mayShareUiTree)) {
+          review = { pass:false, unavailable:true, reason:"没有获准使用的核验路由或屏幕证据" };
+          return review;
+        }
         const judge = new ModelJudge(router, { allowTreeOnly: true });
         review = await judge.review(req.runId, events, (ref) => readBlob(prep.root, req.scope, ref), {
           stopped,
+          missing,
           record: (res) => record({
             role: "judging", model: res.model, input_summary: `完成核验；${vision ? "截图" : "仅界面文字"}`,
             output: res.ok ? res.text : `错误：${res.error}`, tokens: res.tokens, cost: res.cost,
@@ -668,8 +682,9 @@ export class Engine {
       } catch {failure="技能复验证据未能保存";}
       this.endpoint.notify("run.event",{runId:req.runId,event:{type:"ReuseRecorded",skillId:trial.skill.id,playbookId:trial.playbook.id,recorded:promoted?"success":"failure",reason:promoted?"技能只读复验通过，已晋升":"复验未通过，保留候选"}});
     } else if (result && !signal.aborted) await this.recordReuse(prep, req, result, review);
-    if (result && !signal.aborted) await this.learnFromRun(prep, req, result);
-    this.reportFinished(prep, req.runId, req.scope, result, failure);
+    const learningPending = result && !signal.aborted && !review?.unavailable && !review?.uncertain
+      ? await this.learnFromRun(prep, req, result) : false;
+    this.reportFinished(prep, req.runId, req.scope, result, failure, undefined, learningPending);
   }
 
   /**
@@ -809,8 +824,8 @@ export class Engine {
   }
 
   /** 运行结束后的学习（P2）：记一条历史索引，并对用户任务做一次运行后反思写入记忆。失败不影响运行终态。 */
-  private async learnFromRun(prep: Prepared, req: RunStartRequest, result: Awaited<ReturnType<typeof runTask>>): Promise<void> {
-    if (!this.hello || req.origin === "shadow" || req.origin === "revalidation") return;
+  private async learnFromRun(prep: Prepared, req: RunStartRequest, result: Awaited<ReturnType<typeof runTask>>): Promise<boolean> {
+    if (!this.hello || req.origin === "shadow" || req.origin === "revalidation") return false;
     try {
       const dir = join(this.hello.dataDir, "memory");
       const memory = MemoryStore.open(dir);
@@ -823,7 +838,7 @@ export class Engine {
         // 技能统计失败不影响运行终态。
       }
       const app = appOf(events) ?? "";
-      const summary = result.claims.map((c) => c.evidence).join("；") || result.reason || result.outcome;
+      const summary = (result.outcome === "success" && result.claims.map((c) => c.evidence).join("；")) || result.reason || result.outcome;
       history.add({ runId: req.runId, at: Date.now(), app, taskText: req.taskText, outcome: result.outcome, summary });
       const models = this.models;
       // 只有显式配置了学习/进化角色才做反思（低频角色单独配；不拿执行决策模型去猜）。
@@ -833,7 +848,14 @@ export class Engine {
           const ledger = ProcessedLedger.open(join(this.hello.dataDir, "evolution", "research-processed.json"));
           ledger.defer([req.runId], "research", "unconfigured", Date.now());
         }
-        return;
+        return false;
+      }
+      if (inconclusive(events) || events.some(e => e.type === "ObservationTaken" && isCaptureScreen(e.payload))) return false;
+      if (req.origin === "chat" && this.hello.primitiveManifest.includes("memory.reflectPending")) {
+        const queue = this.reflectionQueue();
+        if (!queue) return false;
+        queue.ledger.defer([req.runId], "reflection", "queued", Date.now(), queue.route);
+        return true;
       }
       const router = new ModelRouter({ ...models, roles: { ...models.roles, learning } }, piClient);
       await reflectOnRun({ model: router, events, memory, now: Date.now(), runId: req.runId, app: app || null });
@@ -842,6 +864,50 @@ export class Engine {
     } catch {
       // 学习失败不能吞掉终态，也不能因此重做手机动作。
     }
+    return false;
+  }
+
+  private reflectionQueue() {
+    const models = this.models;
+    const learning = models?.roles.learning ?? models?.roles.evolution;
+    if (!models || !learning || !this.hello || !models.consent.uiTree) return;
+    const endpoint = models.endpoints[learning.endpoint]!;
+    const route = createHash("sha256").update(JSON.stringify([endpoint.baseUrl,endpoint.protocol,learning.model,models.consent])).digest("hex");
+    const ledger = ProcessedLedger.open(join(this.hello.dataDir,"evolution","reflections.json"));
+    return {ledger, route, learning, models, dir:this.hello.dataDir};
+  }
+
+  private async reflectPending() {
+    const queue = this.reflectionQueue();
+    if (!queue) return [];
+    const {ledger,route,learning,models,dir} = queue;
+    const root = join(dir,"trajectory");
+    const runId = ledger.pendingFor(route)[0];
+    if (!runId) return [];
+    const release = ledger.claim(runId);
+    if (!release) return [];
+    try {
+      const found = findRun(root,runId);
+      const run = found && readRun(root,found.scope,runId);
+      if (!run || run.corruptLines || found?.started.origin !== "chat" || inconclusive(run.events) ||
+          !run.events.some(e => e.type === "RunFinished") || run.events.some(e => e.type === "ObservationTaken" && isCaptureScreen(e.payload))) {
+        ledger.add(runId,false,Date.now());
+        return [];
+      }
+      const router = new ModelRouter({...models, roles:{...models.roles,learning}},piClient);
+      const calls: {runId:string; model:string; cost:number; input:number; output:number; ms:number; ok:boolean}[] = [];
+      const memory = MemoryStore.open(join(dir,"memory"));
+      const outcome = await reflectOnRun({events:run.events,memory,now:Date.now(),runId,app:appOf(run.events),
+        model:{call:async (role,request) => {
+          const response = await router.call(role,request);
+          calls.push({runId,model:response.model,cost:response.cost,...response.tokens,ms:response.latencyMs,ok:response.ok});
+          return response;
+        }},
+      });
+      if (outcome.ok || outcome.applied || ledger.deferred(runId)?.reason === "unavailable") ledger.add(runId,outcome.ok,Date.now());
+      else ledger.defer([runId],"reflection","unavailable",Date.now(),route);
+      return calls;
+    } finally { release(); }
   }
 
   /** 研究一次失败运行（P4）：调用研究 worker，补丁/提案落盘；按 runId 记台账保证只研究一次。 */
@@ -1161,7 +1227,7 @@ export class Engine {
     try {
       if (req.origin === "shadow") {
         feedback = { recorded: false, playbookId, reason: playbookId ? "影子运行不回写" : "影子运行没有命中流程，不回写" };
-      } else if (review?.unavailable) {
+      } else if (review?.unavailable || review?.uncertain) {
         feedback = { recorded: false, playbookId, reason: "核验不可用，不计入流程成败" };
       } else {
         feedback = recordReuseOutcome({ store: prep.knowledge, events, runId, now: Date.now() });
@@ -1190,6 +1256,7 @@ export class Engine {
     result: Awaited<ReturnType<typeof runTask>> | null,
     failure: string | null,
     pendingActionId?: string | null,
+    learningPending = false,
   ): void {
     const events = readRun(prep.root, scope, runId).events;
     const finished = [...events].reverse().find((e) => e.type === "RunFinished");
@@ -1201,6 +1268,7 @@ export class Engine {
       outcome: fin?.outcome ?? "fail",
       result: failure ?? result?.reason ?? (fin ? "运行结束" : "运行没有写出结束事件"),
       selfReported: fin?.self_reported ?? "unknown",
+      ...(learningPending ? {learningPending:true} : {}),
       lastSeen: prep.observer.lastSeen,
       steps: fin?.steps ?? 0,
       cost: fin?.cost ?? 0,

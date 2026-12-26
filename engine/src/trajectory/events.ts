@@ -19,6 +19,8 @@ export type RiskTier = "R0" | "R1" | "R2" | "R3" | "R4";
 export type Channel = "L0" | "L1" | "L2";
 export type ModelRole =
   | "execution_decision"
+  | "advisor"
+  | "fallback"
   | "page_recognition"
   | "guard_judgment"
   | "learning"

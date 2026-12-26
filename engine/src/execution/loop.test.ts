@@ -1230,6 +1230,34 @@ describe("运行级硬预算（P1-9）", () => {
 });
 
 describe("手机委托的无进展保护", () => {
+  test("两页反复往返会要求换路，连续获取新记录时继续", async () => {
+    for (const fresh of [false, true]) {
+      const phone = new FakePhone();
+      const read = phone.observe.bind(phone);
+      phone.observe = async () => {
+        const obs = await read();
+        if (fresh) obs.texts.push("记录" + phone.executions);
+        return obs;
+      };
+      phone.execute = async () => {
+        phone.executions++;
+        phone.page = phone.page === "shop" ? "chat" : "shop";
+        return {ok:true,error:null};
+      };
+      let redirected = false;
+      const planner: Planner = { async next(view) {
+        redirected ||= view.recovery === "cycle" && !!view.feedback?.includes("换");
+        if (redirected || phone.executions === 7) return {kind:"claim_done",evidence:"重新核对完毕"};
+        return {kind:"act", action:{primitive:"act.tap",channel:"L1",args:{},target:tap(phone.page === "shop" ? "聊天" : "店铺"),targetKey:null,inverse:null}};
+      }};
+      const goal = "查看订单详情";
+      const result = await runTask(deps(phone,planner),{...replyTask("cycle-" + fresh),taskText:goal,executeTask:true,
+        subgoals:[{id:"task",description:goal,acceptanceRules:[],accept:()=>false,plannerMayAccept:true}]});
+      assert.equal(result.outcome,"success",result.reason);
+      assert.equal(redirected,!fresh);
+      assert.equal(phone.executions,fresh ? 7 : 4);
+    }
+  });
   for (const mode of ["edit", "duplicate", "reader", "link", "unknown"]) {
     test(mode, async () => {
       const phone = new FakePhone();

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { withSnapshot } from "../knowledge/persistence.ts";
+import { withSnapshot } from "../shared/persistence.ts";
 import { basename, dirname } from "node:path";
 
 /**

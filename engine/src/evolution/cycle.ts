@@ -6,7 +6,7 @@ import { navigationIntent } from "./navigation-skills.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import { effectKey, type Opportunity, type Effect } from "../feedback/effect.ts";
 import { createHash } from "node:crypto";
-import { readJson, readSnapshot, withSnapshot } from "../knowledge/persistence.ts";
+import { readJson, readSnapshot, withSnapshot } from "../shared/persistence.ts";
 import { join } from "node:path";
 import { buildTelemetryPackage, type FileOutboxReporter, type TelemetryPackage, type TrajectoryReporter } from "../feedback/telemetry.ts";
 import { KnowledgeStore } from "../knowledge/store.ts";

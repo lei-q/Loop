@@ -6,7 +6,7 @@ import { pageFeatures } from "../execution/page-features.ts";
 import type { PageIndex } from "../execution/knowledge-adapters.ts";
 import { validNavigation, type NavigationSample } from "../feedback/navigation-sample.ts";
 import type { SkillTrial } from "../feedback/skill-trial.ts";
-import { readJson, readSnapshot, withSnapshot } from "../knowledge/persistence.ts";
+import { readJson, readSnapshot, withSnapshot } from "../shared/persistence.ts";
 import { contentVersion } from "../skills/skill-port.ts";
 import type { AppEnvironment } from "../shared/page-features.ts";
 
