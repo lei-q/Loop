@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { navigationKey, navigationSince } from "../../engine/src/feedback/navigation-counts.ts";
-import { addRuns, aggregatePackages, latestContributions, navigationScore, packageGroup } from "./aggregate.ts";
+import { addRuns, aggregatePackages, belowThreshold, latestContributions, navigationScore, packageGroup } from "./aggregate.ts";
 import { canonicalJson, shortHash } from "./protocol.ts";
 import type { StoredPackage } from "./store.ts";
 
@@ -64,19 +64,24 @@ export function calibrateNavigation(path: string, options: CalibrationOptions) {
     const { source, result } = navigationKey(entry, skill.knowledgeVersion);
     const successes = new Map<string, number>();
     const failures = new Map<string, number>();
+    const landings = new Map<string, number>();
     // 留出组可以只有反例，也可能没有回放案例。两种情形都要核对所有计数。
     for (const { pkg, installationId } of holdout) {
       if (packageGroup(pkg) !== skill.group) continue;
       for (const row of pkg.stats.navigationCounts!) {
         if (row.day < since || row.source !== source) continue;
-        if (row.result === result) addRuns(successes, installationId, row.count);
-        if (row.result === "unchanged" || row.result === "missing_input") addRuns(failures, installationId, row.count);
+        if (row.result === "unchanged" || row.result === "missing_input") {
+          addRuns(failures, installationId, row.count);
+        } else {
+          addRuns(landings, installationId, row.count);
+          if (row.result === result) addRuns(successes, installationId, row.count);
+        }
       }
     }
-    const check = navigationScore(successes, failures);
+    const check = navigationScore(successes, failures, landings);
     const [engine, client] = skill.group.split("|");
     const status =
-      check.installs < minHoldout ? "insufficient" : check.rate! < targetRate ? "below_target" : "meets_target";
+      check.installs < minHoldout ? "insufficient" : belowThreshold(check.rate!, targetRate) ? "below_target" : "meets_target";
     return {
       candidate: skill.id,
       app: skill.appHash,
@@ -90,6 +95,7 @@ export function calibrateNavigation(path: string, options: CalibrationOptions) {
         supporting: skill.installs.length,
         rate: skill.successRate,
         success: skill.successRuns,
+        otherLandings: skill.otherLandings,
         failure: skill.failRuns,
       },
       holdout: check,

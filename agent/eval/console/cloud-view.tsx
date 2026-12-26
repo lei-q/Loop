@@ -59,6 +59,10 @@ function ReleasePanel({ row, data, loading, submit }: {
   const [report, attach] = useState<Evaluation>();
   const [problem, setProblem] = useState("");
   const actions = availableActions(row, data.actor.role);
+  const unsupported = row.entries.some(entry => entry.navigation &&
+    !data.candidates.some(skill => skill.id === entry.id && skill.status === "candidate"));
+  const policy = data.navigationPolicy;
+  const needsSupport = (op: Action) => unsupported && ["approve", "publish", "expand", "resume"].includes(op);
   const review = data.actor.role === "reviewer";
   const next = [1, 10, 50, 100].find(v => v > row.percent);
   const metrics = row.metrics;
@@ -72,6 +76,9 @@ function ReleasePanel({ row, data, loading, submit }: {
     <p>{row.fixtures} 份回放样本 · {row.candidates.length} 项候选 · {date(row.expires)} 到期</p>
     {row.evidence && <p>审核记录 {row.evidence} · {row.reviewer}</p>}
     {row.stage === "paused" && row.pauseReason && <p role="alert">暂停记录 · {row.pauseReason}</p>}
+    {unsupported && actions.some(needsSupport) && <p role="alert">导航证据不足，补齐后刷新核对。
+      {policy && <>每个入口至少需要 {policy.minInstalls} 个独立安装支持，目标页面到达率至少 {percentage(policy.minCandidateRate)}%。</>}
+    </p>}
     {stage && monitoring && <>
       <p>{row.stage === "paused" ? "暂停时" : "本阶段"}{stage.basis === "eligible" ? "更新组适用任务" : "实际使用任务"}
        　{stage.used} / {health.minInstalls} 个安装{missing > 0 && " · 还差 " + missing + " 个"}
@@ -133,8 +140,12 @@ function ReleasePanel({ row, data, loading, submit }: {
       return <div className="cloudEntry" key={id}>
         <b>{entry.app} · {entry.steps.map(step => step === "act.back" ? "返回" : step).join(" → ")}</b>
         <p>{entry.samples} 份签名样本 · <code>{id}</code> · 回滚编号 {entry.rollback}</p>
-        {skill && <p>近 14 个 UTC 自然日 · {skill.installs} 个独立安装支持{skill.platforms > 0 && " · " + skill.platforms + " 种客户端平台"}{skill.knowledgeVersion && " · " + skill.knowledgeVersion} · {skill.success} 次成功 · {skill.failed} 次失败</p>}
-        {skill && Number.isFinite(skill.successRate) && <p>按安装等权计算，入口成功率 {(100 * skill.successRate).toFixed(1)}%
+        {skill && <p>近 14 个 UTC 自然日 · {skill.installs} 个独立安装支持{skill.platforms > 0 && " · " + skill.platforms + " 种客户端平台"}{skill.knowledgeVersion && " · " + skill.knowledgeVersion}</p>}
+        {route && !skill && <p>暂无可回放的入口样本{entry.otherLandings ? " · 到达其他页面 " + entry.otherLandings + " 次" : ""}</p>}
+        {skill && <p>{route ? <>
+          到达目标页面 {skill.success} 次 · 到达其他页面 {skill.otherLandings == null ? "未记录" : skill.otherLandings + " 次"} · 入口失败 {skill.failed} 次
+        </> : <>{skill.success} 次成功 · {skill.failed} 次失败</>}</p>}
+        {skill && Number.isFinite(skill.successRate) && <p>按安装等权计算，{route ? "目标页面到达率" : "入口成功率"} {(100 * skill.successRate).toFixed(1)}%
           {skill.failedInstalls > 0 && " · " + skill.failedInstalls + " 个安装出现反例"}
           {skill.status === "observing" && " · 支持不足，待补证"}</p>}
         {route && <details><summary>核对页面特征 · {route.version} · {route.from.layout === "portrait" ? "竖屏" : "横屏或方屏"}</summary>
@@ -170,9 +181,9 @@ function ReleasePanel({ row, data, loading, submit }: {
       {action ? <div role="group" aria-label="操作确认">
         <p>确认{labels[action]}{action === "expand" ? "至 " + next + "%" : ""}？本次涉及 {row.candidates.length} 项候选。</p>
         <div className="row"><button disabled={loading} onClick={() => choose(undefined)}>取消</button>
-          <button className="primary" disabled={loading} onClick={() => void submit({ action, bundleId: row.bundleId,
+          <button className="primary" disabled={loading || needsSupport(action)} onClick={() => void submit({ action, bundleId: row.bundleId,
             revision: row.revision, ...(review ? { evidence: evidence.trim() } : {}) })}>确认{labels[action]}</button></div>
-      </div> : <div className="row">{actions.map((op, i) => <button key={op} disabled={loading || (op === "approve" && row.requiresReport && !row.comparison?.passed) || (review && !/^[a-zA-Z0-9._-]{3,100}$/.test(evidence.trim()))}
+      </div> : <div className="row">{actions.map((op, i) => <button key={op} disabled={loading || needsSupport(op) || (op === "approve" && row.requiresReport && !row.comparison?.passed) || (review && !/^[a-zA-Z0-9._-]{3,100}$/.test(evidence.trim()))}
         className={i === 0 ? "primary" : ""} onClick={() => choose(op)}>{labels[op]}{op === "expand" ? "至 " + next + "%" : ""}</button>)}</div>}
     </div>}
     <h3>操作记录</h3>
@@ -270,6 +281,12 @@ export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:st
   const rows = data?.releases.filter(r => !filter || r.candidates.includes(filter)) ?? [];
   const missing = !!target && selected === target.bundle && filter === target.id && !rows.some(r=>r.bundleId===selected);
   const current = rows.find(r => r.bundleId === selected) ?? (missing ? undefined : rows[0]);
+  // 默认展示的包也要保留，补证后刷新可能同时出现新的待审包。
+  useEffect(() => {
+    if (!current) return;
+    select(current.bundleId);
+    sessionStorage.setItem("loop-cloud-bundle", current.bundleId);
+  }, [current?.bundleId]);
   const totals = data?.totals;
   function inspect(id: string) {
     setFilter(id);
@@ -342,11 +359,13 @@ export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:st
       <h2>导航候选与版本</h2>
       <div className="filters"><button aria-pressed={!filter} onClick={() => inspect("")}>全部更新</button>
         {data.candidates.map(c => <button key={c.id} aria-pressed={filter === c.id} onClick={() => inspect(c.id)}>
-          {c.app} {c.version} · {build(c)} · {c.steps.map(s => s === "act.back" ? "返回" : s).join(" → ")} · {c.installs} 个安装{c.status === "observing" && " · 观察中"}</button>)}</div>
+          {c.app} {c.version} · {build(c)} · {c.steps.map(s => s === "act.back" ? "返回" : s).join(" → ")} · {c.installs} 个安装
+          {!!c.otherLandings && c.navigation && <> · 目标 {c.navigation.to.skeleton.slice(-6)} · 到达率 {percentage(c.successRate)}%</>}
+          {c.status === "observing" && " · 观察中"}</button>)}</div>
       {!rows.length ? <section className="empty">{filter ? "当前候选暂无可审核的更新包" : "暂无更新包"}</section> :
         <div className="layout"><aside><div className="sidehead">版本记录 <small>{rows.length} 个包</small></div><div className="scroll">
           {rows.map(row => <button key={row.bundleId} className="item" disabled={loading} aria-pressed={row.bundleId === current?.bundleId}
-            onClick={() => { select(row.bundleId); sessionStorage.setItem("loop-cloud-bundle", row.bundleId); }}>
+            onClick={() => select(row.bundleId)}>
             <div><span>{row.expired && "已过期 · "}{stages[row.stage]}</span><em>{date(row.at)}</em></div><p>{row.bundleId}</p><small>{row.candidates.length} 项候选 · {row.metrics.installed} 次安装</small>
           </button>)}</div></aside>
           {current && <ReleasePanel key={current.bundleId + current.revision} row={current} data={data} loading={loading || !!error} submit={refresh}/>}

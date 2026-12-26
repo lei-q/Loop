@@ -134,6 +134,7 @@ export interface SkillDraft {
   appHash: string;
   successRuns: number;
   failRuns: number;
+  otherLandings?: number;
   failedInstalls: number;
   successRate: number;
   status: "observing" | "candidate";
@@ -155,6 +156,8 @@ export interface AggregateResult {
   experiences: CandidateExperience[];
   skills: SkillDraft[];
   navigationIssues: NavigationIssue[];
+  navigationPolicy: { minInstalls: number; minCandidateRate: number };
+  landingConflicts: Record<string, number>;
   latestAppVersion: Record<string, string>;
   totals: {
     runs: number;
@@ -211,6 +214,13 @@ export interface AggregateOptions {
   minCandidateRate?: number;
 }
 
+export const DEFAULT_CANDIDATE_RATE = 0.8;
+
+/** 先按数值大小抵消浮点运算在边界上的舍入误差，保留实际指标精度。 */
+export function belowThreshold(value: number, minimum: number): boolean {
+  return value < minimum && minimum - value > 2 * Number.EPSILON * Math.max(Math.abs(value), Math.abs(minimum));
+}
+
 function searchPrefix(events: unknown[]): unknown[] | null {
   const frames = events as { type: string; payload: Record<string, unknown> }[];
   const i = frames.findIndex(e => e.type === "ActionRequested");
@@ -252,18 +262,26 @@ export function addRuns(counts: Map<string, number>, installationId: string, cou
   counts.set(installationId, (counts.get(installationId) ?? 0) + count);
 }
 
-export function navigationScore(successes: Map<string, number>, failures: Map<string, number>) {
-  const contributors = new Set([...successes.keys(), ...failures.keys()]);
-  let success = 0, failure = 0, score = 0;
+/** 目标落点只占同一入口全部观测的一部分。其他落点仍是成功任务，单独计数。 */
+export function navigationScore(successes: Map<string, number>, failures: Map<string, number>, landings = successes) {
+  const contributors = new Set([...landings.keys(), ...failures.keys()]);
+  let success = 0, failure = 0, otherLandings = 0, score = 0;
+  let correction = 0;
   for (const install of contributors) {
     const good = successes.get(install) ?? 0;
     const bad = failures.get(install) ?? 0;
+    const reached = landings.get(install) ?? 0;
     success += good;
     failure += bad;
-    score += good / (good + bad);
+    otherLandings += reached - good;
+    // 安装数量增加时，用补偿求和限制累计误差。
+    const term = good / (reached + bad) - correction;
+    const next = score + term;
+    correction = (next - score) - term;
+    score = next;
   }
   const installs = contributors.size;
-  return { success, failure, installs, rate: installs ? score / installs : null };
+  return { success, failure, otherLandings, installs, rate: installs ? score / installs : null };
 }
 
 function countFailure({ issue, failures }: RouteFailures, installationId: string, reason: NavigationFailure["reason"], count: number) {
@@ -291,6 +309,7 @@ function countRecovery({ issue, recoveries }: RouteFailures, installationId: str
 export function aggregatePackages(contributions: readonly PackageContribution[], opts: AggregateOptions): AggregateResult {
   // 候选和反例使用同一窗口，完整任务分母仍按原始快照统计。
   const since = navigationSince(Date.parse(opts.generatedAt));
+  const navigationPolicy = { minInstalls: opts.minInstalls, minCandidateRate: opts.minCandidateRate ?? DEFAULT_CANDIDATE_RATE };
   const installs = new Set<string>();
   const buckets = new Map<string, { bucket: AggregateBucket; installs: Set<string> }>();
   const clusters = new Map<string, { row: Omit<CrossClientCluster, "installs" | "status">; installs: Set<string> }>();
@@ -308,6 +327,16 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     if (!issue.affected.includes(entry.id)) issue.affected.push(entry.id);
   }
   const positives = new Map<string, Map<string, number>>();
+  const landings = new Map<string, Map<string, number>>();
+  function countLanding(source: string, result: string, installationId: string, count: number) {
+    const route = source + result;
+    const matched = positives.get(route) ?? new Map<string, number>();
+    const all = landings.get(source) ?? new Map<string, number>();
+    addRuns(matched, installationId, count);
+    addRuns(all, installationId, count);
+    positives.set(route, matched);
+    landings.set(source, all);
+  }
   const negatives: { key: string; installationId: string; reason: NavigationFailure["reason"]; count: number }[] = [];
   const latestAppVersion: Record<string, string> = {};
   const totals = { runs: 0, success: 0, failure: 0, partial: 0, aborted: 0, guardBlocks: 0, modelTimeouts: 0, actionFailures: 0 };
@@ -440,10 +469,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
       if (row.result === "unchanged" || row.result === "missing_input") {
         negatives.push({ key, installationId, reason: row.result, count: row.count });
       } else {
-        const route = key + row.result;
-        const counts = positives.get(route) ?? new Map<string, number>();
-        addRuns(counts, installationId, row.count);
-        positives.set(route, counts);
+        countLanding(key, row.result, installationId, row.count);
       }
     }
     const runs = new Set<string>();
@@ -494,6 +520,9 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
         row.failures.set(installationId, (row.failures.get(installationId) ?? 0) + 1);
         continue;
       }
+      if (row.source && c.navigation && !stats.navigationCounts) {
+        countLanding(row.source, navigationKey(c.navigation, c.knowledgeVersion).result, installationId, 1);
+      }
       if (!row.draft.evidenceAt[installationId] || observed > row.draft.evidenceAt[installationId]!) {
         row.draft.evidenceAt[installationId] = observed;
       }
@@ -538,29 +567,42 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     const group = counterexamples.get(key);
     if (group) countFailure(group, installationId, reason, count);
   }
+  const landingConflicts: Record<string, number> = {};
+  function routeScore(source: string, result: string) {
+    return navigationScore(
+      positives.get(source + result) ?? new Map(),
+      counterexamples.get(source)!.failures,
+      landings.get(source) ?? new Map(),
+    );
+  }
   const resultSkills: SkillDraft[] = [...skills.values()]
     .map(({ draft, successes, failures, source }) => {
       const negative = source ? counterexamples.get(source) : undefined;
       if (negative && !negative.issue.affected.includes(draft.id)) negative.issue.affected.push(draft.id);
       const failed = negative?.failures ?? failures;
-      const trials = new Map(successes);
-      if (source && draft.navigation) {
-        const route = source + navigationKey(draft.navigation, draft.knowledgeVersion).result;
-        for (const [install, count] of positives.get(route) ?? []) trials.set(install, count);
-      }
-      const score = navigationScore(trials, failed);
+      const score = source && draft.navigation
+        ? routeScore(source, navigationKey(draft.navigation, draft.knowledgeVersion).result)
+        : navigationScore(successes, failed);
+      draft.otherLandings = score.otherLandings;
       draft.successRuns = score.success;
       draft.failRuns = score.failure;
       draft.failedInstalls = failed.size;
       draft.successRate = score.rate ?? 0;
       draft.installs = [...successes.keys()].sort();
-      if (successes.size >= opts.minInstalls && draft.successRate >= (opts.minCandidateRate ?? 0.8)) draft.status = "candidate";
+      if (successes.size >= opts.minInstalls && !belowThreshold(draft.successRate, navigationPolicy.minCandidateRate)) draft.status = "candidate";
       return draft;
     })
     .sort((a, b) => Number(b.status === "candidate") - Number(a.status === "candidate") ||
       b.installs.length - a.installs.length || b.platforms.length - a.platforms.length ||
       b.successRate - a.successRate || a.failedInstalls - b.failedInstalls || a.id.localeCompare(b.id));
 
+  // 最新快照可能只剩计数，已下发包仍需核对其签名落点。
+  for (const entry of opts.published ?? []) {
+    const { id, group, appHash, knowledgeVersion, navigation } = entry;
+    const source = sourceKey(group, appHash, knowledgeVersion, navigation);
+    const other = skills.get(id)?.draft.otherLandings ?? routeScore(source, navigationKey(navigation, knowledgeVersion).result).otherLandings;
+    if (other) landingConflicts[id] = other;
+  }
   return {
     generatedAt: opts.generatedAt,
     packages: contributions.length,
@@ -572,6 +614,8 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     changes: crossAppChanges(contributions, opts),
     experiences: resultExperiences,
     skills: resultSkills,
+    navigationPolicy,
+    landingConflicts,
     navigationIssues: [...counterexamples.values()].map(g => g.issue).filter(issue => issue.count).sort((a, b) => b.installs - a.installs || b.count - a.count),
     latestAppVersion,
     totals,

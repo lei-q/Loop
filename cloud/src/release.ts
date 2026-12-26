@@ -1,6 +1,6 @@
 import { shortHash, type BuiltinBundle } from "./protocol.ts";
 import type { CloudStore } from "./store.ts";
-import type { AggregateResult } from "./aggregate.ts";
+import { belowThreshold, type AggregateResult } from "./aggregate.ts";
 import { type Effect, effectKey, searchProfiles } from "../../engine/src/feedback/effect.ts";
 import { compare, validateEvaluation, type Evaluation } from "./evaluation.ts";
 
@@ -272,9 +272,9 @@ function compareCohorts(store: CloudStore, release: Release, policy: RolloutThre
     const controlMin = release.fullBaseline?.minInstalls ?? policy.minInstalls;
     const enough = !!update && !!control && update.installs >= policy.minInstalls && control.installs >= controlMin;
     if (update && control && enough) {
-      if (update.independent < policy.minSuccessRate) reason = "分组独立成功率低于要求";
-      else if (update.rate + (policy.maxSuccessDrop ?? 0) < control.rate) reason = frozen ? "任务通过率低于全量前对照" : "任务通过率低于同批对照";
-      else if (control.cost !== null && update.cost !== null && update.cost > control.cost * (1 + policy.maxCostIncrease))
+      if (belowThreshold(update.independent, policy.minSuccessRate)) reason = "分组独立成功率低于要求";
+      else if (belowThreshold(update.rate + (policy.maxSuccessDrop ?? 0), control.rate)) reason = frozen ? "任务通过率低于全量前对照" : "任务通过率低于同批对照";
+      else if (control.cost !== null && update.cost !== null && belowThreshold(control.cost * (1 + policy.maxCostIncrease), update.cost))
         reason = frozen ? "平均费用超过全量前对照" : "平均费用超过同批对照";
     }
     return { ...profile, control, update, reason, enough, priced: update?.cost != null && control?.cost != null };
@@ -293,9 +293,9 @@ export function rolloutHealth(store: CloudStore, release: Release, now: number, 
   const missingPrice = (policy.baselineCostMicros !== undefined && metrics.priced !== metrics.runs) ||
     cohorts.some(c => c.enough && !c.priced);
   let reason: string | null = observed ? cohorts.find(c => c.reason)?.reason ?? null : null;
-  if (enough && rate !== null && rate < floor) reason = "独立成功率低于要求";
+  if (enough && rate !== null && belowThreshold(rate, floor)) reason = "独立成功率低于要求";
   else if (enough && !missingPrice && policy.baselineCostMicros !== undefined && metrics.averageCostMicros !== null &&
-    metrics.averageCostMicros > policy.baselineCostMicros * (1 + policy.maxCostIncrease)) reason = "平均费用超过要求";
+    belowThreshold(policy.baselineCostMicros * (1 + policy.maxCostIncrease), metrics.averageCostMicros)) reason = "平均费用超过要求";
   return { metrics, enough, rate, floor, missingPrice, missingBaseline, reason, cohorts, observed,
     observationMs: policy.observationMs, observationEndsAt: Date.parse(release.at) + policy.observationMs,
     controlMinInstalls: release.fullBaseline?.minInstalls ?? policy.minInstalls,

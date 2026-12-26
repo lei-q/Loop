@@ -1,5 +1,5 @@
 import { DIAGNOSTIC_TTL, validSubmission } from "../../engine/src/feedback/diagnostic-report.ts";
-import { aggregatePackages, latestContributions, researchFromClusters, type AggregateResult, type PublishedRoute } from "./aggregate.ts";
+import { aggregatePackages, DEFAULT_CANDIDATE_RATE, latestContributions, researchFromClusters, type AggregateResult, type PublishedRoute } from "./aggregate.ts";
 import { buildAppBundles, buildBundleFromAggregate } from "./bundle.ts";
 import { compare } from "./evaluation.ts";
 import { effectKey, searchProfiles, validEffect, type Effect, type Opportunity } from "../../engine/src/feedback/effect.ts";
@@ -124,6 +124,19 @@ export class EvolutionCloudService {
     this.cfg = config;
     this.store = new CloudStore(config.dataDir);
     this.now = config.now ?? (() => Date.now());
+    // 旧快照缺少其他落点。升级或调整候选门槛后，首次拉取前按当前窗口重算。
+    try {
+      this.store.transaction(() => {
+        const last = this.store.latestAggregate() as AggregateResult | null;
+        if (last && (last.navigationPolicy?.minInstalls !== (config.minInstalls ?? DEFAULTS.minInstalls) ||
+            last.navigationPolicy.minCandidateRate !== (config.minCandidateRate ?? DEFAULT_CANDIDATE_RATE))) {
+          this.aggregate(this.now());
+        }
+      });
+    } catch (error) {
+      this.store.close();
+      throw error;
+    }
   }
 
   get dataDir(): string {
@@ -406,8 +419,8 @@ export class EvolutionCloudService {
     const researchMinCount = this.cfg.researchMinCount ?? DEFAULTS.researchMinCount;
     const published: PublishedRoute[] = [];
     const lastAggregate = this.store.latestAggregate() as AggregateResult | null;
-    const active = this.store.releases().filter(r => r.stage === "live" || r.stage === "internal");
-    for (const release of active) {
+    const monitored = this.store.releases().filter(r => ["live", "internal", "paused"].includes(r.stage));
+    for (const release of monitored) {
       const record = this.store.bundle(release.bundleId);
       if (!record?.bundle.manifest || Date.parse(record.bundle.expiresAt) <= now) continue;
       const { appHash } = record.bundle.manifest;
@@ -423,12 +436,16 @@ export class EvolutionCloudService {
     this.store.saveAggregate(aggregate);
     const supported = new Set(aggregate.skills.filter(s => s.status === "candidate").map(s => s.id));
     const weakened = new Set(aggregate.navigationIssues.flatMap(issue => issue.affected).filter(id => !supported.has(id)));
-    if (weakened.size) {
-      for (const release of active) {
+    const conflicts = new Set(Object.keys(aggregate.landingConflicts).filter(id => !supported.has(id)));
+    if (weakened.size || conflicts.size) {
+      for (const release of monitored) {
+        if (release.stage === "paused") continue;
         const current = this.store.bundle(release.bundleId);
-        if (current?.bundle.candidates.some(c => weakened.has(c.id)) && Date.parse(current.bundle.expiresAt) > now) {
+        if (!current || Date.parse(current.bundle.expiresAt) <= now) continue;
+        const mismatch = current.bundle.candidates.some(c => conflicts.has(c.id));
+        if (mismatch || current.bundle.candidates.some(c => weakened.has(c.id))) {
           releaseDecision(this.store, { action: "pause", bundleId: release.bundleId, revision: release.revision },
-            { role: "publisher", name: "入口反例触发暂停" }, now, this.policy);
+            { role: "publisher", name: mismatch ? "同一入口到达其他页面，目标落点支持不足" : "入口反例触发暂停" }, now, this.policy);
         }
       }
     }
@@ -538,6 +555,7 @@ export class EvolutionCloudService {
     const research = new Map(this.researchItems().map(item => [item.clusterKey, item]));
     return {
       actor, counts, generatedAt: aggregate?.generatedAt ?? null, totals: aggregate?.totals ?? null,
+      navigationPolicy: aggregate?.navigationPolicy,
       versions: (aggregate?.buckets ?? []).map(({ key, ...row }) => ({ ...row, group: shortHash(key),
         app: appName(key.split("|")[2] || null), version: key.split("|")[3] || null })),
       diagnostics: actor.role === "reviewer" ? this.store.diagnostics(this.now()).map(r => ({
@@ -553,7 +571,7 @@ export class EvolutionCloudService {
         suggestion: research.get(c.key)?.suggestion ?? null, regression: research.get(c.key)?.regression ?? null })),
       navigationIssues: (aggregate?.navigationIssues ?? []).map(({ appHash, ...issue }) => ({ ...issue, app: appName(appHash) })),
       candidates: (aggregate?.skills ?? []).map(skill => ({ id: skill.id, app: appName(skill.appHash), ...versions(skill.group),
-        successRate: skill.successRate, failedInstalls: skill.failedInstalls,
+        successRate: skill.successRate, failedInstalls: skill.failedInstalls, otherLandings: skill.otherLandings,
         platforms: skill.platforms?.length ?? 0, knowledgeVersion: skill.knowledgeVersion ?? null,
         installs: skill.installs.length, success: skill.successRuns, failed: skill.failRuns, status: skill.status,
         navigation: skill.navigation, steps: skill.steps.map(s => String(s.target?.text ?? s.primitive)) })),
@@ -570,6 +588,7 @@ export class EvolutionCloudService {
             const fixtures = bundle.fixtures.filter(f => (f as { candidateId?: string }).candidateId === c.id);
             const hash = (fixtures[0] as { appHash?: string } | undefined)?.appHash;
             return { id: c.id, rollback: c.rollbackId, app: appName(hash ?? null), navigation: c.navigation,
+              otherLandings: aggregate?.landingConflicts?.[c.id],
               samples: fixtures.length, steps: (c.payload as { steps?: { primitive: string; target?: { text?: string } }[] }).steps
                 ?.map(s => s.target?.text ?? s.primitive) ?? [] };
           }),
