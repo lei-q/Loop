@@ -245,7 +245,7 @@ function readPartition(dir: string, scope: string, now: number, warnings: Set<st
       const skill = read<SkillRecord | null>("skills/skills/" + entry.name + "/skill.json", null);
       if (!skill || skill.content.app !== app || skill.id !== entry.name) continue;
       const u = usage[skill.id];
-      const book = skill.content.notes.match(
+      const book = skill.dependency?.playbookId ?? skill.content.notes.match(
         /(?:^|\n)来源流程：(pb-[a-f0-9]{12}|fragment-[a-f0-9]{12,16})(?:\n|$)/,
       )?.[1];
       const state = u && ["active", "archived", "stale", "candidate"].includes(u.state) ? u.state : "unknown";

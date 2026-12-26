@@ -1,5 +1,13 @@
 export type AppEnvironment = { version: string; locale: string };
 export type Layout = "portrait" | "landscape" | "square" | "unknown";
+export interface VerifiedEnvironment {
+  appVersion: string;
+  locale: string;
+  layout: Layout;
+  verifiedAt: number;
+  runId: string;
+}
+
 export type Region = "left" | "right" | "bottom" | "top" | "main";
 
 // 只记应用公共界面词，用户输入、联系人、页面正文和坐标均不进入特征。

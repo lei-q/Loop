@@ -19,6 +19,7 @@ export interface EdgeAction {
 }
 
 export interface PageNode {
+  revision?: import("./revision.ts").Revision;
   profiles?: import("./page-profile.ts").PageProfile[];
   id: string;
   name: string;
@@ -44,6 +45,7 @@ export interface NegativeMark {
 }
 
 export interface PageEdge {
+  revision?: import("./revision.ts").Revision;
   id: string;
   from: string;
   to: string;

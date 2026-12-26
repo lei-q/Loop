@@ -1,3 +1,4 @@
+import { edgeVersion, playbookVersion } from "./revision.ts";
 import type { PageGraph, PageNode } from "./page-graph.ts";
 import type { Playbook } from "./playbook.ts";
 
@@ -23,6 +24,14 @@ export function checkPrecondition(pb: Playbook, graph: PageGraph | undefined): P
   if (!graph) return { ok: false, problems: [`没有 ${pb.app} 的页面图：流程引用的页面无法核对`] };
 
   const problems: string[] = [];
+  if (pb.revision && pb.revision.version !== playbookVersion(pb)) problems.push("流程内容与入库版本不一致");
+  for (const dependency of pb.dependencies ?? []) {
+    const step = pb.steps[dependency.index];
+    const edge = graph.edge(dependency.id);
+    if (!step || !edge || edge.invalid || dependency.version !== edgeVersion(edge) || dependency.version !== edgeVersion(step)) {
+      problems.push("第 " + (dependency.index + 1) + " 步依赖的导航边已变化或失效");
+    }
+  }
   const missing = new Map<string, number[]>();
   pb.steps.forEach((step, i) => {
     for (const id of [step.from, step.to]) {

@@ -96,6 +96,9 @@ describe("固化：可信流程 → 技能候选", () => {
     assert.ok(r.id);
     assert.equal(manager.usageOf(r.id!)!.state, "candidate");
     assert.equal(manager.get(r.id!)!.createdBy, "agent");
+    assert.deepEqual(manager.get(r.id!)?.dependency, {
+      playbookId: "pb-1", version:store.playbook("pb-1")!.revision!.version, sources:["pb-1"],
+    });
 
     const again = fixatePlaybook(manager, store, "pb-1", { now: NOW + 1 });
     assert.equal(again.ok, true);

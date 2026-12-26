@@ -29,7 +29,7 @@ export interface SkillTrial {
 
 function matches(pb: Playbook, content: SkillContent, store: KnowledgeStore) {
   const graph = store.graph(pb.app);
-  if (!graph || pb.invalid || !pb.template.trim() || pb.steps.length !== content.steps.length || pb.template.includes("{参数"))
+  if (!graph || !store.playbookPrecondition(pb).ok || !pb.template.trim() || pb.steps.length !== content.steps.length || pb.template.includes("{参数"))
     return false;
   return pb.steps.every(({ from, to, action }, i) => {
     if (from === to || (i > 0 && pb.steps[i - 1]!.to !== from) || Object.keys(action.args).length) return false;

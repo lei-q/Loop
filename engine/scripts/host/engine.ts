@@ -23,7 +23,7 @@ import { containerSwipe } from "../../src/execution/scroll.ts";
 import { SkillPlanner } from "../../src/execution/skill-planner.ts";
 import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
 import { recoverRun } from "../../src/execution/recovery.ts";
-import { checkAcceptance } from "../../src/evolution/abstraction.ts";
+import { checkAcceptance, runEnvironment } from "../../src/evolution/abstraction.ts";
 import { abstractAll, ProcessedLedger } from "../../src/evolution/evolver.ts";
 import { localTrials, navigationIntent, shortNavigation } from "../../src/evolution/navigation-skills.ts";
 import { recordReuseOutcome } from "../../src/evolution/reuse-feedback.ts";
@@ -645,7 +645,8 @@ export class Engine {
           } else if (trial.local) {
             const manager = SkillManager.open(join(this.hello!.dataDir, "skills"));
             promoted = manager.recordOutcome(trial.skill.id, { ok: passed, at: now, runId: req.runId,
-              trialVersion: trial.skill.version, appVersion: req.appEnvironment?.version }).ok && passed;
+              trialVersion: trial.skill.version, appVersion: req.appEnvironment?.version,
+              environment: runEnvironment(events, trial.playbook.app, req.runId, now) }).ok && passed;
           } else {
             promoted = store.recordBuiltinTrial(trial.skill.id, trial.bundleId, trial.playbook.id, req.runId, passed, now) && passed;
           }
@@ -902,7 +903,7 @@ export class Engine {
           return !!intent && t.playbook.id.startsWith("fragment-") && t.playbook.template === "进入" + intent + "页" &&
             (!req.appEnvironment || t.playbook.outcomes.some(o => o.success && o.appVersion === req.appEnvironment?.version));
         }) : undefined;
-    const skill = local ?? learned?.skill ?? promoted?.skill;
+    const skill = local ?? learned?.skill ?? (promoted && { ...promoted.skill, environments: promoted.playbook.revision?.environments });
     const playback = { inner, pages: knowledge, navigator: startNavigatorFrom(knowledge, template), applies: (id: string) => id.startsWith("task") };
     if (skill) return new SkillPlanner({ skill, ...playback });
     if (!custom && hit) return new PlaybookPlanner({ playbook: hit.playbook, params, ...playback });

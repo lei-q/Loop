@@ -59,7 +59,8 @@ export function candidateNavigations(store: KnowledgeStore, now: number): Playbo
       for (const o of pb.outcomes) if (o.runId) samples.set(o.runId, o);
     }
     const id = "fragment-" + contentVersion(JSON.stringify([app, intent, steps])).slice(0, 16);
-    const fragment = { id, app, steps, template: "进入" + intent + "页", outcomes: [...samples.values()], invalid: false };
+    const fragment = { id, app, steps, template: "进入" + intent + "页", outcomes: [...samples.values()], invalid: false,
+      sources: sources.map(p => p.id).sort() };
     if (shortNavigation(fragment, now)) candidates.push(fragment);
   }
   return candidates;
@@ -76,11 +77,15 @@ export function localTrials(store: KnowledgeStore, dataDir: string, now: number,
     const skill = manager.get(built.id);
     const usage = manager.usageOf(built.id);
     if (!skill || skill.createdBy !== "agent" || !usage || usage.state === "archived") continue;
+    const dependency = skill.dependency;
+    if (dependency && (dependency.playbookId !== pb.id || dependency.version !== built.dependency.version ||
+        !Array.isArray(dependency.sources) || !dependency.sources.every(id => built.dependency.sources.includes(id)))) continue;
     const version = contentVersion(serializeSkillContent(built.content));
     if (version !== skill.version || serializeSkillContent(skill.content) !== serializeSkillContent(built.content)) continue;
     const ready = usage.state === "active" && usage.verifiedVersion === version;
     if (!manual && !ready && ((usage.trialFailures ?? 0) >= 3 || (usage.lastTrialAt && now - usage.lastTrialAt < 86_400_000))) continue;
-    trials.push({ skill, playbook: pb, bundleId: version, expires: now + 600_000, local: true,
+    const environments = usage.verifiedEnvironment ? [usage.verifiedEnvironment] : pb.revision?.environments;
+    trials.push({ skill: { ...skill, environments }, playbook: pb, bundleId: version, expires: now + 600_000, local: true,
       ready, verifiedApp: usage.verifiedApp });
   }
   return trials;

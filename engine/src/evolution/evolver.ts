@@ -1,3 +1,4 @@
+import { matchesStep } from "../knowledge/revision.ts";
 import { basename, dirname } from "node:path";
 import { readJson, readSnapshot, withSnapshot } from "../knowledge/persistence.ts";
 import type { AdmissionResult, KnowledgeStore } from "../knowledge/store.ts";
@@ -6,7 +7,7 @@ import type { Scope } from "../trajectory/events.ts";
 import { listRuns, listScopes, readBlob, readRun } from "../trajectory/writer.ts";
 import { attributeFailureDetailed, isFailure, type Attribution, type FailureReviewer } from "./attribution.ts";
 import { replayCase } from "../feedback/proposal.ts";
-import { assistanceOf, edgeIdFor, environmentIssues, extractTransitions, intentOf, nodeIdFor, wrongTurns, judgeByRules, provenanceFor, selfReportedSubgoals, toChange, toPlaybook, type Judgment, type ModelReview, type SketchResolver } from "./abstraction.ts";
+import { runEnvironment, assistanceOf, edgeIdFor, environmentIssues, extractTransitions, intentOf, nodeIdFor, wrongTurns, judgeByRules, provenanceFor, selfReportedSubgoals, toChange, toPlaybook, type Judgment, type ModelReview, type SketchResolver } from "./abstraction.ts";
 
 export interface EvolutionReport {
   runId: string;
@@ -181,7 +182,7 @@ export async function abstractAll(opts: {
                 const id = existing?.id ?? pb.id;
                 // 同一次运行只在执行模式回写时记一次；这里按需要补记新建的流程
                 if (!(reuseRecorded && id === usedPlaybook)) {
-                  store.admit({ app, ...(existing ? {} : { playbooks: [pb] }), playbookOutcomes: [{ playbookId: id, success: true, runId, appVersion: versionFor(app) }] }, provenanceFor(judgment), opts.now);
+                  store.admit({ app, ...(existing ? {} : { playbooks: [pb] }), playbookOutcomes: [{ playbookId: id, success: true, runId, appVersion: versionFor(app), environment: runEnvironment(events, app, runId, opts.now) }] }, provenanceFor(judgment), opts.now);
                 }
                 playbook = { id, created: !existing, success: true };
               }
@@ -287,16 +288,16 @@ function failedPlaybookSteps(
 ): Array<{ app: string; from: string; action: import("../knowledge/page-graph.ts").EdgeAction }> {
   const out: Array<{ app: string; from: string; action: import("../knowledge/page-graph.ts").EdgeAction }> = [];
   let lastObs: (typeof events)[number] | null = null;
-  const reqs = new Map<string, { before: (typeof events)[number] | null; primitive: string; target: { text?: string; content_desc?: string } | null }>();
+  const reqs = new Map<string, { before: (typeof events)[number] | null; action: import("../trajectory/events.ts").Payloads["ActionRequested"] }>();
   for (const e of events) {
     if (e.type === "ObservationTaken") lastObs = e;
-    if (e.type === "ActionRequested") reqs.set(e.event_id, { before: lastObs, primitive: e.payload.primitive, target: e.payload.target });
+    if (e.type === "ActionRequested") reqs.set(e.event_id, { before: lastObs, action: e.payload });
     if (e.type === "ActionExecuted" && !e.payload.ok && e.causation_id) {
       const r = reqs.get(e.causation_id);
       const b = r?.before;
       if (!r || !b || b.type !== "ObservationTaken" || !b.payload.fingerprint) continue;
       const from = resolve(b.payload.package, b.payload.fingerprint, b.payload.skeleton_sketch, b.payload.activity);
-      const step = pb.steps.find((s) => s.from === from && s.action.primitive === r.primitive && (s.action.target?.text ?? null) === (r.target?.text ?? null) && (s.action.target?.content_desc ?? null) === (r.target?.content_desc ?? null));
+      const step = pb.steps.find((s) => s.from === from && matchesStep(s.action, r.action));
       if (step && from) out.push({ app: b.payload.package, from, action: step.action });
     }
   }

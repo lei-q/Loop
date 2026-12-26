@@ -8,6 +8,7 @@ export interface SkillForRun {
   version: string;
   content: SkillContent;
   bundleId?: string;
+  environments?: import("../shared/page-features.ts").VerifiedEnvironment[];
 }
 
 export class SkillPlanner extends ReplayPlanner {
@@ -25,6 +26,7 @@ export class SkillPlanner extends ReplayPlanner {
         ...(skill.bundleId ? { bundle_id: skill.bundleId } : {}) },
       name: "已按技能「" + skill.content.name + "」",
       app: skill.content.app,
+      environments: skill.environments,
       steps: skill.content.steps,
     });
   }

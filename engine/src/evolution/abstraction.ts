@@ -65,6 +65,17 @@ export function environmentIssues(events: readonly AnyTrajectoryEvent[]): string
   return [...out];
 }
 
+/** 首次进入目标应用时的环境，只从该次运行取证。 */
+export function runEnvironment(events: readonly AnyTrajectoryEvent[], app: string, runId:string, verifiedAt:number) {
+  const start = events.find(e=>e.type === "RunStarted")?.payload;
+  if (start?.target_app !== app || !start.app_environment) return;
+  const first = events.find(e=>e.type === "ObservationTaken" && e.payload.package === app);
+  if (first?.type !== "ObservationTaken") return;
+  const layout = first.payload.features?.layout ?? layoutOf(first.payload.screen);
+  if (layout === "unknown") return;
+  return { runId, verifiedAt, layout, appVersion:start.app_environment.version, locale:start.app_environment.locale };
+}
+
 /** 规划方自报完成的子目标（基础 ID）。 */
 export function selfReportedSubgoals(events: readonly AnyTrajectoryEvent[]): string[] {
   return [...new Set(events.filter((e) => e.type === "SubgoalAccepted" && e.payload.rule_results["planner_claimed"] === true).map((e) => baseId((e as { payload: { subgoal_id: string } }).payload.subgoal_id)))];

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { writeFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -233,6 +233,66 @@ describe("playbook", () => {
     { from: "home", action: { primitive: "act.tap", args: {}, target: { text: "搜索" } }, to: "search" },
     { from: "search", action: { primitive: "act.input", args: { text: "{{参数}}" }, target: null }, to: "search" },
   ];
+
+  test("同一知识内容版本不随成败变化，过期引用拒绝回放，旧快照沿用节点校验", () => {
+    const store = KnowledgeStore.open(dir);
+    const pb = { id: "manual", app: APP, template: "搜索“{参数}”", steps };
+    const env = { appVersion: "9.49.0", locale: "zh-CN", layout: "portrait" as const, verifiedAt: T0, runId: "run-1" };
+    store.admit(
+      {
+        ...seed,
+        playbooks: [pb],
+        playbookOutcomes: [
+          { playbookId: pb.id, runId: env.runId, appVersion: env.appVersion, environment: env, success: true },
+        ],
+        profiles: [
+          {
+            fingerprint: "fp-home",
+            environment: { version: env.appVersion, locale: env.locale },
+            features: { layout: env.layout, anchors: ["搜索"], containers: [], dynamic: false, input: false },
+          },
+        ],
+        outcomes: [{ edgeId: "e1", success: true, runId: env.runId, version: env.appVersion }],
+      },
+      JUDGED,
+      T0,
+    );
+    const first = store.playbook(pb.id)!;
+    assert.deepEqual(first.revision?.environments, [env]);
+    const oldGraph = store.graph(APP)!.toSnapshot();
+    for (const row of [...oldGraph.edges, ...oldGraph.nodes]) delete row.revision;
+    assert.deepEqual(first.revision?.source, JUDGED);
+    assert.deepEqual(store.graph(APP)?.edge("e1")?.revision?.environments, [env]);
+    assert.deepEqual(store.graph(APP)?.node("home")?.revision?.environments, [env]);
+    assert.equal(first.dependencies?.length, 1);
+    assert.equal(first.dependencies?.[0]?.id, "e1");
+    store.admit(
+      { app: APP, playbookOutcomes: [{ playbookId: pb.id, success: false, runId: "fail" }] },
+      UNJUDGED,
+      T0 + 1,
+    );
+    assert.deepEqual(store.playbook(pb.id)?.revision, first.revision);
+    expectK(
+      () => store.admit({ app: APP, playbooks: [{ ...pb, steps: [steps[0]!] }] }, JUDGED, T0),
+      "playbook_conflict",
+    );
+    const current = KnowledgeStore.open(dir);
+    assert.ok(current.playbookPrecondition(current.playbook(pb.id)!).ok);
+    const changed = structuredClone(first);
+    changed.steps[0]!.action.target = { text: "设置" };
+    assert.equal(current.playbookPrecondition(changed).ok, false);
+    current.admit({ app: APP, invalidate: { edges: ["e1"] } }, UNJUDGED, T0 + 2);
+    const invalid = KnowledgeStore.open(dir);
+    assert.match(invalid.playbookPrecondition(invalid.playbook(pb.id)!).problems.join(""), /第 1 步.*失效/);
+    const legacy = { ...pb, outcomes: first.outcomes, invalid: false };
+    writeFileSync(join(dir, APP + ".graph.json"), JSON.stringify(oldGraph));
+    writeFileSync(join(dir, "playbooks.json"), JSON.stringify([legacy]));
+    const old = KnowledgeStore.open(dir);
+    assert.deepEqual(old.playbook(pb.id), legacy);
+    assert.ok(old.playbookPrecondition(old.playbook(pb.id)!).ok);
+    old.admit({ app: APP, invalidate: { nodes: ["search"] } }, UNJUDGED, T0 + 3);
+    assert.equal(old.playbookPrecondition(old.playbook(pb.id)!).ok, false);
+  });
 
   test("任务模板：引号中的对象值换成参数", async () => {
     const { templateOf } = await import("./playbook.ts");

@@ -15,8 +15,9 @@ export class PlaybookPlanner extends ReplayPlanner {
     const { playbook, ...options } = opts;
     super({
       ...options,
-      // Playbook ID 由应用、任务模板和完整步骤的内容生成。
-      source: { kind: "playbook", id: playbook.id, version: playbook.id },
+      // 老快照沿用原有 ID，新增记录固定内容版本。
+      source: { kind: "playbook", id: playbook.id, version: playbook.revision?.version ?? playbook.id },
+      environments: playbook.revision?.environments,
       name: "已按以往经验",
       app: playbook.app,
       steps: playbook.steps.map(({ from, to, action }) => ({ ...action, from, to })),

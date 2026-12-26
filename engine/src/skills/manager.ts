@@ -41,7 +41,15 @@ import { contentVersion } from "./skill-port.ts";
 export type SkillActor = "agent" | "curator" | "user" | "maintainer";
 export type SkillState = "candidate" | "active" | "stale" | "archived";
 
+export interface SkillDependency {
+  playbookId: string;
+  version: string;
+  /** 前缀至少引用两条独立任务模板，同版原样固化时只引用源流程。 */
+  sources: string[];
+}
+
 export interface SkillRecord {
+  dependency?: SkillDependency;
   id: string;
   content: SkillContent;
   version: string;
@@ -52,6 +60,7 @@ export interface SkillRecord {
 }
 
 export interface SkillUsage {
+  verifiedEnvironment?: import("../shared/page-features.ts").VerifiedEnvironment;
   verifiedApp?: string;
   verifiedVersion?: string;
   trialFailures?: number;
@@ -70,7 +79,7 @@ export interface SkillView extends SkillRecord {
 }
 
 export type SkillOp =
-  | { op: "create"; id: string; content: SkillContent; pinned?: boolean }
+  | { op: "create"; id: string; content: SkillContent; pinned?: boolean; dependency?: SkillDependency }
   | { op: "patch"; id: string; old_text: string; new_text: string }
   | { op: "edit"; id: string; content: SkillContent }
   | { op: "pin"; id: string; pinned: boolean }
@@ -128,16 +137,6 @@ class SkillOpError extends Error {}
 interface UsageFile {
   version: 1;
   skills: Record<string, SkillUsage>;
-}
-
-interface RecordFile {
-  id: string;
-  content: SkillContent;
-  version: string;
-  createdAt: number;
-  updatedAt: number;
-  createdBy: SkillActor;
-  pinned: boolean;
 }
 
 function freshUsage(state: SkillState): SkillUsage {
@@ -205,7 +204,7 @@ export class SkillManager {
         const file = join(skillsDir, name, "skill.json");
         if (!existsSync(file)) continue;
         try {
-          const raw = JSON.parse(readFileSync(file, "utf8")) as RecordFile;
+          const raw = JSON.parse(readFileSync(file, "utf8")) as SkillRecord;
           if (!raw || typeof raw.id !== "string") continue;
           records.set(raw.id, {
             id: raw.id,
@@ -215,6 +214,7 @@ export class SkillManager {
             updatedAt: raw.updatedAt,
             createdBy: raw.createdBy,
             pinned: raw.pinned === true,
+            ...(raw.dependency ? { dependency: raw.dependency } : {}),
           });
         } catch {
           // 损坏的技能目录跳过
@@ -312,6 +312,7 @@ export class SkillManager {
               updatedAt: now,
               createdBy: actor,
               pinned: op.pinned === true,
+              ...(op.dependency ? { dependency: structuredClone(op.dependency) } : {}),
             };
             working.set(op.id, rec);
             usage[op.id] = freshUsage(initialState(actor));
@@ -425,7 +426,7 @@ export class SkillManager {
       const dir = this.dirOf(id);
       if (rec) {
         mkdirSync(dir, { recursive: true });
-        writeAtomic(join(dir, "skill.json"), JSON.stringify({ ...rec, content: rec.content } satisfies RecordFile));
+        writeAtomic(join(dir, "skill.json"), JSON.stringify({ ...rec, content: rec.content } satisfies SkillRecord));
         this.writeFiles(id, filesDraft.get(id) ?? this.readFiles(id));
       } else if (removed.get(id) === "archive") {
         if (existsSync(dir)) {
@@ -445,7 +446,7 @@ export class SkillManager {
   }
 
   /** 记一次使用结果：更新统计；成功让候选/陈旧技能回到生效（active）。 */
-  recordOutcome(id: string, outcome: { ok: boolean; at: number; runId?: string | null; trialVersion?: string; appVersion?: string }): { ok: boolean; state?: SkillState; error?: string } {
+  recordOutcome(id: string, outcome: { ok: boolean; at: number; runId?: string | null; trialVersion?: string; appVersion?: string; environment?: SkillUsage["verifiedEnvironment"] }): { ok: boolean; state?: SkillState; error?: string } {
     const rec = this.records.get(id);
     if (!rec) return { ok: false, error: `没有这个技能：${id}` };
     const u = this.usage[id] ?? freshUsage(initialState(rec.createdBy));
@@ -465,9 +466,11 @@ export class SkillManager {
       u.trialFailures = outcome.ok ? 0 : (u.trialFailures ?? 0) + 1;
       u.verifiedVersion = outcome.ok ? outcome.trialVersion : undefined;
       u.verifiedApp = outcome.ok ? outcome.appVersion : undefined;
+      u.verifiedEnvironment = outcome.ok ? outcome.environment : undefined;
       if (!outcome.ok) u.state = "candidate";
     } else if (!outcome.ok && u.verifiedVersion === rec.version) {
       u.verifiedVersion = undefined;
+      u.verifiedEnvironment = undefined;
       u.state = "candidate";
     }
     if (outcome.ok) {
@@ -522,7 +525,7 @@ export class SkillManager {
     const snap = this.readBlob(entry.before);
     if (!snap) return { ok: false, error: `找不到快照 ${entry.before}` };
     mkdirSync(dir, { recursive: true });
-    writeAtomic(join(dir, "skill.json"), JSON.stringify({ ...snap.record, content: snap.record.content } satisfies RecordFile));
+    writeAtomic(join(dir, "skill.json"), JSON.stringify({ ...snap.record, content: snap.record.content } satisfies SkillRecord));
     this.writeFiles(entry.id, snap.files);
     this.records.set(entry.id, snap.record);
     this.usage[entry.id] = snap.usage;

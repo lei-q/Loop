@@ -67,6 +67,25 @@ function view(o: Observation, over: Partial<PlannerView> = {}): PlannerView {
 }
 
 describe("技能规划器：声明式步骤接入执行路径", () => {
+  test("复验过的技能在布局、语言或版本改变后交回规划器，未派发旧动作", async () => {
+    const env = { appVersion: "1.2.3", locale: "zh-CN", layout: "portrait" as const, runId: "verified", verifiedAt: 1 };
+    for (const [version, locale, width] of [
+      ["1.2.3", "zh-CN", 720],
+      ["1.2.3", "zh-CN", 1920],
+      ["1.2.4", "zh-CN", 720],
+      ["1.2.3", "en-US", 720],
+    ] as const) {
+      const calls: string[] = [];
+      const planner = new SkillPlanner({ skill: { ...skill(), environments: [env] }, inner: inner(calls) });
+      const input = view(obs({ screen: { width, height: 1280 } }));
+      input.task.appEnvironment = { version, locale };
+      const step = await planner.next(input);
+      const match = version === env.appVersion && locale === env.locale && width === 720;
+      assert.equal(step.kind, match ? "act" : "claim_done");
+      if (!match) assert.match(calls[0]!, /未经验证/);
+    }
+  });
+
   test("绑定页面图的技能按 ID 重新定位，最后一页不符也留下可追溯的偏离事件", async () => {
     const flow = skill({ steps: [{ primitive: "act.tap", from: "home", to: "settings", target: { resource_id: "app:id/open" } }] });
     const p = new SkillPlanner({ skill: { ...flow, bundleId: "b1" }, inner: inner([]),

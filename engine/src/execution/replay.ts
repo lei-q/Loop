@@ -1,3 +1,5 @@
+import { acceptsEnvironment, type VerifiedEnvironment } from "../knowledge/revision.ts";
+import { layoutOf } from "../shared/page-features.ts";
 import { resolveLocator } from "./locator.ts";
 import { isParamToken, paramIndexOf, templateOf } from "../knowledge/playbook.ts";
 import type { SkillStep } from "../skills/sandbox.ts";
@@ -7,6 +9,7 @@ import type { Observation, Planner, PlannerView, Step } from "./loop.ts";
 import { replaySwipe } from "./scroll.ts";
 
 interface ReplayOptions {
+  environments?: VerifiedEnvironment[];
   source: Omit<ReplayRef, "step" | "total" | "from" | "to">;
   name: string;
   app: string | null;
@@ -75,6 +78,10 @@ export class ReplayPlanner implements Planner {
     const { app, inner, applies, source, pages, navigator, steps } = this.options;
     if (this.handedOver || (applies && !applies(view.subgoal.id))) return inner.next(view);
     const o = view.observation;
+    if (!this.replayed && this.options.environments?.length && view.task.trigger !== "revalidation" &&
+        !acceptsEnvironment(this.options.environments, view.task.appEnvironment, layoutOf(o.screen))) {
+      return this.handover(view, "当前版本、语言或布局未经验证");
+    }
     const node = pages?.lookup(o.package, o.fingerprint, o.sketch, o.activity)?.nodeId ?? null;
     const failed = this.checkPrevious(view, node);
     if (failed) return this.handover(view, failed, this.replayed);

@@ -42,6 +42,10 @@ export interface PlaybookStep {
 }
 
 export interface Playbook {
+  revision?: import("./revision.ts").Revision;
+  dependencies?: import("./revision.ts").EdgeDependency[];
+  /** 多个流程归纳的只读前缀，保留各来源的引用。 */
+  sources?: string[];
   id: string;
   app: string;
   /** 任务模板：引号中的对象值换成 “{参数}”。 */

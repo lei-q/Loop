@@ -1,3 +1,4 @@
+import { edgeDependencies, edgeVersion, nodeVersion, playbookVersion, revision, verifyEnvironment, type VerifiedEnvironment } from "./revision.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { readSnapshot, withSnapshot } from "./persistence.ts";
 import { join } from "node:path";
@@ -49,7 +50,7 @@ export interface KnowledgeChange {
   invalidate?: { nodes?: string[]; edges?: string[] };
   /** 新 playbook（已存在同 ID 的会被忽略，只记结果）。 */
   playbooks?: Array<Omit<Playbook, "outcomes" | "invalid">>;
-  playbookOutcomes?: Array<{ playbookId: string; success: boolean; runId?: string; appVersion?: string }>;
+  playbookOutcomes?: Array<{ playbookId: string; success: boolean; runId?: string; appVersion?: string; environment?: VerifiedEnvironment }>;
 }
 
 export interface AdmissionResult {
@@ -116,7 +117,7 @@ const APP_ID = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
 /**
  * 知识库：保存各 app 的页面图。唯一写入口是 admit（入库，方案 14.2 写入权限）。
  * 持久化：每个 app 一个快照文件（原子写入），另有只追加的入库日志用于审计。
- * 知识属于全局作用域，不含任何账号信息。
+ * 以传入目录为本机知识分区，分区内再按应用和条目 ID 查询。
  */
 export class KnowledgeStore {
   private readonly dir: string;
@@ -221,7 +222,18 @@ export class KnowledgeStore {
     for (const n of change.nodes ?? []) g.addNode({ ...n, invalid: false, annotations: n.annotations ?? [] });
     for (const f of change.fingerprints ?? []) g.addFingerprint(f.nodeId, f.fingerprint, f.sketch);
     for (const u of change.nodeUpdates ?? []) g.updateNode(u.nodeId, u.patch);
-    for (const e of change.edges ?? []) g.addEdge({ ...e, outcomes: [], invalid: false, lastVerifiedVersion: null, negatives: [] } satisfies PageEdge);
+    const touched = new Set([
+      ...(change.nodes ?? []).map(n => n.id),
+      ...(change.fingerprints ?? []).map(f => f.nodeId),
+      ...(change.nodeUpdates ?? []).map(u => u.nodeId),
+    ]);
+    for (const id of touched) {
+      const node = g.node(id)!;
+      const version = nodeVersion(node);
+      if (!current?.node(id) || current.node(id)?.revision?.version !== version) node.revision = revision(version, provenance, now);
+    }
+    for (const e of change.edges ?? []) g.addEdge({ ...e, revision: revision(edgeVersion(e), provenance, now),
+      outcomes: [], invalid: false, lastVerifiedVersion: null, negatives: [] } satisfies PageEdge);
     for (const a of change.annotations ?? []) g.annotate(a.nodeId, a.text);
     for (const o of change.outcomes ?? []) {
       g.recordEdgeOutcome(o.edgeId, { at: now, success: o.success, runId: o.runId, durationMs: o.durationMs,
@@ -230,26 +242,44 @@ export class KnowledgeStore {
     for (const sample of change.profiles ?? []) {
       const node = g.matchNode(sample.fingerprint);
       if (!node || !provenance.runId) continue;
-      const source = provenance.source === "demonstration" ? "demonstration" : "exploration";
-      recordProfile(node, sample, { runId: provenance.runId, source, at: now, success: true });
+      const evidence = { runId: provenance.runId, verifiedAt: now, layout: sample.features.layout,
+        locale:sample.environment.locale, appVersion:sample.environment.version };
+      verifyEnvironment(node.revision, evidence);
+      for (const outcome of change.outcomes ?? []) {
+        const edge = g.edge(outcome.edgeId);
+        if (edge?.from === node.id && outcome.success && outcome.runId === provenance.runId) verifyEnvironment(edge.revision, evidence);
+      }
+      const source = provenance.source === "demonstration" || provenance.source === "builtin" ? provenance.source : "exploration";
+      recordProfile(node, sample, { runId: provenance.runId, source, at: now, success: true,
+        ...(provenance.rollbackId ? { rollbackId: provenance.rollbackId } : {}) });
     }
     for (const m of change.negatives ?? []) g.addNegative(m.edgeId, m.intent, now, m.source);
     for (const id of change.invalidate?.nodes ?? []) g.invalidateNode(id);
     for (const id of change.invalidate?.edges ?? []) g.invalidateEdge(id);
 
     // playbook：引用的页面节点必须存在于（变更后的）页面图
-    const pbs = new Map([...this.playbooks].map(([k, v]) => [k, { ...v, outcomes: [...v.outcomes] }]));
+    const pbs = new Map([...this.playbooks].map(([k, v]) => [k, { ...v, outcomes: [...v.outcomes],
+      ...(v.revision ? { revision: structuredClone(v.revision) } : {}) }]));
     for (const p of change.playbooks ?? []) {
       if (p.app !== change.app) throw new KnowledgeError("bad_app", "playbook 的 app 与变更不一致");
       if (p.steps.length === 0) throw new KnowledgeError("empty_playbook", "playbook 没有步骤");
       for (const s of p.steps) if (!g.node(s.from) || !g.node(s.to)) throw new KnowledgeError("dangling_playbook", `playbook 引用了不存在的页面节点`);
-      if (!pbs.has(p.id)) pbs.set(p.id, { ...p, outcomes: [], invalid: false });
+      const previous = pbs.get(p.id);
+      const version = playbookVersion(p);
+      if (previous && (previous.app !== p.app || playbookVersion(previous) !== version)) {
+        throw new KnowledgeError("playbook_conflict", "同一流程编号已绑定其他步骤或应用");
+      }
+      if (!previous) pbs.set(p.id, { app:p.app, id:p.id, template:p.template, steps:structuredClone(p.steps),
+        revision: revision(version, provenance, now), dependencies: edgeDependencies(g, p.steps), outcomes: [], invalid: false });
     }
     for (const o of change.playbookOutcomes ?? []) {
       const pb = pbs.get(o.playbookId);
       if (!pb) throw new KnowledgeError("unknown_playbook", `不存在的 playbook ${o.playbookId}`);
       if (pb.app !== change.app) throw new KnowledgeError("bad_app", "流程结果与应用不一致");
       if (o.runId && pb.outcomes.some(prev => prev.runId === o.runId)) continue;
+      if (o.success && o.environment && o.runId === o.environment.runId && o.appVersion === o.environment.appVersion) {
+        verifyEnvironment(pb.revision, o.environment);
+      }
       pb.outcomes.push({ at: now, success: o.success, ...(o.runId ? { runId: o.runId } : {}),
         ...(o.appVersion ? { appVersion: o.appVersion } : {}) });
     }

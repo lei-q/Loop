@@ -1,3 +1,4 @@
+import { playbookVersion } from "../knowledge/revision.ts";
 import { createHash } from "node:crypto";
 import { playbookState, type Playbook } from "../knowledge/playbook.ts";
 import type { KnowledgeStore } from "../knowledge/store.ts";
@@ -9,7 +10,7 @@ import {
   serializeSkillContent,
   type SkillContent,
 } from "../skills/content.ts";
-import type { SkillActor, SkillManager } from "../skills/manager.ts";
+import type { SkillActor, SkillDependency, SkillManager } from "../skills/manager.ts";
 import type { SkillStep } from "../skills/sandbox.ts";
 import { contentVersion } from "../skills/skill-port.ts";
 
@@ -54,6 +55,7 @@ export function stepsFromPlaybook(
 export interface Fixation {
   id: string;
   content: SkillContent;
+  dependency: SkillDependency;
 }
 
 /** 由可信流程算出要固化的技能（不落盘）；失败返回错误说明。 */
@@ -77,7 +79,7 @@ export function fixatedSkill(knowledge: KnowledgeStore, playbookId: string, now:
     notes: `任务模板：${pb.template}\n来源流程：${pb.id}\n步骤：${pb.steps.length} 步（坐标不入技能，按文字定位）`,
     steps: all,
   };
-  return { id, content };
+  return { id, content, dependency: { playbookId: pb.id, version: playbookVersion(pb), sources: pb.sources ?? [pb.id] } };
 }
 
 function contentOfVersion(content: SkillContent): string {
@@ -100,7 +102,7 @@ export function fixatePlaybook(
     if (existing.version === contentOfVersion(built.content)) return { ok: true, id: built.id, existing: true };
     return { ok: false, error: `技能 ${built.id} 已存在且内容不同，请先归档再固化` };
   }
-  const r = manager.apply([{ op: "create", id: built.id, content: built.content }], { now: ctx.now, actor: ctx.actor ?? "agent" });
+  const r = manager.apply([{ op: "create", id: built.id, content: built.content, dependency: built.dependency }], { now: ctx.now, actor: ctx.actor ?? "agent" });
   if (!r.ok) return { ok: false, error: r.error };
   return { ok: true, id: built.id, ...(r.version ? { version: r.version } : {}) };
 }

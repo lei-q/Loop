@@ -1,7 +1,8 @@
+import { matchesStep } from "../knowledge/revision.ts";
 import type { Playbook } from "../knowledge/playbook.ts";
 import type { KnowledgeStore } from "../knowledge/store.ts";
 import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
-import { environmentIssues } from "./abstraction.ts";
+import { environmentIssues, runEnvironment } from "./abstraction.ts";
 
 /**
  * 执行模式的复用回写（方案第 6、7 节）：一次运行结束后，把它对命中的那条 playbook 的结果写回知识库。
@@ -61,7 +62,14 @@ export function recordReuseOutcome(opts: {
     return { playbookId, recorded: false, reason: "运行被中止（用户停止、预算或中断），不记在流程头上" };
   }
 
+  const deviation = events.find(e => e.type === "Escalated" && e.payload.replay &&
+    (e.payload.replay.id === playbookId || e.payload.replay.kind === "skill"));
+  if (deviation?.type === "Escalated" && deviation.payload.replay?.step === 1 &&
+      !events.some(e => e.type === "ActionRequested" && e.payload.replay)) {
+    return { playbookId, recorded: false, reason: "未派发流程步骤，未获得当前环境的验证证据" };
+  }
   const walk = walkPlaybook(pb, events, resolve);
+  if (deviation) walk.failure ??= "流程已偏离，模型接手";
   const outcome = finished?.type === "RunFinished" ? finished.payload.outcome : null;
   // 停在提交点（partial + 生成了草稿）是写入类流程**应有的终点**：流程把人带到了确认点，
   // 后面的提交由用户确认，不由流程负责。流程步骤全走完且没有失败，就算这条流程仍然有效。
@@ -82,6 +90,7 @@ export function recordReuseOutcome(opts: {
 
   store.admit(
     { app: pb.app, playbookOutcomes: [{ playbookId, success: verdict === "success", runId,
+      environment: verdict === "success" ? runEnvironment(events, pb.app, runId, now) : undefined,
       appVersion: started?.payload.target_app === pb.app ? started.payload.app_environment?.version : undefined }] },
     { source: "reuse", runId, judged: verdict === "success" ? "run_verified" : "none" },
     now,
@@ -117,7 +126,7 @@ function walkPlaybook(pb: Playbook, events: readonly AnyTrajectoryEvent[], resol
     if (e.type === "ActionRequested" && cursor < pb.steps.length) {
       const step = pb.steps[cursor]!;
       const from = lastObs && lastObs.type === "ObservationTaken" && lastObs.payload.fingerprint ? resolve(lastObs.payload.package, lastObs.payload.fingerprint, lastObs.payload.skeleton_sketch, lastObs.payload.activity) : null;
-      if (from === step.from && sameAction(step.action, e.payload)) {
+      if (from === step.from && matchesStep(step.action, e.payload)) {
         pending = cursor;
         executed = false;
         ours.set(e.event_id, cursor);
@@ -133,10 +142,4 @@ function walkPlaybook(pb: Playbook, events: readonly AnyTrajectoryEvent[], resol
   }
   if (pending !== null && cursor === pb.steps.length) failure ??= "缺少终点页面证据";
   return { done: cursor, failure };
-}
-
-/** 同一个动作：原语相同，控件关键标识相同。参数（如输入的文字）不比，流程里是占位。 */
-function sameAction(step: Playbook["steps"][number]["action"], got: { primitive: string; target: { text?: string; content_desc?: string } | null }): boolean {
-  if (step.primitive !== got.primitive) return false;
-  return (step.target?.text ?? null) === (got.target?.text ?? null) && (step.target?.content_desc ?? null) === (got.target?.content_desc ?? null);
 }
