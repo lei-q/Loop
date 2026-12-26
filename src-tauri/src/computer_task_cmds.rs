@@ -30,6 +30,7 @@ pub fn create_and_start(
     read_only: bool,
     network: bool,
     video: bool,
+    deliverables: Value,
     bus: crate::bus::EventBus,
 ) -> anyhow::Result<Value> {
     let st = loop_core::settings::load(&settings_path)?;
@@ -104,7 +105,7 @@ pub fn create_and_start(
     let task_store = store.clone();
     let task_bus = bus.clone();
     tauri::async_runtime::spawn(async move {
-        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"localLlama":local,"contextWindow":ctx,"video":video && !read_only,"readOnly":read_only,"network":network,"webResearch":web_research});
+        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"localLlama":local,"contextWindow":ctx,"video":video && !read_only,"readOnly":read_only,"network":network,"webResearch":web_research,"deliverables":deliverables});
         if let Err(err) = agent.call("computer_task_start", params).await {
             let _ = computer_task::set_status(
                 &task_store,

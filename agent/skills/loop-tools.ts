@@ -7,6 +7,8 @@
  * (what was written, each undoable from the chat).
  */
 import { inventory, videoRequest } from "../computer/capabilities";
+import { deliverySchema } from "../computer/codex/delivery";
+import { operationKey } from "../planner/tool-outcome";
 import { tool } from "ai";
 import { findingSchema, withMetrics } from "../operations/research";
 import { z } from "zod";
@@ -148,6 +150,9 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       if (r?.change) turn.changes.push(r.change as Change);
       return r;
     } catch (e) {
+      if (e instanceof Error && "outcomeUnknown" in e && e.outcomeUnknown) {
+        return { error: e.message, outcomeUnknown: true, suggestion: "未收到回执，先核实实际结果，勿重复提交。" };
+      }
       return { error: (e as Error).message };
     }
   };
@@ -174,9 +179,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     if (!["research_pages", "account_task", "run_sma", "phone_task", "run_skill", "computer_task", "publish_post"].includes(name)) {
       return invoke(name, args, label);
     }
-    const key = JSON.stringify([name, args], (_, v) =>
-      v && typeof v === "object" && !Array.isArray(v)
-        ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
+    const key = operationKey(name, args);
     const previous = registrations.get(key);
     if (previous) return previous;
     const who=(args as {account?:string}).account;
@@ -453,10 +456,11 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }),
     computer_task: tool({
       description: "实际制作视频或动画用本地 Codex，交付成片填 video=true。也可处理电脑文件、脚本或资料。只写清最终目标，不要把电脑操作拆成一步步工具调用。任务会在后台运行，完成或失败会回到这个话题。默认只写入 Loop 的工作区；需要联网时明确填 network=true。",
-      inputSchema: z.object({ goal: z.string(), folder: z.string().optional(), readOnly: z.boolean().optional(), network: z.boolean().optional(), video: z.boolean().optional().describe("需要交付 MP4 成片并核验，脚本、分析或只读任务不填") }),
+      inputSchema: z.object({ goal: z.string(), folder: z.string().optional(), readOnly: z.boolean().optional(), network: z.boolean().optional(), deliverables: deliverySchema.optional(), video: z.boolean().optional().describe("需要交付 MP4 成片并核验，脚本、分析或只读任务不填") }),
       execute: (args) => {
         if (args.video && args.readOnly) return {error:"只读任务不能导出成片"};
         const video = !args.readOnly && (args.video ?? videoRequest(args.goal));
+        if (args.deliverables && (args.readOnly || video)) return {error:"文件清单只用于可写的普通文件任务"};
         return run("computer_task", { ...args, ...(video ? {video:true} : {}), _thread: ctx.threadId ?? null }, `交给 Codex 做：${args.goal.slice(0, 20)}`);
       },
     }),

@@ -924,6 +924,7 @@ impl Engine {
                             args["readOnly"].as_bool().unwrap_or(false),
                             args["network"].as_bool().unwrap_or(false),
                             args["video"].as_bool().unwrap_or(false),
+                            args["deliverables"].clone(),
                             computer_bus.clone(),
                         );
                     }

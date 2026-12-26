@@ -166,10 +166,10 @@ pub fn sync_errand(store: &Store, errand_id: &str) -> Result<()> {
 
 /// The list as the model reads it: one line a step. Empty when the topic has none.
 pub fn text(store: &Store, thread_id: &str) -> Result<String> {
-    let steps = get(store, thread_id)?;
-    if steps.is_empty() {
-        return Ok(String::new());
-    }
+    Ok(format_steps(&get(store, thread_id)?))
+}
+
+pub fn format_steps(steps: &[Step]) -> String {
     let mark = |s: &str| match s {
         "done" => "已完成",
         "doing" => "进行中",
@@ -178,7 +178,7 @@ pub fn text(store: &Store, thread_id: &str) -> Result<String> {
         _ => "待做",
     };
     let mut out = vec![];
-    for s in &steps {
+    for s in steps {
         let note = if s.note.is_empty() {
             String::new()
         } else {
@@ -192,7 +192,7 @@ pub fn text(store: &Store, thread_id: &str) -> Result<String> {
             note
         ));
     }
-    Ok(out.join("\n"))
+    out.join("\n")
 }
 
 /// What a task for step `seq` is told besides its goal: which step of how many it is, and what the steps before it came to.

@@ -6,8 +6,11 @@
  * Tools are described with zod (like the rest of agent/) and handed to pi as JSON Schema.
  */
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import { normalizeContext } from "@earendil-works/pi-ai";
+import { isContextOverflow, normalizeContext } from "@earendil-works/pi-ai";
 import { piStream } from "../models/lens";
+import { operationKey, toolFailed } from "./tool-outcome";
+import { withRetry } from "../models/retry";
+import { isRequestRefused } from "../models/thinking";
 import { lensResult } from "../../shared/lens";
 import type { AssistantMessage, ImageContent, Message, TextContent, ToolCall, Usage as PiUsage } from "@earendil-works/pi-ai";
 import { z } from "zod";
@@ -32,6 +35,7 @@ export interface HarnessMessage {
 }
 
 export interface HarnessTool {
+  independentRead?: boolean;
   name: string;
   description: string;
   schema: z.ZodType;
@@ -48,6 +52,10 @@ export interface HarnessTool {
 }
 
 export interface RunOptions {
+  checkStop?: (answer: string, retry: boolean) => Promise<string | undefined>;
+  retryBaseMs?: number;
+  withoutThinking?: (error: Error) => PiRoute["model"];
+  isReadOnly?: (name: string) => boolean;
   onToolStart?: (key:string,name:string,args:unknown)=>void;
   onToolResult?: (name:string,args:unknown,details:unknown,failed:boolean,key:string)=>void;
   system: string;
@@ -86,11 +94,12 @@ export interface RunOptions {
 }
 
 export interface RunResult {
+  incomplete?: "turn_limit" | "length" | "verification";
   /** The last thing the model said to the user. */
   text: string;
   toolCalls: { name: string; args: unknown }[];
   /** Every tool that finished, in order: how long it took and whether it failed. */
-  tools: { name: string; ms: number; isError: boolean }[];
+  tools: { id: string; name: string; ms: number; isError: boolean; outcome: "not_executed" | "unknown" | "failed" | "succeeded" }[];
   /** What each tool that finished was asked and answered, for keeping with the answer. */
   log: ToolRecord[];
   usage: Usage;
@@ -112,14 +121,15 @@ function toAgentTool(t: HarnessTool, answered: () => boolean): AgentTool<any> {
     description: t.description,
     // Reuse this per-turn schema for tracing and retries.
     parameters: (t.jsonSchema ??= jsonSchema(t.schema)) as any,
-    executionMode: "sequential",
+    executionMode: t.independentRead ? "parallel" : "sequential",
     execute: async (_id, params, signal) => {
       if (t.raw) {
         const r = (await t.execute(params, signal)) as { content: (TextContent | ImageContent)[]; isError?: boolean };
         return { content: r.content, details: undefined as any, isError: r.isError === true };
       }
       const out = await t.execute(params, signal);
-      return { content: [{ type: "text", text: JSON.stringify(out ?? null) }], details: out as any, terminate: !!t.final && answered() };
+      const isError = toolFailed(out);
+      return { content: [{ type: "text", text: JSON.stringify(out ?? null) }], details: out, isError, terminate: !isError && !!t.final && answered() };
     },
   };
 }
@@ -278,20 +288,35 @@ export async function step(o: StepOptions): Promise<StepResult> {
   return { calls, text: textOf(msg), usage: { inputTokens: u.input + u.cacheRead + u.cacheWrite, cachedTokens: u.cacheRead, outputTokens: u.output } };
 }
 
-export async function runAgent(o: RunOptions): Promise<RunResult> {
-  try {
-    return await runAgentOnce(o);
-  } catch (e) {
-    // The first request of the turn is the one a model refuses for its temperature, so no tool
-    // has run yet and the turn can safely start over, this time without it.
-    if (o.temperature === undefined || !isTemperatureRejection(e) || (e as any).toolsRan) throw e;
-    learnTemperatureRejected(o.route.route);
-    return runAgentOnce(o);
-  }
+// Preserve system/tool declarations, current user constraints and call/result pairing.
+// Only the provider view is shortened. The full transcript remains available for retries.
+function compactView(messages: AgentMessage[]): AgentMessage[] {
+  const current = messages.findLastIndex(m => m.role === "user");
+  const recent = messages.findLastIndex(m => m.role === "toolResult");
+  return messages.map((message, index): AgentMessage => {
+    if (message.role === "toolResult") {
+      const limit = index === recent ? 6000 : 1200;
+      return { ...message, content: message.content.map(part => {
+        if (part.type !== "text" || part.text.length <= limit) return part;
+        return { type: "text", text: part.text.slice(0, limit) + "…（长结果已缩短，缺失内容须重新核对）" };
+      }) };
+    }
+    if (index < current && message.role === "user" && typeof message.content === "string" && message.content.length > 1200) {
+      return { ...message, content: message.content.slice(0, 600) + "…（旧消息节选）" + message.content.slice(-600) };
+    }
+    if (index < current && message.role === "assistant") {
+      return { ...message, content: message.content.map(part => part.type === "text" && part.text.length > 1200
+        ? {...part, text: part.text.slice(0,1200) + "…（旧回复节选）"} : part) };
+    }
+    return message;
+  });
 }
 
-async function runAgentOnce(o: RunOptions): Promise<RunResult> {
+export async function runAgent(o: RunOptions): Promise<RunResult> {
   const { route } = o;
+  const dispatched = new Set<string>();
+  const protectedCalls = new Set<string>();
+  const permitted = new Set<string>();
   let turns = 0;
   const toolCalls: { name: string; args: unknown }[] = [];
   const tools: RunResult["tools"] = [];
@@ -301,12 +326,17 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
   const usage: Usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
   // What the model said in this run (not the history handed in).
   const said: AssistantMessage[] = [];
+  let rewrite = false;
+  let compacted = false;
+  let stopRetry = false;
+  let blocked: string | undefined;
+  let incomplete: RunResult["incomplete"];
   // Whether the message whose tools are running already has text for the user.
   const answered = () => {
     const m = said[said.length - 1];
     return !!m && textOf(m).length > 0;
   };
-  const agent = new Agent({
+  const agent: Agent = new Agent({
     initialState: {
       systemPrompt: o.system,
       model: route.model,
@@ -325,14 +355,21 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
       }),
     // Requests say they come from Loop, with no pi attribution headers.
     identity: { attribution: null, userAgent: { custom: "loop-agent" } },
-    toolExecution: "sequential",
-    beforeToolCall: o.guard
-      ? async ({ toolCall, args }) => {
-          const r = await o.guard!.before({ id: toolCall.id, name: toolCall.name, args });
-          if (r) lensResult(toolCall.id, { status:"blocked", reason:r.reason }, true);
-          return r ? { block: true, reason: r.reason } : undefined;
-        }
-      : undefined,
+    transformContext: async messages => compacted ? compactView(messages) : messages,
+    toolExecution: "parallel",
+    beforeToolCall: async ({ toolCall, args }) => {
+      const { id, name } = toolCall;
+      const key = operationKey(name, args);
+      const denial = protectedCalls.has(key)
+        ? { block: true as const, reason: "恢复前已派发过相同操作，本次未执行。请使用已有回执，结果未知时只读核实。" }
+        : await o.guard?.before({ id, name, args });
+      if (denial) {
+        lensResult(id, { status: "blocked", reason: denial.reason }, true);
+        return denial;
+      }
+      if (!o.isReadOnly?.(name)) dispatched.add(key);
+      permitted.add(id);
+    },
     afterToolCall: o.guard?.after
       ? async ({ toolCall, args, result, isError }) => {
           const text = (result.content ?? []).map((c) => (c.type === "text" ? c.text : "")).join("");
@@ -340,13 +377,36 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
           return r && r.feedback ? { content: [...(result.content ?? []), { type: "text" as const, text: `\n（你设置的 hook 说：${r.feedback}）` }] } : undefined;
         }
       : undefined,
-    finishTurn: () => (++turns >= o.maxTurns ? { action: "end" } : undefined),
+    finishTurn: ({message, toolResults}) => {
+      turns++;
+      const {input, cacheRead, cacheWrite, output} = message.usage ?? EMPTY;
+      if (input + cacheRead + cacheWrite + output > route.model.contextWindow * 0.8) compacted = true;
+      if (message.stopReason === "length" && !toolResults.length) {
+        if (!rewrite && turns < o.maxTurns) {
+          rewrite = true;
+          return { action: "continue" };
+        }
+        incomplete = "length";
+      }
+      if (turns < o.maxTurns && !incomplete) return;
+      if (toolResults.length) incomplete = "turn_limit";
+      return { action: "end" };
+    },
     // Tools added during the run: into the context of the next request.
     prepareNextTurnWithContext: ({ context }) => {
+      if (turns >= o.maxTurns - 1 || rewrite) {
+        agent.state.tools = [];
+        const instruction = rewrite
+          ? "上次回复被截断。请用更短的完整答复重新交付，保留关键证据及缺项。"
+          : "本轮已到操作上限。请只依据已有回执总结实际结果，列出尚未核实的项目。";
+        return { context: { ...context, tools: [] }, messages: [{ role: "system", content: instruction, timestamp: Date.now() }] };
+      }
       const late = (o.lateTools ?? []).splice(0);
       const have = new Set((context.tools ?? []).map((t) => t.name));
       const add = late.filter((t) => !have.has(t.name)).map((t) => toAgentTool(t, answered));
-      return add.length ? { context: { ...context, tools: [...(context.tools ?? []), ...add] } } : undefined;
+      if (!add.length) return;
+      agent.state.tools = [...(context.tools ?? []), ...add];
+      return { context: { ...context, tools: agent.state.tools } };
     },
   });
   agent.subscribe((ev) => {
@@ -360,7 +420,12 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
     } else if (ev.type === "tool_execution_end") {
       lensResult(ev.toolCallId, ev.result?.details ?? ev.result?.content, ev.isError === true);
       o.onToolResult?.(ev.toolName,asked.get(ev.toolCallId),ev.result?.details,ev.isError===true,ev.toolCallId);
-      tools.push({ name: ev.toolName, ms: Math.round(ev.durationMs ?? 0), isError: ev.isError === true });
+      const details = ev.result?.details;
+      const unknown = details?.outcomeUnknown === true || details?.timedOut === true;
+      const outcome = !permitted.delete(ev.toolCallId) ? "not_executed"
+        : unknown ? "unknown" : ev.isError ? "failed" : "succeeded";
+      if (unknown && !o.isReadOnly?.(ev.toolName)) protectedCalls.add(operationKey(ev.toolName, asked.get(ev.toolCallId)));
+      tools.push({ id: ev.toolCallId, name: ev.toolName, ms: Math.round(ev.durationMs ?? 0), isError: ev.isError === true, outcome });
       log.push(toolRecord(ev.toolName, asked.get(ev.toolCallId), ev.result, ev.isError === true));
       asked.delete(ev.toolCallId);
     }
@@ -378,16 +443,62 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
   const abort = () => agent.abort();
   o.signal?.addEventListener("abort", abort, { once: true });
   try {
-    await agent.prompt(userMessage(o.prompt));
-    o.signal?.throwIfAborted();
+    // Retry only the failed model request. Pi retains the paired calls/results, including
+    // approvals, in the current transcript. No previous tool is dispatched by continue().
+    let first = true;
+    await withRetry(async () => {
+      for (;;) {
+        o.signal?.throwIfAborted();
+        if (first) await agent.prompt(userMessage(o.prompt));
+        else await agent.continue();
+        first = false;
+        o.signal?.throwIfAborted();
+        const response = said.at(-1);
+        if (response?.stopReason === "aborted") throw Object.assign(new Error("已取消"), { final: true });
+        if (response?.stopReason !== "error") {
+          if (!response || incomplete || !o.checkStop) return;
+          blocked = await o.checkStop(textOf(response), stopRetry);
+          if (!blocked) return;
+          if (stopRetry || turns >= o.maxTurns || rewrite) {
+            incomplete = "verification";
+            return;
+          }
+          stopRetry = true;
+          for (const key of dispatched) protectedCalls.add(key);
+          agent.state.messages.push({role:"system", content: "停止检查未通过。请按已有授权补查，无法解决时说明阻碍。检查意见：" + blocked, timestamp:Date.now()});
+          continue;
+        }
+        const error = providerError(response.errorMessage || "模型出错了");
+        const history = agent.state.messages.slice(0, -1);
+        if (turns >= o.maxTurns || asked.size || !["user", "toolResult", "system"].includes(history.at(-1)?.role ?? "")) {
+          throw Object.assign(error, { final: true });
+        }
+        agent.state.messages = history;
+        for (const key of dispatched) protectedCalls.add(key);
+        if (isContextOverflow(response) || /context_length_exceeded/i.test(error.message)) {
+          if (compacted) throw error;
+          compacted = true;
+          continue;
+        }
+        if (temperatureFor(route.route, o.temperature) !== undefined && isTemperatureRejection(error)) {
+          learnTemperatureRejected(route.route);
+          continue;
+        }
+        if (agent.state.thinkingLevel !== "off" && o.withoutThinking && isRequestRefused(error)) {
+          agent.state.model = o.withoutThinking(error);
+          agent.state.thinkingLevel = "off";
+          continue;
+        }
+        throw error;
+      }
+    }, 3, o.retryBaseMs, o.signal);
   } finally {
     o.signal?.removeEventListener("abort", abort);
   }
   const last = said[said.length - 1];
-  if (last?.stopReason === "error" || last?.stopReason === "aborted") {
-    throw Object.assign(providerError(last.errorMessage || (last.stopReason === "aborted" ? "已取消" : "模型出错了")), { toolsRan: toolCalls.length });
-  }
-  // The answer: the last assistant message that said something (the final one may be only a tool call).
-  const text = [...said].reverse().map(textOf).find((t) => t.length > 0) ?? "";
-  return { text, toolCalls, tools, log, usage, turns };
+  let text = last ? textOf(last) : "";
+  if (incomplete === "length") text = "回复超过长度上限，尚未得到完整结果。";
+  if (incomplete === "turn_limit") text = "本轮已到操作上限，尚未核实完整结果。";
+  if (incomplete === "verification") text = "结果核验未通过：" + blocked;
+  return { text, toolCalls, tools, log, usage, turns, incomplete };
 }

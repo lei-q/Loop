@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexAppServer, codexProviderConfig, probeCodex } from "./app-server";
+import { runComputerTask, type ComputerEvent } from "./task";
 
 const cwd = process.cwd();
 let fixture: string | undefined;
@@ -24,7 +25,7 @@ afterEach(async () => {
 
 // The client launches "<executable> app-server". Use a JS fixture so it works
 // on Windows without a Unix shell or an executable shebang.
-function fakeServer(failure?: string) {
+function fakeServer(failure?: string, answer?: string) {
   fixture = mkdtempSync(join(tmpdir(), "loop-codex-"));
   writeFileSync(join(fixture, "app-server.js"), `
     const { createInterface } = require("node:readline");
@@ -33,6 +34,15 @@ function fakeServer(failure?: string) {
     createInterface({ input: process.stdin }).on("line", (line) => {
       const {id, method} = JSON.parse(line);
       if (id == null) return;
+      if (method === "thread/start" && ${answer !== undefined}) {
+        console.log(JSON.stringify({id, result:{thread:{id:"mock-thread"}}}));
+        return;
+      }
+      if (method === "turn/start") {
+        console.log(JSON.stringify({id, result:{turn:{id:"mock-turn"}}}));
+        console.log(JSON.stringify({method:"turn/completed",params:{turn:{id:"mock-turn",status:"completed",summary:${JSON.stringify(answer)}}}}));
+        return;
+      }
       const result = method === "initialize"
         ? { serverInfo: { version: process.env.CODEX_HOME } }
         : { thread: {} };
@@ -44,6 +54,15 @@ function fakeServer(failure?: string) {
 }
 
 describe("CodexAppServer", () => {
+  test("回合已结束但销量表格缺失时返回失败，保留原始阻碍", async () => {
+    const executable = fakeServer(undefined, "缺少原始数据，无法导出表格");
+    const events: ComputerEvent[] = [];
+    await runComputerTask({taskId:"report", goal:"生成销量表格文件", workdir:fixture!, executable,
+      model:"mock",baseUrl:"https://example.invalid",apiKey:"mock"}, e => events.push(e), {CODEX_HOME:fixture!});
+    expect(events.find(e => e.kind === "finished")?.payload).toMatchObject({
+      status:"failed",error:expect.stringContaining("缺少原始数据"),
+    });
+  });
   test("initializes the app-server and reports its version", async () => {
     const executable = fakeServer();
     const home = join(fixture!, "custom-home");

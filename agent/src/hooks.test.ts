@@ -121,6 +121,21 @@ describe("对话 with hooks, end to end", () => {
   };
   const req = (hooks: HookDef[], extra: object = {}) => ({ messages: [{ role: "user" as const, text: "手机电量多少" }], context: "", skills: [], accounts: [], phones: [{ id: "B", name: "生活机" }], threadId: "H1", hooks, ...extra });
 
+  test("Stop 可以要求补查，连续驳回时有界停止", async () => {
+    const {core, route} = faux();
+    let feedback = "";
+    core.setResponses([
+      fauxAssistantMessage("查完了"),
+      ctx => { feedback = JSON.stringify(ctx.messages); return fauxAssistantMessage("又查了一次"); },
+      fauxAssistantMessage("不应无限重试"),
+    ]);
+    const hooks = [hook("Stop", "echo 缺少电量回执 >&2; exit 2")];
+    const r = await chatPi({} as never, req(hooks), "chat", async () => ({}), undefined, route);
+    expect(feedback).toContain("缺少电量回执");
+    expect(r.text).toContain("缺少电量回执");
+    expect(core.getPendingResponseCount()).toBe(1);
+  });
+
   test("a PreToolUse hook stops a call, and the model is told why", async () => {
     const { core, route } = faux();
     const asked: string[] = [];
@@ -191,7 +206,7 @@ describe("对话 with hooks, end to end", () => {
     expect(JSON.stringify(res.content)).toContain("battery");
     expect(JSON.stringify(res.content)).toContain("hook 说：数字要核对一遍");
     expect(r.steps.some((s: string) => s.includes("退出码 5"))).toBe(true);
-    // The hook runs in the background: the file exists as soon as the shell opens it, before `cat` has written to it.
+    // Stop checks settle before the response is handed to the host.
     const written = () => { try { JSON.parse(readFileSync(stopFile, "utf8")); return true; } catch { return false; } };
     expect(await waitFor(written)).toBe(true);
     expect(JSON.parse(readFileSync(stopFile, "utf8"))).toMatchObject({ hook_event_name: "Stop", final_text: "电量 34%。", stop_hook_active: false });

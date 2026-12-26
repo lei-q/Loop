@@ -7,7 +7,7 @@ export function isTransient(e: any): boolean {
 }
 
 /** Retry transient provider failures (5xx, 429, network) with backoff. */
-export async function withRetry<T>(fn: () => Promise<T>, attempts = 4, baseMs = 1500): Promise<T> {
+export async function withRetry<T>(fn: () => Promise<T>, attempts = 4, baseMs = 1500, signal?: AbortSignal): Promise<T> {
   let last: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
@@ -17,7 +17,18 @@ export async function withRetry<T>(fn: () => Promise<T>, attempts = 4, baseMs = 
       if (!isTransient(e) || i === attempts - 1) throw e;
       const wait = baseMs * 2 ** i;
       console.error(`[loop-agent] transient error (${e?.statusCode ?? String(e?.message ?? e).slice(0, 60)}), retry ${i + 1} in ${wait}ms`);
-      await new Promise((r) => setTimeout(r, wait));
+      await new Promise<void>((resolve, reject) => {
+        signal?.throwIfAborted();
+        const timer = setTimeout(() => {
+          signal?.removeEventListener("abort", stop);
+          resolve();
+        }, wait);
+        function stop() {
+          clearTimeout(timer);
+          reject(signal?.reason);
+        }
+        signal?.addEventListener("abort", stop, { once: true });
+      });
     }
   }
   throw last;

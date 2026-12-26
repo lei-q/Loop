@@ -1111,6 +1111,25 @@ describe("对话 on pi-agent-core", () => {
     await expect(chatPi({} as any, input, "chat", undefined, undefined, route, controller.signal)).rejects.toThrow("已停止");
   });
 
+  test("目标完成需要证据，待做工作和已登记任务不能凭一句话完成", async () => {
+    for (const [evidence, plan, expected] of [
+      [" ", "", "continue"],
+      ["已查手机电量", "1. [待做] 导出记录", "continue"],
+      ["手机电量已核对为 34%", "1. [已完成] 查询电量", "done"],
+    ]) {
+      const { core, route } = faux();
+      core.setResponses([
+        fauxAssistantMessage([fauxToolCall("get_phone", {phone:"生活机"})], {stopReason:"toolUse"}),
+        fauxAssistantMessage([fauxToolCall("goal_status", {status:"done",evidence})], {stopReason:"toolUse"}),
+        fauxAssistantMessage("手机电量 34%。"),
+      ]);
+      const input = req("查询生活机电量", {goalMode:true,plan});
+      const result = await chatPi({} as never, input, "chat", async () => ({battery:34}), undefined, route);
+      expect(result).toMatchObject({goalStatus:expected});
+      expect(result.toolLog.at(-1)?.isError).toBe(expected !== "done");
+    }
+  });
+
   test("tools, a button and a title come back as tool calls; the text stays plain", async () => {
     const { core, route } = faux();
     const asked: string[] = [];
@@ -1156,7 +1175,7 @@ describe("对话 on pi-agent-core", () => {
     expect((r as any).widgetCode).toBe(widget);
   });
 
-  test("a provider error before any tool is tried again; after a tool it is not", async () => {
+  test("provider retries resume from the last receipt without repeating a write", async () => {
     const { core, route } = faux();
     core.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 overloaded" }), fauxAssistantMessage("好了。")]);
     expect((await chatPi({} as any, req("在吗"), "chat", async () => ({}), undefined, route)).text).toBe("好了。");
@@ -1164,11 +1183,17 @@ describe("对话 on pi-agent-core", () => {
     b.core.setResponses([
       fauxAssistantMessage([fauxToolCall("add_memory", { account: "树语", kind: "rule", text: "不提小区名" })], { stopReason: "toolUse" }),
       fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 overloaded" }),
-      fauxAssistantMessage("不该到这里"),
+      ctx => fauxAssistantMessage(ctx.messages.at(-1)?.role === "toolResult" ? "回执已收到" : "回执丢失"),
     ]);
-    const host = async () => ({ ok: true, change: { kind: "memory_add", accountId: "a1", handle: "@树语", label: "记下了", before: null, after: null } });
-    await expect(chatPi({} as any, req("记住不提小区名"), "chat", host, undefined, b.route)).rejects.toThrow("503");
-    expect(b.core.getPendingResponseCount()).toBe(1);
+    let writes = 0;
+    const host = async () => {
+      writes++;
+      return { ok: true, change: { kind: "memory_add", accountId: "a1", handle: "@树语", label: "记下了", before: null, after: null } };
+    };
+    const result = await chatPi({} as any, req("记住不提小区名"), "chat", host, undefined, b.route);
+    expect(result.text).toBe("回执已收到");
+    expect(writes).toBe(1);
+    expect(result.changes).toHaveLength(1);
   });
 
   test("a title or button next to the answer ends the run: no extra request", async () => {
@@ -2185,7 +2210,7 @@ describe("思考", () => {
     const { core, route } = fauxRoute();
     const levels: any[] = [];
     core.setResponses([
-      (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 Upstream rejected the request; check the model parameters" }); },
+      (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 Unsupported parameter reasoning_effort" }); },
       (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage("好的，答案在这里"); },
     ]);
     const r: any = await chatPi({} as any, req("high"), "chat", async () => ({}), undefined, route);
@@ -2195,7 +2220,7 @@ describe("思考", () => {
     expect(r.learned).toEqual({ thinking: "no" });
   });
 
-  test("对话: refused after a lookup (gateways that take the first request): starts over, learns no; not after a write", async () => {
+  test("对话: 后续请求拒绝可续接，普通 400 不改变推理能力，已加载的工具仍可用", async () => {
     setRetryBaseMs(0);
     const { core, route } = fauxRoute();
     const levels: any[] = [];
@@ -2208,18 +2233,18 @@ describe("思考", () => {
     ]);
     const r: any = await chatPi({} as any, req("medium"), "chat", async () => ({ handle: "@树语" }), undefined, route);
     expect(levels).toEqual(["medium", "medium", undefined, undefined]);
-    expect([r.text, r.learned]).toEqual(["早餐店那条", { thinking: "no" }]);
-    // After a write (a memory added) the turn is not done twice: the error comes through.
+    expect([r.text, r.learned]).toEqual(["早餐店那条", undefined]);
     const b = fauxRoute();
     b.core.setResponses([
       fauxAssistantMessage([fauxToolCall("load_capabilities", { groups: ["memory"] })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("add_memory", { account: "树语", kind: "rule", text: "不提小区名" })], { stopReason: "toolUse" }),
       refuse,
-      fauxAssistantMessage("不该到这里"),
+      ctx => fauxAssistantMessage(declared(ctx).includes("add_memory") ? "已记下" : "丢失工具"),
     ]);
     const host = async () => ({ ok: true, change: { kind: "memory_add", accountId: "a1", handle: "@树语", label: "记下了", before: null, after: null } });
-    await expect(chatPi({} as any, req("medium"), "chat", host, undefined, b.route)).rejects.toThrow("400");
-    expect(b.core.getPendingResponseCount()).toBe(1);
+    const saved = await chatPi({} as any, req("medium"), "chat", host, undefined, b.route);
+    expect(saved.text).toBe("已记下");
+    expect(saved.changes).toHaveLength(1);
   });
 
   test("对话: a model learned unable is not asked", async () => {

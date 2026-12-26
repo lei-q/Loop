@@ -1955,13 +1955,16 @@ pub(crate) fn chat_request(
                 "result":t.result.as_deref().map(clip),"canRequestNewCard":t.retry_metrics})
         });
     let modes = engine.chats.modes(tid);
+    let plan = loop_core::plan::get(s, tid)?;
     Ok(json!({
         "goalMode": modes.goal, "fullAccess": modes.full_access,
         "messages": history, "sma": sma, "context": context, "latestTask": latest_task,
         "latestComputer": loop_core::computer_task::latest_receipt(s, tid)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "phonePolicy": phone_policy, "aiSkills": picked, "attachments": attachments,
         // The topic's 工作单 (what a bigger job was broken into and how far it is), in every turn of the topic.
-        "plan": loop_core::plan::text(s, tid).unwrap_or_default(),
+        "plan": loop_core::plan::format_steps(&plan),
+        "planStates": plan.iter()
+            .map(|step| json!({"seq":step.seq,"status":step.status})).collect::<Vec<_>>(),
         // The page shows the answer as it is written (loop://chat-delta).
         "streamKey": stream_key,
         // Every chat skill by name and when to use it: the model loads one with use_skill.
@@ -2155,8 +2158,9 @@ pub(crate) async fn run_turn(
         && action.is_null()
         && match goal_status.as_deref() {
             Some("continue" | "waiting") => true,
-            None => user_turn || loop_core::plan::get(s, tid).map_err(e)?
-                .iter().any(|step| matches!(step.status.as_str(), "todo" | "doing")),
+            None | Some("done") => (goal_status.is_none() && user_turn)
+                || loop_core::plan::get(s, tid).map_err(e)?
+                    .iter().any(|step| matches!(step.status.as_str(), "todo" | "doing")),
             _ => false,
         }
         && engine.orch.chat_runs(tid).map_err(e)?.is_empty()

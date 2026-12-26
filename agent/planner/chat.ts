@@ -18,6 +18,7 @@ import { z } from "zod";
 import { loopTools, type Turn, webStep } from "../skills/loop-tools";
 
 import { withRetry } from "../models/retry";
+import { toolFailed } from "./tool-outcome";
 import { type Route, type Router, cost } from "../models/router";
 import { webTools } from "../research/web";
 import { runAgent, type HarnessTool, type ToolRecord } from "./harness";
@@ -124,6 +125,7 @@ export interface ChatRequest {
   wake?: { last: boolean; depth: number; completed?: string[]; ended?: string[] } | null;
   /** The topic's 工作单, one line a step, as Loop keeps it (empty: none yet). */
   plan?: string;
+  planStates?: { seq:number; status:string }[];
 }
 
 /** What the model thought, in order, with the lookups it did in between. */
@@ -630,19 +632,65 @@ export function fallbackLoses(req: ChatRequest): string | null {
   return lost.length ? `这条消息带了 PDF 或视频，${lost.join("、")}这次用不了` : null;
 }
 
-function goalProgress() {
+function goalProgress(req: ChatRequest) {
   let status: string | undefined;
+  let evidence: string | undefined;
+  const unfinished = new Set<number>();
+  const pending = new Set<string>();
+  const failures = new Set<string>();
+  function update(step: { seq: number; status: string }) {
+    if (step.status === "done" || step.status === "skipped") unfinished.delete(step.seq);
+    else unfinished.add(step.seq);
+  }
+  if (req.planStates) req.planStates.forEach(update);
+  else for (const m of req.plan?.matchAll(/^(\d+)\. \[(待做|进行中|失败)\]/gm) ?? []) unfinished.add(Number(m[1]));
+  for (const task of [req.latestTask, req.latestComputer]) {
+    if (task && !["done", "failed", "stopped", "cancelled"].includes(task.status)) pending.add(task.id);
+    if (task && req.wake?.ended?.includes(task.id) && task.status !== "done") failures.add(task.id);
+  }
+  function observe(name: string, result: unknown, failed: boolean) {
+    if (name === "goal_status" || name in BOOKKEEPING_TOOLS) return;
+    if (status === "done") {
+      status = "continue";
+      evidence = undefined;
+    }
+    if (failed || toolFailed(result)) {
+      failures.add(name);
+      return;
+    }
+    failures.delete(name);
+    const receipt = result as { steps?: {seq:number;status:string}[]; step?: {seq:number;status:string}; status?:string; pending?:boolean } | undefined;
+    if (name === "plan_set" && Array.isArray(receipt?.steps)) {
+      unfinished.clear();
+      receipt.steps.forEach(update);
+    }
+    if (name === "plan_update" && receipt?.step) update(receipt.step);
+    if (name in STARTS_WORK && receipt?.status !== "done" && receipt?.status !== "completed") pending.add(name);
+    if (receipt?.pending || receipt?.status === "asking") pending.add(name);
+  }
   const tools = {
     goal_status: tool({
       description: "报告目标进度。未完成且能继续用 continue，等待已启动任务用 waiting，确实缺少用户输入用 blocked，已核验完成用 done。",
       inputSchema: z.object({ status: z.enum(["continue", "waiting", "blocked", "done"]), evidence: z.string().min(1) }),
       execute: async (input) => {
+        evidence = undefined;
+        if (input.status === "done") {
+          if (pending.size) {
+            status = "waiting";
+            return { error: "还有任务等待确认或执行结果，请等待原任务回执，勿重复登记。" };
+          }
+          status = "continue";
+          if (!input.evidence.trim()) return { error: "请提供实际核对过的结果。" };
+          if (unfinished.size) return { error: "请先处理工作单未完成项", steps: [...unfinished] };
+          if (failures.size) return { error: "有失败的操作尚未核实，请查证或报告阻碍。", failed: [...failures] };
+        }
         status = input.status;
+        evidence = input.evidence.trim().slice(0, 1000);
         return { recorded: true };
       },
     }),
   };
-  return { tools, status: () => status };
+  return { tools, observe, status: () => status, evidence: () => evidence };
 }
 
 export async function chat(router: Router, req: ChatRequest, host?: LoopHost, stream?: Stream, signal?: AbortSignal) {
@@ -651,7 +699,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   if (!router.configured(cap)) throw new Error("对话用的模型还没配置（设置 → 用哪个模型 → 对话）");
   if (router.harness?.() === "pi" && piCan(req)) return chatPi(router, req, cap, host, stream ?? streamToLoop(req.streamKey), undefined, signal);
   const { model, route } = router.model(cap);
-  const progress = req.goalMode ? goalProgress() : undefined;
+  const progress = req.goalMode ? goalProgress(req) : undefined;
   const runId = randomUUID();
   const startedAt = Date.now();
   const turn: Turn = { steps: [], changes: [], observedUrls: new Set(), researchEpoch:req.researchEpoch ?? undefined, tainted: startsTainted(req), externalSource: externalSource(req) };
@@ -736,7 +784,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
       abortSignal: signal,
       model,
       system, messages,
-      prepareStep: () => ({ activeTools: Object.keys(tools).filter(name =>
+      prepareStep: ({stepNumber}) => stepNumber >= CHAT_STEPS - 1 ? {activeTools: [], toolChoice: "none" as const} : ({ activeTools: Object.keys(tools).filter(name =>
         loader.active.has(name) || name === "web_search" || name === "fetch_page") }),
       tools,
       stopWhen: isStepCount(CHAT_STEPS),
@@ -745,6 +793,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
       ...(level ? { providerOptions: aiSdkThinking(route, level) } : {}),
       onToolExecutionStart: ({toolCall:c}) => { toolsRan = true; flow.live?.start(c.toolCallId,c.toolName,c.input) },
       onToolExecutionEnd: ({toolCall:c,toolOutput:o})=>{
+        progress?.observe(c.toolName, "output" in o ? o.output : undefined, o.type === "tool-error");
         if (!flow.live) return;
         completed.add(c.toolCallId);
         flow.record(c.toolName,c.input,"output" in o?o.output:undefined,o.type==="tool-error",c.toolCallId)
@@ -801,10 +850,10 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
       } catch (e) {
         if (!asked || toolsRan || !isRequestRefused(e)) throw e;
         asked = null;
-        refused = true;
+        refused = /thinking|reasoning|effort|思考|推理/i.test(String(e));
         return run();
       }
-    }, 4, retryBaseMs);
+    }, 4, retryBaseMs, signal);
   } catch (e) {
     throw explainMediaError(e, req);
   } finally {
@@ -827,6 +876,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   return {
     ...answer,
     goalStatus: turn.cancelled ? "blocked" : progress?.status(),
+    goalEvidence: turn.cancelled ? undefined : progress?.evidence(),
     steps: turn.steps,
     changes: turn.changes,
     thinking: thought.result(),
@@ -936,8 +986,10 @@ export function mcpNote(ext: { tools: { name: string }[]; problems: string[] }):
 }
 
 
+const independentReads = new Set(["list_accounts", "list_phones", "get_phone", "list_jobs", "list_skills", "about_loop", "files_read", "files_list", "files_glob", "files_grep"]);
+
 export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "reply", host?: LoopHost, stream?: Stream, given?: PiRoute, signal?: AbortSignal) {
-  const progress = req.goalMode ? goalProgress() : undefined;
+  const progress = req.goalMode ? goalProgress(req) : undefined;
   const catalog = req.skillCatalog ?? [];
   const loaded = new Set((req.aiSkills ?? []).map(k => k.id));
   const long = (req.aiSkills ?? []).length > 0 || catalog.length > 0;
@@ -1146,8 +1198,8 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const available = tools.map(t => t.name);
   const initial = initialTools(mode, available, policy);
   const byName = new Map(tools.map(t => [t.name, t]));
-  const newLoader = () => capabilityLoader(policy, initial, available, () => flowLine(req, task.target));
-  let loader = newLoader();
+  const loader = capabilityLoader(policy, initial, available, () => flowLine(req, task.target));
+  for (const tool of tools) tool.independentRead = !hooks.length && independentReads.has(tool.name);
   const firstTools = tools.filter(t => loader.active.has(t.name));
   firstTools.push({
     name: "load_capabilities", description: LOAD_HELP, schema: loadSchema,
@@ -1169,15 +1221,33 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     stream?.(d, reset);
   };
   const system = policy.system + mcpNote(ext)+localNote([...metas.keys()].filter(isLocalToolName))+hookNote(hookContext);
-  const run = (level: ThinkLevel | null) => {
-    // A provider retry starts with a new conversation, including a fresh capability set.
-    if (loader.expanded) loader = newLoader();
-    late.length = 0;
+  let res;
+  let refused = false;
+  try {
+    const level = asked;
     flow.live?.model("pi");
-    return runAgent({
+    res = await runAgent({
+      checkStop: hooks.some(h => h.event === "Stop") ? async (text, retry) => {
+        const outcome = await runHooks(hooks, "Stop", { stop_hook_active: retry, final_text: text.slice(0, 4000) }, { threadId: req.threadId });
+        turn.steps.push(...outcome.warnings);
+        if (outcome.block) proposed = null;
+        return outcome.block;
+      } : undefined,
+      retryBaseMs,
+      withoutThinking: error => {
+        asked = null;
+        refused = /thinking|reasoning|effort|思考|推理/i.test(error.message);
+        thought.clear();
+        stream?.("", true);
+        return route.model;
+      },
+      isReadOnly: name => independentReads.has(name) || metas.get(name)?.level === "read",
       system,
       onToolStart:flow.live?.start,
-      onToolResult:flow.record,
+      onToolResult: (name, args, result, failed, key) => {
+        progress?.observe(name, result, failed);
+        flow.record(name, args, result, failed, key);
+      },
       history: earlier.map((m) => ({ role: m.role === "user" ? "user" : "assistant", text: m.text, calls: m.calls })),
       prompt: { role: "user", text: prompt, images },
       tools: firstTools,
@@ -1193,38 +1263,12 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       onText,
       onThinking: (d) => thought.think(d),
     });
-  };
-  let res;
-  let refused = false;
-  try {
-    // A failed request is tried again only when no tool ran yet: tools may have changed things.
-    res = await withRetry(async () => {
-      try {
-        return await run(asked);
-      } catch (e) {
-        // Refused while asked to think: ask once more without. If that goes through, thinking
-        // was the cause (gateways word it every way, or not at all), and the model learns "no".
-        // Some gateways take the first request and refuse a later one, after a lookup: starting
-        // over is still safe as long as nothing was written (人设 / 记忆 / a skill started).
-        if (asked && isRequestRefused(e) && !turn.changes.length && !turn.reports) {
-          asked = null;
-          thought.clear();
-          stream?.("", true);
-          const r = await run(null);
-          refused = true;
-          return r;
-        }
-        if (turn.steps.length || turn.changes.length) throw Object.assign(new Error((e as Error).message), { final: true });
-        throw e;
-      }
-    }, 3, retryBaseMs);
   } catch (e) {
     throw explainMediaError(e, req);
   } finally {
     stream?.flush?.();
   }
-  // Stop hooks hear the answer, without holding it up.
-  if (hooks.length) void runHooks(hooks, "Stop", { stop_hook_active: false, final_text: res.text.slice(0, 4000) }, { threadId: req.threadId }).catch(() => {});
+  if (res.incomplete) proposed = null;
   const parsed = Answer.safeParse({ text: res.text, action: normalizeAction(proposed), title });
   let answer: ChatAnswer = parsed.success ? parsed.data : { text: res.text, action: null, title };
   // What Loop repairs in the model's answer, kept apart so `loopd chat-stats` can say how often each is needed.
@@ -1256,7 +1300,8 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const learned = learnFromTurn(modelKey(route.route), was, { asked, thought: thought.thought, refused, answerChars: res.text.length });
   return {
     ...answer,
-    goalStatus: turn.cancelled ? "blocked" : progress?.status(),
+    goalStatus: turn.cancelled || res.incomplete ? "blocked" : progress?.status(),
+    goalEvidence: turn.cancelled || res.incomplete ? undefined : progress?.evidence(),
     steps: turn.steps,
     changes: turn.changes,
     thinking: thought.result(),
@@ -1272,6 +1317,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       runId,
       ms: Date.now() - startedAt,
       turns: res.turns,
+      incomplete: res.incomplete,
       tools: res.tools,
       patches:{...patches,flow:flow.finish(firstTools.map(t => t.name),true),context:{...contextStats(mode,system,prompt,earlier,firstTools),expanded:loader.expanded,...totalUsage}},
     },

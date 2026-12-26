@@ -151,6 +151,29 @@ describe("对话 with a skill that brings shell, end to end", () => {
     expect(seen).toContain("hi-from-shell");
   });
 
+  test("后续模型请求被拒时保留脚本回执，重复给出的命令不会再写一次", async () => {
+    forgetThreads();
+    const { core, route } = faux();
+    const write = () => fauxAssistantMessage([fauxToolCall("shell", {
+      command: "echo marker >> once.txt",
+    })], { stopReason: "toolUse" });
+    let retained = false;
+    core.setResponses([
+      write(),
+      fauxAssistantMessage("", {stopReason:"error", errorMessage:"400 Upstream rejected the request"}),
+      context => {
+        retained = context.messages.some(m => m.role === "toolResult" && m.toolName === "shell");
+        return write();
+      },
+      fauxAssistantMessage("已追加一次。"),
+    ]);
+    const result = await chatPi({} as never, req({thinking:"medium"}), "chat", async () => ({}), undefined, route);
+    expect(readFileSync(join(workspaceDir(), "once.txt"), "utf8").trim().split(/\r?\n/)).toHaveLength(1);
+    expect(retained).toBe(true);
+    expect(result.toolLog.map(r => r.isError)).toEqual([false, true]);
+    expect("learned" in result).toBe(false);
+  });
+
   test("the same call in a turn that began from a task's result is asked, with the warning; a no stops it", async () => {
     forgetThreads();
     const { core, route } = faux();

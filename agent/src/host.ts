@@ -19,7 +19,7 @@ export function callHost(method: string, params: unknown, timeoutMs = 30_000): P
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       waiting.delete(id);
-      reject(new Error(`Loop 没有回应 ${method}`));
+      reject(Object.assign(new Error(`Loop 没有回应 ${method}`), { outcomeUnknown: true }));
     }, timeoutMs);
     waiting.set(id, { resolve, reject, timer });
     write(JSON.stringify({ jsonrpc: "2.0", id, method, params }));

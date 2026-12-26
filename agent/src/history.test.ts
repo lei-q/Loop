@@ -13,6 +13,37 @@ const run = (route: never, extra: Partial<Parameters<typeof runAgent>[0]> = {}) 
   runAgent({ system: "s", history: [], prompt: { role: "user", text: "再说一遍" }, tools: [], route, maxTurns: 4, ...extra });
 
 describe("what an earlier answer looked up", () => {
+  test("上下文超限时压缩旧历史并保留本轮证据，业务失败进入错误标记", async () => {
+    const { core, route } = faux();
+    let seen = "";
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("lookup", {})], {stopReason:"toolUse"}),
+      fauxAssistantMessage("", {stopReason:"error", errorMessage:"400 context_length_exceeded"}),
+      ctx => { seen = JSON.stringify(ctx.messages); return fauxAssistantMessage("读取失败"); },
+    ]);
+    const result = await run(route, {
+      tools:[tool("lookup", {error:"设备服务不可用"})],
+      history:[{role:"user",text:"旧资料".repeat(8000)}, {role:"assistant",text:"已读"}],
+    });
+    expect(result.log[0].isError).toBe(true);
+    expect(seen).toContain("设备服务不可用");
+    expect(seen).toContain("再说一遍");
+    expect(seen.length).toBeLessThan(12000);
+  });
+  test("最后一轮只能总结已有结果，不能把中途说明或截断正文当答复", async () => {
+    const { core, route } = faux();
+    const lookup = tool("lookup", { count: 5 });
+    const request = fauxAssistantMessage([{ type: "text", text: "我先查一下" }, fauxToolCall("lookup", {})], { stopReason: "toolUse" });
+    core.setResponses([request, request]);
+    const result = await run(route, { tools: [lookup], maxTurns: 2 });
+    expect(result.text).toContain("上限");
+    expect(result.log.filter(t => !t.isError)).toHaveLength(1);
+    core.setResponses([
+      fauxAssistantMessage("共有 5 条，分别是第", {stopReason:"length"}),
+      fauxAssistantMessage("共五条，已全部核对。"),
+    ]);
+    expect((await run(route)).text).toBe("共五条，已全部核对。");
+  });
   test("goes back into the history as real tool calls and results, before the answer text", async () => {
     const { core, route } = faux();
     let seen = "";

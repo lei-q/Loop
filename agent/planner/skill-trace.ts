@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {observer} from "./live-trace";
+import { toolFailed } from "./tool-outcome";
 import type { ChatRequest } from "./chat";
 import type { Mode } from "./chat-context";
 import type { assemble } from "../prompts/assemble";
@@ -57,7 +58,7 @@ export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof ass
   }
   function record(name:string,args:unknown,result:unknown,failed:boolean,key=""){
     const a=obj(args),r=obj(result);
-    const bad=failed||!!r.error||r.ok===false||r.status==="failed"||r.status==="blocked";
+    const bad = failed || toolFailed(result);
     const status=bad?"failed":r.status==="asking"||r.pending===true?"pending":"called";
     const tool=identifier(name)??"unknown";
     if(name==="use_skill"||name==="skill_file"){

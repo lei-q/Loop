@@ -1,5 +1,5 @@
-import { readdir, lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { prepareDelivery } from "./delivery";
+export { deliveredFiles } from "./delivery";
 import { CODEX_DEVELOPER_INSTRUCTIONS, VIDEO_INSTRUCTIONS, MOTION_INSTRUCTIONS } from "../../prompts/computer";
 export { CODEX_DEVELOPER_INSTRUCTIONS } from "../../prompts/computer";
 import { exportStamp, checkExport, renderMotion, motionTool, motionGuide, motionGuideTool, type VerifiedVideo } from "./motion";
@@ -9,19 +9,11 @@ import { fetchPage, webSearch } from "../../research/web";
 import { CodexAppServer, codexProviderConfig, type AppServerRequest } from "./app-server";
 
 export type ComputerTaskRequest = {
+  deliverables?: unknown;
   taskId: string; goal: string; workdir: string; executable: string; model: string; baseUrl: string; apiKey: string;
   localLlama?: boolean; video?: boolean;
   contextWindow?: number; readOnly?: boolean; network?: boolean; resumeThreadId?: string; webResearch?: boolean;
 };
-// Only collect the final files in a task-specific folder, never paths from prose.
-export async function deliveredFiles(dir: string): Promise<string[]> {
-  try {
-    if (!(await lstat(dir)).isDirectory()) return [];
-    return (await readdir(dir, { withFileTypes: true }))
-      .filter(file => file.isFile() && !file.name.startsWith("."))
-      .map(file => join(dir, file.name));
-  } catch { return []; }
-}
 
 export type ComputerEvent = { taskId: string; kind: string; text?: string; payload?: unknown };
 
@@ -247,9 +239,10 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
     if (wasStopped()) throw new Error("用户停止了任务");
     const threadId = req.resumeThreadId || await server.startThread(codexThreadStartParams(req, cfg, motion));
     if (wasStopped()) throw new Error("用户停止了任务");
-    const delivery = join(req.workdir, "交付-" + req.taskId);
-    const files = req.readOnly || video ? "" :
-      `若需要生成文件且用户未指定位置，把最终交付文件直接放在新目录「${delivery}」内，过程文件留在外面。`;
+    if (req.readOnly && req.deliverables != null) throw Error("只读任务不能生成文件");
+    const delivery = req.readOnly || video ? null : await prepareDelivery(req.workdir, req.taskId, req.goal, req.deliverables);
+    const files = delivery?.instructions ?? "";
+    if (wasStopped()) throw Error("用户停止了任务");
     const turnId = await server.startTurn(threadId, `${req.goal}\n\n只在工作目录内工作：${req.workdir}。${files}最终回复用中文先说明实际结果或阻碍，保留用户要求的内容和必要的下一步，省略过程和命令。`);
     if (wasStopped()) throw new Error("用户停止了任务");
     active.set(req.taskId, { server, threadId, turnId, abort, finish: (ok, message) => finish?.(ok, message) });
@@ -269,7 +262,15 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
         summary: "已核验本次 MP4 文件和视频流，内容是否达标需另核对。" + JSON.stringify(receipt) +
           (typeof summary === "string" ? "\n制作说明：" + summary : "")}, emit);
     } else {
-      const outputFiles = req.readOnly ? [] : await deliveredFiles(delivery);
+      let outputFiles: string[];
+      try {
+        outputFiles = delivery ? await delivery.verify() : [];
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "交付检查失败";
+        throw Error(reason + (typeof summary === "string" ? "。执行说明：" + summary.slice(0, 600) : ""));
+      }
+      if (wasStopped()) throw Error("用户停止了任务");
+      if (!outputFiles.length && (typeof summary !== "string" || !summary.trim())) throw Error("未收到可核对的任务结果");
       event(req.taskId, "finished", { status: "done", outputFiles, ...(typeof summary === "string" ? { summary } : {}) }, emit);
     }
   } catch (e) {
