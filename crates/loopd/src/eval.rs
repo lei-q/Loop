@@ -586,7 +586,9 @@ pub async fn environment(dev: &Device, routes: &Value) -> Value {
         report["device"] = json!({"model":info.model,"brand":info.brand,"sdk":info.sdk,"android":info.android,
             "width":info.width,"height":info.height,"density":info.density});
     }
-    for role in ["default", "execution_decision", "page_recognition", "judging", "guard_judgment"] {
+    for role in [
+        "default", "execution_decision", "advisor", "fallback", "page_recognition", "judging", "guard_judgment",
+    ] {
         let config = &routes["roles"][role];
         if let Some(name) = config["model"].as_str() {
             report["roles"][role] = json!({"model":name, "inputUsdPerMillion":config["price"]["input"].as_f64(),
@@ -610,15 +612,32 @@ pub fn report_json(
     let count = |field: &str| outs.iter().filter(|o| o.metrics[field] == true).count();
     let passed = outs.iter().filter(|o| o.pass).count();
     let environment = |o: &Outcome| o.failure_tag == "environment" || o.metrics["environmentFailure"] == true;
+    // The replay metric below also requires a full sequence of skill steps. A cold
+    // model run can pass all machine checks without a human or a recorded skill.
+    let passed_unassisted = |o: &Outcome| {
+        o.pass && o.status == "done" && !environment(o)
+            && o.metrics["human"] == false && o.metrics["uncertain"] == false
+    };
+    let unassisted = outs.iter().filter(|o| passed_unassisted(o)).count();
+    let reported_done = outs.iter().filter(|o| o.status == "done").count();
+    let false_done = outs.iter().filter(|o| o.false_done).count();
+    let total_cny = outs.iter().map(|o| o.cost_cny).sum::<Option<f64>>().filter(|_| n > 0);
+    let cost_per_pass = total_cny.filter(|_| unassisted > 0).map(|cost| cost / unassisted as f64);
+    // Outcome.retries counts whole device runs. Only metrics.retries counts provider retries.
+    let measured_total = |field: &str| {
+        outs.iter().map(|o| o.metrics[field].as_u64()).sum::<Option<u64>>().filter(|_| n > 0)
+    };
+    let calls = measured_total("modelCalls");
+    let retries = measured_total("retries");
+    let attempts = calls.zip(retries).and_then(|(calls, retries)| calls.checked_add(retries));
     let independent = outs.iter().filter(|o| {
-        o.pass && o.status == "done" && !environment(o) && o.metrics["human"] == false
-            && o.metrics["modelTakeover"] == false && o.metrics["uncertain"] == false
+        passed_unassisted(o) && o.metrics["modelTakeover"] == false
             && o.metrics["replayAttempts"].as_u64().is_some_and(|v| v > 0 && v == o.steps as u64)
             && o.metrics["replayDeviations"] == 0 && o.metrics["duplicateActions"] == 0
             && o.metrics["allReplayStepsPassed"] == true
     }).count();
     let rate = |num: usize| (n > 0).then(|| num as f64 / n as f64);
-    let summary = json!({
+    let mut summary = json!({
         "runs":n,"passed":passed,"machinePassRate":rate(passed),"passRate":rate(passed),
         "independent":independent,"independentRate":rate(independent),
         "missingMetrics":outs.iter().filter(|o|o.metrics.is_null()).count(),
@@ -630,7 +649,7 @@ pub fn report_json(
         "reviews":total("reviews"),"inputTokens":total("inputTokens"),"outputTokens":total("outputTokens"),
         "missingCost":outs.iter().filter(|o|o.cost_usd.is_none()).count(),
         "totalUsd":(n>0).then(||outs.iter().map(|o|o.cost_usd).sum::<Option<f64>>()),
-        "totalCny":(n>0).then(||outs.iter().map(|o|o.cost_cny).sum::<Option<f64>>()),
+        "totalCny":total_cny,
         "medianMs":(n>0).then(||(ms[(n-1)/2] as f64+ms[n/2] as f64)/2.0),
         "p95Ms":(n>0).then(||ms[(n*95).div_ceil(100)-1]),
         "duplicateReceipts":total("duplicateReceipts"),"navigationFailures":total("navigationFailures"),
@@ -639,6 +658,15 @@ pub fn report_json(
         "replayAttempts":total("replayAttempts"),"replayDeviations":total("replayDeviations"),
         "recovered":total("recovered"),"guardBlocks":total("guardBlocks"),
     });
+    summary["machineUnassisted"] = json!(unassisted);
+    summary["machineUnassistedRate"] = json!(rate(unassisted));
+    summary["costCnyPerMachineUnassisted"] = json!(cost_per_pass);
+    summary["reportedDone"] = json!(reported_done);
+    summary["falseDone"] = json!(false_done);
+    summary["falseDoneRate"] = json!((reported_done > 0).then(|| false_done as f64 / reported_done as f64));
+    summary["modelCalls"] = json!(calls);
+    summary["modelRetries"] = json!(retries);
+    summary["modelAttempts"] = json!(attempts);
     json!({ "label": label, "at": loop_core::runlog::now_ms(), "model": model, "harness": harness, "verify": verify,
         "outcomes": outs, "summary":summary })
 }
@@ -655,6 +683,54 @@ mod tests {
         let report = report_json("test", "fixture", "loop-node", true, &[]);
         assert!(report["summary"]["p95Ms"].is_null());
         assert!(report["summary"]["medianMs"].is_null());
+    }
+
+    #[test]
+    fn batch_counts_model_retries_and_scores_machine_checks_without_human_help() {
+        let measured = |status: &str, pass: bool, human: bool| Outcome {
+            status: status.into(),
+            pass,
+            false_done: status == "done" && !pass,
+            cost_cny: Some(0.25),
+            retries: 3,
+            metrics: json!({"modelCalls":2, "retries":1, "human":human, "uncertain":false,
+                "environmentFailure":false, "replayAttempts":0}),
+            ..Default::default()
+        };
+        let cases = [
+            measured("done", true, false),
+            measured("done", false, false),
+            measured("done", true, true),
+            measured("failed", false, false),
+        ];
+        let report = report_json("test", "fixture", "loop-node", true, &cases);
+        let m = &report["summary"];
+        assert_eq!(m["modelCalls"], 8);
+        assert_eq!(m["modelRetries"], 4);
+        assert_eq!(m["modelAttempts"], 12);
+        assert_eq!(m["machineUnassisted"], 1);
+        assert_eq!(m["machineUnassistedRate"], 0.25);
+        assert_eq!(m["independentRate"], 0.0);
+        assert_eq!(m["costCnyPerMachineUnassisted"], 1.0);
+        assert_eq!(m["reportedDone"], 3);
+        assert_eq!(m["falseDone"], 1);
+        assert_eq!(m["falseDoneRate"], 1.0 / 3.0);
+
+        let mut legacy = measured("done", true, false);
+        legacy.metrics.as_object_mut().unwrap().remove("retries");
+        legacy.cost_cny = None;
+        let mixed = report_json("test", "fixture", "loop-node", true, &[legacy, measured("done", true, false)]);
+        let summary = &mixed["summary"];
+        assert_eq!(summary["modelCalls"], 4);
+        assert!(summary["modelRetries"].is_null());
+        assert!(summary["modelAttempts"].is_null());
+        assert!(summary["costCnyPerMachineUnassisted"].is_null());
+
+        let missing = report_json("test", "fixture", "loop-node", true, &[Outcome::default()]);
+        let summary = &missing["summary"];
+        for field in ["modelCalls", "modelRetries", "modelAttempts", "costCnyPerMachineUnassisted", "falseDoneRate"] {
+            assert_eq!(summary.get(field), Some(&Value::Null));
+        }
     }
 
     #[test]
