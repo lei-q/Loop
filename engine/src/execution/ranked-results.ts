@@ -108,7 +108,12 @@ export class RankedResults {
     if (!screen || screen.kind !== this.request.kind) return;
     this.sawCards = true;
     const page = `${obs.package}/${obs.activity ?? ""}`;
-    if (this.page && this.page !== page) return;
+    if (this.page && this.page !== page) {
+      // A note detail page is an intentional detour. Keep the collected rows
+      // when returning to the same search results activity, even if the app
+      // assigned a new fingerprint after the detail page was closed.
+      if (!this.page.startsWith(obs.package + "/") || !/SearchResult|GlobalSearch|Search/i.test(obs.activity ?? "")) return;
+    }
     // 部分应用滚动后搜索框会离屏。抖音已识别出分类时，必须持续核对关键词及选中分类。
     if (this.request.query && this.rows.length === 0 && !obs.elements?.some((e) => e.text === this.request.query)) return;
     if (screen.kind === "视频" && this.request.query) {
@@ -121,7 +126,7 @@ export class RankedResults {
     if (this.rows.length && !overlap) {
       if (screen.kind === "评论") return;
       // 搜索加载过程中可能先展示缓存结果：首次滑动前原地等待，整屏已换，重建首屏。
-      if (previousPrimitive === "act.wait" && this.lastSwipe === null && !screen.missingTitle) {
+      if (previousPrimitive === "act.wait" && this.lastSwipe === null && !screen.missingTitle && this.rows.every(row => !row.likes || !row.author)) {
         this.rows.length = 0;
         this.rowSources.clear();
       }

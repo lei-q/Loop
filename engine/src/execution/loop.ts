@@ -1319,9 +1319,14 @@ function resolveTaskTap(action: PlannedAction, obs: Observation): PlannedAction 
   if (!spot) return action;
   const x = Math.floor((spot[0] + spot[2]) / 2), y = Math.floor((spot[1] + spot[3]) / 2);
   const area = ({ bounds: [l, t, r, b] }: ScreenElement) => (r - l) * (b - t);
-  const hit = obs.elements?.filter(({ bounds: [l, t, r, b], enabled, text, desc }) =>
+  const elements = obs.elements ?? [];
+  const hit = elements.filter(({ bounds: [l, t, r, b], enabled, text, desc }) =>
     enabled !== false && l <= x && x < r && t <= y && y < b && (text.trim() || desc.trim()))
-    .sort((a, b) => area(a) - area(b) || Number(b.clickable) - Number(a.clickable))[0];
+    .sort((a, b) => area(a) - area(b) || Number(b.clickable) - Number(a.clickable))[0]
+    ?? elements.filter(({ enabled, text, desc }) => enabled !== false && !!action.target &&
+      [text.trim(), desc.trim(), action.target.text?.trim(), action.target.content_desc?.trim()]
+        .filter(Boolean).some(value => value === text.trim() || value === desc.trim()))
+      .sort((a, b) => area(a) - area(b))[0];
   if (!hit) return action;
   // 只补上判定所需的名称，绝不把原坐标移到重叠控件的中心。
   const target: TargetElement = {};
