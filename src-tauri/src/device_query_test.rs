@@ -214,6 +214,57 @@ async fn android_stdio_readonly_search() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires LOOP_ANDROID_TEST_PHONE on Xiaohongshu home or search, local one-shot exploration"]
+async fn idle_search_exploration() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use loop_core::{engine_host, gateway::Gateway, idle};
+    use loop_device::device::{Action, Device, ObserveMode};
+    let (state, home, _) = isolated_phones().await?;
+    let serial = std::env::var("LOOP_ANDROID_TEST_PHONE")?;
+    let app = "com.xingin.xhs";
+    let result = async {
+        loop_core::settings::save(&state.engine.paths.settings, &Default::default())?;
+        let phone = loop_core::view::phones(&state.store)?.into_iter().find(|p| p.serial == serial).context("测试手机未连接")?.id;
+        let (part, _) = crate::app_knowledge::partition(&state, &phone, app, None)?;
+        std::fs::create_dir_all(&part.dir)?;
+        idle::write_scope_manifest(&part.dir, &phone, app, &[])?;
+        let device = Device::new(serial.clone(), state.mgr.clone());
+        let env = device.app_environment(app).await?;
+        let gateway = Gateway::read_only(engine_host::single_dispatch(device), Default::default());
+        for _ in 0..3 {
+            let frame = gateway.observe(ObserveMode::Tree).await?;
+            ensure!(frame.is_in_foreground(app), "需要小红书前台");
+            let activity = frame.foreground.as_deref().unwrap_or_default();
+            if activity.ends_with(".IndexActivityV2") { break; }
+            ensure!(activity.ends_with(".GlobalSearchActivity"), "需要小红书首页或搜索页");
+            gateway.act(&Action::Back).await?;
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        }
+        let takeover = state.engine.orch.takeover(&phone);
+        takeover.take();
+        let request = crate::idle::exploration::Request::Queue { scope: part.scope.clone(), request: "0".repeat(36) };
+        crate::idle::exploration::change(&state, request).map_err(anyhow::Error::msg)?;
+        crate::idle::tick(&state.engine).await?;
+        ensure!(idle::pending_exploration(&state.store, loop_core::runlog::now_ms())?.is_some());
+        takeover.release();
+        crate::idle::tick(&state.engine).await?;
+        let rows = idle::learned_since(&state.store, 0)?;
+        ensure!(rows.len()==1 && rows[0].outcome=="success", "探索未完成 {:?}", rows.first().map(|r|&r.change));
+        ensure!(!state.engine.orch.is_reserved(&phone));
+        let root = crate::phone_engine_settings::default_root();
+        let inventory = engine_host::knowledge_inventory(&root, &part.dir, &serial, app, &env.version, &env.locale).await?;
+        let skill = &inventory["skills"][0];
+        ensure!(skill["source"] == "exploration" && skill["verified"] == false && skill["steps"] == 1);
+        ensure!(!part.dir.join("trajectory").exists() && !part.dir.join("outbox").exists());
+        eprintln!("idle exploration {} duration={}ms cost={} candidate=1 verified=0", env.version, rows[0].duration_ms, rows[0].cost_cny);
+        Ok(())
+    }.await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 #[ignore = "requires LOOP_ANDROID_TEST_PHONE on the Xiaohongshu home page, opens search twice"]
 async fn demonstrated_search_trial() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};

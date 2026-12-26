@@ -37,7 +37,7 @@ export function inventory(dataDir: string, hostVersion: string, app: string, ver
       trial: trial?.playbook.id ?? null, steps: s.content.steps.length };
   });
   for (const trial of demonstratedSearches(dataDir, app, { version, locale }, now)) {
-    skills.push({ id: trial.skill.id, version: trial.skill.version, name: trial.skill.content.name, source: "demonstration",
+    skills.push({ id: trial.skill.id, version: trial.skill.version, name: trial.skill.content.name, source: trial.exploration ? "exploration" : "demonstration",
       verified: !!trial.ready, verifiedApp: trial.ready ? version : null, verifiedAt: trial.checkedAt ?? null,
       trial: trial.playbook.id, steps: trial.playbook.steps.length });
   }

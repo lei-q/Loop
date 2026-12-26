@@ -429,6 +429,7 @@ pub fn run() {
             settings_cmds::loop_save_phone_model,
             settings_cmds::loop_reset_locate,
             settings_cmds::loop_idle_learning,
+            idle::exploration::loop_idle_explore,
             settings_cmds::loop_set_idle_learning,
             memory_cmds::loop_references,
             memory_cmds::loop_reference_save,

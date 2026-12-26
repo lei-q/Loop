@@ -185,7 +185,7 @@ pub(crate) async fn verify(state: &AppState, request: TrialRequest) -> Result<St
                     s["id"] == trial.skill_id
                         && s["version"] == trial.version
                         && s["trial"] == trial.playbook_id
-                        && (s["source"] == "local" || s["source"] == "demonstration")
+                        && (s["source"] == "local" || s["source"] == "demonstration" || s["source"] == "exploration")
                 })
             })
             .context("该技能已变更，请刷新后再试")?;

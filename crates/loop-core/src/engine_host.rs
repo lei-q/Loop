@@ -310,6 +310,7 @@ impl<P: Phone> ShadowDevice<P> {
                                     "rejected", Some("element_stale"));
                             }
                             Ok(now) if same_target(before, &now, point.0, point.1)
+                                && (raw["exploreSearch"] != true || android::search_entry(&now, raw))
                                 && raw.get("searchTab").is_none_or(|req| android::category_action(&now, req, raw)) => action,
                             Err(GateError::TakenOver) => {
                                 return self.complete(
@@ -1676,6 +1677,9 @@ async fn ask_engine_once(
                     if method == "knowledge.inventory" {
                         anyhow::ensure!(supports_inventory(&msg), "请升级手机引擎后查看应用知识");
                     }
+                    if method == "knowledge.demonstrateSearch" && request["params"]["exploration"] == true {
+                        anyhow::ensure!(supports_android_plan(&msg, &json!({"operation":"explore_search"})), "手机引擎不支持空闲探索");
+                    }
                     if method == "knowledge.demonstrateSearch" {
                         anyhow::ensure!(supports_inventory(&msg) && msg["result"]["capabilities"].as_array()
                             .is_some_and(|caps| caps.iter().any(|cap| cap == method)), "请升级手机引擎后保存导航示范");
@@ -1699,6 +1703,7 @@ async fn ask_engine_once(
 fn supports_android_plan(hello: &Value, params: &Value) -> bool {
     hello["result"]["schemaVersion"] == 1 && hello["result"]["capabilities"].as_array().is_some_and(|caps| {
         caps.iter().any(|cap| cap == "android.plan")
+            && (params["operation"] != "explore_search" || caps.iter().any(|cap| cap == "android.exploreSearch"))
             && (params["operation"] != "category" || caps.iter().any(|cap| cap == "android.category"))
     })
 }
@@ -1729,6 +1734,11 @@ pub async fn feedback_erasure_request(engine_root: &Path, data_dir: &Path, origi
 
 pub async fn demonstrate_search(engine_root: &Path, part: &crate::idle::Partition, serial: &str,
     env: &loop_device::device::AppEnvironment, from: &Observation, to: &Observation) -> Result<String> {
+    save_search_route(engine_root, part, serial, env, from, to, false).await
+}
+
+async fn save_search_route(engine_root: &Path, part: &crate::idle::Partition, serial: &str,
+    env: &loop_device::device::AppEnvironment, from: &Observation, to: &Observation, exploration: bool) -> Result<String> {
     let frame = |obs: &Observation| -> Result<Value> {
         let tree = obs.tree.as_ref().context("未取得示范控件树")?;
         anyhow::ensure!(obs.is_in_foreground(&part.app) && tree.package() == Some(&part.app)
@@ -1736,7 +1746,8 @@ pub async fn demonstrate_search(engine_root: &Path, part: &crate::idle::Partitio
         let activity = obs.foreground.as_deref().and_then(|s| s.split_once('/')).context("前台页面未知")?.1;
         Ok(json!({"activity":activity,"treeXml":tree.raw_xml().context("示范缺少控件树")?}))
     };
-    let params = json!({"app":part.app,"version":env.version,"locale":env.locale,"from":frame(from)?,"to":frame(to)?});
+    let mut params = json!({"app":part.app,"version":env.version,"locale":env.locale,"from":frame(from)?,"to":frame(to)?});
+    if exploration { params["exploration"] = json!(true); }
     let reply = tokio::time::timeout(Duration::from_secs(15),
         ask_engine_once(engine_root, &offline_routes(), &part.dir, serial, "knowledge.demonstrateSearch", params))
         .await.context("保存搜索示范超时")??;
@@ -2496,6 +2507,7 @@ mod tests {
         tree_reads: AtomicUsize,
         full_reads: AtomicUsize,
         slow_tree: bool,
+        search_home: bool,
         disconnect: bool,
         changed: std::sync::atomic::AtomicBool,
         /// 模拟点击「设置」后真正进入另一个页面。
@@ -2530,6 +2542,19 @@ mod tests {
                     }
                 } else {
                     self.full_reads.fetch_add(1, Ordering::Relaxed);
+                }
+                if self.search_home {
+                    let (activity, content) = if self.changed.load(Ordering::Relaxed) {
+                        (".GlobalSearchActivity", r#"class="android.widget.EditText" focused="true""#)
+                    } else {
+                        (".IndexActivityV2", r#"text="搜索" clickable="true""#)
+                    };
+                    return Observation {
+                        foreground: Some(format!("com.xingin.xhs/{activity}")),
+                        tree: Some(UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.FrameLayout" package="com.xingin.xhs" bounds="[0,0][1080,2400]"><node package="com.xingin.xhs" {content} bounds="[110,10][200,100]"/></node></hierarchy>"#)).unwrap()),
+                        screenshot: Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x09\x60".to_vec()),
+                        ..Default::default()
+                    };
                 }
                 let page = if self.navigate && self.changed.load(Ordering::Relaxed) {
                     "账号与安全"
@@ -2577,6 +2602,38 @@ mod tests {
                 Ok(ActResult { ms: 1, via: None })
             })
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "需要 LOOP_ENGINE_ROOT 指向本地 engine/ 与 Node，模拟手机"]
+    async fn offline_idle_exploration_records_only_an_unverified_route() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("LOOP_ENGINE_ROOT").context("缺少 LOOP_ENGINE_ROOT")?);
+        let dir = TestDir::new();
+        let part = crate::idle::Partition {
+            scope: "test".into(), phone_id: "fixture".into(), app: "com.xingin.xhs".into(), dir: dir.0.join("data"),
+        };
+        std::fs::create_dir(&part.dir)?;
+        crate::idle::write_scope_manifest(&part.dir, &part.phone_id, &part.app, &[])?;
+        let phone = FakePhone { search_home: true, navigate: true, ..Default::default() };
+        let stop = Takeover::default();
+        stop.take();
+        assert!(android::explore_search(&phone, stop, &root, &dir.0, &part).await.is_err());
+        assert_eq!(phone.calls.load(Ordering::Relaxed), 0);
+        let id = android::explore_search(&phone, Takeover::default(), &root, &dir.0, &part).await?;
+        assert_eq!(phone.calls.load(Ordering::Relaxed), 1);
+        let result = knowledge_inventory(&root, &part.dir, "fixture", &part.app, "1.2.3", "zh-CN").await?;
+        let skill = &result["skills"][0];
+        assert_eq!(skill["source"], "exploration");
+        assert_eq!(skill["verified"], false);
+        assert_eq!(skill["id"], id);
+        assert!(!part.dir.join("trajectory").exists());
+        let trial = LocalTrial { skill_id: id.clone(), playbook_id: id, version: skill["version"].as_str().unwrap().into() };
+        let phone = FakePhone { search_home: true, navigate: true, ..Default::default() };
+        let out = TestDir::new();
+        let report = verify_local_skill(&phone, Takeover::default(), &root, &out.0, &part, &trial, Duration::from_secs(15)).await?;
+        assert_eq!(report["reuseFeedback"]["recorded"], "success", "{report}");
+        assert_eq!(phone.calls.load(Ordering::Relaxed), 1);
+        Ok(())
     }
 
     #[tokio::test]

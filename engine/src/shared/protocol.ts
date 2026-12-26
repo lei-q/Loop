@@ -198,7 +198,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     name: "android.plan", direction: "host->engine",
     fields: { app: { type: S() }, activity: { type: S() }, treeXml: { type: S() },
       screen: { type: obj({ width: { type: N }, height: { type: N } }) },
-      operation: { type: S(["scroll", "search", "input", "enter", "category"]) },
+      operation: { type: S(["scroll", "search", "input", "enter", "category", "explore_search"]) },
       category: { type: S(["综合", "视频", "用户", "直播"]), optional: true },
       bounds: { type: arr(N), optional: true }, direction: { type: S(["left", "right", "up", "down"]), optional: true },
       keyword: { type: S(), optional: true } },
@@ -214,6 +214,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
   {
     name: "knowledge.demonstrateSearch", direction: "host->engine",
     fields: { app: { type: S(["com.xingin.xhs", "com.ss.android.ugc.aweme"]) }, version: { type: S() }, locale: { type: S() },
+      exploration: { type: B, optional: true },
       from: { type: obj({ activity: { type: S() }, treeXml: { type: S() } }) },
       to: { type: obj({ activity: { type: S() }, treeXml: { type: S() } }) } },
   },
@@ -405,7 +406,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
         name:{type:S()}, tasks:{type:N}, passed:{type:N}, independent:{type:N},
       }))} }), optional:true },
       skills: { type: arr(obj({ id: { type: S() }, name: { type: S() }, version: { type: S() }, steps: { type: N },
-        source: { type: S(["local", "user", "maintainer", "public", "demonstration"]) }, verified: { type: B }, verifiedApp: { type: nullable(S()) },
+        source: { type: S(["local", "user", "maintainer", "public", "demonstration", "exploration"]) }, verified: { type: B }, verifiedApp: { type: nullable(S()) },
         verifiedAt: { type: nullable(N) }, trial: { type: nullable(S()) } })) } },
   },
   {

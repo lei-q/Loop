@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { Perception } from "../device/perception.ts";
 import { parseUiTreeSafe } from "../device/ui-tree.ts";
+import type { Observation } from "../execution/loop.ts";
 import { pageFeatures } from "../execution/page-features.ts";
 import type { PageIndex } from "../execution/knowledge-adapters.ts";
 import { validNavigation, type NavigationSample } from "../feedback/navigation-sample.ts";
@@ -10,12 +11,14 @@ import { contentVersion } from "../skills/skill-port.ts";
 import type { AppEnvironment } from "../shared/page-features.ts";
 
 export interface DemonstratedSearch extends AppEnvironment {
+  exploration?: boolean;
   app: string;
   from: { activity: string; treeXml: string };
   to: { activity: string; treeXml: string };
 }
 
 interface Example {
+  exploration?: boolean;
   id: string;
   app: string;
   navigation: NavigationSample;
@@ -32,6 +35,18 @@ function examples(dir: string): Example[] {
   return readJson<Example[]>(join(dir, file), []).filter(e => e && validNavigation(e.navigation) && e.id === identity(e.app, e.navigation));
 }
 
+/** 当前页面只允许一个可点击的同名搜索入口，排除已输入、弹窗和非首页。 */
+export function exploreTarget(obs: Observation) {
+  if (obs.package !== "com.xingin.xhs" || !obs.activity?.endsWith(".IndexActivityV2") ||
+      obs.inputFocused || obs.composerText || obs.popup || obs.popupDismiss || obs.captureBlocked ||
+      obs.elements?.some(e => e.editable)) return null;
+  const targets = obs.elements?.filter(e => e.text === "搜索" || e.desc === "搜索");
+  const target = targets?.[0];
+  if (!target?.clickable || target.enabled === false || target.labelFromChildren || target.checked !== undefined ||
+      targets?.length !== 1 || (target.text && target.text !== "搜索") || (target.desc && target.desc !== "搜索")) return null;
+  return target.text ? { text: "搜索", bounds: target.bounds } : { content_desc: "搜索", bounds: target.bounds };
+}
+
 /** 示范原始帧只在本地离线进程中解析，候选持久化只保留受控特征。 */
 export function saveDemonstratedSearch(dataDir: string, input: DemonstratedSearch, now: number): string {
   const { app, version, locale } = input;
@@ -45,6 +60,8 @@ export function saveDemonstratedSearch(dataDir: string, input: DemonstratedSearc
     return new Perception().observe({ ...frame, pkg: app, png: null, screen: null });
   };
   const start = read(input.from), end = read(input.to);
+  if (input.exploration && (!exploreTarget(start) || !end.activity?.endsWith(".GlobalSearchActivity") ||
+      end.popup || end.popupDismiss || end.captureBlocked)) throw Error("未能确认首页到搜索页的变化");
   const targets = start.elements?.filter(e => e.text === "搜索" || e.desc === "搜索");
   const target = targets?.[0];
   if (!target?.clickable || target.labelFromChildren || target.enabled === false || target.checked !== undefined ||
@@ -60,8 +77,14 @@ export function saveDemonstratedSearch(dataDir: string, input: DemonstratedSearc
   const dir = join(dataDir, "demonstrations");
   withSnapshot(dir, writes => {
     const rows = examples(dir);
-    if (rows.some(r => r.id === id)) return;
-    rows.push({ id, app, navigation, recordedAt: now });
+    const same = rows.find(r => r.id === id);
+    if (same) {
+      if (input.exploration || !same.exploration) return;
+      delete same.exploration;
+      same.recordedAt = now;
+    } else {
+      rows.push({ id, app, navigation, recordedAt: now, ...(input.exploration ? { exploration: true } : {}) });
+    }
     writes.set(file, JSON.stringify(rows));
   });
   return id;
@@ -77,7 +100,7 @@ export function demonstratedSearches(dataDir: string, app: string, env: AppEnvir
     return [];
   }
   return rows.filter(e => e.app === app && e.navigation.version === env.version &&
-    e.navigation.language === env.locale.split(/[-_]/)[0]).map(({ id, navigation, validation }) => {
+    e.navigation.language === env.locale.split(/[-_]/)[0]).map(({ id, navigation, validation, exploration }) => {
     const from = navigation.from.skeleton, to = navigation.to.skeleton;
     const target = navigation.label === "text" ? { text: "搜索" } : { content_desc: "搜索" };
     const step = { from, to, primitive: "act.tap", target };
@@ -87,9 +110,9 @@ export function demonstratedSearches(dataDir: string, app: string, env: AppEnvir
       return pkg === app && (nodeId === from || nodeId === to)
         ? { nodeId, name: nodeId === from ? "搜索入口" : "搜索页", kind: null, matchedBy: "exact" } : null;
     } };
-    return { local: true, navigation, pages, ready: validation?.passed === true && !!validation.runId && Number.isSafeInteger(validation.at), checkedAt: validation?.at,
+    return { local: true, exploration, navigation, pages, ready: validation?.passed === true && !!validation.runId && Number.isSafeInteger(validation.at), checkedAt: validation?.at,
       bundleId: version, expires: now + 600_000,
-      skill: { id, version, content: { app, name: "打开搜索入口", description: "本机示范", notes: "", steps: [step] } },
+      skill: { id, version, content: { app, name: "打开搜索入口", description: exploration ? "空闲探索" : "本机示范", notes: "", steps: [step] } },
       playbook: { id, app, template: "进入搜索页", invalid: false, outcomes: [],
         steps: [{ from, to, action: { primitive: "act.tap", args: {}, target } }] } };
   });

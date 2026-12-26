@@ -336,7 +336,7 @@ describe("假宿主 × 引擎：握手与运行", () => {
   test("握手应答符合契约，运行从 RunStarted 走到 RunFinished", async () => {
     const { reply, events, fin } = await runOnce();
     assert.equal(typeof reply["kernelVersion"], "string");
-    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch"]);
+    assert.deepEqual(reply["capabilities"], ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch", "android.exploreSearch"]);
     assert.equal(events[0]?.type, "RunStarted");
     // ReuseRecorded 是回写结果，不属于运行轨迹；看轨迹最后一条是不是结束
     assert.equal(events.filter((e) => e.type !== "ReuseRecorded").at(-1)?.type, "RunFinished", "最后一条轨迹事件是结束");
@@ -913,7 +913,17 @@ describe("桌面对话：核验与学习", () => {
     const save = (params: object) => conn.host.request("knowledge.demonstrateSearch", params) as Promise<{ id: string }>;
     await assert.rejects(save({ ...input, to: from }));
     await assert.rejects(save({ ...input, app: "com.ss.android.ugc.aweme" }));
-    const { id } = await save(input);
+    const plan = { app, ...from, screen: { width: 1080, height: 2400 }, operation: "explore_search" };
+    const target = await conn.host.request("android.plan", plan);
+    assert.deepEqual(target, { action: { kind: "tap", target: { text: "搜索", bounds: [50, 100, 200, 200] } } });
+    for (const patch of [{ activity: ".ChatActivity" }, { keyword: "隐私" }, { treeXml: to.treeXml }]) {
+      assert.deepEqual(await conn.host.request("android.plan", { ...plan, ...patch }), { action: null });
+    }
+    await assert.rejects(save({ ...input, exploration: true, to: { ...to, activity: ".ChatActivity" } }));
+    const { id } = await save({ ...input, exploration: true });
+    const explored = await conn.host.request("knowledge.inventory", { app, ...env }) as { skills: Array<{source:string;verified:boolean}> };
+    assert.equal(explored.skills[0]?.source, "exploration");
+    assert.equal(explored.skills[0]?.verified, false);
     assert.equal((await save(input)).id, id);
     assert.doesNotMatch(readFileSync(join(d.dataDir, "demonstrations/search.json"), "utf8"), /私人文字|treeXml|<node/);
     const info = async () => (await conn.host.request("knowledge.inventory", { app, ...env }) as {

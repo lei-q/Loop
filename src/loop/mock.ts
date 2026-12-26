@@ -441,10 +441,10 @@ let feedbackView: import("./api").LearningFeedback = {
     { scope: "demo-100002", phone: "测试手机", app: "抖音", lastSync: null, failed: false, pending: 0 },
   ],
 };
-let idleLearningView: {
-  config: { enabled: boolean; maxPerWindow: number; dailyLimit: number; dailyCostCny: number; dailyMinutes: number; staleDays: number | null };
-  todayStart: number; usage: { count: number; costCny: number; minutes: number }; remainingToday: number | null; learned: any[];
-} = {
+let idleLearningView: import("./api").IdleLearningView = {
+  exploration: { choices: q0.has("emptyKnowledge") ? [] : phones.slice(0,2).map(phone => ({
+    scope: phone.id + "-com.xingin.xhs-", label: phone.name + " · 小红书",
+  })), pending: null },
   config: { enabled: true, maxPerWindow: 3, dailyLimit: 0, dailyCostCny: 0, dailyMinutes: 0, staleDays: null },
   todayStart: Date.now() - 8 * 3600 * 1000,
   usage: { count: 1, costCny: 0.12, minutes: 0.8 },
@@ -557,7 +557,24 @@ const handlers: Record<string, (a: any) => any> = {
     return { ...feedbackView, idleEnabled: idleLearningView.config.enabled };
   },
   loop_idle_learning: () => idleLearningView,
-  loop_set_idle_learning: ({ config }) => (idleLearningView = { ...idleLearningView, config: { ...idleLearningView.config, ...config } }),
+  loop_set_idle_learning: ({ config }) => {
+    if (!config.enabled) idleLearningView.exploration.pending = null;
+    return idleLearningView = { ...idleLearningView, config: { ...idleLearningView.config, ...config } };
+  },
+  loop_idle_explore: ({ request }: {request: import("./api").ExplorationRequest}) => {
+    if (q0.has("scopeChanged")) throw Error("手机或账号范围已变化，请刷新");
+    const pending = request.action === "cancel" ? null : {id:Date.now(),scope:request.scope,running:false,expires:Date.now()+900000};
+    idleLearningView = { ...idleLearningView, exploration: { ...idleLearningView.exploration, pending } };
+    if (pending && q0.has("exploreDone")) setTimeout(() => {
+      if (idleLearningView.exploration.pending !== pending) return;
+      idleLearningView = { ...idleLearningView, exploration: {...idleLearningView.exploration,pending:null},
+        learned: [{ id: pending.id, at: Date.now(), phoneId: pending.scope[0]!, app:"com.xingin.xhs", playbookId:"explore:" + pending.scope + ":test", taskText:"探索搜索入口",
+          reasons:["exploration"], outcome:"success",change:"已识别入口，可在应用详情中复验",costCny:0,durationMs:3000 }, ...idleLearningView.learned],
+        usage: {...idleLearningView.usage, count:idleLearningView.usage.count+1} };
+      searchDemos.set(pending.scope,0);
+    }, 3000);
+    return idleLearningView;
+  },
   loop_set_harness: ({ harness }) => { settingsView.harness = harness; return { ...settingsView }; },
   loop_restart_agent: () => true,
   loop_phone_engine_settings: () => {
@@ -1128,7 +1145,7 @@ const handlers: Record<string, (a: any) => any> = {
     const base = { scope, app: a.package, version: a.version };
     const checked = searchDemos.get(scope);
     const demo = checked === undefined ? [] : [{ id: "fix.demo.mock", version: "demo1", name: "打开搜索入口", steps: 1,
-      source: "demonstration", trial: "fix.demo.mock", verified: !!checked, verifiedAt: checked || null, verifiedApp: checked ? a.version : null }];
+      source: q0.has("exploreDone") ? "exploration" : "demonstration", trial: "fix.demo.mock", verified: !!checked, verifiedAt: checked || null, verifiedApp: checked ? a.version : null }];
     if (a.accountId || q0.has("emptyKnowledge")) return { ...base, pages: 0, paths: 0, profiles: 0, attempts: 0, independent: 0, covered: 0, templates: 0, skills: demo };
     const recent = a.package === "com.xingin.xhs" ? { eligible: 12, completed: 3, tasks: [
       { name:"搜索并查看结果", tasks:6, passed:5, independent:2 }, { name:"整理笔记列表", tasks:2, passed:1, independent:0 },

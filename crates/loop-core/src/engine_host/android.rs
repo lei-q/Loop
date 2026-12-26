@@ -176,13 +176,110 @@ pub(super) fn category_action(frame: &Observation, request: &Value, action: &Val
         && action["target"]["bounds"] == json!([b.left, b.top, b.right, b.bottom])
 }
 
+const XHS: &str = "com.xingin.xhs";
+
+pub(super) fn search_entry(frame: &Observation, action: &Value) -> bool {
+    let Ok(tree) = checked(frame, XHS) else {
+        return false;
+    };
+    if !frame
+        .foreground
+        .as_deref()
+        .is_some_and(|fg| fg.ends_with(".IndexActivityV2"))
+        || tree
+            .nodes
+            .iter()
+            .any(|n| n.short_class() == "EditText" || (!n.package.is_empty() && n.package != XHS))
+    {
+        return false;
+    }
+    let mut matches = tree
+        .nodes
+        .iter()
+        .filter(|n| n.text == "搜索" || n.desc == "搜索");
+    let Some(n) = matches.next() else {
+        return false;
+    };
+    let b = n.bounds;
+    matches.next().is_none()
+        && n.package == XHS
+        && n.clickable
+        && n.enabled
+        && !n.checked
+        && !n.selected
+        && (n.text.is_empty() || n.text == "搜索")
+        && (n.desc.is_empty() || n.desc == "搜索")
+        && action["kind"] == "tap"
+        && action.get("x").is_none()
+        && action.get("y").is_none()
+        && action["target"][if n.text == "搜索" { "text" } else { "desc" }] == "搜索"
+        && action["target"]["bounds"] == json!([b.left, b.top, b.right, b.bottom])
+}
+
+/// 一次授权只允许从当前首页点一次搜索。使用离线引擎并核对操作前后的应用版本。
+pub async fn explore_search<P: Phone>(
+    phone: P,
+    takeover: Takeover,
+    root: &Path,
+    out: &Path,
+    part: &crate::idle::Partition,
+) -> Result<String> {
+    ensure!(part.app == XHS && !takeover.is_held(), "当前分区不可探索");
+    let env = phone
+        .app_environment(XHS)
+        .await
+        .context("无法核对应用版本")?;
+    let mut bridge = ShadowDevice::make(
+        phone,
+        takeover,
+        crate::runlog::new_id("explore"),
+        &out.join("host-audit.jsonl"),
+        true,
+    )?;
+    bridge.policy = Some(ShadowPolicy::batch(XHS));
+    let start = dispatch(
+        &mut bridge,
+        root,
+        out,
+        XHS,
+        json!({"operation":"explore_search"}),
+    )
+    .await?
+    .context("缺少起点")?;
+    let end = landing(&bridge, XHS, None, None).await?;
+    ensure!(
+        focused_editable(&end).is_some_and(|field| field.text.is_empty()),
+        "搜索框内有内容"
+    );
+    let current = bridge
+        .gateway
+        .phone_ref()
+        .app_environment(XHS)
+        .await
+        .context("无法核对落点版本")?;
+    ensure!(
+        current == env && !bridge.gateway.takeover().is_held(),
+        "探索环境已变化"
+    );
+    super::save_search_route(
+        root,
+        part,
+        bridge.gateway.serial(),
+        &env,
+        &start,
+        &end,
+        true,
+    )
+    .await
+}
+
 async fn dispatch<P: Phone>(
     bridge: &mut ShadowDevice<P>,
     root: &Path,
     dir: &Path,
     app: &str,
     mut request: Value,
-) -> Result<()> {
+) -> Result<Option<Observation>> {
     let frame = bridge.gateway.observe(ObserveMode::Both).await?;
     let tree = checked(&frame, app)?;
     let (width, height) = screen_dims(&frame).context("无法读取实际屏幕尺寸")?;
@@ -217,6 +314,7 @@ async fn dispatch<P: Phone>(
         );
     }
     let expected = match request["operation"].as_str() {
+        Some("explore_search") => app == XHS && search_entry(&frame, &action),
         Some("category") => app == DOUYIN && category_action(&frame, &request, &action),
         Some("scroll") => action["kind"] == "swipe" && action["container"] == request["bounds"],
         Some("search") => {
@@ -242,6 +340,10 @@ async fn dispatch<P: Phone>(
     if request["operation"] == "category" {
         action["searchTab"] = json!({"keyword":request["keyword"], "category":request["category"]});
     }
+    let start = (request["operation"] == "explore_search").then(|| frame.clone());
+    if start.is_some() {
+        action["exploreSearch"] = json!(true);
+    }
     bridge.last_frame = Some(frame);
     let params = json!({"runId":bridge.run_id,"deviceId":serial,"actionId":request["operation"],"action":action});
     let result = bridge.request("device.act", &params).await?;
@@ -250,7 +352,7 @@ async fn dispatch<P: Phone>(
         "动作结果未知，请人工核对，避免重复操作"
     );
     ensure!(result["ok"] == true, "操作被拦截或页面已变化，请重新观察");
-    Ok(())
+    Ok(start)
 }
 
 async fn landing<P: Phone>(

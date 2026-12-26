@@ -16,6 +16,7 @@ import { pageFeatures } from "../execution/page-features.ts";
 
 export interface SkillTrial {
   pages?: PageIndex;
+  exploration?: boolean;
   checkedAt?: number;
   navigation?: NavigationSample;
   local?: boolean;

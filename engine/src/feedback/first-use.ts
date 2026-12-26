@@ -41,7 +41,7 @@ export function chooseSearchEntry(trials: readonly SkillTrial[], view: PlannerVi
     (el.desc && el.desc !== "搜索")
   )
     return null;
-  const priority = (t: SkillTrial) => (t.local ? 2 : t.ready ? 1 : 0);
+  const priority = (t: SkillTrial) => (t.local ? (t.exploration ? 2 : 3) : t.ready ? 1 : 0);
   const routes = new Map<string, SkillTrial>();
   for (const trial of trials) {
     const nav = trial.navigation;
@@ -71,7 +71,7 @@ export function chooseSearchEntry(trials: readonly SkillTrial[], view: PlannerVi
     routes: matches
       .slice(0, 16)
       .map((t) => ({
-        source: t.local ? "demonstration" : t.ready ? "verified" : "candidate",
+        source: t.exploration ? "exploration" : t.local ? "demonstration" : t.ready ? "verified" : "candidate",
         id: t.skill.id,
         version: t.bundleId,
         to: t.navigation!.to.skeleton,

@@ -255,6 +255,12 @@ if (argv.includes("--plan-category") && deviceKind === "fake") {
 if (argv.includes("--demonstrate-search") && deviceKind === "fake") {
   const input = JSON.parse(readFileSync(flag("--demonstrate-search")!, "utf8"));
   assertMessage("knowledge.demonstrateSearch", input);
+  if (input.exploration) {
+    const plan = await endpoint.request("android.plan", { app: input.app, ...input.from,
+      screen: { width: 1080, height: 2400 }, operation: "explore_search" }) as { action?: { kind: string } };
+    assertMessage("android.plan.reply", plan);
+    if (plan.action?.kind !== "tap") throw Error("未找到唯一搜索入口");
+  }
   const saved = await endpoint.request("knowledge.demonstrateSearch", input);
   assertMessage("knowledge.demonstrateSearch.reply", saved);
   console.log(JSON.stringify(saved));

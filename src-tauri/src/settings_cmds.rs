@@ -158,6 +158,7 @@ pub fn loop_settings(state: State<'_, AppState>) -> R<Value> {
 #[serde(rename_all = "camelCase")]
 pub struct IdleLearningView {
     config: loop_core::idle::IdleLearning,
+    exploration: Value,
     /// 今天从什么时候开始（毫秒，按预算时区）。
     today_start: i64,
     usage: loop_core::idle::Usage,
@@ -174,12 +175,15 @@ fn idle_learning_view(
     let today_start =
         loop_core::billing::day_start(loop_core::runlog::now_ms(), crate::engine::BUDGET_TZ_MIN);
     let usage = loop_core::idle::usage_since(&state.engine.store, today_start).map_err(e)?;
+    let exploration = crate::idle::exploration_view(&state.engine).map_err(e)?;
     let mut learned =
         loop_core::idle::learned_since(&state.engine.store, today_start).map_err(e)?;
+    learned.retain(|r| r.outcome != "queued" && exploration["pending"]["id"] != r.id);
     learned.reverse();
     let left = config.remaining_today(&usage);
     Ok(IdleLearningView {
         config,
+        exploration,
         today_start,
         usage,
         remaining_today: (left != u32::MAX).then_some(left),
@@ -226,6 +230,7 @@ pub(crate) fn set_idle_learning_impl(
     state: &AppState,
     config: loop_core::idle::IdleLearning,
 ) -> R<IdleLearningView> {
+    let _lock = crate::idle::EDIT.lock().map_err(|_| "空闲设置暂不可用")?;
     valid_idle_learning(&config)?;
     let path = state.engine.paths.settings.clone();
     let mut s = crate::phone_engine_settings::load(&path)?;
@@ -235,6 +240,7 @@ pub(crate) fn set_idle_learning_impl(
     );
     settings::save(&path, &s).map_err(e)?;
     state.engine.orch.stop_idle_checks();
+    if !config.enabled { loop_core::idle::cancel_exploration(&state.engine.store, None).map_err(e)?; }
     idle_learning_view(state, config)
 }
 

@@ -205,6 +205,7 @@ export interface PhoneKnowledge {
 
 type PublicRecords = { candidates: BuiltinCandidateRecord[]; signed?: Record<string, BuiltinBundle>; suspended?: string[] };
 type DemoRecord = {
+  exploration?: boolean;
   id: string;
   app: string;
   navigation: NavigationSample;
@@ -311,7 +312,7 @@ function readPartition(dir: string, scope: string, now: number, warnings: Set<st
       id: ref(d.id),
       rev: contentVersion(JSON.stringify(d.navigation)),
       route: d.navigation,
-      source: "本机示范",
+      source: d.exploration ? "空闲探索" : "本机示范",
       state: d.validation?.passed ? "active" : "candidate",
       appVersion: d.navigation.version,
       steps: ["点击「搜索」"],

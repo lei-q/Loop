@@ -13,6 +13,9 @@ const TICK: Duration = Duration::from_secs(60);
 const RUN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// 复验运行的步数上限，与引擎侧复验脚本一致。
 const MAX_STEPS: u32 = 15;
+pub(crate) mod exploration;
+pub(crate) use exploration::{EDIT, exploration_view};
+
 pub(crate) static TRIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 启动空闲复验 ticker（桌面进程存活期间运行）。
@@ -27,7 +30,7 @@ pub(crate) fn start(engine: Arc<Engine>) {
     });
 }
 
-async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
+pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
     let settings = match crate::phone_engine_settings::load(&engine.paths.settings) {
         Ok(s) => s,
         Err(e) => return Err(anyhow::anyhow!(e)),
@@ -40,6 +43,9 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
     let usage = idle::usage_since(&engine.store, day_start)?;
     let mut budget = cfg.batch_limit(&usage);
     let partitions = idle::list_partitions(&engine.paths.runs.with_file_name("phone-engine"));
+    if budget > 0 && exploration::run_pending(engine, &cfg, &partitions).await? {
+        return Ok(());
+    }
     for part in partitions {
         if !phone_idle(engine, &part.phone_id) || part.dir.is_symlink() {
             continue;

@@ -138,6 +138,89 @@ pub fn record_learned(store: &Store, r: &NewLearned) -> Result<i64> {
     Ok(c.last_insert_rowid())
 }
 
+/// 每次申请绑定同一个手机、应用和账号分区。领取时先持久化中止状态，崩溃后不能自动重试点击。
+pub const EXPLORATION_WINDOW: i64 = 15 * 60_000;
+
+pub fn queue_exploration(store: &Store, part: &Partition, request: &str, now: i64) -> Result<()> {
+    anyhow::ensure!(
+        part.app == "com.xingin.xhs"
+            && request.len() == 36
+            && request.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'),
+        "无效的探索申请"
+    );
+    let id = format!("explore:{}:{request}", part.scope);
+    let mut conn = store.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM learned WHERE playbook_id=?1)",
+        [&id],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Ok(());
+    }
+    let pending: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM learned WHERE outcome='queued' AND at>?1)",
+        [now - EXPLORATION_WINDOW],
+        |r| r.get(0),
+    )?;
+    anyhow::ensure!(!pending, "已有待执行的探索，请先刷新");
+    tx.execute(
+        r#"INSERT INTO learned (at,phone_id,app,playbook_id,task_text,reasons,outcome,change)
+        VALUES (?1,?2,?3,?4,'探索搜索入口','["exploration"]','queued','等待手机空闲')"#,
+        params![now, part.phone_id, part.app, id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn pending_exploration(store: &Store, now: i64) -> Result<Option<Learned>> {
+    store.conn().execute("UPDATE learned SET outcome='expired',change='探索已过期' WHERE outcome='queued' AND at<=?1",
+        [now - EXPLORATION_WINDOW])?;
+    Ok(learned_since(store, now - EXPLORATION_WINDOW)?
+        .into_iter()
+        .find(|row| row.outcome == "queued"))
+}
+
+pub fn cancel_exploration(store: &Store, id: Option<i64>) -> Result<()> {
+    store.conn().execute(
+        "UPDATE learned SET outcome='cancelled',change='已取消探索'
+        WHERE outcome='queued' AND (?1 IS NULL OR id=?1)",
+        [id],
+    )?;
+    Ok(())
+}
+
+pub fn claim_exploration(store: &Store, part: &Partition, row: &Learned, now: i64) -> Result<bool> {
+    if part.app != row.app
+        || part.phone_id != row.phone_id
+        || part.app != "com.xingin.xhs"
+        || !row
+            .playbook_id
+            .starts_with(&format!("explore:{}:", part.scope))
+    {
+        return Ok(false);
+    }
+    Ok(store.conn().execute("UPDATE learned SET outcome='aborted',change='探索中断，请核对手机',at=?1
+        WHERE id=?2 AND outcome='queued' AND at>?3 AND at<=?1 AND playbook_id=?4 AND phone_id=?5 AND app=?6",
+        params![now,row.id,now-EXPLORATION_WINDOW,row.playbook_id,part.phone_id,part.app])? == 1)
+}
+
+pub fn finish_exploration(
+    store: &Store,
+    id: i64,
+    outcome: &str,
+    change: &str,
+    duration_ms: i64,
+) -> Result<()> {
+    store.conn().execute(
+        "UPDATE learned SET outcome=?1,change=?2,duration_ms=?3
+        WHERE id=?4 AND outcome='aborted' AND playbook_id LIKE 'explore:%'",
+        params![outcome, change, duration_ms.max(0), id],
+    )?;
+    Ok(())
+}
+
 /// 某个时刻之后的复验记录（旧的在前）。
 pub fn learned_since(store: &Store, since_ms: i64) -> Result<Vec<Learned>> {
     let c = store.conn();
@@ -170,7 +253,8 @@ pub fn learned_since(store: &Store, since_ms: i64) -> Result<Vec<Learned>> {
 
 /// 某个时刻之后已经用掉的预算。
 pub fn usage_since(store: &Store, since_ms: i64) -> Result<Usage> {
-    let rows = learned_since(store, since_ms)?;
+    let mut rows = learned_since(store, since_ms)?;
+    rows.retain(|r| !matches!(r.outcome.as_str(), "queued" | "expired" | "cancelled"));
     let mut usage = Usage {
         count: u32::try_from(rows.len()).unwrap_or(u32::MAX),
         ..Default::default()
@@ -394,6 +478,45 @@ mod tests {
         assert_eq!(usage.count, 2);
         assert!((usage.cost_cny - 0.75).abs() < 1e-9);
         assert!((usage.minutes - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn exploration_is_bound_to_one_scope_and_claimed_once_across_restart() -> Result<()> {
+        let dir = TempDir::new();
+        let db = dir.0.join("test.db");
+        let store = Store::open(&db)?;
+        let part = Partition {
+            scope: "selected".into(),
+            phone_id: "phone".into(),
+            app: "com.xingin.xhs".into(),
+            dir: dir.0.clone(),
+        };
+        let now = 5_000_000;
+        queue_exploration(&store, &part, &"0".repeat(36), now)?;
+        let first = pending_exploration(&store, now)?.unwrap();
+        cancel_exploration(&store, Some(first.id))?;
+        assert!(!claim_exploration(&store, &part, &first, now)?);
+        queue_exploration(&store, &part, &"1".repeat(36), now)?;
+        assert!(pending_exploration(&store, now + EXPLORATION_WINDOW)?.is_none());
+        queue_exploration(&store, &part, &"2".repeat(36), now + EXPLORATION_WINDOW)?;
+        let now = now + EXPLORATION_WINDOW;
+        assert_eq!(usage_since(&store, 0)?.count, 0);
+        let row = pending_exploration(&store, now)?.unwrap();
+        let other = Partition {
+            scope: "other".into(),
+            ..part.clone()
+        };
+        assert!(!claim_exploration(&store, &other, &row, now)?);
+        assert!(claim_exploration(&store, &part, &row, now)?);
+        drop(store);
+        let store = Store::open(&db)?;
+        queue_exploration(&store, &part, &"2".repeat(36), now)?;
+        assert!(pending_exploration(&store, now)?.is_none());
+        assert!(!claim_exploration(&store, &part, &row, now)?);
+        finish_exploration(&store, row.id, "success", "待复验", 30_000)?;
+        assert_eq!(usage_since(&store, 0)?.count, 1);
+        assert_eq!(usage_since(&store, 0)?.minutes, 0.5);
+        Ok(())
     }
 
     #[test]

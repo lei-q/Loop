@@ -59,7 +59,7 @@ import { TrajectoryPendingActions } from "../../src/governance/pending-action.ts
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
 import { inventory } from "../../src/evolution/inventory.ts";
 import { summarizeRun } from "../../src/evolution/telemetry.ts";
-import { demonstratedSearches, recordDemonstrationTrial, saveDemonstratedSearch, type DemonstratedSearch } from "../../src/evolution/demonstrated-search.ts";
+import { exploreTarget, demonstratedSearches, recordDemonstrationTrial, saveDemonstratedSearch, type DemonstratedSearch } from "../../src/evolution/demonstrated-search.ts";
 import { fillTemplate, templateKey, templateOf } from "../../src/knowledge/playbook.ts";
 import { resolveModelsConfig, type ModelsConfig } from "../../src/models/config.ts";
 import { piClient } from "../../src/models/pi-client.ts";
@@ -235,7 +235,7 @@ export class Engine {
       this.rulebook ??= loadRuleBook(join(cfg.dataDir, "trajectory"), { signed: this.hooks.constitution }).rulebook;
       this.models = models;
       this.hello = cfg;
-      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch"];
+      const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch", "android.exploreSearch"];
       for (const feature of ["device.waitUntil", "act.longPress", "act.deeplink", "device.searchTab"]) {
         if (cfg.primitiveManifest.includes(feature)) capabilities.push(feature);
       }
@@ -753,7 +753,7 @@ export class Engine {
       runId: req.runId,
       scope: req.scope,
       deviceId: req.deviceId,
-      trigger: req.origin === "revalidation" ? "revalidation" : "user",
+      trigger: req.origin === "revalidation" ? "revalidation" : req.origin === "job" ? "daily_plan" : "user",
       // 复验按执行模式跑：它就是要把流程重放一遍；其余情况命中可信 playbook 才用执行模式（方案第 6 节）
       mode: req.origin === "revalidation" || hit?.state === "trusted" ? "execution" : "learning",
       taskText: req.taskText,
@@ -1525,7 +1525,7 @@ function toHostAction(
 
 interface AndroidPlan {
   app: string; activity: string; treeXml: string; screen: { width: number; height: number };
-  operation: "scroll" | "search" | "input" | "enter" | "category";
+  operation: "scroll" | "search" | "input" | "enter" | "category" | "explore_search";
   category?: string;
   bounds?: number[]; direction?: "up" | "down" | "left" | "right"; keyword?: string;
 }
@@ -1537,7 +1537,7 @@ async function planReadOnly(req: AndroidPlan, rulebook: RuleBook) {
   const xhs = req.app === "com.xingin.xhs";
   const query = req.keyword;
   const validQuery = query && query.trim() && [...query].length <= 100 && !/[\x00-\x1f\x7f]/.test(query);
-  const target = req.operation === "category" ? categoryTarget(obs, query, req.category) : null;
+  const target = req.operation === "explore_search" ? exploreTarget(obs) : req.operation === "category" ? categoryTarget(obs, query, req.category) : null;
   let primitive: string;
   let args: Record<string, unknown>;
   if (req.operation === "scroll") {
@@ -1548,6 +1548,10 @@ async function planReadOnly(req: AndroidPlan, rulebook: RuleBook) {
     if (!pixels) return null;
     primitive = "act.swipe";
     args = pixels;
+  } else if (req.operation === "explore_search") {
+    if (!target || query !== undefined || req.category !== undefined) return null;
+    primitive = "act.tap";
+    args = {};
   } else if (req.operation === "category") {
     if (!validQuery || !target) return null;
     primitive = "act.tap";

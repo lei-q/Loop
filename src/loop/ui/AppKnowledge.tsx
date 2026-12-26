@@ -7,7 +7,7 @@ import { Icon } from "./icons";
 import { startTeach, useTeach } from "./Teach";
 
 type Props = { ctx: Ctx; phone: PhoneView; app: PhoneApp; accounts: AccountView[]; locale: string; accountId?: string };
-const source = { local: "本机学习", public: "公共更新", saved: "自己保存", user: "手动创建", maintainer: "内置", demonstration: "本机示范" };
+const source = { local: "本机学习", public: "公共更新", saved: "自己保存", user: "手动创建", maintainer: "内置", demonstration: "本机示范", exploration: "空闲探索" };
 
 export function AppKnowledgeButton(props: Props) {
   const [open, setOpen] = useState(false);

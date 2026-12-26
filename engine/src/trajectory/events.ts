@@ -67,7 +67,7 @@ export interface SkillRef {
 export interface NavigationConflict {
   from: string;
   selected: string | null;
-  routes: Array<{ source: "demonstration" | "verified" | "candidate"; id:string; version:string; to:string }>;
+  routes: Array<{ source: "demonstration" | "exploration" | "verified" | "candidate"; id:string; version:string; to:string }>;
 }
 
 export interface ReplayRef {

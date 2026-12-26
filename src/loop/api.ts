@@ -171,7 +171,7 @@ export interface DeviceInfo {
 /** An app the user installed on a phone. */
 export interface PhoneApp { package: string; name: string; version: string }
 export interface AppAbility {
-  id: string; name: string; version: string; steps: number; source: "local" | "user" | "maintainer" | "public" | "saved" | "demonstration";
+  id: string; name: string; version: string; steps: number; source: "local" | "user" | "maintainer" | "public" | "saved" | "demonstration" | "exploration";
   verified: boolean; verifiedAt: number | null; verifiedApp: string | null; trial: string | null;
 }
 export interface AppKnowledge {
@@ -222,7 +222,12 @@ export interface LearnedItem {
   id: number; at: number; phoneId: string; app: string; playbookId: string; taskText: string; reasons: string[];
   outcome: string; change: string; costCny: number; durationMs: number;
 }
+export type ExplorationRequest = { action: "queue"; scope: string; request: string } | { action: "cancel"; id: number };
 export interface IdleLearningView {
+  exploration: {
+    choices: { scope: string; label: string }[];
+    pending: { id: number; scope: string; running: boolean; expires?: number } | null;
+  };
   config: IdleLearningConfig; todayStart: number;
   usage: { count: number; costCny: number; minutes: number };
   /** 今天还能再跑几条；null = 没设上限 */
@@ -331,6 +336,7 @@ export const loop = {
     desktopSetting<SettingsView>("loop_save_phone_model", { route, provider, shareUiTree, screenshots }),
   resetLocate: () => desktopSetting<SettingsView>("loop_reset_locate"),
   experience: (enabled?: boolean) => desktopSetting<{enabled:boolean;destination:string;lastSent:number|null;failed:boolean}>("loop_experience", {enabled:enabled ?? null}),
+  idleExplore: (request: ExplorationRequest) => desktopSetting<IdleLearningView>("loop_idle_explore", { request }),
   idleLearning: () => desktopSetting<IdleLearningView>("loop_idle_learning"),
   learningFeedback: (change?: { scope: string; mode: FeedbackMode; expectedSince: number | null }) =>
     desktopSetting<LearningFeedback>("loop_learning_feedback", { change: change ?? null }),
