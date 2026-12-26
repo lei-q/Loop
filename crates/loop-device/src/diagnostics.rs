@@ -2,6 +2,7 @@
 use crate::{
     adb,
     device::{Device, check_package},
+    uitree::UiTree,
 };
 use anyhow::{Result, bail, ensure};
 use serde::Serialize;
@@ -176,6 +177,44 @@ fn parse(key: &str, title: &str, raw: &str, package: &str) -> Check {
     missing(key, title)
 }
 
+/// 美团的搜索页在网络请求失败时仍能正常读屏。只核对同一错误面板的控件，
+/// 不把搜索词、评论或跨应用的文字当作诊断结果。
+fn page_issue(tree: &UiTree, package: &str) -> Option<Check> {
+    if package != "com.sankuai.meituan" || tree.package() != Some(package) {
+        return None;
+    }
+    let mut messages = tree.interesting().filter(|node| {
+        node.package == package
+            && !node.password
+            && node.short_class() == "TextView"
+            && node.short_id() == "main_message"
+            && node.text.trim() == "无法连接到网络"
+    });
+    let parent = messages.next()?.parent?;
+    if messages.next().is_some() || tree.nodes.get(parent)?.package != package {
+        return None;
+    }
+    let retry = tree.interesting().any(|node| {
+        node.parent == Some(parent)
+            && node.package == package
+            && node.short_class() == "Button"
+            && node.short_id() == "button"
+            && node.enabled
+            && node.clickable
+            && !node.password
+            && node.text.trim() == "重试"
+    });
+    retry.then(|| {
+        check(
+            "app_network",
+            "应用页面加载",
+            "warn",
+            "美团提示无法连接到网络",
+            &["检查手机网络和美团的联网权限，页面恢复后再继续任务"],
+        )
+    })
+}
+
 pub async fn diagnose(
     device: &Device,
     package: &str,
@@ -257,6 +296,9 @@ pub async fn diagnose(
         } else {
             match timeout(Duration::from_secs(6), device.ui_dump()).await {
                 Ok(Ok(tree)) if tree.package() == Some(package) => {
+                    if let Some(issue) = page_issue(&tree, package) {
+                        out.push(issue);
+                    }
                     check("reader", "应用读屏", "ok", "已读取应用界面", &[])
                 }
                 Ok(Ok(_)) => check("reader", "应用读屏", "skip", "读屏时前台页面已变化", &[]),
@@ -294,6 +336,40 @@ pub async fn diagnose(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_failure_requires_the_app_error_panel_and_retry_button() {
+        let app = "com.sankuai.meituan";
+        let xml = r#"<hierarchy><node package="com.sankuai.meituan" bounds="[0,0][720,1280]">
+          <node package="com.sankuai.meituan" class="android.widget.TextView" resource-id="com.sankuai.meituan:id/main_message" text="无法连接到网络" bounds="[241,726][479,772]"/>
+          <node package="com.sankuai.meituan" class="android.widget.TextView" text="私有内容" bounds="[204,784][516,820]"/>
+          <node package="com.sankuai.meituan" class="android.widget.Button" resource-id="com.sankuai.meituan:id/button" clickable="true" text="重试" bounds="[272,856][448,918]"/>
+        </node></hierarchy>"#;
+        let issue = |raw: &str| page_issue(&UiTree::parse(raw).unwrap(), app);
+        let row = issue(xml).unwrap();
+        assert_eq!(row.key, "app_network");
+        assert_eq!(row.status, "warn");
+        assert!(!serde_json::to_string(&row).unwrap().contains("私有内容"));
+        for other in [
+            xml.replace("main_message", "comment"),
+            xml.replace("TextView", "EditText"),
+            xml.replace("重试", "下一步"),
+            xml.replace("clickable=", "enabled=\"false\" clickable="),
+            xml.replace("[272,856][448,918]", "[0,0][0,0]"),
+            xml.replace("com.sankuai.meituan", "other.app"),
+            xml.replace(
+                r#"package="com.sankuai.meituan" class="android.widget.Button""#,
+                r#"package="other.app" class="android.widget.Button""#,
+            ),
+            xml.replace("</node></hierarchy>", "</hierarchy>").replace(
+                r#"<node package="com.sankuai.meituan" class="android.widget.Button""#,
+                r#"</node><node package="com.sankuai.meituan" class="android.widget.Button""#,
+            ),
+        ] {
+            assert!(issue(&other).is_none());
+        }
+    }
+
     #[test]
     fn diagnostics_keep_only_scoped_measurements() {
         let read = |key, raw| parse(key, key, raw, "com.example.app");
