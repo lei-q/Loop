@@ -129,7 +129,9 @@ export function effectsFor(
       navigationIntent(templateOf(s.task_text).template) !== "搜索"
     )
       continue;
-    const frame = events.find((e) => e.type === "ObservationTaken" && e.payload.package === app);
+    // 启动页和弹窗可能没有布局。只用目标应用首个已知布局定组，避免事后按匹配结果挑帧。
+    const frame = events.find((e) => e.type === "ObservationTaken" && e.payload.package === app &&
+      e.payload.features?.layout && e.payload.features.layout !== "unknown");
     if (frame?.type !== "ObservationTaken") continue;
     const { version, locale } = s.app_environment;
     const language = locale.split(/[-_]/)[0]!,
@@ -165,7 +167,7 @@ export function effectsFor(
     if (replay.length) {
       row.hit++;
       if (passed && replay.every((r) => r.independent)) row.independent++;
-      else if (replay.some((r) => r.deviationAt !== undefined) && u.decisionCalls) row.fallback++;
+      else if (replay.some((r) => r.modelFallback)) row.fallback++;
     }
     if (u.human) row.human++;
     if (summary.outcome === "aborted") row.aborted++;

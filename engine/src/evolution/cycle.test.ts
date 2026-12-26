@@ -69,6 +69,65 @@ test("搜索对照含未命中、接管、中止与环境故障，排除旧授�
   assert.deepEqual([r!.eligible, r!.hit, r!.verified, r!.human, r!.aborted, r!.environment], [4, 0, 1, 1, 1, 1]);
 });
 
+const searchOffer = {
+  installationId: "test", appHash: "app-test", bundleId: "bnd-0000000000000000",
+  arm: "update" as const, revision: 4, expires: NOW + 1000,
+  profiles: [{ version: "9.49.0", language: "zh", layout: "portrait" }],
+};
+
+function searchFailure(steps: object[], index: number) {
+  const events = [
+    { type: "RunStarted", ts: new Date(NOW).toISOString(), payload: {
+      trigger: "user", origin: "chat", target_app: APP, task_text: "搜索「台灯」",
+      app_environment: { version: "9.49.0", locale: "zh-CN" },
+    } },
+    ...steps,
+    { type: "RunFinished", ts: new Date(NOW + 200).toISOString(), payload: {
+      outcome: "fail", steps: 1, cost: 0, prelim_failure_tag: "environment",
+    } },
+  ] as AnyTrajectoryEvent[];
+  return { events, summary: summarizeRun({ runId: "search-" + index, events })! };
+}
+
+test("灰度采用首个明确的目标布局，启动空帧不漏计，旋转和其他应用不能改变分组", () => {
+  const frame = (pkg: string, layout?: string) => ({
+    type: "ObservationTaken",
+    payload: { package: pkg, features: layout ? { layout } : undefined },
+  });
+  const portrait = frame(APP, "portrait");
+  const landscape = frame(APP, "landscape");
+  const missing = frame(APP);
+  const other = frame("other.app", "portrait");
+  const rows = [
+    [missing, portrait],
+    [frame(APP, "unknown"), other, portrait],
+    [other, landscape, portrait],
+    [missing, other],
+    [portrait, landscape],
+  ].map(searchFailure);
+  const effect = effectsFor(rows, APP, { ...searchOffer, arm: "control" }, NOW);
+  assert.deepEqual(effect.map(e => [e.eligible, e.environment]), [[3, 3]]);
+});
+
+test("灰度模型接手只统计相应包偏离后的执行决策", () => {
+  const { bundleId } = searchOffer;
+  const replay = { kind: "skill", id: "entry", version: bundleId, bundle_id: bundleId, step: 1, total: 1 };
+  const decision = { type: "ModelCalled", payload: { role: "execution_decision" } };
+  const judge = { type: "ModelCalled", payload: { role: "judging" } };
+  const deviation = { type: "Escalated", payload: { replay } };
+  const otherId = "bnd-1111111111111111";
+  const other = { type: "Escalated", payload: { replay: { ...replay, version: otherId, bundle_id: otherId } } };
+  const frame = { type: "ObservationTaken", payload: { package: APP, features: { layout: "portrait" } } };
+  const tap = { type: "ActionRequested", event_id: "tap", payload: { primitive: "act.tap", replay } };
+  const rows = [
+    [frame, tap, decision, deviation, judge],
+    [frame, tap, other, decision, deviation],
+    [frame, tap, deviation, decision, decision],
+  ].map(searchFailure);
+  const effect = effectsFor(rows, APP, searchOffer, NOW);
+  assert.deepEqual(effect.map(e => [e.eligible, e.hit, e.fallback, e.decisions, e.reviews]), [[3, 3, 1, 4, 1]]);
+});
+
 test("真实任务来源互斥，模型补做与回放只计总量，实验和复验排除", () => {
   function row(runId: string, start: object, events: object[] = []) {
     const trace = [

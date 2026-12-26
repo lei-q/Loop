@@ -52,6 +52,7 @@ interface RunUsage {
     completed: number;
     expected: number;
     deviationAt?: number;
+    modelFallback?: boolean;
     incident?: "unexpected_commit" | "duplicate_write" | "cross_app";
     independent: boolean;
   }>;
@@ -85,6 +86,7 @@ function runUsage(events: readonly AnyTrajectoryEvent[]): RunUsage {
   }
   const requests = new Map<string, { item: Entry; primitive: string; step: number }>();
   const dispatched = new Map<string, Entry>();
+  const deviations = new Set<Entry>();
   const writes = new Set<string>();
   let landing: Entry | undefined;
   for (const event of events) {
@@ -96,7 +98,11 @@ function runUsage(events: readonly AnyTrajectoryEvent[]): RunUsage {
         landing = undefined;
         break;
       case "ModelCalled":
-        if (event.payload.role === "execution_decision") usage.decisionCalls++;
+        if (event.payload.role === "execution_decision") {
+          usage.decisionCalls++;
+          for (const item of deviations) item.modelFallback = true;
+          deviations.clear();
+        }
         if (event.payload.role === "judging") usage.reviewCalls++;
         usage.tokens.input += event.payload.tokens?.input ?? 0;
         usage.tokens.output += event.payload.tokens?.output ?? 0;
@@ -150,7 +156,11 @@ function runUsage(events: readonly AnyTrajectoryEvent[]): RunUsage {
         landing = undefined;
         break;
       case "Escalated":
-        if (event.payload.replay) entry(event.payload.replay).deviationAt = event.payload.replay.step;
+        if (event.payload.replay) {
+          const item = entry(event.payload.replay);
+          item.deviationAt = event.payload.replay.step;
+          deviations.add(item);
+        }
         break;
     }
   }
