@@ -199,21 +199,32 @@ async fn reflect_one(engine: &Engine, data: &std::path::Path) -> anyhow::Result<
         .map_err(anyhow::Error::msg)? else { return Ok(false) };
     let rate = exchange_rate(&settings);
     if let Some(call) = engine_host::reflect_pending(&config.root, &config.routes, data, scope).await?.first() {
-        let usage = loop_core::agent::Usage {
-            input_tokens: Some(call.input as i64),
-            output_tokens: Some(call.output as i64),
-            cached_tokens: None,
-        };
-        let cap = match call.kind {
-            engine_host::LearningKind::Reflection => "phone_reflection",
-            engine_host::LearningKind::Research => "evolution_research",
-        };
-        loop_core::runlog::record_call(&engine.store, account, None, None, cap,
-            &call.model, Some(&usage), call.cost * rate, call.ms)?;
+        record_learning_call(&engine.store, account, call, rate)?;
+        if let Some(receipt) = &call.receipt_id {
+            engine_host::acknowledge_learning(&config.root, &config.routes, data, scope, receipt).await?;
+        }
+        if call.incomplete_usage {
+            log::warn!("后台学习有请求缺少用量，已记录已知费用，共 {} 次请求", call.attempts.unwrap_or(1));
+        }
         if !call.ok { log::warn!("手机任务反思调用失败，费用已记录"); }
         return Ok(call.ok && matches!(call.kind, engine_host::LearningKind::Reflection));
     }
     Ok(false)
+}
+
+fn record_learning_call(
+    store: &loop_core::Store, account: Option<&str>, call: &engine_host::ReflectionCall, rate: f64,
+) -> anyhow::Result<()> {
+    let cap = match call.kind {
+        engine_host::LearningKind::Reflection => "phone_reflection",
+        engine_host::LearningKind::Research => "evolution_research",
+    };
+    let usage = loop_core::agent::Usage {
+        input_tokens: Some(call.input as i64), output_tokens: Some(call.output as i64), cached_tokens: None,
+    };
+    let receipt = call.receipt_id.as_ref().map(|id| format!("learning-receipt-{id}"));
+    loop_core::runlog::record_call(store, account, receipt.as_deref(), None, cap,
+        &call.model, Some(&usage), call.cost * rate, call.ms)
 }
 
 fn priced_decision(routes: &serde_json::Value) -> bool {
@@ -417,6 +428,20 @@ fn verdict(summary: &serde_json::Value) -> (String, String, f64) {
 mod tests {
     use super::{Duration, IdleLearning, RUN_TIMEOUT, idle, remaining_time, verdict};
     use serde_json::json;
+
+    #[test]
+    fn replaying_an_unacknowledged_charge_only_bills_once() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let call: loop_core::engine_host::ReflectionCall = serde_json::from_value(json!({
+            "kind":"research", "model":"m", "cost":0.25, "input":30,"output":10,"ms":100,
+            "ok":true, "receiptId":"fixture-charge", "attempts":2
+        }))?;
+        super::record_learning_call(&store,None,&call,7.)?;
+        super::record_learning_call(&store,None,&call,7.)?;
+        let total = store.conn().query_row("SELECT sum(cost_cny) FROM ledger",[],|r|r.get::<_,f64>(0))?;
+        assert_eq!(total,1.75);
+        Ok(())
+    }
 
     #[test]
     fn reflection_preserves_account_scope_and_rejects_stale_binding() -> anyhow::Result<()> {

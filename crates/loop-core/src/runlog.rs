@@ -608,12 +608,16 @@ pub fn record_call(
     ms: u64,
 ) -> Result<()> {
     let u = usage.cloned().unwrap_or_default();
+    // SQLite serializes this check and insert in one write statement. Replaying an
+    // unacknowledged background receipt must not charge the account twice.
+    let receipt = run_id.filter(|id| id.starts_with("learning-receipt-") && matches!(cap,"phone_reflection" | "evolution_research"));
     store.conn().execute(
         "INSERT INTO ledger(account_id, run_id, step_seq, cap, model, tokens_in, tokens_out, tokens_cached, cost_cny, ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+         WHERE ?11 IS NULL OR NOT EXISTS (SELECT 1 FROM ledger WHERE account_id IS ?1 AND run_id=?11 AND cap=?4)",
         params![
             account_id, run_id, step_seq, cap, model,
-            u.input_tokens.unwrap_or(0), u.output_tokens.unwrap_or(0), u.cached_tokens.unwrap_or(0), cost_cny, ms as i64
+            u.input_tokens.unwrap_or(0), u.output_tokens.unwrap_or(0), u.cached_tokens.unwrap_or(0), cost_cny, ms as i64, receipt
         ],
     )?;
     Ok(())

@@ -39,6 +39,7 @@ export interface RetryPolicy {
 }
 
 export interface RetryOptions {
+  maxDurationMs?: number;
   sleep?(ms: number): Promise<void>;
   random?(): number;
 }

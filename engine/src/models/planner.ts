@@ -238,15 +238,18 @@ function describe(
       "",
       `本次运行已用时：约 ${Math.round((view.elapsedMs ?? 0) / 1000)} 秒`,
       `前台 app：${o.package || "未知"}；页面：${o.activity ?? "未知"}${o.pageKind ? `（已知页面类型：${o.pageKind}）` : ""}`,
-      `输入框：${o.inputFocused ? `已获得焦点，内容「${o.composerText ?? ""}」${o.composerShowsHint ? "（显示的是占位提示）" : ""}` : "没有获得焦点的输入框"}`,
+      !shareTree ? "输入框状态请根据当前截图判断" :
+        `输入框：${o.inputFocused ? `已获得焦点，内容「${o.composerText ?? ""}」${o.composerShowsHint ? "（显示的是占位提示）" : ""}` : "没有获得焦点的输入框"}`,
     );
     if (h.length > 0) lines.push("", "最近几步：", ...h.map((line, i) => `${i + 1}. ${line}`));
     if (view.browse) {
       const left = Math.ceil((view.browse.targetMs - view.browse.elapsedMs) / 1000);
       lines.push(left > 0 ? "推荐页还需浏览 " + left + " 秒，按实际浏览时长判断完成。" : "已达到推荐页浏览时长，请立即总结收尾。");
     } else if (view.attempt > 1) lines.push("", "重试提醒：任务整体用时以上面的「已用时」为准，前面尝试花的时间也算在内。限时任务（如刷 N 分钟、浏览 N 分钟）达到要求时长就总结收尾，不要从头再做一遍。");
-    if (view.lastDecision && view.lastDecision.verdict === "block") lines.push("", `上一步被安全守卫拦截：${view.lastDecision.reason ?? view.lastDecision.matchedRules.join("、")}`);
-    if (view.lastExecution && !view.lastExecution.ok) lines.push("", `上一步（${view.lastExecution.primitive}）执行失败：${view.lastExecution.error ?? "原因未知"}`);
+    if (view.lastDecision?.verdict === "block") lines.push("", shareTree
+      ? `上一步被安全守卫拦截：${view.lastDecision.reason ?? view.lastDecision.matchedRules.join("、")}` : "上一步被安全守卫拦截，禁止重试该操作。");
+    if (view.lastExecution && !view.lastExecution.ok) lines.push("", shareTree
+      ? `上一步（${view.lastExecution.primitive}）执行失败：${view.lastExecution.error ?? "原因未知"}` : "上一步执行失败，请核对画面。");
     else if (view.lastExecution?.screenChanged === false)
       lines.push("", `上一步（${view.lastExecution.primitive}）执行后画面没有变化${view.lastExecution.primitive === "act.swipe" ? "：上滑没变化通常说明已经到底，下滑没变化说明已经在顶部" : ""}`);
     if (shareTree && view.ranked?.needsOverlap) lines.push(view.ranked.hint);
@@ -277,7 +280,11 @@ function describe(
       lines.push("", "这个子目标里各屏看到过的文字（按出现顺序、已去重；滑出屏幕的条目也在这里，数数时要算上）：", budgetJoin(view.seenTexts, " | ", seenChars).text);
     }
     if (shareTree && view.hints?.length) lines.push("", "以往经验：", ...view.hints.map((line) => `- ${line}`));
-    if (view.feedback) lines.push("", `反馈：${view.feedback}`);
+    if (view.feedback) {
+      const feedback = view.closing ? "动作额度已用尽，只能核对和总结。"
+        : view.recovery ? "最近的操作反复无进展，请换一条路径。" : "请重新核对画面，避免重复操作。";
+      lines.push("", "反馈：" + (shareTree ? view.feedback : feedback));
+    }
     if (elements.length > 0) lines.push("", "屏幕元素：", describeElementsBudget(elements, elementsChars));
     else if (o.screenOnly) lines.push("", "（这一屏读不出控件树，只有截图：不能点按、输入或按元素操作；只能看截图、上下滑动、返回或回桌面。需要点什么时先按返回，回到能读出控件树的页面）");
     else if (!o.raw?.png) lines.push("", "（没有拿到屏幕元素）");

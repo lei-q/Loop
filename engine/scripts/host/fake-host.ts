@@ -222,6 +222,7 @@ const hello = {
   protocolVersion: PROTOCOL_VERSION,
   hostVersion: "fake-host/0.1",
   deviceIds: [deviceId],
+  scope: {kind:"account",account_id:"fake-account"},
   primitiveManifest: ["act.tap", "act.swipe", "act.input", "act.clear_input", "act.key", "act.back", "act.home", "act.launch", "act.force_stop", "act.wait",
     ...(deviceKind === "fake" ? ["device.waitUntil", "device.searchTab", "act.longPress"] : [])],
   safetyFloor: { commitWords: ["发送", "发布", "购买", "支付", "关注"], humanOnlyKinds: ["captcha", "payment", "face", "login"], taintedPolicy: true },

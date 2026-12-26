@@ -43,8 +43,8 @@ const VALID: Record<string, unknown> = {
     templates: 0, covered: 0, attempts: 0, independent: 0, skills: [] },
   "skills.curator": { dryRun: false, merge: false },
   "evolution.research": { limit: 3, dryRun: false },
-  "memory.reflectPending": {account:"fake"},
-  "memory.reflectPending.reply": { calls:[{kind:"reflection",runId:"r",model:"learner",cost:0.01,input:100,output:10,ms:30,ok:true}] },
+  "memory.reflectPending": {account:"fake",durable:true,ack:"receipt"},
+  "memory.reflectPending.reply": { calls:[{kind:"reflection",runId:"r",model:"learner",cost:0.01,input:100,output:10,ms:30,ok:true,receiptId:"receipt",attempts:1,incompleteUsage:false}] },
   "evolution.cycle": { dryRun: false, rebuild: false, maxRuns: 50 },
   "evolution.cycle.reply": { report: { cycleId: "cyc-1", processed: 0 } },
   "feedback.evolution": { packageId: "pkg-0123456789abcdef0123", createdAt: "2026-12-17T02:00:00.000Z", schema: 1, package: { schema: 1 } },
@@ -155,6 +155,16 @@ describe("协议 schema：拒绝不合规的消息", () => {
   test("缺必填字段：指出是哪个字段", () => {
     const errors = failing("run.start", { runId: "task-1", deviceId: "d", scope: { kind: "account" }, allow: [], origin: "chat", budget: {} });
     assert.ok(errors.some((e) => e.startsWith("taskText: 缺少必填字段")), errors.join("；"));
+  });
+
+  test("握手作用域和预算进度可选，错误类型拒绝", () => {
+    const hello = VALID["engine.hello"] as object;
+    const finished = VALID["run.finished"] as object;
+    assert.ok(validate(message("engine.hello")!,{...hello,scope:{kind:"account",account_id:"a"}}).ok);
+    assert.ok(validate(message("run.finished")!,{...finished,progress:"待核实"}).ok);
+    failing("engine.hello",{...hello,scope:{kind:"global"}});
+    failing("run.finished",{...finished,progress:true});
+    failing("memory.reflectPending",{account:"a",ack:true});
   });
 
   test("目标包名可省略，提供时必须是字符串", () => {

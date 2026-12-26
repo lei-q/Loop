@@ -202,7 +202,7 @@ export function summarize(runId: string, events: readonly AnyTrajectoryEvent[], 
   for (const e of events) {
     if (e.type !== "ActionRequested") continue;
     n++;
-    const t = e.payload.target;
+    const t = shareTree ? e.payload.target : null;
     const what = t ? (t.text ?? t.content_desc ?? t.label ?? (t.bounds ? `坐标 ${t.bounds.join(",")}` : "")) : "";
     const text = typeof e.payload.args["text"] === "string" ? `「${e.payload.args["text"]}」` : "";
     const d = decided.get(e.event_id);

@@ -303,6 +303,11 @@ impl<'a> TaskSession<'a> {
                     task.answer = Some("partial".into());
                     task.result = Some(format!("部分进展（未完整核实）：{}",clip(summary["result"].as_str().unwrap_or("尚有缺项"),3000)));
                 } else if status == "stopped" {
+                    if summary["result"] == "budget_exceeded" && self.ctl.stop_reason.get().is_none()
+                        && let Some(progress) = summary["progress"].as_str().filter(|p| !p.is_empty())
+                    {
+                        task.result = Some(format!("部分进展（未完整核实）：{}", clip(progress, 3000)));
+                    }
                     let reason = self.ctl.stop_reason.get().copied()
                         .or_else(||summary["result"].as_str().filter(|s| !s.is_empty()))
                         .unwrap_or("执行中断，未收到完成回执");
@@ -370,8 +375,9 @@ mod tests {
         session.finish(Ok(json!({"outcome":"aborted"})))?;
         assert_eq!(get(&s,&old)?.error.as_deref(),Some("对话请求停止"));
         assert_eq!(get(&s,&new)?.status,"running");
-        TaskSession::begin(&s,&new,"app",0.,480)?.finish(Ok(json!({"outcome":"aborted","result":"budget_exceeded"})))?;
+        TaskSession::begin(&s,&new,"app",0.,480)?.finish(Ok(json!({"outcome":"aborted","result":"budget_exceeded","progress":"已读 2 条，待核实第 3 条"})))?;
         assert!(get(&s,&new)?.error.unwrap().contains("上限"));
+        assert!(get(&s,&new)?.result.unwrap().contains("待核实第 3 条"));
         Ok(())
     }
 

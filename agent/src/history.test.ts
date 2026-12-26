@@ -75,6 +75,23 @@ describe("what an earlier answer looked up", () => {
     expect(result.tools.map(t=>t.outcome)).toEqual(["unknown","not_executed"]);
   });
 
+  test("脚本回执未知时增加超时参数不构成新操作", async () => {
+    const { core, route } = faux();
+    const calls: unknown[] = [];
+    const command = "append-report";
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("shell", {command})], {stopReason:"toolUse"}),
+      fauxAssistantMessage([fauxToolCall("shell", {command,timeoutSec:60})], {stopReason:"toolUse"}),
+      fauxAssistantMessage("先核对"),
+    ]);
+    const result = await run(route, {tools:[{...tool("shell",null),execute:async args => {
+      calls.push(args);
+      return {timedOut:true};
+    }}]});
+    expect(calls).toHaveLength(1);
+    expect(result.tools.map(t=>t.outcome)).toEqual(["unknown","not_executed"]);
+  });
+
   test("服务重试进入末轮后禁止写入", async () => {
     const {core,route} = faux();
     let writes = 0;

@@ -1124,6 +1124,18 @@ describe("对话 on pi-agent-core", () => {
     await expect(chatPi({} as any, input, "chat", undefined, undefined, route, controller.signal)).rejects.toThrow("已停止");
   });
 
+  test("读取、跨应用和前台手势目标均需回执，咨询可以直接答复", async () => {
+    for (const goal of ["抖音读取前五条视频的标题、作者、点赞数","打开微信和小红书","查看小红书账号粉丝数","请在手机上向上滑一次","如何打开微信"]) {
+      const {core,route} = faux();
+      core.setResponses([
+        fauxAssistantMessage([fauxToolCall("goal_status",{status:"done",evidence:"完成"})],{stopReason:"toolUse"}),
+        fauxAssistantMessage("完成"),
+      ]);
+      const result = await chatPi({} as never,req(goal,{goalMode:true}),"chat",undefined,undefined,route);
+      expect(result).toMatchObject({goalStatus:goal.startsWith("如何") ? "done" : "continue"});
+    }
+  });
+
   test("目标完成需要证据，待做工作和已登记任务不能凭一句话完成", async () => {
     const empty = faux();
     empty.core.setResponses([

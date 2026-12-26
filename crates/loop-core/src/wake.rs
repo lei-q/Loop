@@ -229,6 +229,17 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
+/// Earlier steps may finish in separate wake-ups. Only count this user's current instruction.
+pub fn completed_apps(store: &Store, thread: &str) -> anyhow::Result<Vec<String>> {
+    let conn = store.conn();
+    let mut query = conn.prepare(
+        "SELECT DISTINCT app FROM errand WHERE thread_id=?1 AND origin='chat' AND status='done'
+         AND app IS NOT NULL AND length(trim(result))>0
+         AND created_at >= (SELECT max(at) FROM message WHERE thread_id=?1 AND role='user')",
+    )?;
+    Ok(query.query_map([thread], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// What the 对话 is told when a task it started ends (data for the model, not words of the user).
 pub fn note(e: &PhoneTask) -> Value {
     let steps: Vec<&String> = e
@@ -459,6 +470,19 @@ mod turn_tests {
         s.ensure_dev_phone("B").unwrap();
         let t = crate::chat::new_thread(&s, "t", &[]).unwrap();
         (s, t)
+    }
+
+    #[test]
+    fn completed_apps_require_this_instruction_and_real_results() -> Result<()> {
+        let (s, tid) = run_env();
+        crate::chat::add_message(&s,&tid,"user","打开两个应用",&Value::Null)?;
+        let id = crate::phone_task::create_from_chat(&s,&tid,None,"B","打开应用",Some("a"),"",false)?;
+        assert!(completed_apps(&s,&tid)?.is_empty());
+        crate::phone_task::record_engine_run(&s,&id,&[],"done",Some("已到首页".into()),None,0.)?;
+        assert_eq!(completed_apps(&s,&tid)?,["a"]);
+        s.conn().execute("UPDATE errand SET created_at=0",[])?;
+        assert!(completed_apps(&s,&tid)?.is_empty());
+        Ok(())
     }
 
     fn insert_run(s: &Store, id: &str, status: &str, thread: Option<&str>) {

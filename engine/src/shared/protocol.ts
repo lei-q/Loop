@@ -155,6 +155,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
       protocolVersion: { type: S([PROTOCOL_VERSION]) },
       hostVersion: { type: S() },
       deviceIds: { type: arr(S()) },
+      scope: { type: SCOPE, optional: true },
       primitiveManifest: { type: arr(S()) },
       safetyFloor: {
         type: obj({
@@ -193,7 +194,9 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
       demonstrationRunId: { type: nullable(S()), optional: true },
     },
   },
-  { name: "memory.reflectPending", direction: "host->engine", fields: {account:{type:S()}} },
+  { name: "memory.reflectPending", direction: "host->engine", fields: {
+    account:{type:S()}, durable:{type:B,optional:true}, ack:{type:S(),optional:true},
+  } },
   { name: "run.stop", direction: "host->engine", fields: { runId: { type: S() }, reason: { type: S() } } },
   {
     name: "android.plan", direction: "host->engine",
@@ -466,13 +469,18 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
   },
   {
     name: "memory.reflectPending.reply", direction: "engine->host",
-    fields: { calls: { type: arr(obj({ kind:{type:S(["reflection","research"])}, runId:{type:S()}, model:{type:S()}, cost:{type:N}, input:{type:N}, output:{type:N}, ms:{type:N}, ok:{type:B} })) } },
+    fields: { calls: { type: arr(obj({
+      kind:{type:S(["reflection","research"])}, runId:{type:S()}, model:{type:S()}, cost:{type:N},
+      input:{type:N}, output:{type:N}, ms:{type:N}, ok:{type:B}, receiptId:{type:S(),optional:true},
+      attempts:{type:N,optional:true}, incompleteUsage:{type:B,optional:true},
+    })) } },
   },
   {
     name: "run.finished",
     direction: "engine->host",
     fields: {
       learningPending: {type:B,optional:true},
+      progress: {type:S(),optional:true},
       runId: { type: S() },
       outcome: { type: S(["success", "fail", "partial", "aborted"]) },
       result: { type: S() },

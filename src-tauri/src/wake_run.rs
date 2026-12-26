@@ -237,6 +237,7 @@ async fn turn(
     let verified = notes.iter().filter(|n| n["status"] == "done" && n["filesVerified"] == true);
     let files: Vec<_> = verified.clone().filter_map(|n| n["computerTaskId"].as_str()).collect();
     let sources: Vec<_> = verified.filter_map(|n| n["sourceTasks"].as_array()).flatten().filter_map(Value::as_str).collect();
+    let completed_apps = wake::completed_apps(s, tid).map_err(|x| format!("{x:#}"))?;
     let mut req = crate::loop_cmds::chat_request(
         engine,
         tid,
@@ -247,7 +248,7 @@ async fn turn(
         Some(&key),
         None,
         Some(json!({ "last": last, "depth": depth + 1, "completed":completed, "ended":ended,
-            "completedFiles":files,"sourceTasks":sources })),
+            "completedFiles":files,"sourceTasks":sources,"completedApps":completed_apps })),
         None,
     )
     .map_err(|x| format!("{x:#}"))?;

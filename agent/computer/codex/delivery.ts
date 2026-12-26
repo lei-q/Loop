@@ -59,14 +59,16 @@ function inferDelivery(goal: string) {
   const requirements: Requirement[] = [];
   for (const clause of goal.split(/[。！？；\n]/)) {
     // The source in “读取 Excel 导出 PDF” is not a deliverable.
-    const action = [
+    const actions = [
       ...clause.matchAll(
-        /生成|制作|做一|导出|另存|保存|写入|修改|编辑|新建|创建|输出|交付|整理成|转(?:换)?[为成]|\b(?:create|export|save|generate|write|update|edit|convert to)\b/gi,
+        /生成|制作|做[一个份]|导出|另存|保存|写入|修改|编辑|新建|创建|输出|交付|整理成|转(?:换)?[为成]|\b(?:create|export|save|generate|write|update|edit|convert to)\b/gi,
       ),
-    ].at(-1);
+    ];
+    const action = actions.findLast(m => !/^(?:保存|输出|另存)$/.test(m[0]) || !/^\s*(?:到|在|至)[^.。]*$/.test(clause.slice(m.index + m[0].length)));
     if (!action || /(?:无需|不要|不必|不用|不需要|不|do not|don't)(?:再)?\s*$/i.test(clause.slice(0, action.index)))
       continue;
     const output = clause.slice(action.index! + action[0].length).trim();
+    if (/^(?:一个|一条)?\s*(?:excel|xlsx)\s*(?:的)?(?:公式|函数|用法|教程|步骤|示例代码)/i.test(output)) continue;
     const file = output.match(
       /^(?:为|到|名为)?\s*[“「"']?([\w.\-\/\p{Script=Han}]+\.[a-z][\w]{0,7})(?=$|[”」"'\s，,、])/iu,
     )?.[1];

@@ -123,7 +123,7 @@ export interface ChatRequest {
   /** Hooks that apply to this message (the user's and plugins'; already allowed). */
   hooks?: HookDef[];
   /** Set when this turn is Loop's own, after a phone task it started ended: `last` = the last turn its chain allows (the tools that start more work are not there). */
-  wake?: { last: boolean; depth: number; completed?: string[]; ended?: string[]; completedFiles?: string[]; sourceTasks?: string[] } | null;
+  wake?: { last: boolean; depth: number; completed?: string[]; completedApps?: string[]; ended?: string[]; completedFiles?: string[]; sourceTasks?: string[] } | null;
   /** The topic's 工作单, one line a step, as Loop keeps it (empty: none yet). */
   plan?: string;
   planStates?: { seq:number; status:string }[];
@@ -648,7 +648,13 @@ function goalProgress(req: ChatRequest) {
   const task = turnContext(req);
   const goal = task.instructions.at(-1) ?? "";
   const asksForAdvice = /^(?:请问|如何|怎么|怎样|解释|教我)|(?:怎么|如何|怎样)(?:才能|才可以)?(?:在|用|打开|制作|生成|导出)/.test(goal);
-  const needsPhone = !asksForAdvice && task.target !== undefined && /打开|启动|进入|切换|搜索|发送|发给|发布|滑动|点击|查看消息/.test(goal);
+  const targets = new Set(goal.split(/和|以及|、|然后|[，,。；;\n]/).map(part =>
+    phoneTarget(part.replace(/^(?:请)?(?:查看|读取|查询|核对|采集|检查)/,""),task.apps)
+  ).filter((app): app is string => !!app));
+  const phoneContext = task.target !== undefined || targets.size > 0 || /手机|屏幕|当前页/.test(goal);
+  const operatesPhone = /打开|启动|进入|切换|搜(?:索)?|发送|发给|发布|滑动?|翻页|点击|点开|输入|返回|滚动/.test(goal);
+  const readsPhone = /读取|查看|查询|核对|检查|采集|获取|看一下/.test(goal);
+  const needsPhone = !asksForAdvice && phoneContext && (operatesPhone || readsPhone);
   const needsFile = !asksForAdvice && requiresDelivery(goal);
   const successful = new Set<string>();
   if (req.latestTask?.status === "done" && [req.wake?.completed, req.wake?.sourceTasks].some(ids => ids?.includes(req.latestTask!.id))) {
@@ -706,8 +712,13 @@ function goalProgress(req: ChatRequest) {
           if (!input.evidence.trim()) return { error: "请提供实际核对过的结果。" };
           if (unfinished.size) return { error: "请先处理工作单未完成项", steps: [...unfinished] };
           if (failures.size) return { error: "有失败的操作尚未核实，请查证或报告阻碍。", failed: [...failures] };
-          if (needsPhone && !["phone_task","run_skill","run_sma","account_task"].some(name => successful.has(name))) {
+          const phoneReceipts = ["phone_task","run_skill","run_sma","account_task"];
+          if (!operatesPhone) phoneReceipts.push("phone_screen","get_phone","get_account","analytics","overview");
+          if (needsPhone && !phoneReceipts.some(name => successful.has(name))) {
             return {error:"缺少本次手机任务的完成回执，请核对任务状态和结果。"};
+          }
+          if (needsPhone && targets.size > 1 && [...targets].some(app => !req.wake?.completedApps?.includes(app))) {
+            return {error:"跨应用目标还缺少部分应用的完成回执，请核对工作单。"};
           }
           if (needsFile && !["computer_task","files_write","files_edit"].some(name => successful.has(name))) {
             return {error:"缺少本次交付文件的回执，请核对文件和必要字段。"};

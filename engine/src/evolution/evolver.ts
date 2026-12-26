@@ -45,6 +45,7 @@ interface LedgerEntry {
 }
 
 interface DeferredReview {
+  attempts?: number;
   at: string;
   kind: "review" | "attribution" | "research" | "reflection";
   reason: "unconfigured" | "unavailable" | "queued";
@@ -99,6 +100,24 @@ export class ProcessedLedger {
       writes.set(basename(this.pendingFile), JSON.stringify(pending, null, 2));
       return pending;
     });
+  }
+
+  /** 在持有 claim 时先记下本次尝试，避免进程中断导致无限重试。 */
+  beginAttempt(runId: string): number {
+    const attempts = withSnapshot(dirname(this.file), writes => {
+      const pending = readJson<Record<string, DeferredReview>>(this.pendingFile, {});
+      const item = pending[runId];
+      if (!item?.route || item.route !== this.deferred(runId)?.route) return 0;
+      const prior = item.attempts ?? (item.reason === "unavailable" ? 1 : 0);
+      if (prior >= 2) return -1;
+      item.attempts = prior + 1;
+      item.at = new Date().toISOString();
+      writes.set(basename(this.pendingFile),JSON.stringify(pending,null,2));
+      this.pending = pending;
+      return item.attempts;
+    });
+    if (attempts < 0) this.add(runId,false,Date.now());
+    return Math.max(0,attempts);
   }
 
   /** 同一账本串行取得下一项，独立于知识库和快照的短事务。进程退出时 SQLite 自动释放写锁。 */

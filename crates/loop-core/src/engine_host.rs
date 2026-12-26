@@ -1595,6 +1595,7 @@ async fn run_engine<P: Phone>(
     let serial = device.gateway.serial();
     let hello = json!({
         "protocolVersion":"1", "hostVersion":env!("CARGO_PKG_VERSION"), "deviceIds":[serial], "primitiveManifest":primitives,
+        "scope":{"kind":"account","account_id":account},
         "safetyFloor":{"commitWords":if read_only { crate::phone_task::COMMIT_WORDS } else { &[] },"humanOnlyKinds":[],"taintedPolicy":true},
         "modelRoutes":routes, "dataDir":data_dir,
     });
@@ -1778,7 +1779,12 @@ pub enum LearningKind {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReflectionCall {
+    pub receipt_id: Option<String>,
+    pub attempts: Option<u32>,
+    #[serde(default)]
+    pub incomplete_usage: bool,
     pub kind: LearningKind,
     pub model: String,
     pub cost: f64,
@@ -1792,13 +1798,22 @@ pub struct ReflectionCall {
 pub async fn reflect_pending(root: &Path, routes: &Value, data: &Path, account: &str) -> Result<Vec<ReflectionCall>> {
     let reply = tokio::time::timeout(
         Duration::from_secs(150),
-        ask_engine_once(root, routes, data, "", "memory.reflectPending", json!({"account":account})),
+        ask_engine_once(root, routes, data, "", "memory.reflectPending", json!({"account":account,"durable":true})),
     ).await.context("后台反思超时")??;
     let calls: Vec<ReflectionCall> = serde_json::from_value(reply["calls"].clone())?;
     anyhow::ensure!(calls.len() <= 1 && calls.iter().all(|call| call.cost.is_finite()
         && call.cost >= 0. && call.input <= i64::MAX as u64 && call.output <= i64::MAX as u64
+        && call.receipt_id.as_ref().is_none_or(|id| !id.is_empty() && id.len() <= 128)
         && call.ms <= i64::MAX as u64), "后台模型用量无效");
     Ok(calls)
+}
+
+pub async fn acknowledge_learning(root: &Path, routes: &Value, data: &Path, account: &str, receipt: &str) -> Result<()> {
+    let reply = tokio::time::timeout(Duration::from_secs(15), ask_engine_once(
+        root, routes, data, "", "memory.reflectPending", json!({"account":account,"durable":true,"ack":receipt}),
+    )).await.context("后台费用回执确认超时")??;
+    anyhow::ensure!(reply["calls"].as_array().is_some_and(Vec::is_empty), "确认费用时收到额外模型请求");
+    Ok(())
 }
 
 fn supports_inventory(hello: &Value) -> bool {
@@ -4780,12 +4795,17 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1,"capabilities
 read -r req
 case "$req" in *'"method":"memory.reflectPending"'*) ;; *) exit 3;; esac
 case "$req" in *'"account":"fixture"'*) ;; *) exit 4;; esac
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"calls":[{"kind":"reflection","runId":"r","model":"learner","cost":0.02,"input":10,"output":5,"ms":20,"ok":true}]}}'
+case "$req" in *'"durable":true'*) ;; *) exit 5;; esac
+case "$req" in *'"ack":"paid"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"calls":[]}}'; exit 0;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"calls":[{"kind":"reflection","runId":"r","model":"learner","cost":0.02,"input":10,"output":5,"ms":20,"ok":true,"receiptId":"paid","attempts":2,"incompleteUsage":true}]}}'
 "##)?;
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
         let calls = reflect_pending(&dir.0, &json!({}), &dir.0, "fixture").await?;
         assert_eq!(calls.len(), 1);
         assert!(matches!(calls[0].kind, LearningKind::Reflection));
+        assert_eq!(calls[0].attempts, Some(2));
+        assert!(calls[0].incomplete_usage);
+        acknowledge_learning(&dir.0,&json!({}),&dir.0,"fixture",calls[0].receipt_id.as_deref().unwrap()).await?;
         assert_eq!((calls[0].cost, calls[0].input, calls[0].output), (0.02, 10, 5));
         Ok(())
     }

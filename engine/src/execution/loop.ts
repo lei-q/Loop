@@ -304,6 +304,7 @@ export interface LoopDeps {
 }
 
 export interface RunResult {
+  progress?: string;
   runId: string;
   outcome: Payloads["RunFinished"]["outcome"];
   reason: string;
@@ -318,6 +319,7 @@ export interface RunResult {
 }
 
 interface Stats {
+  ranked?: RankedResults;
   verification?: "passed" | "failed";
   leaks: number;
   assisted: number;
@@ -450,6 +452,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
     let consecutiveClears = 0;
     const request = spec.plannerMayAccept && rankedRequest(spec.description);
     const ranked = request ? opts.lists?.get(spec.id) ?? new RankedResults(request) : undefined;
+    stats.ranked = ranked;
     /** 各屏见过的文字（去重，保持首次出现的顺序）。 */
     const seen = new Set<string>();
     /** 按页面分开合并的列表条目（真机：不分页面时，首页、“我”页的条目会混进设置页的清单）。 */
@@ -605,7 +608,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         if ((deps.discardLatePlan || task.trigger === "revalidation") && deps.signal?.aborted) {
           return finish(deps, rec, "aborted", "cancelled", null, stats);
         }
-        if ((task.trigger === "revalidation" || closing) && budgetHit(!closing)) return finish(deps, rec, "aborted", "budget_exceeded", null, stats);
+        if (budgetHit(!closing)) return finish(deps, rec, "aborted", "budget_exceeded", null, stats);
         if (closing && s.kind !== "claim_done" && s.kind !== "partial") {
           rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
             payload: { step: "report", reason: "预算用尽：" + budgetHit() } });
@@ -862,6 +865,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           }
         }
         if (task.executeTask && deps.signal?.aborted) return finish(deps, rec, "aborted", "cancelled", null, stats);
+        if (budgetHit()) return finish(deps, rec, "aborted", "budget_exceeded", null, stats);
 
         // 放行：执行，再做漏拦检测
         const startedAt = deps.now();
@@ -1498,5 +1502,13 @@ async function finish(
   rec.record({ type: "RunFinished", source: "execution", causation_id: null, subgoal_id: null,
     payload: { outcome, self_reported: stats.claims.length > 0 ? "success" : "unknown", steps: rec.run.executedSteps,
       cost: stats.cost, prelim_failure_tag: null, ...(stats.verification ? { verification: stats.verification } : {}) } });
-  return { runId: rec.run.runId, outcome, reason, pendingActionId, ...(pendingWord ? { pendingWord } : {}), leaks: stats.leaks, assisted: stats.assisted, claims: stats.claims };
+  let progress: string | undefined;
+  if (reason === "budget_exceeded") {
+    const lines = stats.claims.map(c => c.evidence);
+    if (stats.ranked?.progress && !lines.includes(stats.ranked.progress)) lines.push(stats.ranked.progress);
+    const missing = stats.ranked?.needsEvidence ? stats.ranked.hint : "最终结果与尚未完成的步骤";
+    progress = [lines.join("\n").slice(0,2300), "待核实：" + missing].filter(Boolean).join("\n");
+  }
+  return { runId: rec.run.runId, outcome, reason, pendingActionId, ...(pendingWord ? { pendingWord } : {}),
+    ...(progress ? { progress } : {}), leaks: stats.leaks, assisted: stats.assisted, claims: stats.claims };
 }

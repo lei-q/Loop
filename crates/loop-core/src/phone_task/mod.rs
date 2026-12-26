@@ -755,7 +755,7 @@ pub fn plain_failure(raw: &str) -> String {
             "capture_screen_blocked",
             "屏幕上像是输入密码的页面，没有继续",
         ),
-        ("budget_exceeded", "时间或步数到上限了，先停在这里"),
+        ("budget_exceeded", "时间、费用或步数到上限了，先停在这里"),
         (
             "model_quota_exhausted",
             "手机操作模型的额度用完了，先停在这里",

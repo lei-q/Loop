@@ -18,6 +18,7 @@ export class ModelRouter {
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly random: () => number;
+  private readonly maxDurationMs: number;
 
   constructor(cfg: ModelsConfig, factory: ClientFactory, now: () => number = Date.now, opts: RetryOptions = {}) {
     this.cfg = cfg;
@@ -25,6 +26,7 @@ export class ModelRouter {
     this.now = now;
     this.sleep = opts.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
     this.random = opts.random ?? Math.random;
+    this.maxDurationMs = opts.maxDurationMs ?? Infinity;
   }
 
   /** 该角色配置的模型能否看截图（且用户同意发截图）。 */
@@ -58,6 +60,7 @@ export class ModelRouter {
     const base = (req.maxTokens ?? rc.maxTokens) + rc.thinkingBudget;
     let attemptMaxTokens = base;
     const policy = retryPolicy(role);
+    const deadline = this.now() + this.maxDurationMs;
     let totalCost = 0;
     let totalLatency = 0;
     const tokens = { input: 0, output: 0 };
@@ -68,7 +71,12 @@ export class ModelRouter {
     for (;;) {
       // 授权可能在退避等待中失效。检查失败直接终止，不能作为服务端错误继续重试。
       beforeAttempt?.();
-      const r = await this.attempt(rc, endpoint, client, { ...req, role }, parts, attemptMaxTokens);
+      const timeoutMs = Math.min(rc.timeoutMs, deadline - this.now());
+      if (timeoutMs <= 0) return {
+        ...fail(rc.model, "模型请求总时限已到", totalLatency, true), cost: totalCost, tokens,
+        attempts: retryIndex + truncationRetries, incompleteUsage, retried, errorKind:"timeout",
+      };
+      const r = await this.attempt({...rc,timeoutMs}, endpoint, client, { ...req, role }, parts, attemptMaxTokens);
       totalCost += r.cost;
       totalLatency += r.latencyMs;
       tokens.input += r.tokens.input;
@@ -103,6 +111,7 @@ export class ModelRouter {
       const advice = classifyModelError(r.error ?? "", { timedOut: r.timedOut });
       if (advice.retryable && retryIndex < policy.maxRetries) {
         const wait = retryDelayMs(retryIndex, policy, advice.retryAfterMs, this.random);
+        if (this.now() + wait >= deadline) return merged({...r, errorKind:advice.kind});
         retryIndex++;
         retried = true;
         if (wait > 0) await this.sleep(wait);

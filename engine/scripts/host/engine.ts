@@ -1,5 +1,7 @@
 import { inconclusive } from "../../src/trajectory/learning-evidence.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readJson, readSnapshot, withSnapshot } from "../../src/shared/persistence.ts";
+import type { ModelRequest, ModelRole } from "../../src/models/client.ts";
 import { isCaptureScreen } from "../../src/shared/screen-privacy.ts";
 /**
  * 引擎进程的装配（契约 §0–§3）：把 loop 内核接到 JSON-RPC 上。
@@ -128,6 +130,7 @@ function appOf(events: readonly AnyTrajectoryEvent[]): string | null {
 }
 
 export interface HelloConfig {
+  scope?: Scope;
   protocolVersion: string;
   hostVersion: string;
   deviceIds: string[];
@@ -196,6 +199,9 @@ interface Prepared {
 type PlaybookHit = ReturnType<KnowledgeStore["findPlaybooks"]>[number] | null;
 
 interface BackgroundCall {
+  receiptId?: string;
+  attempts: number;
+  incompleteUsage: boolean;
   kind: "research" | "reflection";
   runId: string;
   model: string;
@@ -204,6 +210,17 @@ interface BackgroundCall {
   output: number;
   ms: number;
   ok: boolean;
+}
+
+type PendingCharge = {account:string; call:BackgroundCall};
+const chargesFile = "learning-charges.json";
+
+function pendingCharges(dir: string) {
+  return readJson<PendingCharge[]>(join(dir,chargesFile),[]);
+}
+
+function sameScope(a: Scope, b: Scope): boolean {
+  return a.kind === "account" ? b.kind === "account" && a.account_id === b.account_id : b.kind === "user";
 }
 
 interface FoundRun {
@@ -241,6 +258,10 @@ export class Engine {
     this.endpoint.on("engine.hello", (raw) => {
       assertMessage("engine.hello", raw);
       const cfg = raw as HelloConfig;
+      if (cfg.scope?.kind === "account" && !cfg.scope.account_id) throw new RpcError(RPC_ERRORS.refused,"缺少账号作用域");
+      if (this.hello?.scope && (!cfg.scope || !sameScope(this.hello.scope,cfg.scope))) {
+        throw new RpcError(RPC_ERRORS.refused,"不能切换已绑定的账号作用域");
+      }
       if (this.hello && this.hello.dataDir !== cfg.dataDir) {
         throw new RpcError(-32002, "引擎已绑定数据目录，不能在握手中切换");
       }
@@ -261,7 +282,8 @@ export class Engine {
     this.endpoint.on("memory.reflectPending", async raw => {
       assertMessage("memory.reflectPending", raw);
       if (!this.hello || this.active) throw new RpcError(RPC_ERRORS.refused,"请在空闲时处理学习队列");
-      const calls = await this.reflectPending((raw as {account:string}).account);
+      const {account,durable,ack} = raw as {account:string;durable?:boolean;ack?:string};
+      const calls = await this.reflectPending(account, durable, ack);
       assertMessage("memory.reflectPending.reply", {calls});
       return {calls};
     });
@@ -271,6 +293,7 @@ export class Engine {
       if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
       if (this.active) throw new RpcError(-32003, `已有运行在跑：${this.active.runId}`);
       const req = raw as RunStartRequest;
+      if (this.hello.scope && !sameScope(this.hello.scope,req.scope)) throw new RpcError(RPC_ERRORS.refused,"运行账号不匹配");
       const manual = req.manualTrialVersion !== undefined;
       if (manual && (!req.readOnly || !req.trialSkillId?.startsWith("fix.") || !req.appEnvironment?.version)) {
         throw new RpcError(RPC_ERRORS.refused, "手动复验需要只读本地技能和应用版本");
@@ -314,9 +337,21 @@ export class Engine {
       if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
       if (this.active) throw new RpcError(-32003, `已有运行在跑：${this.active.runId}`);
       const { runId } = raw as { runId: string };
+      const root = join(this.hello.dataDir, "trajectory");
+      const scopes = this.hello.scope ? [this.hello.scope] : listScopes(root);
+      if (scopes.length > 1) throw new RpcError(RPC_ERRORS.refused,"续跑需要独立的账号作用域");
+      const scope = scopes[0];
+      const start = scope && readRun(root, scope, runId).events[0];
+      if (scope && start && (start.run_id !== runId || !sameScope(scope,start.scope))) {
+        throw new RpcError(RPC_ERRORS.refused,"续跑记录与账号或任务不匹配");
+      }
+      const found = start?.type === "RunStarted" && scope ? {scope,started:start.payload,deviceId:start.device_id} : null;
+      if (found && (!found.deviceId || !this.hello.deviceIds.includes(found.deviceId))) {
+        throw new RpcError(RPC_ERRORS.refused,"续跑设备与当前设备不匹配");
+      }
       const abort = new AbortController();
       this.active = { runId, abort };
-      void withLens("engine", { trace: runId }, () => this.resume(runId, abort.signal))
+      void withLens("engine", { trace: runId }, () => this.resume(runId, found, abort.signal))
         .catch((error: unknown) => {
           this.reportRunCrash({ runId }, error);
         })
@@ -406,7 +441,8 @@ export class Engine {
       const manager = SkillManager.open(root);
       const now = Date.now();
       const report: Record<string, unknown> = { ...runCurator(manager, root, { now, dryRun }) };
-      report["learningPending"] = ["reflections.json", "research-processed.json"].some(file =>
+      const evolution = join(this.hello.dataDir,"evolution");
+      report["learningPending"] = readSnapshot(evolution,()=>pendingCharges(evolution).length > 0) || ["reflections.json", "research-processed.json"].some(file =>
         ProcessedLedger.open(join(this.hello!.dataDir, "evolution", file)).hasQueuedWork());
       if (merge === true) {
         const models = this.models;
@@ -870,7 +906,7 @@ export class Engine {
         }
         return false;
       }
-      if (inconclusive(events) || events.some(e => e.type === "ObservationTaken" && isCaptureScreen(e.payload))) return false;
+      if (!models.consent.uiTree || inconclusive(events) || events.some(e => e.type === "ObservationTaken" && isCaptureScreen(e.payload))) return false;
       if (req.origin === "chat" && this.hello.primitiveManifest.includes("memory.reflectPending")) {
         if (req.scope.kind !== "account") return false;
         const queue = this.reflectionQueue(req.scope.account_id);
@@ -904,7 +940,18 @@ export class Engine {
     return {ledger, failures, route, learning, models, dir:this.hello.dataDir};
   }
 
-  private async reflectPending(account: string) {
+  private async reflectPending(account: string, durable = false, ack?: string) {
+    const evolution = join(this.hello!.dataDir,"evolution");
+    if (durable) {
+      const unpaid = withSnapshot(evolution,writes => {
+        const charges = pendingCharges(evolution);
+        if (!ack) return charges.find(entry => entry.account === account)?.call;
+        const remaining = charges.filter(entry => entry.account !== account || entry.call.receiptId !== ack);
+        if (remaining.length !== charges.length) writes.set(chargesFile,JSON.stringify(remaining));
+        return undefined;
+      });
+      if (ack || unpaid) return unpaid ? [unpaid] : [];
+    }
     const queue = this.reflectionQueue(account);
     if (!queue) return [];
     const {ledger,failures,route,learning,models,dir} = queue;
@@ -923,23 +970,36 @@ export class Engine {
         (reflection ? ledger : failures).add(runId,false,Date.now());
         return [];
       }
+      const jobs = reflection ? ledger : failures;
+      const kind = reflection ? "reflection" : "research";
+      const attempt = jobs.beginAttempt(runId);
+      if (!attempt) return [];
+      const roles = {...models.roles, learning, evolution:models.roles.evolution ?? learning};
+      const router = new ModelRouter({...models,roles},piClient,Date.now,{maxDurationMs:120_000});
+      const calls: BackgroundCall[] = [];
+      const model = {call:async (role:ModelRole,request:ModelRequest) => {
+        const response = await router.call(role,request);
+        const call: BackgroundCall = {
+          kind, runId, model:response.model, cost:response.cost, ...response.tokens, ms:response.latencyMs,
+          ok:response.ok, attempts:response.attempts ?? 1,
+          incompleteUsage:!!response.incompleteUsage || (!response.tokens.input && !response.tokens.output),
+        };
+        if (durable) {
+          call.receiptId = randomUUID();
+          withSnapshot(evolution,writes => {
+            writes.set(chargesFile,JSON.stringify([...pendingCharges(evolution),{account,call}]));
+          });
+        }
+        calls.push(call);
+        return response;
+      }};
       if (!reflection) {
-        const calls: BackgroundCall[] = [];
-        await this.researchFailure(runId,run.events,false,null,{ledger:failures,calls});
+        await this.researchFailure(runId,run.events,false,null,{ledger:failures,model,attempt});
         return calls;
       }
-      const router = new ModelRouter({...models, roles:{...models.roles,learning}},piClient);
-      const calls: BackgroundCall[] = [];
       const memory = MemoryStore.open(join(dir,"memory"));
-      const outcome = await reflectOnRun({events:run.events,memory,now:Date.now(),runId,app:appOf(run.events),
-        model:{call:async (role,request) => {
-          const response = await router.call(role,request);
-          calls.push({kind:"reflection",runId,model:response.model,cost:response.cost,...response.tokens,ms:response.latencyMs,ok:response.ok});
-          return response;
-        }},
-      });
-      if (outcome.ok || outcome.applied || ledger.deferred(runId)?.reason === "unavailable") ledger.add(runId,outcome.ok,Date.now());
-      else ledger.defer([runId],"reflection","unavailable",Date.now(),route);
+      const outcome = await reflectOnRun({events:run.events,memory,now:Date.now(),runId,app:appOf(run.events),model});
+      if (outcome.ok || outcome.applied || attempt >= 2) ledger.add(runId,outcome.ok,Date.now());
       return calls;
     } finally { release(); }
   }
@@ -947,7 +1007,7 @@ export class Engine {
   /** 研究一次失败运行（P4）：调用研究 worker，补丁/提案落盘；按 runId 记台账保证只研究一次。 */
   private async researchFailure(
     runId: string, events: readonly AnyTrajectoryEvent[], dryRun = false, clusterNote: string | null = null,
-    claimed?: {ledger: ProcessedLedger; calls: BackgroundCall[]},
+    claimed?: {ledger: ProcessedLedger; model: Pick<ModelRouter,"call">; attempt:number},
   ): Promise<ResearchResult | null> {
     if (!this.hello) return null;
     const models = this.models;
@@ -958,15 +1018,11 @@ export class Engine {
     const release = dryRun || claimed ? undefined : ledger.claim(runId);
     if (!dryRun && !claimed && !release) return null;
     try {
-      const router = new ModelRouter({ ...models, roles: { ...models.roles, evolution: role } }, piClient);
+      const router = claimed?.model ?? new ModelRouter({ ...models, roles: { ...models.roles, evolution: role } }, piClient);
       const skills = SkillManager.open(join(this.hello.dataDir, "skills"));
       const proposalFile = join(dir, "proposals.json");
       const r = await researchRun({
-        model: {call: async (role,request) => {
-          const response = await router.call(role,request);
-          claimed?.calls.push({kind:"research",runId,model:response.model,cost:response.cost,...response.tokens,ms:response.latencyMs,ok:response.ok});
-          return response;
-        }},
+        model: router,
         events,
         now: Date.now(),
         runId,
@@ -977,9 +1033,9 @@ export class Engine {
       });
       if (!dryRun) {
         if (r.ok && !r.proposalError) ledger.add(runId, true, Date.now());
-        else if (claimed && (r.skillPatch === "applied" || ledger.deferred(runId)?.reason === "unavailable")) {
+        else if (claimed && (r.skillPatch === "applied" || claimed.attempt >= 2)) {
           ledger.add(runId, false, Date.now());
-        } else ledger.defer([runId], "research", "unavailable", Date.now(), ledger.deferred(runId)?.route);
+        } else if (!claimed) ledger.defer([runId], "research", "unavailable", Date.now());
       }
       return r;
     } finally {
@@ -1131,9 +1187,7 @@ export class Engine {
   }
 
   /** 续跑：用**当时**的任务定义续做；找不到运行就如实回报，不编造结果。 */
-  private async resume(runId: string, signal: AbortSignal): Promise<void> {
-    const root = join(this.hello!.dataDir, "trajectory");
-    const found = findRun(root, runId);
+  private async resume(runId: string, found: FoundRun | null, signal: AbortSignal): Promise<void> {
     if (!found) {
       if (this.active?.runId === runId) this.active = null;
       this.endpoint.notify("run.finished", {
@@ -1179,7 +1233,7 @@ export class Engine {
     try {
       const rec = await recoverRun(
         // 用 tee：恢复期间写的中断、补偿、续做事件也要推给宿主，不然宿主看不到发生了什么
-        { root, writer: prep.tee, gateway: prep.gateway, observer: prep.observer, pending: prep.pending, now: () => Date.now(), pages: prep.knowledge },
+        { root:prep.root, writer: prep.tee, gateway: prep.gateway, observer: prep.observer, pending: prep.pending, now: () => Date.now(), pages: prep.knowledge },
         scope,
         runId,
         { task, loop },
@@ -1219,7 +1273,7 @@ export class Engine {
     if (!original || original.type !== "ActionRequested") {
       throw new RpcError(-32008, `找不到待确认动作对应的原始动作请求：${pa.causationEventId}`);
     }
-    const deviceId = findRun(prep.root, pa.runId)?.deviceId ?? "";
+    const deviceId = original.device_id ?? "";
     const sub = submissionTask(
       pa,
       { primitive: original.payload.primitive, args: original.payload.args, target: original.payload.target },
@@ -1314,6 +1368,7 @@ export class Engine {
       result: failure ?? result?.reason ?? (fin ? "运行结束" : "运行没有写出结束事件"),
       selfReported: fin?.self_reported ?? "unknown",
       ...(learningPending ? {learningPending:true} : {}),
+      ...(result?.progress ? {progress:result.progress} : {}),
       lastSeen: prep.observer.lastSeen,
       steps: fin?.steps ?? 0,
       cost: fin?.cost ?? 0,

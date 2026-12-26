@@ -1247,6 +1247,20 @@ describe("数列表：把代码整理的条目和画面变化交给模型（小�
     return (client.requests[0]!.parts[0] as { text: string }).text;
   };
 
+  test("仅授权截图时不得通过输入框、失败原因或纠偏反馈外发控件文字", async () => {
+    const cfg = parseModelsConfig(rawConfig({consent:{screenshots:true,uiTree:false,acknowledgedAt:"today"}}));
+    const client = new FakeClient(['{"action":"wait","reason":"r"}']);
+    const model = new ModelPlanner({router:new ModelRouter(cfg,()=>client)});
+    const state = view({recovery:"cycle",feedback:"同一路线：控件文字",lastExecution:{primitive:"act.tap",ok:false,error:"控件文字"}});
+    state.observation.inputFocused = true;
+    state.observation.composerText = "控件文字";
+    state.observation.raw = {treeXml:null,png:new Uint8Array([1])};
+    await model.next(state);
+    const request = JSON.stringify(client.requests[0]!.parts);
+    assert.doesNotMatch(request,/控件文字/);
+    assert.match(request,/换一条路径/);
+  });
+
   test("卡住用显式顾问，主路由过载后用后备模型，鉴权失败不切换", async () => {
     const cfg = parseModelsConfig(rawConfig({roles:{
       execution_decision:{endpoint:"main",model:"first",vision:true},
@@ -1313,8 +1327,9 @@ describe("裁判看过程画面（P1-1）", () => {
     const judge = new ModelJudge(new ModelRouter(cfgWith(false), () => client));
     const sub = { type: "SubgoalStarted", payload: { subgoal_id: "task", description: "整理视频", acceptance_rules: [] } } as never;
     const claim = { type: "SubgoalAccepted", payload: { subgoal_id: "task", rule_results: { planner_claimed: true, ranked_tree: true }, claim: "仅控件树可见的标题" } } as never;
-    await judge.review("r", [started, sub, obs(1, "A", "fp", "png", "xml"), claim], blobs as never);
-    assert.doesNotMatch(JSON.stringify(client.requests[0]!.parts), /仅控件树可见的标题/);
+    const action = {type:"ActionRequested",payload:{primitive:"act.tap",args:{},target:{text:"仅控件树可见的按钮"}}} as never;
+    await judge.review("r", [started, sub, obs(1, "A", "fp", "png", "xml"), action, claim], blobs as never);
+    assert.doesNotMatch(JSON.stringify(client.requests[0]!.parts), /仅控件树可见/);
   });
 
   test("补查按行号和缺失字段找早期来源帧", async () => {

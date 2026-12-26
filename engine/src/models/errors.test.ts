@@ -102,6 +102,15 @@ describe("模型路由：重试策略", () => {
     return { r, sleeps };
   }
 
+  test("后台总时限不足以等待服务恢复时，保留本次费用并停止退避", async () => {
+    const client = new Sequence([{...failWith("429 Retry-After: 30"),cost:0.01}, "ok"]);
+    const router = new ModelRouter(cfg(),()=>client,()=>1000,{maxDurationMs:1000,sleep:async()=>{}});
+    const res = await router.call("learning",{system:"",parts:[]});
+    assert.equal(res.ok,false);
+    assert.equal(res.cost,0.01);
+    assert.equal(client.requests.length,1);
+  });
+
   test("限流后成功：抖动退避重试一次，累计成本并标记 retried", async () => {
     const client = new Sequence([failWith("429 rate limit exceeded"), "ok"]);
     const { r, sleeps } = routed(client);

@@ -81,6 +81,7 @@ const MODEL_ROUTES = {
 
 interface HarnessOptions {
   deferred?: boolean;
+  scope?: Scope;
   longPress?: boolean;
   waitUntil?: (params: unknown) => unknown;
   dataDir?: string;
@@ -183,6 +184,7 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
     protocolVersion: PROTOCOL_VERSION,
     hostVersion: "test",
     deviceIds: ["fake-device"],
+    ...(opts.scope ? {scope:opts.scope} : {}),
     primitiveManifest: ["act.tap", ...(opts.deferred ? ["memory.reflectPending"] : []), ...(opts.waitUntil ? ["device.waitUntil"] : []), ...(opts.longPress ? ["act.longPress"] : [])],
     safetyFloor: { commitWords: [], humanOnlyKinds: [], taintedPolicy: true },
     modelRoutes: opts.modelRoutes ?? MODEL_ROUTES,
@@ -640,6 +642,7 @@ describe("假宿主 × 引擎：续跑与待确认", () => {
       assert.equal(conn.actRequests.length,0);
       assert.equal(d.requests.length,limit === 0.01 ? 0 : 1);
       assert.equal(fin["cost"],limit === 0.01 ? 0.01 : 0.011);
+      if (limit === 0.01) assert.match(String(fin["progress"]), /已到设置.*待核实/s);
     }
   });
 
@@ -672,6 +675,23 @@ describe("假宿主 × 引擎：续跑与待确认", () => {
     assert.equal(fin["outcome"], "success");
     assert.ok(conn.events.some((e) => e.type === "RunInterrupted"), "续跑前先补记中断");
     assert.ok(conn.events.some((e) => e.type === "RunResumed"), "续做要落在轨迹里");
+  });
+
+  test("续跑只读取唯一作用域，握手设备不匹配时拒绝执行", async () => {
+    const conn = await connect();
+    const writer = new TrajectoryWriter({root:join(conn.dataDir,"trajectory"),fsync:false});
+    for (const id of ["first","other"]) {
+      writer.append({type:"RunStarted",run_id:id,device_id:"other-device",scope:{kind:"account",account_id:id},
+        source:"execution",causation_id:null,subgoal_id:null,payload:{trigger:"user",task_text:"打开设置",task_template:null,
+        mode:"execution",playbook_id:null,pending_action_id:null}});
+      await assert.rejects(conn.host.request("run.resume", {runId:id}),/账号|设备|作用域/);
+    }
+    const bound = await connect({dataDir:conn.dataDir, scope:{kind:"account",account_id:"first"}});
+    await assert.rejects(bound.host.request("run.start",{runId:"another",deviceId:"fake-device",scope:{kind:"account",account_id:"other"},
+      taskText:"查看首页",origin:"chat",budget:{maxSteps:5}}),/账号/);
+    await bound.host.request("run.resume",{runId:"other"});
+    assert.match(String((await bound.nextFinished())["result"]),/找不到运行/);
+    assert.equal(conn.actRequests.length,0);
   });
 
   test("已经结束的运行：明确告知不需要续跑，不当成功", async () => {
@@ -811,6 +831,34 @@ const done = { action: "done", reason: "看到了账号与安全" };
 const pass = { verdict: "pass", reason: "已进入设置" };
 
 describe("桌面对话：核验与学习", () => {
+  for (const variant of ["rules", "same", "different"] as const) {
+    test("同一模拟屏幕按实际落点外验，核对裁判路由和增量用量：" + variant, async t => {
+      const d = desktop(t);
+      if (variant === "different") {
+        const routes = d.modelRoutes.roles as Record<string,unknown>;
+        routes.judging = {...d.modelRoutes.roles.execution_decision,model:"reviewer"};
+      }
+      for (const reachesTarget of [true,false]) {
+        const from = d.requests.length;
+        if (reachesTarget) d.answers.push(tap);
+        d.answers.push(done);
+        if (variant !== "rules") d.answers.push(reachesTarget ? pass : {verdict:"fail",reason:"还在首页"});
+        const {fin, events, actRequests} = await d.run(String(reachesTarget),variant === "rules" ? "shadow" : "chat");
+        const terminal = events.filter(e => e.type === "ObservationTaken").at(-1);
+        assert.equal(terminal?.payload["activity"] === "com.demo.app.Settings", reachesTarget);
+        assert.equal(actRequests.length, Number(reachesTarget));
+        const requests = d.requests.slice(from).map(text => JSON.parse(text));
+        const decisions = 1 + Number(reachesTarget);
+        assert.equal(requests.length,decisions + Number(variant !== "rules"));
+        assert.equal(fin["cost"],requests.length * 0.001);
+        if (variant !== "rules") {
+          assert.equal(requests.at(-1).model,variant === "same" ? "test-model" : "reviewer");
+          assert.equal(fin["outcome"] === "success",reachesTarget);
+        } else assert.equal(fin["outcome"],"success");
+      }
+    });
+  }
+
   test("诊断预览全程离线，任务、账号、序列号和模型正文不进入签名材料", async (t) => {
     const d = desktop(t);
     d.answers.push(tap, done, pass);
@@ -1189,6 +1237,30 @@ describe("桌面对话：核验与学习", () => {
     assert.equal((await consume()).calls.length,0);
     assert.equal(d.requests.length,4);
     assert.equal(MemoryStore.open(join(d.dataDir,"memory")).list()[0]?.text,"搜索入口在顶部");
+  });
+
+  test("宿主写账前退出，恢复原费用回执直到确认，禁止再调模型", async t => {
+    const d = desktop(t);
+    const roles = d.modelRoutes.roles as Record<string,unknown>;
+    roles.learning = roles.execution_decision;
+    const options = {dataDir:d.dataDir,modelRoutes:d.modelRoutes,useModel:true,deferred:true};
+    const conn = await connect(options);
+    d.answers.push(tap,done,pass,{operations:[]});
+    await conn.host.request("run.start",{runId:"charge",deviceId:"fake-device",scope:{kind:"account",account_id:"fake"},
+      taskText:"打开设置",targetApp:"com.demo.app",origin:"chat",budget:{maxSteps:6}});
+    await conn.nextFinished();
+    const consume = (host: typeof conn.host, extra = {}) => host.request("memory.reflectPending",{
+      account:"fake",durable:true,...extra,
+    }) as Promise<{calls:{receiptId:string;cost:number}[]}>;
+    const first = await consume(conn.host);
+    const id = first.calls[0]?.receiptId;
+    assert.ok(id);
+    const restarted = await connect(options);
+    assert.deepEqual(await consume(restarted.host,{account:"other"}),{calls:[]});
+    assert.deepEqual(await consume(restarted.host),first);
+    assert.deepEqual(await consume(restarted.host,{ack:id}),{calls:[]});
+    assert.deepEqual(await consume(restarted.host),{calls:[]});
+    assert.equal(d.requests.length,4);
   });
 
   test("桌面执行失败后后台先复盘再做失败研究，分别记费且不重复研究", async t => {
