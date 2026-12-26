@@ -1,5 +1,5 @@
 import { DIAGNOSTIC_TTL, validSubmission } from "../../engine/src/feedback/diagnostic-report.ts";
-import { aggregatePackages, researchFromClusters, type AggregateResult, type PublishedRoute } from "./aggregate.ts";
+import { aggregatePackages, latestContributions, researchFromClusters, type AggregateResult, type PublishedRoute } from "./aggregate.ts";
 import { buildAppBundles, buildBundleFromAggregate } from "./bundle.ts";
 import { compare } from "./evaluation.ts";
 import { effectKey, searchProfiles, validEffect, type Effect, type Opportunity } from "../../engine/src/feedback/effect.ts";
@@ -401,30 +401,7 @@ export class EvolutionCloudService {
   private aggregate(now: number): { aggregate: AggregateResult; research: ResearchItem[]; bundleId: string | null } {
     const at = new Date(now).toISOString();
     this.store.prune(new Date(now - (this.cfg.retentionDays ?? 30) * DAY_MS).toISOString());
-    // 端侧周期包是累计快照，同安装/作用域/版本只累计最新一期。
-    const snapshots = new Map<string, ReturnType<CloudStore["packages"]>[number]>();
-    const observed = new Map<string, Map<string, string>>();
-    for (const p of this.store.packages()) {
-      const times = observed.get(p.installationId) ?? new Map<string, string>();
-      for (const sample of p.pkg.cases ?? []) {
-        const previous = times.get(sample.runId);
-        if (!previous || p.receivedAt < previous) times.set(sample.runId, p.receivedAt);
-      }
-      observed.set(p.installationId, times);
-      const { installation, app } = p.pkg;
-      const k = [p.installationId, installation.clientVersion, installation.engineVersion, app?.packageHash, app?.version].join("|");
-      const previous = snapshots.get(k);
-      if (!previous || previous.pkg.createdAt <= p.pkg.createdAt) snapshots.set(k, p);
-    }
-    const packages = [...snapshots.values()];
-    const perInstall = new Map<string, number>();
-    for (const p of packages) perInstall.set(p.installationId, (perInstall.get(p.installationId) ?? 0) + 1);
-    const contributions = packages.map((p) => ({
-      pkg: p.pkg,
-      installationId: p.installationId,
-      weight: 1 / Math.max(1, perInstall.get(p.installationId) ?? 1),
-      firstObserved: observed.get(p.installationId),
-    }));
+    const contributions = latestContributions(this.store.packages());
     const minInstalls = this.cfg.minInstalls ?? DEFAULTS.minInstalls;
     const researchMinCount = this.cfg.researchMinCount ?? DEFAULTS.researchMinCount;
     const published: PublishedRoute[] = [];

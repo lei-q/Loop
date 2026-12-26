@@ -4,7 +4,7 @@ import { crossAppChanges, regressionTarget } from "./regression.ts";
 import type { CloudEvolutionPackage, FailureCluster } from "./protocol.ts";
 import { canonicalJson, cmpVersion, shortHash } from "./protocol.ts";
 import type { NavigationFailure, NavigationSample } from "../../engine/src/feedback/navigation-sample.ts";
-import type { ResearchItem } from "./store.ts";
+import type { ResearchItem, StoredPackage } from "./store.ts";
 
 /**
  * 云端聚合、失败研究与跨客户端成功经验提炼（12-15 计划 Task 9）。
@@ -21,6 +21,43 @@ export interface PackageContribution {
   installationId: string;
   weight: number;
   firstObserved?: ReadonlyMap<string, string>;
+}
+
+export function latestContributions(records: Iterable<StoredPackage>): PackageContribution[] {
+  // 端侧周期包是累计快照，同安装/作用域/版本只累计最新一期。
+  const snapshots = new Map<string, StoredPackage>();
+  const observed = new Map<string, Map<string, string>>();
+  for (const p of records) {
+    const times = observed.get(p.installationId) ?? new Map<string, string>();
+    for (const sample of p.pkg.cases ?? []) {
+      const previous = times.get(sample.runId);
+      if (!previous || p.receivedAt < previous) times.set(sample.runId, p.receivedAt);
+    }
+    observed.set(p.installationId, times);
+    const { installation, app } = p.pkg;
+    const k = [p.installationId, installation.clientVersion, installation.engineVersion, app?.packageHash, app?.version].join("|");
+    const previous = snapshots.get(k);
+    if (!previous || previous.pkg.createdAt <= p.pkg.createdAt) snapshots.set(k, p);
+  }
+  const packages = [...snapshots.values()];
+  const perInstall = new Map<string, number>();
+  for (const p of packages) perInstall.set(p.installationId, (perInstall.get(p.installationId) ?? 0) + 1);
+  return packages.map((p) => ({
+    pkg: p.pkg,
+    installationId: p.installationId,
+    weight: 1 / Math.max(1, perInstall.get(p.installationId) ?? 1),
+    firstObserved: observed.get(p.installationId),
+  }));
+}
+
+export function packageGroup(pkg: CloudEvolutionPackage) {
+  return [
+    pkg.installation.engineVersion,
+    pkg.installation.clientVersion,
+    pkg.app?.packageHash,
+    pkg.app?.version,
+    pkg.consent.policyVersion,
+  ].join("|");
 }
 
 export interface AggregateBucket {
@@ -211,8 +248,22 @@ function routeGroup(groups: Map<string, RouteFailures>, key: string, appHash: st
   return group;
 }
 
-function addRuns(counts: Map<string, number>, installationId: string, count: number) {
+export function addRuns(counts: Map<string, number>, installationId: string, count: number) {
   counts.set(installationId, (counts.get(installationId) ?? 0) + count);
+}
+
+export function navigationScore(successes: Map<string, number>, failures: Map<string, number>) {
+  const contributors = new Set([...successes.keys(), ...failures.keys()]);
+  let success = 0, failure = 0, score = 0;
+  for (const install of contributors) {
+    const good = successes.get(install) ?? 0;
+    const bad = failures.get(install) ?? 0;
+    success += good;
+    failure += bad;
+    score += good / (good + bad);
+  }
+  const installs = contributors.size;
+  return { success, failure, installs, rate: installs ? score / installs : null };
 }
 
 function countFailure({ issue, failures }: RouteFailures, installationId: string, reason: NavigationFailure["reason"], count: number) {
@@ -265,13 +316,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     installs.add(installationId);
     const stats = pkg.stats;
 
-    const bucketKey = [
-      pkg.installation.engineVersion,
-      pkg.installation.clientVersion,
-      pkg.app?.packageHash,
-      pkg.app?.version,
-      pkg.consent.policyVersion,
-    ].join("|");
+    const bucketKey = packageGroup(pkg);
     let b = buckets.get(bucketKey);
     if (!b) {
       b = {
@@ -503,16 +548,11 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
         const route = source + navigationKey(draft.navigation, draft.knowledgeVersion).result;
         for (const [install, count] of positives.get(route) ?? []) trials.set(install, count);
       }
-      draft.successRuns = [...trials.values()].reduce((n, count) => n + count, 0);
-      const contributors = new Set([...trials.keys(), ...failed.keys()]);
-      let score = 0;
-      for (const install of contributors) {
-        const good = trials.get(install) ?? 0;
-        score += good / (good + (failed.get(install) ?? 0));
-      }
-      draft.successRate = score / contributors.size;
+      const score = navigationScore(trials, failed);
+      draft.successRuns = score.success;
+      draft.failRuns = score.failure;
       draft.failedInstalls = failed.size;
-      draft.failRuns = [...failed.values()].reduce((n, count) => n + count, 0);
+      draft.successRate = score.rate ?? 0;
       draft.installs = [...successes.keys()].sort();
       if (successes.size >= opts.minInstalls && draft.successRate >= (opts.minCandidateRate ?? 0.8)) draft.status = "candidate";
       return draft;

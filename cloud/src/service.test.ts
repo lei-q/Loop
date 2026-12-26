@@ -1,3 +1,5 @@
+import { calibrateNavigation, isHoldout } from "./calibration.ts";
+import { spawnSync } from "node:child_process";
 import { privacyScan } from "./validate.ts";
 import assert from "node:assert/strict";
 import { createPrivateKey, generateKeyPairSync } from "node:crypto";
@@ -306,6 +308,62 @@ describe("云端服务：校验、隐私门、幂等与限额", () => {
     assert.equal(expired.navigationIssues.length, 0);
     assert.equal(expired.skills.length, 0);
     assert.equal(expired.totals.runs, 23);
+  });
+
+  test("离线校准只读使用最新样本计数，留出安装独立且全负例仍计分，撤销后重算", (t) => {
+    const clients = Array.from({ length: 100 }, (_, i) => "anon-" + i.toString(16).padStart(24, "0"));
+    const create = (id: string) => ({ ...newInstall(), anonymousId: id });
+    const training = clients
+      .filter((id) => !isHoldout(id))
+      .slice(0, 2)
+      .map(create);
+    const check = clients.filter(isHoldout).slice(0, 2).map(create);
+    const old = newInstall();
+    const dataDir = mkdtempSync(join(tmpdir(), "loop-baseline-"));
+    const service = makeService([...training, ...check, old], { dataDir });
+    t.after(() => service.close());
+    const path = join(dataDir, "evolution.sqlite");
+    const options = { now: NOW, minInstalls: 2, minCandidateRate: 0.9, minHoldout: 2, targetRate: 0.95 };
+    const measure = () => calibrateNavigation(path, options);
+    const submit = (client: Install, results: SearchResult[], version?: string) => {
+      const pkg = buildCloudPackageFromTelemetry(searchSnapshot(client, results, version));
+      assert.equal(ingest(service, pkg).body.status, "accepted");
+    };
+    assert.equal(ingest(service, searchPackage(old, ["entered"])).body.status, "accepted");
+    submit(training[0]!, ["entered"]);
+    submit(check[0]!, ["entered"]);
+    assert.equal(measure().selected, 0);
+    submit(training[1]!, ["entered"]);
+    submit(check[1]!, ["entered"], "9.50.0");
+    assert.equal(measure().results[0]?.status, "insufficient");
+    submit(check[1]!, ["unchanged", "unchanged"]);
+    const report = measure();
+    assert.equal(report.excluded, 1);
+    assert.equal(report.results[0]?.status, "below_target");
+    assert.deepEqual(report.results[0]?.holdout, { success: 1, failure: 2, installs: 2, rate: 0.5 });
+    assert.equal(report.results[0]?.discovery.rate, 1);
+    submit(check[1]!, ["entered"]);
+    const latest = measure();
+    assert.equal(latest.results[0]?.status, "meets_target");
+    assert.equal(latest.results[0]?.holdout.failure, 0);
+    assert.equal(latest.snapshots, report.snapshots);
+    const before = service.auditLog();
+    const cli = () =>
+      spawnSync(
+        process.execPath,
+        ["scripts/calibrate-navigation.ts", path, "2", "0.9", "2", "0.95", new Date(NOW).toISOString()],
+        { cwd: new URL("../", import.meta.url), encoding: "utf8" },
+      );
+    const result = cli();
+    assert.equal(result.status, 0);
+    assert.deepEqual(JSON.parse(result.stdout), latest);
+    assert.doesNotMatch(result.stdout, /anon-|ref-|smp-|nav-|page-|搜索|com.example/);
+    assert.deepEqual(service.auditLog(), before);
+    assert.ok(service.eraseFeedback(check[1]!.keyId, check[1]!.anonymousId, NOW).ok);
+    assert.equal(measure().results[0]?.status, "insufficient");
+    assert.equal(cli().status, 2);
+    assert.equal(calibrateNavigation(path, { ...options, now: NOW + 14 * 86400000 }).selected, 0);
+    assert.throws(() => calibrateNavigation(path, { ...options, minHoldout: 1 }), /最低安装数/);
   });
 
   test("导航计数仅限选定应用及版本的样本档，客户端与服务端拒绝错桶和非法计数", (t) => {
