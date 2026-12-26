@@ -38,6 +38,8 @@ export interface AuditEntry {
 }
 
 export interface BundleRecord {
+  renews?: string;
+  successor?: string;
   bundleId: string;
   bundle: BuiltinBundle;
   createdAt: string;

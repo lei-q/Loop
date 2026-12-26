@@ -45,6 +45,7 @@ export interface CloudConsent {
 export interface CloudCase extends ProposalCase {
   navigationFailure?: NavigationFailure;
   navigation?: NavigationSample;
+  observedDay?: string;
   sampleId: string;
   outcome: "success" | "fail";
   failureTag: FailureTag | null;
@@ -145,7 +146,7 @@ const WINDOW_FIELDS = new Set(["from", "to", "runCount"]);
 const APP_FIELDS = new Set(["packageHash", "version"]);
 const INTEGRITY_FIELDS = new Set(["algorithm", "digest", "signature"]);
 const SIGNATURE_FIELDS = new Set(["algorithm", "keyId", "value"]);
-const CASE_FIELDS = new Set(["sampleId", "runId", "events", "expected", "outcome", "failureTag", "rootOperation", "playbookFingerprint", "knowledgeVersion", "navigation", "navigationFailure"]);
+const CASE_FIELDS = new Set(["observedDay", "sampleId", "runId", "events", "expected", "outcome", "failureTag", "rootOperation", "playbookFingerprint", "knowledgeVersion", "navigation", "navigationFailure"]);
 const SNAPSHOT_FIELDS = new Set([
   "schema",
   "generatedAt",
@@ -395,7 +396,9 @@ export function buildCloudPackage(input: BuildCloudPackageInput): CloudEvolution
     cases = ordered.slice(0, MAX_CLOUD_CASES).map((c) => {
       const events = cloudEvents(c.events);
       const evidence = navigationEvidence(c.events);
+      const finished = c.events.find(e => e.type === "RunFinished");
       return {
+        ...(finished?.ts ? { observedDay: finished.ts.slice(0, 10) } : {}),
         ...evidence,
         sampleId: sampleIdFor(input.installationSecret, c.runId, input.scope, events),
         runId: ref(c.runId),

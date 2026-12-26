@@ -18,6 +18,7 @@ export interface PackageContribution {
   pkg: CloudEvolutionPackage;
   installationId: string;
   weight: number;
+  firstObserved?: ReadonlyMap<string, string>;
 }
 
 export interface AggregateBucket {
@@ -79,6 +80,10 @@ export interface NavigationIssue {
 }
 
 export interface SkillDraft {
+  /** 把成功样本的最早接收时间和观测日取较早值，按安装保留最新证据。 */
+  evidenceAt: Record<string, string>;
+  platforms: string[];
+  knowledgeVersion: string | null;
   group: string;
   navigation?: NavigationSample;
   id: string;
@@ -218,6 +223,8 @@ function countFailure(groups: Map<string, RouteFailures>, key: string, appHash: 
 }
 
 export function aggregatePackages(contributions: readonly PackageContribution[], opts: AggregateOptions): AggregateResult {
+  // 候选和反例使用同一窗口，完整任务分母仍按原始快照统计。
+  const since = new Date(Date.parse(opts.generatedAt) - 13 * 86_400_000).toISOString().slice(0, 10);
   const installs = new Set<string>();
   const buckets = new Map<string, { bucket: AggregateBucket; installs: Set<string> }>();
   const clusters = new Map<string, { row: Omit<CrossClientCluster, "installs" | "status">; installs: Set<string> }>();
@@ -230,7 +237,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
   const latestAppVersion: Record<string, string> = {};
   const totals = { runs: 0, success: 0, failure: 0, partial: 0, aborted: 0, guardBlocks: 0, modelTimeouts: 0, actionFailures: 0 };
 
-  for (const { pkg, installationId, weight } of contributions) {
+  for (const { pkg, installationId, weight, firstObserved } of contributions) {
     installs.add(installationId);
     const stats = pkg.stats;
 
@@ -357,6 +364,10 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
     for (const c of pkg.cases ?? []) {
       if (runs.has(c.runId)) continue;
       runs.add(c.runId);
+      const day = c.observedDay ? c.observedDay + "T00:00:00.000Z" : pkg.sampleWindow.from;
+      const first = firstObserved?.get(c.runId);
+      const observed = first && first < day ? first : day;
+      if (observed.slice(0, 10) < since) continue;
       const apps = new Set(
         c.events.flatMap((e) => {
           const ev = e as { type: string; payload: { package: string } };
@@ -382,6 +393,7 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
       if (!row) {
         row = {
           draft: { id, steps, group: bucketKey, appHash, installs: [], runIds: [], sampleEvents: [],
+            evidenceAt: {}, platforms: [], knowledgeVersion: c.knowledgeVersion,
             successRuns: 0, failRuns: 0, failedInstalls: 0, successRate: 0, status: "observing",
             ...(c.navigation ? { navigation: c.navigation } : {}) },
           successes: new Map(), failures: new Map(),
@@ -393,6 +405,10 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
         row.failures.set(installationId, (row.failures.get(installationId) ?? 0) + 1);
         continue;
       }
+      if (!row.draft.evidenceAt[installationId] || observed > row.draft.evidenceAt[installationId]!) {
+        row.draft.evidenceAt[installationId] = observed;
+      }
+      if (!row.draft.platforms.includes(pkg.installation.platform)) row.draft.platforms.push(pkg.installation.platform);
       const newInstall = !row.successes.has(installationId);
       row.successes.set(installationId, (row.successes.get(installationId) ?? 0) + 1);
       addCapped(row.draft.runIds, [c.runId], 20);
@@ -448,7 +464,9 @@ export function aggregatePackages(contributions: readonly PackageContribution[],
       if (successes.size >= opts.minInstalls && draft.successRate >= 0.8) draft.status = "candidate";
       return draft;
     })
-    .sort((a, b) => b.successRate - a.successRate || b.installs.length - a.installs.length || a.failRuns - b.failRuns || a.id.localeCompare(b.id));
+    .sort((a, b) => Number(b.status === "candidate") - Number(a.status === "candidate") ||
+      b.installs.length - a.installs.length || b.platforms.length - a.platforms.length ||
+      b.successRate - a.successRate || a.failedInstalls - b.failedInstalls || a.id.localeCompare(b.id));
 
   return {
     generatedAt: opts.generatedAt,

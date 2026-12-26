@@ -1,6 +1,6 @@
 import { DIAGNOSTIC_TTL, validSubmission } from "../../engine/src/feedback/diagnostic-report.ts";
 import { aggregatePackages, researchFromClusters, type AggregateResult } from "./aggregate.ts";
-import { buildAppBundles } from "./bundle.ts";
+import { buildAppBundles, buildBundleFromAggregate } from "./bundle.ts";
 import { compare } from "./evaluation.ts";
 import { effectKey, searchProfiles, validEffect, type Effect, type Opportunity } from "../../engine/src/feedback/effect.ts";
 import {
@@ -107,6 +107,7 @@ export class EvolutionCloudService {
         !Array.isArray(this.policy.internal) || this.policy.internal.some(id => typeof id !== "string" || !/^anon-[0-9a-f]{24}$/.test(id)) ||
         (this.policy.internalControl !== undefined && (!Array.isArray(this.policy.internalControl) ||
           this.policy.internalControl.some(id=>typeof id !== "string" || !/^anon-[0-9a-f]{24}$/.test(id) || this.policy.internal.includes(id)))) ||
+        [config.bundleTtlDays,config.proposalTtlDays].some(n=>n!==undefined && (!Number.isSafeInteger(n) || n<1)) ||
         (config.retentionDays !== undefined && (!Number.isSafeInteger(config.retentionDays) || config.retentionDays < 1)) ||
         !Number.isFinite(this.policy.maxCostIncrease) || this.policy.maxCostIncrease < 0 ||
         !Number.isSafeInteger(this.policy.observationMs) || this.policy.observationMs < 0 ||
@@ -392,7 +393,14 @@ export class EvolutionCloudService {
     this.store.prune(new Date(now - (this.cfg.retentionDays ?? 30) * DAY_MS).toISOString());
     // 端侧周期包是累计快照，同安装/作用域/版本只累计最新一期。
     const snapshots = new Map<string, ReturnType<CloudStore["packages"]>[number]>();
+    const observed = new Map<string, Map<string, string>>();
     for (const p of this.store.packages()) {
+      const times = observed.get(p.installationId) ?? new Map<string, string>();
+      for (const sample of p.pkg.cases ?? []) {
+        const previous = times.get(sample.runId);
+        if (!previous || p.receivedAt < previous) times.set(sample.runId, p.receivedAt);
+      }
+      observed.set(p.installationId, times);
       const { installation, app } = p.pkg;
       const k = [p.installationId, installation.clientVersion, installation.engineVersion, app?.packageHash, app?.version].join("|");
       const previous = snapshots.get(k);
@@ -405,6 +413,7 @@ export class EvolutionCloudService {
       pkg: p.pkg,
       installationId: p.installationId,
       weight: 1 / Math.max(1, perInstall.get(p.installationId) ?? 1),
+      firstObserved: observed.get(p.installationId),
     }));
     const minInstalls = this.cfg.minInstalls ?? DEFAULTS.minInstalls;
     const researchMinCount = this.cfg.researchMinCount ?? DEFAULTS.researchMinCount;
@@ -425,7 +434,7 @@ export class EvolutionCloudService {
     const research = researchFromClusters(aggregate.clusters, { now: at, minInstalls, researchMinCount });
     this.store.saveResearch(research);
 
-    const bundles = buildAppBundles(aggregate, research, {
+    const config = {
       bundleKeyId: this.cfg.bundleKeyId,
       bundlePrivateKeyPem: this.cfg.bundlePrivateKeyPem,
       now,
@@ -434,10 +443,43 @@ export class EvolutionCloudService {
       minClientVersion: this.cfg.minClientVersion ?? DEFAULTS.minClientVersion,
       ...(this.cfg.maxClientVersion ? { maxClientVersion: this.cfg.maxClientVersion } : {}),
       ...(this.cfg.engineMajor !== undefined ? { engineMajor: this.cfg.engineMajor } : {}),
-    });
-    for (const bundle of bundles) {
-      if (this.store.bundle(bundle.bundleId)) continue;
-      this.store.saveBundle({ bundleId: bundle.bundleId, bundle, createdAt: at });
+    };
+    const bundles = buildAppBundles(aggregate, research, config);
+    const issued: string[] = [];
+    for (const proposed of bundles) {
+      let bundle = proposed;
+      let previous = this.store.bundle(proposed.bundleId);
+      while (previous?.successor) {
+        const next = this.store.bundle(previous.successor);
+        if (!next || next.renews !== previous.bundleId || next.createdAt <= previous.createdAt) throw Error("续发链不完整");
+        previous = next;
+      }
+      if (previous) {
+        if (Date.parse(previous.bundle.expiresAt) > now) {
+          issued.push(previous.bundleId);
+          continue;
+        }
+        const stage = this.store.release(previous.bundleId)?.stage;
+        if (stage === "withdrawn" || stage === "rejected" || stage === "paused" || !proposed.candidates.length) continue;
+        const ids = new Set(proposed.candidates.map(c => c.id));
+        const skills = aggregate.skills.filter(s => ids.has(s.id));
+        // 每个候选都要有新的独立观测。晚到的旧快照和相同样本重传不能延长有效期。
+        const previousAt = previous.createdAt;
+        const fresh = skills.every(skill =>
+          Object.values(skill.evidenceAt).filter(time => time > previousAt).length >= minInstalls);
+        if (!fresh) continue;
+        const items = research.filter(r => r.app === proposed.manifest?.appHash &&
+          Number(r.clusterKey.split(".")[0]) === proposed.compatibility.engineMajor);
+        const renewal = buildBundleFromAggregate({ skills }, items, {
+          ...config, engineMajor: proposed.compatibility.engineMajor, renews: previous.bundleId,
+        });
+        if (!renewal) continue;
+        bundle = renewal;
+        this.store.saveBundle({ ...previous, successor: bundle.bundleId });
+        this.store.saveRelease(initialRelease(bundle));
+      }
+      issued.push(bundle.bundleId);
+      this.store.saveBundle({ bundleId: bundle.bundleId, bundle, createdAt: at, ...(previous ? { renews: previous.bundleId } : {}) });
       this.store.audit({
         at,
         kind: "bundle",
@@ -449,7 +491,7 @@ export class EvolutionCloudService {
         },
       });
     }
-    return { aggregate, research, bundleId: bundles[0]?.bundleId ?? null };
+    return { aggregate, research, bundleId: issued[0] ?? null };
   }
 
   close(): void { this.store.close(); }
@@ -507,6 +549,7 @@ export class EvolutionCloudService {
       navigationIssues: (aggregate?.navigationIssues ?? []).map(({ appHash, ...issue }) => ({ ...issue, app: appName(appHash) })),
       candidates: (aggregate?.skills ?? []).map(skill => ({ id: skill.id, app: appName(skill.appHash), ...versions(skill.group),
         successRate: skill.successRate, failedInstalls: skill.failedInstalls,
+        platforms: skill.platforms?.length ?? 0, knowledgeVersion: skill.knowledgeVersion ?? null,
         installs: skill.installs.length, success: skill.successRuns, failed: skill.failRuns, status: skill.status,
         navigation: skill.navigation, steps: skill.steps.map(s => String(s.target?.text ?? s.primitive)) })),
       releases: this.bundleRecords().reverse().map(bundle => {
@@ -514,7 +557,8 @@ export class EvolutionCloudService {
         const { baseline: _baseline, baselineSince: _since, ...release } = saved;
         const health = saved.pausedHealth ?? rolloutHealth(this.store, saved, this.now(), this.policy);
         const evaluation = release.reportId && this.store.evaluation(release.reportId);
-        return { ...release, health, expires: bundle.expiresAt, candidates: bundle.candidates.map(c => c.id),
+        return { ...release, health, renews: this.store.bundle(bundle.bundleId)?.renews, expires: bundle.expiresAt,
+          expired: Date.parse(bundle.expiresAt) <= this.now(), candidates: bundle.candidates.map(c => c.id),
           digest: sha256Hex(canonicalJson(bundle)), requiresReport: bundle.candidates.some(c => c.navigation),
           comparison: evaluation ? compare(evaluation, bundle) : null,
           entries: bundle.candidates.map(c => {

@@ -15,6 +15,7 @@ const failureNames: Record<string, string> = { perception: "页面识别", task_
 const date = (v: string) => new Date(v).toLocaleString("zh-CN", { hour12: false });
 
 function availableActions(r: ReleaseRow, role: Role): Action[] {
+  if (r.expired) return role === "publisher" && r.published && r.stage !== "withdrawn" ? ["withdraw"] : [];
   if (role === "reviewer" && ["pending", "evidence"].includes(r.stage)) return ["approve", "evidence", "reject"];
   if (role !== "publisher") return [];
   if (r.published && ["pending", "evidence", "rejected"].includes(r.stage)) return ["withdraw"];
@@ -58,7 +59,8 @@ function ReleasePanel({ row, data, loading, submit }: {
   const next = [1, 10, 50, 100].find(v => v > row.percent);
   const metrics = row.metrics;
   return <section>
-    <div className="row"><h2>{stages[row.stage]}{row.percent ? " · " + row.percent + "%" : ""}</h2><code>{row.bundleId}</code></div>
+    <div className="row"><h2>{row.expired && "已过期 · "}{stages[row.stage]}{row.percent ? " · " + row.percent + "%" : ""}</h2><code>{row.bundleId}</code></div>
+    {row.renews && <p>续发自 <code>{row.renews}</code> · 独立审核与撤回</p>}
     <p>{row.fixtures} 份回放样本 · {row.candidates.length} 项候选 · {date(row.expires)} 到期</p>
     {row.evidence && <p>审核记录 {row.evidence} · {row.reviewer}</p>}
     {row.stage === "paused" && row.pauseReason && <p role="alert">暂停记录 · {row.pauseReason}</p>}
@@ -98,7 +100,7 @@ function ReleasePanel({ row, data, loading, submit }: {
       return <div className="cloudEntry" key={id}>
         <b>{entry.app} · {entry.steps.map(step => step === "act.back" ? "返回" : step).join(" → ")}</b>
         <p>{entry.samples} 份签名样本 · <code>{id}</code> · 回滚编号 {entry.rollback}</p>
-        {skill && <p>当前统计 · {skill.installs} 个独立安装支持 · {skill.success} 次成功 · {skill.failed} 次失败</p>}
+        {skill && <p>近 14 个 UTC 自然日 · {skill.installs} 个独立安装支持{skill.platforms > 0 && " · " + skill.platforms + " 种客户端平台"}{skill.knowledgeVersion && " · " + skill.knowledgeVersion} · {skill.success} 次成功 · {skill.failed} 次失败</p>}
         {skill && Number.isFinite(skill.successRate) && <p>按安装等权计算，入口成功率 {(100 * skill.successRate).toFixed(1)}%
           {skill.failedInstalls > 0 && " · " + skill.failedInstalls + " 个安装出现反例"}
           {skill.status === "observing" && " · 支持不足，待补证"}</p>}
@@ -110,7 +112,7 @@ function ReleasePanel({ row, data, loading, submit }: {
     })}
     <h3>验证报告</h3>
     <Comparison row={row}/>
-    {review && ["pending", "evidence", "internal"].includes(row.stage) && <details className="cloudEntry">
+    {review && !row.expired && ["pending", "evidence", "internal"].includes(row.stage) && <details className="cloudEntry">
       <summary>登记配对评测</summary>
       <p>当前包摘要 <code>{row.digest}</code></p>
       <label>选择本地评测 JSON<input type="file" accept=".json" disabled={loading} onChange={async e => {
@@ -265,7 +267,7 @@ export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:st
           <small>{totals.success} / {totals.runs} 次{totals.runs < 20 && " · 样本不足"}</small></article>
         <article><span>参与反馈</span><b>{data.counts.installs}</b><small>独立安装</small></article>
         <article><span>跨应用提案</span><b>{data.changes?.length ?? 0}</b><small>另有 {data.counts.research} 项失败研究</small></article>
-        <article><span>待审核更新</span><b>{data.releases.filter(r => r.stage === "pending").length}</b><small>共 {data.releases.length} 个包</small></article>
+        <article><span>待审核更新</span><b>{data.releases.filter(r => !r.expired && r.stage === "pending").length}</b><small>共 {data.releases.length} 个包</small></article>
       </div>
       <details className="cloudVersions"><summary>按版本查看任务表现</summary>
         <div className="table"><table><thead><tr><th>应用</th><th>客户端</th><th>引擎</th><th>安装数</th><th>完成 / 总计</th><th>失败</th><th>中止</th></tr></thead>
@@ -307,7 +309,7 @@ export function CloudWorkspace({ target, back }: { target?: {id:string;bundle:st
         <div className="layout"><aside><div className="sidehead">版本记录 <small>{rows.length} 个包</small></div><div className="scroll">
           {rows.map(row => <button key={row.bundleId} className="item" disabled={loading} aria-pressed={row.bundleId === current?.bundleId}
             onClick={() => { select(row.bundleId); sessionStorage.setItem("loop-cloud-bundle", row.bundleId); }}>
-            <div><span>{stages[row.stage]}</span><em>{date(row.at)}</em></div><p>{row.bundleId}</p><small>{row.candidates.length} 项候选 · {row.metrics.installed} 次安装</small>
+            <div><span>{row.expired && "已过期 · "}{stages[row.stage]}</span><em>{date(row.at)}</em></div><p>{row.bundleId}</p><small>{row.candidates.length} 项候选 · {row.metrics.installed} 次安装</small>
           </button>)}</div></aside>
           {current && <ReleasePanel key={current.bundleId + current.revision} row={current} data={data} loading={loading || !!error} submit={refresh}/>}
         </div>}

@@ -29,7 +29,7 @@ const primitives = new Set([
   "act.force_stop",
 ]);
 const version = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
-const iso = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
+const iso = (v: unknown): v is string => typeof v === "string" && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
 const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 1e9;
 const number = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1e9;
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -172,12 +172,20 @@ export function validProjection(pkg: unknown): boolean {
     )
   )
     return false;
+  const firstDay = pkg.sampleWindow.from.slice(0, 10);
+  const lastDay = pkg.sampleWindow.to.slice(0, 10);
+  const createdDay = pkg.createdAt.slice(0, 10);
+  function validDay(day: unknown) {
+    return day === undefined || (typeof day === "string" && day.length === 10 && iso(day + "T00:00:00.000Z") &&
+      day >= firstDay && day <= lastDay && day <= createdDay);
+  }
   return (
     pkg.cases === undefined ||
     (Array.isArray(pkg.cases) &&
       pkg.cases.every(
         (c) =>
           record(c) &&
+          validDay(c.observedDay) &&
           match(c.runId, opaque) &&
           (c.navigation === undefined || (c.outcome === "success" && validNavigation(c.navigation))) &&
           exact(c.expected, "outcome") &&

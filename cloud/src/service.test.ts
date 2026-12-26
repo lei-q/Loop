@@ -553,6 +553,120 @@ describe("云端服务：跨客户端聚合、失败研究与签名下发", () =
     service.close();
   });
 
+  test("按观测日筛选近十四天正反例，完整统计仍保留，端云同时拒绝越界日期", (t) => {
+    const a = newInstall(),
+      b = newInstall(),
+      c = newInstall();
+    const service = makeService([a, b, c]);
+    t.after(() => service.close());
+    const packet = searchPackage(a, ["entered"]);
+    assert.equal(packet.cases![0]!.observedDay, "2026-12-17");
+    for (const observedDay of ["2026-12-16", "2026-12-18", "2026-11-31", AT, "其他"]) {
+      const bad = structuredClone(packet);
+      bad.cases![0]!.observedDay = observedDay;
+      const forged = resign(bad, a);
+      assert.equal(validateCloudPackage(forged, { now: NOW, publicKeys: { [a.keyId]: a.publicPem } }).ok, false);
+      assert.equal(ingest(service, forged).body.status, "rejected");
+    }
+    const negative = searchPackage(c, ["unchanged"]);
+    negative.sampleWindow.from = "2026-12-03T00:00:00.000Z";
+    negative.stats.window.from = negative.sampleWindow.from;
+    negative.cases![0]!.observedDay = "2026-12-03";
+    for (const pkg of [packet, searchPackage(b, ["entered"]), resign(negative, c)]) {
+      assert.equal(ingest(service, pkg).body.status, "accepted");
+    }
+    const active = service.rebuild(NOW + 13 * 86400000).aggregate;
+    assert.equal(active.skills[0]?.status, "candidate");
+    assert.equal(active.navigationIssues.length, 0);
+    const stale = service.rebuild(NOW + 14 * 86400000).aggregate;
+    assert.equal(stale.skills.length, 0);
+    assert.equal(stale.totals.runs, 3);
+  });
+
+  test("过期内容收到新证据才续发，独立审核、重启幂等，撤回后不再续发", (t) => {
+    let now = NOW;
+    const a = newInstall(),
+      b = newInstall(),
+      c = newInstall();
+    const options = { now: () => now, bundleTtlDays: 1, members: [], rollout: { internal: [c.anonymousId] } };
+    let service = makeService([a, b, c], options);
+    t.after(() => service.close());
+    const query = { installationId: c.anonymousId, engineMajor: 0, clientVersion: "0.1.43" };
+    const review = { name: "test-review", role: "reviewer" as const };
+    const publish = { name: "test-publish", role: "publisher" as const };
+    function send(client: Install, prefix: string) {
+      const createdAt = new Date(now).toISOString();
+      const packet = pkgFor(client, prefix, { failures: 0, createdAt });
+      for (const row of packet.cases!) {
+        if (prefix === "legacy") delete row.observedDay;
+        else if (prefix !== "late") row.observedDay = createdAt.slice(0, 10);
+      }
+      packet.sampleWindow.to = createdAt;
+      packet.stats.window.to = createdAt;
+      const result = ingest(service, resign(packet, client));
+      assert.equal(result.body.status, "accepted", JSON.stringify(result.body));
+    }
+    function release(bundleId: string) {
+      assert.equal(
+        service.manage({ bundleId, action: "approve", revision: 0, evidence: "report-1" }, review).status,
+        200,
+      );
+      assert.equal(service.manage({ bundleId, action: "publish", revision: 1 }, publish).status, 200);
+      assert.equal(service.pullBundles(query).bundles[0]?.bundleId, bundleId);
+    }
+    send(a, "first");
+    send(b, "first");
+    const first = service.bundleRecords()[0]!;
+    release(first.bundleId);
+    now += 86_400_001;
+    assert.equal(service.rebuild(now).bundleId, null);
+    assert.deepEqual(service.pullBundles(query).bundles, []);
+    send(a, "first");
+    send(b, "first");
+    assert.equal(service.status().bundles, 1, "同样的运行与新的上报时间");
+    now++;
+    for (const prefix of ["legacy", "late"]) {
+      send(a, prefix);
+      send(b, prefix);
+      assert.equal(service.status().bundles, 1, "晚到的历史窗口与旧案例不能续发");
+      now++;
+    }
+    send(a, "second");
+    assert.equal(service.status().bundles, 1, "仅一个新来源");
+    send(b, "second");
+    assert.equal(service.status().bundles, 2);
+    const second = service.bundleRecords()[1]!;
+    assert.notEqual(first.bundleId, second.bundleId);
+    assert.notEqual(first.candidates[0]!.rollbackId, second.candidates[0]!.rollbackId);
+    assert.equal(first.candidates[0]!.id, second.candidates[0]!.id);
+    assert.ok(
+      verifyBuiltinBundle(second, {
+        now,
+        clientVersion: "0.1.43",
+        engineMajor: 0,
+        publicKeys: { [CLOUD_KEY_ID]: CLOUD_PUBLIC },
+      }).ok,
+    );
+    const next = service.overview(review).releases[0]!;
+    assert.equal(next.renews, first.bundleId);
+    assert.equal(next.stage, "pending");
+    assert.equal(next.expired, false);
+    assert.equal(service.overview(review).releases[1]?.expired, true);
+    assert.deepEqual(service.pullBundles(query).bundles, []);
+    const dataDir = service.dataDir;
+    service.close();
+    service = makeService([a, b, c], { ...options, dataDir });
+    assert.equal(service.rebuild(now).bundleId, second.bundleId);
+    assert.equal(service.status().bundles, 2);
+    release(second.bundleId);
+    assert.equal(service.manage({ action: "withdraw", bundleId: second.bundleId, revision: 2 }, publish).status, 200);
+    now += 86_400_001;
+    send(a, "third");
+    send(b, "third");
+    assert.equal(service.status().bundles, 2);
+    assert.deepEqual(service.pullBundles(query).bundles, []);
+  });
+
   test("发布按阶段核对样本和成本，重复回执幂等，事故触发撤回", () => {
     const a = newInstall(), b = newInstall(), c = newInstall();
     let now = NOW;

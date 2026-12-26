@@ -29,6 +29,8 @@ export interface BundleBuildConfig {
   minClientVersion: string;
   maxClientVersion?: string;
   engineMajor: number;
+  /** 同一内容已有过期版本时，绑定上一版编号，保留独立审核与撤回记录。 */
+  renews?: string;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -99,7 +101,8 @@ export function buildBundleFromAggregate(
 
   const candidates: BundleCandidate[] = [];
   const fixtures: unknown[] = [];
-  for (const skill of aggregate.skills) {
+  // 维护者界面按优先级显示，签名正文使用固定顺序，排名变化不能产生新包。
+  for (const skill of [...aggregate.skills].sort((a, b) => a.id.localeCompare(b.id))) {
     if (skill.status !== "candidate" || skill.sampleEvents.length < 2) continue;
     candidates.push({
       kind: "skill",
@@ -133,6 +136,7 @@ export function buildBundleFromAggregate(
     engineMajor: cfg.engineMajor,
   };
   const content = {
+    ...(cfg.renews ? { renews: cfg.renews } : {}),
     manifest,
     candidates,
     proposals: proposals.map(({ createdAt, expiresAt, ...p }) => p),
