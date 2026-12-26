@@ -1324,7 +1324,7 @@ function resolveTaskTap(action: PlannedAction, obs: Observation): PlannedAction 
     enabled !== false && l <= x && x < r && t <= y && y < b && (text.trim() || desc.trim()))
     .sort((a, b) => area(a) - area(b) || Number(b.clickable) - Number(a.clickable))[0]
     ?? elements.filter(({ enabled, text, desc }) => enabled !== false && !!action.target &&
-      [text.trim(), desc.trim(), action.target.text?.trim(), action.target.content_desc?.trim()]
+      [text.trim(), desc.trim(), action.target.text?.trim(), action.target.content_desc?.trim(), action.target.label?.trim()]
         .filter(Boolean).some(value => value === text.trim() || value === desc.trim()))
       .sort((a, b) => area(a) - area(b))[0];
   if (!hit) return action;
