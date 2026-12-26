@@ -1,3 +1,4 @@
+import { inconclusive } from "../trajectory/learning-evidence.ts";
 import type { Observation, Planner, TaskSpec } from "../execution/loop.ts";
 import { pageFeatures } from "../execution/page-features.ts";
 import { SkillPlanner } from "../execution/skill-planner.ts";
@@ -95,7 +96,7 @@ export function firstUsePlanner(store: KnowledgeStore, dataDir: string, hostVers
 export function recordFirstUse(store: KnowledgeStore, dataDir: string, hostVersion: string, events: readonly AnyTrajectoryEvent[], now: number): void {
   const start = events.find(e => e.type === "RunStarted");
   const end = events.find(e => e.type === "RunFinished");
-  if (!start || start.payload.origin !== "chat" || !end || end.payload.outcome === "aborted") return;
+  if (!start || start.payload.origin !== "chat" || !end || inconclusive(events)) return;
   const action = events.find(e => e.type === "ActionRequested" && (e.payload.replay?.bundle_id || e.payload.replay?.id.startsWith("fix.demo.")));
   if (!action || action.type !== "ActionRequested") return;
   const ref = action.payload.replay!;

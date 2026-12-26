@@ -1,3 +1,4 @@
+import { inconclusive, failedAfterReplay } from "../trajectory/learning-evidence.ts";
 import { matchesStep } from "../knowledge/revision.ts";
 import { basename, dirname } from "node:path";
 import { readJson, readSnapshot, withSnapshot } from "../knowledge/persistence.ts";
@@ -64,12 +65,12 @@ export class ProcessedLedger {
   }
 
   /** 同时保存裁判记录：规则结论、模型结论与是否分歧（进化分册“裁判记录”）。 */
-  add(runId: string, admitted: boolean, now: number, judgment?: Judgment, attribution?: Attribution): void {
+  add(runId: string, admitted: boolean, now: number, judgment?: Judgment, attribution?: Attribution, source?: "reuse"): void {
     const entry: LedgerEntry = {
       at: new Date(now).toISOString(),
       admitted,
       ...(attribution ? { attribution } : {}),
-      ...(judgment ? { rule: judgment.rule, model: judgment.model, disagreement: judgment.disagreement, selfReported: judgment.selfReported, assistance: judgment.assistance, source: provenanceFor(judgment).source } : {}),
+      ...(judgment ? { rule: judgment.rule, model: judgment.model, disagreement: judgment.disagreement, selfReported: judgment.selfReported, assistance: judgment.assistance, source: source ?? provenanceFor(judgment).source } : {}),
     };
     const merged = withSnapshot(dirname(this.file), writes => {
       const entries = readJson<Record<string, LedgerEntry>>(this.file, {});
@@ -110,6 +111,16 @@ export async function abstractAll(opts: {
           started.payload.trigger === "revalidation" || finished.payload.outcome === "aborted") continue;
 
       const rule = judgeByRules(events);
+      const usedPlaybook = started.payload.playbook_id;
+      if (rule.pass && usedPlaybook && opts.store.playbook(usedPlaybook)?.outcomes.some(o => o.success && o.runId === runId)) {
+        // 已核对的复用只保留一次成败。后台不再为同一条证据调用裁判，也不提炼新的页面或流程。
+        const judgment: Judgment = { runId, rule, model: null, selfReported: selfReportedSubgoals(events),
+          assistance: assistanceOf(events), admit: false, disagreement: false };
+        opts.ledger.add(runId, false, opts.now, judgment, undefined, "reuse");
+        reports.push({ runId, scope, judgment, admitted: [], dropped: [], awaitingReview: false,
+          playbook: {id:usedPlaybook,created:false,success:true} });
+        continue;
+      }
       const reviewed = opts.review && rule.pass ? await opts.review.review(runId, events, (ref) => readBlob(opts.trajectoryRoot, scope, ref)) : null;
       // 复核没做成（调用失败、超时）不是“不通过”：和没有复核一样，留待下次
       const unavailable = reviewed?.unavailable === true;
@@ -136,12 +147,19 @@ export async function abstractAll(opts: {
       let dropped: EvolutionReport["dropped"] = [];
       let playbook: EvolutionReport["playbook"];
       let negatives: EvolutionReport["negatives"];
-      const usedPlaybook = started.payload.playbook_id;
       const versionFor = (app: string) => app === started.payload.target_app ? started.payload.app_environment?.version : undefined;
       opts.store.transaction(store => {
         // 执行模式的运行结束时已经把结果回写过一次（reuse-feedback）：同一次运行不在这里再记一遍
-        const reuseRecorded = usedPlaybook ? (store.playbook(usedPlaybook)?.outcomes.some((o) => o.runId === runId) ?? false) : false;
+        const reuseRecorded = usedPlaybook ? store.playbook(usedPlaybook)?.outcomes.find(o => o.runId === runId) : undefined;
         const env = environmentIssues(events);
+        const last = events.filter(e => e.type === "ActionRequested" && e.payload.replay).at(-1);
+        const laterFailure = finished.payload.outcome === "fail" && last && failedAfterReplay(events, last.event_id) &&
+          !events.some(e=>e.type === "Escalated" && e.payload.replay);
+        const skipFailure = inconclusive(events) || laterFailure;
+        if (usedPlaybook && reuseRecorded?.success && judgment.admit) {
+          playbook = { id: usedPlaybook, created: false, success: true };
+          return;
+        }
         if (judgment.admit) {
           // 包贡献的入口由独立验证记录管理。禁止复制成无来源的本地经验，便于撤回。
           const ex = extractTransitions(events, opts.sketchFor?.(scope));
@@ -189,13 +207,13 @@ export async function abstractAll(opts: {
             }
             // 照着某个 playbook 做，实际走出的步骤却不同（中途走偏，由模型补完）：原来那条没能独自完成任务，记一次失败；
             // 走偏是环境问题造成的（如输入法被切走），换哪套做法都一样，不算在 playbook 头上
-            if (usedPlaybook && usedPlaybook !== (playbook && "id" in playbook ? playbook.id : null) && store.playbook(usedPlaybook) && env.length === 0 && !reuseRecorded) {
+            if (usedPlaybook && usedPlaybook !== (playbook && "id" in playbook ? playbook.id : null) && store.playbook(usedPlaybook) && !skipFailure && !reuseRecorded) {
               store.admit({ app: store.playbook(usedPlaybook)!.app, playbookOutcomes: [{ playbookId: usedPlaybook, success: false, runId }] }, { source: "exploration", runId, judged: "none" }, opts.now);
             }
           } else playbook = { reason: inApp.length === 0 ? "app 内没有步骤" : "跨多个 app，暂不支持" };
         }
         // 照着 playbook 做时某一步执行失败（不是环境问题）：在那一步对应的边上标注它对这类任务走不通
-        if (usedPlaybook && env.length === 0 && store.playbook(usedPlaybook)) {
+        if (usedPlaybook && !skipFailure && store.playbook(usedPlaybook)) {
           for (const n of failedPlaybookSteps(events, store.playbook(usedPlaybook)!, (a, fp, sk, act) => store.lookup(a, fp, sk, act)?.nodeId ?? null)) {
             const g = store.graph(n.app);
             const edge = g?.outgoing(n.from).find((e) => JSON.stringify(e.action) === JSON.stringify(n.action));
@@ -207,7 +225,9 @@ export async function abstractAll(opts: {
           }
         }
         if (!judgment.admit && usedPlaybook && !rule.pass && store.playbook(usedPlaybook)) {
-          if (env.length > 0) {
+          if (skipFailure && !env.length) {
+            playbook = { id: usedPlaybook, skipped: "缺少可归因的流程失败证据" };
+          } else if (env.length > 0) {
             // 环境问题导致的失败：不算在 playbook 头上
             playbook = { id: usedPlaybook, skipped: `环境问题，不计入：${env.join("、")}` };
           } else if (reuseRecorded) {
@@ -228,7 +248,9 @@ export async function abstractAll(opts: {
         const detailed = await attributeFailureDetailed(runId, events, opts.failureReviewer);
         if (detailed.status === "resolved") {
           attribution = detailed.attribution;
-          for (const n of markFromAttribution(opts.store, events, attribution, runId, opts.now)) (negatives ??= []).push(n);
+          if (!inconclusive(events)) {
+            for (const n of markFromAttribution(opts.store, events, attribution, runId, opts.now)) (negatives ??= []).push(n);
+          }
         } else {
           attributionPending = { reason: detailed.reason };
         }
@@ -360,7 +382,8 @@ export function markFromAttribution(
   if (!before || before.type !== "ObservationTaken" || !before.payload.fingerprint) return [];
   const from = store.lookup(before.payload.package, before.payload.fingerprint, before.payload.skeleton_sketch, before.payload.activity)?.nodeId;
   const t = req.payload.target;
-  const edge = from ? store.graph(before.payload.package)?.outgoing(from).find((e) => e.action.primitive === req.payload.primitive && (e.action.target?.text ?? null) === (t.text ?? null) && (e.action.target?.content_desc ?? null) === (t.content_desc ?? null)) : undefined;
+  const candidates = from ? store.graph(before.payload.package)?.outgoing(from).filter(e => matchesStep(e.action,req.payload)) : [];
+  const edge = candidates?.length === 1 ? candidates[0] : undefined;
   if (!edge) return [];
   store.admit({ app: before.payload.package, negatives: [{ edgeId: edge.id, intent, source: "run:" + runId }] }, { source: "exploration", runId, judged: "none" }, now);
   return [{ edgeId: edge.id, intent, label: t.text ?? t.content_desc ?? req.payload.primitive, why: "attributed_gap" }];

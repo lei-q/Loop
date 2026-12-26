@@ -1,3 +1,4 @@
+import { inconclusive } from "../../src/trajectory/learning-evidence.ts";
 /**
  * 引擎进程的装配（契约 §0–§3）：把 loop 内核接到 JSON-RPC 上。
  *
@@ -639,7 +640,7 @@ export class Engine {
         const valid = candidates.some(t => (manual || !t.ready) && t.bundleId === trial.bundleId && t.skill.id === trial.skill.id && t.playbook.id === trial.playbook.id);
         const passed=valid && !signal.aborted && result?.outcome==="success" && !corruptLines && trialSucceeded(trial,events);
         const executed = events.some(e => e.type === "ActionExecuted" && !e.payload.gate_id && !e.payload.outcome_unknown);
-        if (!signal.aborted && result && result.outcome !== "aborted" && valid && (!manual || executed)) {
+        if (!signal.aborted && result && !corruptLines && !inconclusive(events) && valid && (!manual || executed)) {
           if (trial.pages) {
             promoted = recordDemonstrationTrial(this.hello!.dataDir, trial.skill.id, req.runId, passed, now);
           } else if (trial.local) {
@@ -732,7 +733,7 @@ export class Engine {
       const version = req.appEnvironment?.version;
       if (req.origin !== "revalidation" && version && x.playbook.outcomes.some(o => o.appVersion) &&
           !x.playbook.outcomes.some(o => o.success && o.appVersion === version)) return false;
-      const check = knowledge.playbookPrecondition(x.playbook);
+      const check = knowledge.playbookPrecondition(x.playbook, req.origin === "revalidation" ? undefined : now);
       if (check.ok) return true;
       this.endpoint.notify("run.event", {
         runId: req.runId,

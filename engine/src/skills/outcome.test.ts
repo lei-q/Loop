@@ -83,3 +83,35 @@ test("同一运行重复回写只记一次", () => {
   recordSkillOutcomes(SkillManager.open(dir),events,"success",NOW+2);
   assert.equal(SkillManager.open(dir).usageOf(id)!.success,1);
 });
+
+
+test("设备故障、人工介入以及片段完成后的其他失败不会让技能降级", () => {
+  const manager = SkillManager.open(root());
+  const id = "fix.xhs.environment";
+  manager.apply([{ op: "create", id, content: content() }], { now: NOW });
+  const version = manager.get(id)!.version;
+  manager.recordOutcome(id, { ok: true, at: NOW, trialVersion: version });
+  const executed = {
+    type: "ActionExecuted",
+    causation_id: "tap-1",
+    payload: { ok: true, screen_changed: true },
+  } as AnyTrajectoryEvent;
+  for (const extra of [
+    { type: "TakeoverStarted", payload: {} },
+    { type: "AssistanceResolved", payload: { outcome: "cancelled" } },
+    { type: "ActionExecuted", payload: { ok: false, error_code: "device_offline" } },
+    { type: "ModelCalled", payload: { timed_out: true } },
+    { type: "RunFinished", payload: { prelim_failure_tag: "environment" } },
+    action(null),
+  ])
+    recordSkillOutcomes(manager, [action(id, version), executed, extra as AnyTrajectoryEvent], "fail", NOW + 1);
+  assert.equal(manager.usageOf(id)?.state, "active");
+  assert.equal(manager.usageOf(id)?.fail, 0);
+  recordSkillOutcomes(
+    manager,
+    [action(id, version), { ...executed, payload: { ok: false, error_code: "element_stale" } } as AnyTrajectoryEvent],
+    "fail",
+    NOW + 2,
+  );
+  assert.equal(manager.usageOf(id)?.state, "candidate");
+});

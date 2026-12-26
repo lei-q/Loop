@@ -234,6 +234,40 @@ describe("playbook", () => {
     { from: "search", action: { primitive: "act.input", args: { text: "{{参数}}" }, target: null }, to: "search" },
   ];
 
+  test("共享导航边连续失败，只暂停引用同版本的流程，复验后按流程恢复", () => {
+    const store = KnowledgeStore.open(dir);
+    store.admit(
+      {
+        ...seed,
+        playbooks: ["first", "second", "older"].map((id) => ({ id, app: APP, template: id, steps })),
+        playbookOutcomes: ["first", "second", "older"].map((playbookId) => ({
+          playbookId,
+          success: true,
+          appVersion: playbookId === "older" ? "1" : "2",
+        })),
+      },
+      JUDGED,
+      T0,
+    );
+    for (const i of [1, 1, 2])
+      store.admit(
+        { app: APP, outcomes: [{ edgeId: "e1", success: false, version: "2", runId: "bad-" + i }] },
+        UNJUDGED,
+        T0 + i,
+      );
+    const queued = () => store.revalidationDue(T0 + 8).map((j) => j.playbook.id);
+    assert.deepEqual(queued(), ["first", "second"]);
+    assert.equal(store.playbookPrecondition(store.playbook("first")!, T0 + 8).ok, false);
+    assert.equal(store.playbookPrecondition(store.playbook("first")!).ok, true);
+    store.admit(
+      { app: APP, playbookOutcomes: [{ playbookId: "first", success: true, runId: "retry", appVersion: "2" }] },
+      { source: "reuse", runId: "retry", judged: "run_verified" },
+      T0 + 5,
+    );
+    assert.deepEqual(queued(), ["second"]);
+    assert.ok(store.playbookPrecondition(store.playbook("first")!, T0 + 8).ok);
+  });
+
   test("同一知识内容版本不随成败变化，过期引用拒绝回放，旧快照沿用节点校验", () => {
     const store = KnowledgeStore.open(dir);
     const pb = { id: "manual", app: APP, template: "搜索“{参数}”", steps };

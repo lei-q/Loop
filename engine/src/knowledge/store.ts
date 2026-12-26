@@ -12,7 +12,7 @@ import { Confidence } from "../shared/confidence.ts";
 import { AppProfiles, type AppProfile } from "./app-profile.ts";
 import { profileHints, recordProfile, type ProfileObservation } from "./page-profile.ts";
 import { layoutOf, type AppEnvironment } from "../shared/page-features.ts";
-import { suspects as suspectOf } from "./pollution.ts";
+import { dependencyFailures, suspects as suspectOf } from "./pollution.ts";
 import { revalidationDue as dueOf } from "./staleness.ts";
 import { checkPrecondition as preconditionOf } from "./precondition.ts";
 
@@ -349,12 +349,19 @@ export class KnowledgeStore {
    * 空闲复验直接消费它，不必先知道要跑哪个任务。
    */
   revalidationDue(now: number, opts: { staleDays?: number; limit?: number } = {}): ReturnType<typeof dueOf> {
-    return dueOf(this.playbooks.values(), now, opts);
+    return dueOf(this.playbooks.values(), now, {
+      ...opts, dependencyFailures: pb => dependencyFailures(pb, this.graphs.get(pb.app), now),
+    });
   }
 
   /** 前置核对：这条流程引用的页面还在不在、起点能不能认出来。 */
-  playbookPrecondition(pb: Playbook): ReturnType<typeof preconditionOf> {
-    return preconditionOf(pb, this.graphs.get(pb.app));
+  playbookPrecondition(pb: Playbook, now?: number): ReturnType<typeof preconditionOf> {
+    const graph = this.graphs.get(pb.app);
+    const check = preconditionOf(pb, graph);
+    if (check.ok && now !== undefined && dependencyFailures(pb, graph, now)) {
+      return {ok:false, problems:["流程依赖的导航边连续失败，等待复验"]};
+    }
+    return check;
   }
 
   /** 全部流程（含失效的，由调用方自行过滤）：泛化报告与维护工具要用。 */

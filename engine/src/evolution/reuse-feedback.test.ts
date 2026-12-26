@@ -172,6 +172,22 @@ describe("执行模式的复用回写", () => {
     assert.match(down.reason, /降级/);
   });
 
+  test("设备断连、模型中断和人工接管不记为流程失效", () => {
+    const { store } = storeWith();
+    for (const event of [
+      { type: "TakeoverStarted", payload: {} },
+      { type: "ActionExecuted", payload: { ok: false, error_code: "device_offline" } },
+      { type: "ModelCalled", payload: { timed_out: true } },
+      { type: "RunInterrupted", payload: {} },
+    ]) {
+      const events = trail({ steps: 1, outcome: "fail" });
+      events.splice(-1, 0, event);
+      const fb = recordReuseOutcome({ store, events: events as never, runId: "blocked", now, resolve });
+      assert.equal(fb.recorded, false);
+    }
+    assert.deepEqual(store.playbook("pb-1")!.outcomes, []);
+  });
+
   test("连续成功后失败两次：可信掉回候选", () => {
     const { store, dir } = storeWith([
       { at: now, success: true },

@@ -61,21 +61,22 @@ export interface DueCandidate {
 export function revalidationDue(
   playbooks: Iterable<Playbook>,
   now: number,
-  opts: { staleDays?: number; limit?: number } = {},
+  opts: { staleDays?: number; limit?: number; dependencyFailures?: (pb: Playbook) => number } = {},
 ): DueCandidate[] {
   const staleDays = opts.staleDays ?? STALE_AFTER_DAYS;
   const out: DueCandidate[] = [];
   for (const pb of playbooks) {
     if (pb.invalid) continue;
     const reasons: DueReason[] = [];
-    if (isSuspect(pb, now)) reasons.push("suspect");
+    const dependencies = opts.dependencyFailures?.(pb) ?? 0;
+    if (dependencies || isSuspect(pb, now)) reasons.push("suspect");
     if (isStale(pb, now, staleDays)) reasons.push("stale");
     if (reasons.length === 0) continue;
     out.push({
       playbook: pb,
       reasons,
       daysSinceSuccess: daysSinceLastSuccess(pb, now),
-      failures: failuresWithin(pb, now),
+      failures: Math.max(dependencies, failuresWithin(pb, now)),
     });
   }
   out.sort((a, b) => {

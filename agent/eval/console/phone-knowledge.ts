@@ -7,7 +7,7 @@ import { AppProfiles, type AppProfile } from "../../../engine/src/knowledge/app-
 import { PageGraph, type GraphSnapshot } from "../../../engine/src/knowledge/page-graph.ts";
 import { checkPrecondition } from "../../../engine/src/knowledge/precondition.ts";
 import { isStale } from "../../../engine/src/knowledge/staleness.ts";
-import { isSuspect } from "../../../engine/src/knowledge/pollution.ts";
+import { dependencyFailures, isSuspect } from "../../../engine/src/knowledge/pollution.ts";
 import { templateKey, playbookState, type Playbook } from "../../../engine/src/knowledge/playbook.ts";
 import { validNavigation, type NavigationSample } from "../../../engine/src/feedback/navigation-sample.ts";
 import { contentVersion } from "../../../engine/src/skills/skill-port.ts";
@@ -126,7 +126,7 @@ function project(scope: string, snapshot: Snapshot, now: number) {
     .map((book) => {
       const state = !checkPrecondition(book, map).ok
         ? "invalid"
-        : isSuspect(book, now) || isStale(book, now)
+        : dependencyFailures(book, map, now) || isSuspect(book, now) || isStale(book, now)
           ? "stale"
           : playbookState(book, now);
       return {

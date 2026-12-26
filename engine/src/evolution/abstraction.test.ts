@@ -515,7 +515,10 @@ describe("playbook：抽象与按经验执行", () => {
     const fb = recordReuseOutcome({ store, events: readRun(traj(), ACC_A, "f1").events, runId: "f1", now: clock });
     assert.equal(fb.recorded, "success", fb.reason);
     assert.equal(KnowledgeStore.open(kdir()).playbook(id)!.outcomes.length, before + 1);
-    const [rep] = await evolve();
+    const graph = KnowledgeStore.open(kdir()).graph(APP)!.toSnapshot();
+    const [rep] = await evolve({review:async()=>{throw Error("重复复核");}});
+    assert.deepEqual(KnowledgeStore.open(kdir()).graph(APP)!.toSnapshot(),graph);
+    assert.equal(ProcessedLedger.open(join(root, "evolution", "processed.json")).get("f1")?.source,"reuse");
     assert.equal(rep!.runId, "f1");
     assert.equal(KnowledgeStore.open(kdir()).playbook(id)!.outcomes.length, before + 1, "同一次运行只记一次");
   });

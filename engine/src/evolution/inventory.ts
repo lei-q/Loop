@@ -23,7 +23,7 @@ export function inventory(dataDir: string, hostVersion: string, app: string, ver
   const books = store.allPlaybooks().filter(p => p.app === app && !p.invalid);
   const known = new Set(books.map(p => templateKey(p.template)));
   const covered = new Set(books.filter(pb => playbookState(pb, now) === "trusted" && !isStale(pb, now) && !isSuspect(pb, now) &&
-    store.playbookPrecondition(pb).ok && pb.outcomes.some(o => o.success && o.appVersion === version)).map(p => templateKey(p.template)));
+    store.playbookPrecondition(pb, now).ok && pb.outcomes.some(o => o.success && o.appVersion === version)).map(p => templateKey(p.template)));
   const manager = SkillManager.open(join(dataDir, "skills"));
   const local = localTrials(store, dataDir, now, false, true).filter(t => t.playbook.app === app);
   const skills = manager.list().filter(s => s.content.app === app && s.usage.state !== "archived").map(s => {

@@ -35,7 +35,7 @@ export function candidateNavigations(store: KnowledgeStore, now: number): Playbo
   const candidates: Playbook[] = [];
   const prefixes = new Map<string, { steps: PlaybookStep[]; sources: Playbook[]; intent: string }>();
   for (const pb of store.allPlaybooks()) {
-    if (!store.playbookPrecondition(pb).ok || isSuspect(pb, now) || isStale(pb, now)) continue;
+    if (!store.playbookPrecondition(pb, now).ok || isSuspect(pb, now) || isStale(pb, now)) continue;
     if (shortNavigation(pb, now)) candidates.push(pb);
     const intent = navigationIntent(pb.template);
     if (!intent || pb.invalid) continue;

@@ -1,3 +1,4 @@
+import { inconclusive, failedAfterReplay } from "../trajectory/learning-evidence.ts";
 import { matchesStep } from "../knowledge/revision.ts";
 import type { Playbook } from "../knowledge/playbook.ts";
 import type { KnowledgeStore } from "../knowledge/store.ts";
@@ -62,6 +63,7 @@ export function recordReuseOutcome(opts: {
     return { playbookId, recorded: false, reason: "运行被中止（用户停止、预算或中断），不记在流程头上" };
   }
 
+  if (!finished || inconclusive(events)) return { playbookId, recorded:false, reason:"发生人工干预、运行中断或环境故障，跳过记分" };
   const deviation = events.find(e => e.type === "Escalated" && e.payload.replay &&
     (e.payload.replay.id === playbookId || e.payload.replay.kind === "skill"));
   if (deviation?.type === "Escalated" && deviation.payload.replay?.step === 1 &&
@@ -75,6 +77,10 @@ export function recordReuseOutcome(opts: {
   // 后面的提交由用户确认，不由流程负责。流程步骤全走完且没有失败，就算这条流程仍然有效。
   const reachedCommitPoint = outcome === "partial" && events.some((e) => e.type === "PendingActionCreated");
   const walked = !walk.failure && walk.done === pb.steps.length;
+  const last = events.filter(e => e.type === "ActionRequested" && e.payload.replay).at(-1);
+  if (walked && outcome === "fail" && last && failedAfterReplay(events, last.event_id)) {
+    return { playbookId, recorded:false, reason:"失败发生在流程结束后，跳过记分" };
+  }
   const verdict: "success" | "failure" = walked && (outcome === "success" || reachedCommitPoint) ? "success" : "failure";
   const reason =
     walk.failure ??
