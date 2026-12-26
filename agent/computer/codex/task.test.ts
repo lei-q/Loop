@@ -59,7 +59,8 @@ test("文件验收核对指定路径、表头和数据行，忽略历史产物",
       p:"1. 山 & 水 · 甲 · 2万\n2. =1+1 · 乙 · 3",
     });
     const sheet = join(root,"local.xlsx");
-    const rows = [["标题","作者","点赞数"],["LOOP_R1C1","LOOP_R1C2","LOOP_R1C3"],["LOOP_R2C1","LOOP_R2C2","LOOP_R2C3"]];
+    // openpyxl represents non-ASCII inline strings using XML character references.
+    const rows = [["&#26631;&#39064;","&#x4F5C;&#x8005;","点赞数"],["LOOP_R1C1","LOOP_R1C2","LOOP_R1C3"],["LOOP_R2C1","LOOP_R2C2","LOOP_R2C3"]];
     const body = rows.map(row => "<row>" + row.map(v => '<c t="inlineStr"><is><t>' + v + '</t></is></c>').join("") + "</row>").join("");
     await writeFile(sheet,zipSync({
       "[Content_Types].xml":strToU8("<Types/>"),
@@ -81,13 +82,32 @@ test("文件验收核对指定路径、表头和数据行，忽略历史产物",
     await writeFile(book,zipSync({
       "[Content_Types].xml":strToU8("<Types/>"),
       "xl/workbook.xml":strToU8('<workbook><sheets><sheet name="数据"/></sheets></workbook>'),
-      "xl/sharedStrings.xml":strToU8("<sst><si><t>标题</t></si></sst>"),
+      "xl/sharedStrings.xml":strToU8('<sst><si><t xml:space="preserve">&#26631;&#39064;</t></si></sst>'),
       "xl/worksheets/sheet1.xml":strToU8('<worksheet><sheetData><row><c t="s"><v>0</v></c><c t="inlineStr"><is><t>销量</t></is></c></row><row><c><v>1</v></c><c><v>2</v></c></row></sheetData></worksheet>'),
     }));
     expect(await workbook.verify()).toEqual([await realpath(book)]);
   } finally {
     await rm(root,{recursive:true,force:true});
   }
+});
+
+test("核验 Word 和 PowerPoint 的实际正文时解码 XML 字符，保留分段书写的字段", async () => {
+  const root = await mkdtemp(join(tmpdir(), "loop-content-"));
+  try {
+    for (const ext of ["docx", "pptx"]) {
+      const file = "./report." + ext;
+      const delivery = await prepareDelivery(root, ext, "制作报告", [{path:file,fields:["标题 <说明> & 核验"]}]);
+      const body = '<w:r><w:t>&#26631;&#x9898; </w:t></w:r><w:r><w:t>&lt;说明&gt; &amp; 核验</w:t></w:r>';
+      const parts: Record<string,Uint8Array> = ext === "docx" ? {
+        "word/document.xml":strToU8("<w:document><w:body><w:p>"+body+"</w:p></w:body></w:document>"),
+      } : {
+        "ppt/presentation.xml":strToU8('<p:presentation><p:sldIdLst><p:sldId id="256"/></p:sldIdLst></p:presentation>'),
+        "ppt/slides/slide1.xml":strToU8("<p:sld><a:p>" + body.replaceAll("w:","a:") + "</a:p></p:sld>"),
+      };
+      await writeFile(join(root,file),zipSync({"[Content_Types].xml":strToU8("<Types/>"),...parts}));
+      expect(await delivery.verify()).toHaveLength(1);
+    }
+  } finally { await rm(root,{recursive:true,force:true}); }
 });
 
 describe("Codex approval mapping", () => {

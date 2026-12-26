@@ -155,10 +155,18 @@ function officeContent(data: Uint8Array, format: string, requirement?: Requireme
     format === "docx" ? name === main : name.includes(format === "xlsx" ? "/worksheets/" : "/slides/"),
   );
   if (!parts.length) throw Error("文档没有可读取的页面");
+  const bodyText: string[] = [];
   const parser = new XMLParser({
     removeNSPrefix: true,
-    ignoreAttributes: false,
+    ignoreAttributes: ["space", "xml:space"],
     parseTagValue: false,
+    trimValues: false,
+    // Decode decimal and hexadecimal XML references emitted by Office writers.
+    htmlEntities: true,
+    tagValueProcessor(name, value) {
+      if (format !== "xlsx" && name === "t") bodyText.push(value);
+      return value;
+    },
     isArray: (name) => ["row", "c", "si", "r"].includes(name),
   });
   function readPart(name: string) {
@@ -198,14 +206,14 @@ function officeContent(data: Uint8Array, format: string, requirement?: Requireme
     throw mismatch;
   }
   if (format === "docx" ? !document.document?.body : !document.presentation) throw Error("文档主体无效");
-  const content = parts
-    .map((part) => {
-      if (part !== main) readPart(part);
-      return strFromU8(files[part])
-        .replace(/<[^>]*>/g, "")
-        .replaceAll("&amp;", "&");
-    })
-    .join("\n");
+  if (format === "pptx") {
+    bodyText.length = 0;
+    for (const slide of parts) {
+      readPart(slide);
+      bodyText.push("\n");
+    }
+  }
+  const content = bodyText.join("");
   if (!content.trim() && !parts.some((name) => /<(?:\w+:)?(?:drawing|pic)\b/.test(strFromU8(files[name]))))
     throw Error("文档没有正文");
   verifyText(content, requirement);
