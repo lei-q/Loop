@@ -124,6 +124,19 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 
 复用 P1a 选定的 CLI、驱动目录、Node、Java 与 SDK，**不复用用户运行中的 Appium 服务**。每次任务启动独立的本地子进程、动态端口和随机 base path；只监听 `127.0.0.1`，就绪后再启动 Python。这样取消时不用清空共享服务的会话。当前使用本机 adb 服务端口 5037，设备已有完整 UiAutomator2 服务包时优先复用。
 
+### 4.7 SMA 内置 AI 与 Loop 模型设置
+
+SMA 随包脚本中的 AI 入口分为以下几类：
+
+| 能力 | SMA 入口 | 使用范围 | Loop 配置来源 |
+|---|---|---|---|
+| 文本 Agent | `KeywordAgent`、`PersonaAgent`、`CommentAgent`、`GeoAgent`、`ContentAgent` | 小红书 / X / Threads / Reddit / Facebook 养号，TikTok 评论线索，豆包 GEO，小红书舆情 | 「设置 → 用哪个模型 → SMA 文本与分析」 |
+| 视觉 Agent | `ScreenAgent`、`CoordAgent`、`HealingAgent`、`MediaAgent`、`ScreenVerifier` | 语义定位、截图定位、异常自愈、截图内容解析和图文舆情 | 「设置 → 用哪个模型 → SMA 视觉识别」，并受手机截图共享开关控制 |
+| 本地 OCR | `TextRecognizer` / RapidOCR | 指标采集、账号健康检查、视觉定位的文字落点复核 | 本地运行，不调用远程模型 |
+| 生图 Agent | `ImageGenAgent` | 小红书和 Facebook 的评论配图 | 当前桌面执行器关闭，脚本自动退回纯文字 |
+
+Loop 启动 SMA 时，通过本机网关把「SMA 文本与分析」「SMA 视觉识别」和「SMA 图片生成」中的模型分别传给对应 Agent。视觉请求仍受手机截图共享开关控制。SMA 配置文件保留真实的 Loop 模型名，便于日志和可用性判断。SMA 不读取独立的远程密钥，也不使用脚本内置的默认密钥。生图需要兼容 OpenAI Images 接口的独立配置，未配置时脚本会自动退回纯文字。
+
 ## 5. 手动执行（P1b 已实现）
 
 | 入口 | 范围 | 在对话中尝试 |

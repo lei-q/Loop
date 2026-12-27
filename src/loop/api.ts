@@ -224,7 +224,7 @@ export type Protocol = "openai" | "anthropic";
 export type JsonMode = "object" | "schema" | "none";
 export interface RouteCfg { provider: string; model: string; protocol: Protocol; json: JsonMode; price: Price }
 export interface ProviderInput { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }
-export interface CapView { id: "chat" | "phone" | "computer" | "reply" | "caption" | "locate"; label: string; hint: string; vision: boolean; route: RouteCfg | null; configured: boolean }
+export interface CapView { id: "chat" | "phone" | "computer" | "reply" | "caption" | "locate" | "sma_text" | "sma_vision" | "sma_image"; label: string; hint: string; vision: boolean; route: RouteCfg | null; configured: boolean }
 export interface ProviderView { name: string; baseUrl: string; builtin: string; auth: string; keySet: boolean; keyHint: string; /** Loop 官方: the account whose key this is (not editable). */ managedBy?: string | null }
 export interface BuiltinProvider { id: string; name: string; baseUrl: string; protocol: Protocol; json: JsonMode; modelsUrl: string; keyUrl: string; note: string }
 export interface SettingsView {

@@ -316,6 +316,9 @@ pub(crate) fn apply_model(
     if !matches!(route.protocol.as_str(), "openai" | "anthropic") {
         return Err("Protocol 只能是 openai 或 anthropic".into());
     }
+    if cap.starts_with("sma_") && route.protocol != "openai" {
+        return Err("SMA 内置 AI 需要 OpenAI 兼容接口".into());
+    }
     if !matches!(route.json.as_str(), "object" | "schema" | "none") {
         return Err("Json 只能是 object、schema 或 none".into());
     }

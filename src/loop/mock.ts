@@ -156,6 +156,9 @@ const settingsView: SettingsView = {
     { id: "caption", label: "写文案", hint: "发布笔记的标题和正文", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 12.96, cachedInput: 0.648, output: 64.8 } } },
     { id: "computer", label: "电脑任务", hint: "让 Codex 在限定的电脑工作区里处理文件、脚本和资料", vision: false, configured: true, route: { provider: "loop", model: "gpt-6-astra", protocol: "openai", json: "none", price: { input: 0, cachedInput: 0, output: 0 } } },
     { id: "locate", label: "看屏幕", hint: "脚本找不到按钮时，看截图找位置；要能看图的模型", vision: true, configured: true, route: { provider: "myco", model: "uhub-optic-plus", protocol: "openai", json: "none", price: { input: 1, cachedInput: 0.1, output: 4 } } },
+    { id: "sma_text", label: "SMA 文本与分析", hint: "SMA 脚本的文案、关键词、回复判断、GEO 和舆情分析", vision: false, configured: true, route: { provider: "myco", model: "uhub-muse-lite", protocol: "openai", json: "none", price: { input: 0.5, cachedInput: 0.5, output: 2 } } },
+    { id: "sma_vision", label: "SMA 视觉识别", hint: "SMA 脚本的语义定位、截图解析、自愈和图文分析", vision: true, configured: true, route: { provider: "myco", model: "uhub-optic-plus", protocol: "openai", json: "none", price: { input: 1, cachedInput: 0.1, output: 4 } } },
+    { id: "sma_image", label: "SMA 图片生成", hint: "SMA 脚本生成评论配图和表情包，需要 Images 兼容接口", vision: false, configured: false, route: null },
   ],
   vmaos: { configured: true, accessKey: "ak1…f3e" },
 };

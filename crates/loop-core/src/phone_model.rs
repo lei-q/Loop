@@ -2,7 +2,7 @@
 //! Resolved routes contain credentials. Pass them only to the local engine.
 use crate::settings::{self, Settings};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, String>;
@@ -77,6 +77,40 @@ fn base_url(raw: &str) -> Result<String> {
         .into())
 }
 
+/// Resolve one optional SMA AI route from the normal Loop model settings.
+/// SMA agents use OpenAI-compatible chat / images contracts. A missing key or
+/// an Anthropic-only route leaves the capability unavailable so the script can
+/// use its documented fallback instead of receiving a misleading endpoint.
+fn sma_ai_route(s: &Settings, cap: &str, endpoint_name: &str, vision: bool) -> Result<Option<(Value, Value)>> {
+    let Some(route) = s.route(cap) else { return Ok(None); };
+    if route.protocol != "openai" || route.model.trim().is_empty() {
+        return Ok(None);
+    }
+    let Some(provider) = s.providers.get(&route.provider) else { return Ok(None); };
+    let key = provider.api_key.trim();
+    if key.is_empty() { return Ok(None); }
+    let url = base_url(&provider.base_url)?;
+    let mut endpoint = json!({
+        "baseUrl": url,
+        "apiKey": key,
+        "protocol": "openai",
+        "auth": if provider.auth == "x-api-key" { "x-api-key" } else { "bearer" },
+    });
+    if matches!(route.json.as_str(), "schema" | "object") {
+        endpoint["json"] = json!(route.json);
+    }
+    if provider.builtin == "loop" {
+        endpoint["appId"] = json!(provider.extra.get("appId").and_then(nonempty).unwrap_or("loop"));
+    }
+    let role = json!({
+        "endpoint": endpoint_name,
+        "model": route.model.trim(),
+        "vision": vision,
+        "maxTokens": 4096,
+    });
+    Ok(Some((endpoint, role)))
+}
+
 /// 模型只从 phone 路由读取；同意记录限定允许发送的目的地。
 fn managed_routes(s: &Settings, consent: ManagedModel) -> Result<Value> {
     let route = s.route("phone").ok_or("请配置手机操作模型")?;
@@ -134,11 +168,31 @@ fn managed_routes(s: &Settings, consent: ManagedModel) -> Result<Value> {
     if route.price.input > 0.0 || route.price.output > 0.0 {
         role["price"] = serde_json::json!({ "input": route.price.input / s.usd_cny, "output": route.price.output / s.usd_cny });
     }
+    let mut endpoints = serde_json::Map::new();
+    endpoints.insert("main".into(), endpoint);
+    let mut roles = serde_json::Map::new();
+    roles.insert("execution_decision".into(), role.clone());
+    roles.insert("learning".into(), role);
+
+    for (cap, name, needs_screenshot) in [
+        ("sma_text", "sma_text", false),
+        ("sma_vision", "sma_vision", true),
+        ("sma_image", "sma_image", false),
+    ] {
+        if needs_screenshot && !consent.screenshots {
+            continue;
+        }
+        if let Some((endpoint, role)) = sma_ai_route(s, cap, name, needs_screenshot)? {
+            endpoints.insert(name.into(), endpoint);
+            roles.insert(name.into(), role);
+        }
+    }
+
     Ok(serde_json::json!({
         "consent": { "uiTree": true, "screenshots": consent.screenshots, "acknowledgedAt": consent.acknowledged_at },
-        "endpoints": { "main": endpoint },
+        "endpoints": endpoints,
         // learning 复用同一个手机模型：运行后的记忆反思走它，独立上下文。
-        "roles": { "execution_decision": role.clone(), "learning": role }
+        "roles": roles
     }))
 }
 

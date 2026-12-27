@@ -167,6 +167,14 @@ struct ModelGateway {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
+#[derive(Clone)]
+struct AiTarget {
+    url: String,
+    model: String,
+    api_key: String,
+    auth: String,
+}
+
 impl Drop for ModelGateway {
     fn drop(&mut self) {
         self.stop.notify_waiters();
@@ -179,21 +187,18 @@ impl Drop for ModelGateway {
 impl ModelGateway {
     async fn start(routes: &Value) -> Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let endpoint_name = routes["roles"]["execution_decision"]["endpoint"]
-            .as_str()
-            .unwrap_or("main");
-        let endpoint = &routes["endpoints"][endpoint_name];
-        let base = endpoint["baseUrl"].as_str().context("手机模型缺少 baseUrl")?;
-        let model = routes["roles"]["execution_decision"]["model"]
-            .as_str()
-            .context("手机模型缺少 model")?
-            .to_owned();
-        let api_key = endpoint["apiKey"].as_str().context("手机模型缺少 API Key")?.to_owned();
-        let auth = endpoint["auth"].as_str().unwrap_or("bearer").to_owned();
-        let target = format!("{}/chat/completions", base.trim_end_matches('/'));
+        let execution = ai_target(routes, "execution_decision", false)?.context("手机模型缺少可用接口")?;
+        let text = ai_target(routes, "sma_text", false)?.unwrap_or_else(|| execution.clone());
+        let vision = ai_target(routes, "sma_vision", false)?.or_else(|| {
+            routes["roles"]["execution_decision"]["vision"]
+                .as_bool()
+                .unwrap_or(false)
+                .then_some(execution.clone())
+        });
+        let image = ai_target(routes, "sma_image", true)?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
-        let url = format!("http://127.0.0.1:{port}/v1");
+        let url = format!("http://127.0.0.1:{port}");
         let stop = Arc::new(Notify::new());
         let wake = stop.clone();
         let task = tokio::spawn(async move {
@@ -202,18 +207,22 @@ impl ModelGateway {
                     _ = wake.notified() => break,
                     accepted = listener.accept() => {
                         let Ok((stream, _)) = accepted else { break };
-                        let target = target.clone();
-                        let model = model.clone();
-                        let api_key = api_key.clone();
-                        let auth = auth.clone();
+                        let text = text.clone();
+                        let vision = vision.clone();
+                        let image = image.clone();
                         tokio::spawn(async move {
-                            let _ = forward_model(stream, &target, &model, &api_key, &auth).await;
+                            let _ = forward_model(stream, &text, vision.as_ref(), image.as_ref()).await;
                         });
                     }
                 }
             }
         });
-        Ok(Self { url, token: format!("loopd-sma-{}", loop_core::runlog::new_id("gateway")), stop, task: Some(task) })
+        Ok(Self {
+            url,
+            token: format!("loopd-sma-{}", loop_core::runlog::new_id("gateway")),
+            stop,
+            task: Some(task),
+        })
     }
 
     async fn stop(mut self) {
@@ -224,12 +233,51 @@ impl ModelGateway {
     }
 }
 
+fn ai_target(routes: &Value, role_name: &str, image: bool) -> Result<Option<AiTarget>> {
+    let role = &routes["roles"][role_name];
+    let Some(model) = role["model"].as_str().filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let endpoint_name = role["endpoint"].as_str().unwrap_or(role_name);
+    let endpoint = &routes["endpoints"][endpoint_name];
+    let base = endpoint["baseUrl"].as_str().context("SMA 模型缺少接口地址")?;
+    let api_key = endpoint["apiKey"].as_str().context("SMA 模型缺少 API Key")?;
+    let auth = endpoint["auth"].as_str().unwrap_or("bearer");
+    let suffix = if image { "/images/generations" } else { "/chat/completions" };
+    Ok(Some(AiTarget {
+        url: format!("{}{suffix}", base.trim_end_matches('/')),
+        model: model.trim().to_owned(),
+        api_key: api_key.to_owned(),
+        auth: auth.to_owned(),
+    }))
+}
+
+fn role_model(routes: &Value, role: &str, fallback: &str) -> String {
+    routes["roles"][role]["model"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| routes["roles"][fallback]["model"].as_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn text_model(routes: &Value, role: &str, fallback: &str) -> String {
+    role_model(routes, role, fallback)
+}
+
+fn vision_model(routes: &Value) -> String {
+    role_model(routes, "sma_vision", "")
+}
+
+fn image_model(routes: &Value) -> String {
+    role_model(routes, "sma_image", "")
+}
+
 async fn forward_model(
     mut stream: TcpStream,
-    target: &str,
-    model: &str,
-    api_key: &str,
-    auth: &str,
+    text: &AiTarget,
+    vision: Option<&AiTarget>,
+    image: Option<&AiTarget>,
 ) -> Result<()> {
     let mut buf = vec![0u8; 4 * 1024 * 1024];
     let mut used = 0usize;
@@ -244,7 +292,7 @@ async fn forward_model(
         }
         ensure!(used < buf.len(), "模型网关请求头过大");
     }
-    let headers = String::from_utf8_lossy(&buf[..header_end]);
+    let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
     let length = headers.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(str::trim).and_then(|v| v.parse::<usize>().ok())).context("模型网关缺少长度")?;
     ensure!(length <= buf.len() - header_end, "模型网关请求体过大");
     while used < header_end + length {
@@ -253,13 +301,24 @@ async fn forward_model(
         used += n;
     }
     let mut body: Value = serde_json::from_slice(&buf[header_end..header_end + length])?;
-    body["model"] = json!(model);
-    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(120)).build()?;
-    let mut request = client.post(target).json(&body);
-    if auth == "x-api-key" {
-        request = request.header("x-api-key", api_key);
+    let request_line = headers.lines().next().unwrap_or("");
+    let path = request_line.split_whitespace().nth(1).unwrap_or("");
+    let has_image = body.to_string().contains("\"image_url\"")
+        || body.to_string().contains("\"input_image\"");
+    let selected = if path.contains("/images/generations") {
+        image.context("SMA 图片生成模型未配置")?
+    } else if has_image {
+        vision.unwrap_or(text)
     } else {
-        request = request.bearer_auth(api_key);
+        text
+    };
+    body["model"] = json!(selected.model);
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(120)).build()?;
+    let mut request = client.post(&selected.url).json(&body);
+    if selected.auth == "x-api-key" {
+        request = request.header("x-api-key", &selected.api_key);
+    } else {
+        request = request.bearer_auth(&selected.api_key);
     }
     let response = request.send().await?;
     let status = response.status().as_u16();
@@ -291,7 +350,13 @@ pub async fn run(
                 "sma_run",
                 json!({"taskId":task_id,"device":phone_id,"script":script,"account":account,
                     "params":params,"allow":[],"allowInstall":false,
-                    "gateway":{"url":gateway.url,"token":gateway.token}}),
+                    "gateway":{
+                        "url":gateway.url,
+                        "token":gateway.token,
+                        "textModel":text_model(&routes, "sma_text", "execution_decision"),
+                        "visionModel":vision_model(&routes),
+                        "imageModel":image_model(&routes)
+                    }}),
             )
             .await?;
         let mut state = initial;

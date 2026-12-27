@@ -30,6 +30,7 @@ export function ModelSheet({ cap, st, engine, onSaved, onClose, toast }: {
   onSaved: (v: SettingsView) => void; onClose: () => void; toast: (m: string, bad?: boolean) => void;
 }) {
   const phone = cap.id === "phone";
+  const sma = cap.id.startsWith("sma_");
   const fromFile = engine?.enabled && engine.source === "file";
   const r = cap.route;
   const customs = Object.entries(st.providers).filter(([id, p]) => !p.builtin && !st.catalog.some((b) => b.id === id));
@@ -172,7 +173,7 @@ export function ModelSheet({ cap, st, engine, onSaved, onClose, toast }: {
         <div className="mrow">
           <label>接口协议
             <div className="seg">
-              {(["openai", "anthropic"] as Protocol[]).map((p) => <button key={p} disabled={local && p !== "openai"} className={protocol === p ? "on" : ""} onClick={() => setProtocol(p)}>{p}</button>)}
+              {(["openai", "anthropic"] as Protocol[]).map((p) => <button key={p} disabled={(local || sma) && p !== "openai"} className={protocol === p ? "on" : ""} onClick={() => setProtocol(p)}>{p}</button>)}
             </div>
           </label>
           <label>JSON 输出

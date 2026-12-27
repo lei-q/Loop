@@ -3562,7 +3562,7 @@
         "type": "bool"
       }
     },
-    "sha256": "4b79795ad7bf2a6b0e6e0f7470212ae82bba6eb0b52d195c9ab0cb8935c9a650"
+    "sha256": "6bba5fd2dbdc87b652383ddd04606cdde35f954e6d5fbb3a11878069322d2aba"
   },
   {
     "id": "xhs/base/xhs_video_publisher",

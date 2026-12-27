@@ -65,6 +65,19 @@ impl Work {
 pub struct ModelGateway {
     pub url: String,
     pub token: String,
+    /// Independently selected SMA model ids. The local gateway chooses the
+    /// text or vision target from the request payload.
+    #[serde(default)]
+    pub text_model: String,
+    #[serde(default)]
+    pub vision_model: String,
+    #[serde(default)]
+    pub image_model: String,
+    /// Compatibility with the pre-split gateway payload.
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub vision: bool,
 }
 
 struct Server {
@@ -299,18 +312,35 @@ async fn python(
     }
     let payload = json!({"id":loop_core::runlog::new_id("sma"),"serial":serial,"url":server.url,"systemPort":port,"reuseServer":reuse,"script":job.script,"source":source,"params":job.params,"account":job.account,"spec":job.script.spec(),"expectedHandle":job.expected_handle});
     let config = dir.join("local.json");
-    let gateway_url = gateway.map(|g| g.url.as_str()).unwrap_or("");
+    let gateway_root = gateway
+        .map(|g| g.url.trim_end_matches('/').strip_suffix("/v1").unwrap_or(g.url.trim_end_matches('/')))
+        .unwrap_or("");
+    let gateway_chat_url = if gateway_root.is_empty() { "".into() } else { format!("{gateway_root}/v1") };
     let gateway_token = gateway.map(|g| g.token.as_str()).unwrap_or("");
+    let text_model = gateway
+        .map(|g| if g.text_model.is_empty() { g.model.as_str() } else { g.text_model.as_str() })
+        .unwrap_or("");
+    let vision_model = gateway
+        .map(|g| {
+            if g.vision_model.is_empty() {
+                if g.vision { g.model.as_str() } else { "" }
+            } else { g.vision_model.as_str() }
+        })
+        .unwrap_or("");
+    let image_model = gateway.map(|g| g.image_model.as_str()).unwrap_or("");
     fs::write(
         &config,
         serde_json::to_vec(&json!({
             "RUNTIME_MODE":"local", "NOTIFY_ENABLED":false, "LIVE_BOARD_ALL":false, "PROXY_ENABLED":false,
-            "LLM_TEXT_MODEL_NAME":if gateway.is_some() { "loop-sma-text" } else { "" },
-            "LLM_TEXT_BASE_URL":gateway_url,"LLM_TEXT_API_KEY":gateway_token,
-            "LLM_VISION_MODEL_NAME":if gateway.is_some() { "loop-sma-triage" } else { "" },
-            "LLM_VISION_BASE_URL":gateway_url, "LLM_VISION_API_KEY":gateway_token,
+            "LLM_TEXT_MODEL_NAME":text_model,
+            "LLM_TEXT_BASE_URL":gateway_chat_url,"LLM_TEXT_API_KEY":gateway_token,
+            "LLM_VISION_MODEL_NAME":vision_model,
+            "LLM_VISION_BASE_URL":if vision_model.is_empty() { "" } else { gateway_chat_url.as_str() },
+            "LLM_VISION_API_KEY":if vision_model.is_empty() { "" } else { gateway_token },
             "LLM_TYPESAFE_MODEL_NAME":"", "LLM_TYPESAFE_BASE_URL":"", "LLM_TYPESAFE_API_KEY":"",
-            "IMAGE_GEN_BASE_URL":"", "IMAGE_GEN_API_KEY":"", "IMAGE_GEN_MODEL":"", "LLM_THINKING":"off"
+            "IMAGE_GEN_BASE_URL":if image_model.is_empty() { "" } else { gateway_root },
+            "IMAGE_GEN_API_KEY":if image_model.is_empty() { "" } else { gateway_token },
+            "IMAGE_GEN_MODEL":image_model, "LLM_THINKING":"off"
         }))?,
     )?;
     let mut cmd = Command::new(&rt.python);

@@ -8,8 +8,11 @@ import { IdleLearningCard } from "./IdleLearningCard";
 import { SectionHead } from "../../ui/kit";
 import type { Ctx } from "../../LoopApp";
 
-const primary = ["chat", "phone", "computer", "reply", "caption"] as const;
-const labels = { chat: "对话与规划", phone: "手机操作", computer: "电脑任务", reply: "写回复", caption: "写文案" };
+const primary = ["chat", "phone", "computer", "reply", "caption", "sma_text", "sma_vision", "sma_image"] as const;
+const labels = {
+  chat: "对话与规划", phone: "手机操作", computer: "电脑任务", reply: "写回复", caption: "写文案",
+  sma_text: "SMA 文本与分析", sma_vision: "SMA 视觉识别", sma_image: "SMA 图片生成",
+};
 
 export function General({ ctx }: { ctx: Ctx }) {
   const desktop = getTransport() === tauriTransport;
@@ -111,7 +114,7 @@ export function General({ ctx }: { ctx: Ctx }) {
           {!engine.enabled ? "当前使用兼容执行器。编辑「手机操作」并确认共享后，后续任务改用新引擎。"
             : fromFile ? "开发者设置中的 JSON 优先于「手机操作」模型，数据共享按文件配置执行。"
             : engine.error ? "请重新编辑「手机操作」并确认共享选项。"
-            : `新手机引擎可共享任务和界面文字，${engine.screenshots ? "已允许发送截图" : "不发送截图"}。`}
+            : `新手机引擎可共享任务和界面文字，${engine.screenshots ? "已允许发送截图" : "不发送截图"}。SMA 文本、视觉和图片模型在下方单独设置。`}
           更改不替换正在执行的任务。
         </p>}
         {desktop && st && <div className="row2" style={{ marginTop: 6, fontSize: 12 }}>

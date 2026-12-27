@@ -309,15 +309,36 @@ class XHSPublicOpinion:
     def _open_comment_section(self) -> None:
         """点击评论按钮打开评论区（失败不影响正文采集）。"""
         comment_btn = self.driver.find_element(
-            locators=[(AppiumBy.XPATH, '//android.widget.Button[contains(@content-desc,"评论")]')],
+            # 小红书不同版本给同一个入口返回过 Button、TextView 和普通
+            # ViewGroup。只限定 Button 会在笔记详情页误判为入口不存在。
+            # 优先使用 content-desc，最后才用可见文本兜底，避免把评论正文
+            # 当成入口。
+            locators=[
+                (AppiumBy.XPATH, '//*[contains(@content-desc,"评论")]'),
+                (AppiumBy.XPATH, '//*[contains(@text,"评论")]'),
+            ],
             timeout=5,
             intent=("查找评论区域", "Find comment section"),
-            critical=True,
+            critical=False,
         ).element
         if not comment_btn:
             logger.warning("未找到评论入口", "Comment entry not found")
+            self.driver.record(("查看评论", "find comment section"),
+                               result=("未找到评论入口，跳过评论采集",
+                                       "Comment entry not found, skipped comment collection"),
+                               count=False)
             return
-        comment_btn.click()
+        try:
+            comment_btn.click()
+        except Exception as exc:
+            # 评论区是可选采集项。入口点击失败时继续保留正文和截图，
+            # 让后续 ContentAgent 仍能产出分析结果。
+            logger.warning("打开评论区失败: {}", "Failed to open comment section: {}", exc)
+            self.driver.record(("查看评论", "find comment section"),
+                               result=("评论入口点击失败，跳过评论采集",
+                                       "Comment entry click failed, skipped comment collection"),
+                               count=False)
+            return
         self.driver.random_wait(2, 4)
 
     def _scan_comments(self) -> list:
@@ -460,7 +481,10 @@ class XHSPublicOpinion:
 
     def run_flow(self):
         """主业务流：打开指定文章 → 采集 → 舆情分析 → 输出关键结果。"""
-        self.login_checker.ensure_logged_in()
+        # 当前页续跑是只读采集。详情页通常没有底部「我」入口，不能用
+        # XHSLoginChecker 的首页规则判断登录状态，否则会把正常详情页误报为未登录。
+        if not self.resume_current:
+            self.login_checker.ensure_logged_in()
 
         if not self.resume_current and not self.target_url and not (self.author_user_id and self.article_title):
             logger.error("未配置目标文章", "No target article configured")

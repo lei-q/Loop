@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Capabilities shown in 设置 → 用哪个模型 (id, label, what it is used for, needs images).
-pub const CAPS: [(&str, &str, &str, bool); 6] = [
+pub const CAPS: [(&str, &str, &str, bool); 9] = [
     (
         "locate",
         "看屏幕",
@@ -37,6 +37,24 @@ pub const CAPS: [(&str, &str, &str, bool); 6] = [
         "computer",
         "电脑任务",
         "让 Codex 在限定的电脑工作区里处理文件、脚本和资料",
+        false,
+    ),
+    (
+        "sma_text",
+        "SMA 文本与分析",
+        "SMA 脚本的文案、关键词、回复判断、GEO 和舆情分析",
+        false,
+    ),
+    (
+        "sma_vision",
+        "SMA 视觉识别",
+        "SMA 脚本的语义定位、截图解析、自愈和图文分析",
+        true,
+    ),
+    (
+        "sma_image",
+        "SMA 图片生成",
+        "SMA 脚本生成评论配图和表情包，需要 Images 兼容接口",
         false,
     ),
 ];
@@ -372,6 +390,18 @@ impl Settings {
                 },
             );
         }
+        // SMA 的三类 AI 能力默认沿用现有能力，写入独立副本后即可单独切换。
+        // 生图没有安全的通用默认模型，保持未配置，脚本会退回纯文字。
+        if !self.models.contains_key("sma_text") {
+            if let Some(route) = self.models.get("reply").cloned() {
+                self.models.insert("sma_text".into(), route);
+            }
+        }
+        if !self.models.contains_key("sma_vision") {
+            if let Some(route) = self.route("locate").cloned() {
+                self.models.insert("sma_vision".into(), route);
+            }
+        }
         if self.usd_cny <= 0.0 {
             self.usd_cny = 7.2;
         }
@@ -381,6 +411,8 @@ impl Settings {
     pub fn route(&self, cap: &str) -> Option<&Route> {
         self.models.get(cap).or_else(|| match cap {
             "locate" | "explore" => self.models.get("phone"),
+            "sma_text" => self.models.get("reply"),
+            "sma_vision" => self.models.get("locate").or_else(|| self.models.get("phone")),
             _ => None,
         })
     }
@@ -854,6 +886,20 @@ mod tests {
         );
         s.fill_defaults();
         assert_eq!(s.route("locate").unwrap().model, "alternate");
+    }
+
+    #[test]
+    fn sma_ai_routes_are_independent_defaults() {
+        let mut s = Settings::default();
+        s.fill_defaults();
+        assert_eq!(s.route("sma_text").unwrap().model, s.route("reply").unwrap().model);
+        assert_eq!(s.route("sma_vision").unwrap().model, s.route("locate").unwrap().model);
+        let phone_model = s.route("phone").unwrap().model.clone();
+        s.models.get_mut("sma_vision").unwrap().model = "vision-special".into();
+        assert_eq!(s.route("phone").unwrap().model, phone_model);
+        assert!(CAPS.iter().any(|(id, ..)| *id == "sma_text"));
+        assert!(CAPS.iter().any(|(id, ..)| *id == "sma_vision"));
+        assert!(CAPS.iter().any(|(id, ..)| *id == "sma_image"));
     }
 
     #[test]
