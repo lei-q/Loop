@@ -96,10 +96,15 @@ function restoreLists(root: string, task: TaskSpec) {
   if (corruptLines) throw Error("清单轨迹不完整，请重新核对首屏");
   const perception = new Perception();
   let previous: string | undefined;
+  let errorCode: string | undefined;
   for (const event of events) {
     const list = lists.get(event.subgoal_id?.split("#")[0] ?? "");
     if (!list) continue;
-    if (event.type === "ActionRequested") previous = event.payload.primitive;
+    if (event.type === "ActionRequested") {
+      previous = event.payload.primitive;
+      errorCode = undefined;
+    }
+    if (event.type === "ActionExecuted" && !event.payload.ok) errorCode = event.payload.error_code;
     if (event.type !== "ObservationTaken") continue;
     const frame = event.payload;
     if (!frame.screen_visible || frame.package !== task.targetApp || !frame.tree) continue;
@@ -109,8 +114,9 @@ function restoreLists(root: string, task: TaskSpec) {
     }
     const obs = perception.observe({treeXml:new TextDecoder().decode(bytes),pkg:frame.package,
       activity:frame.activity,screen:frame.screen ?? null,png:null});
-    list.observe(obs, previous, event.seq ?? undefined);
+    list.observe(obs, previous, event.seq ?? undefined, errorCode);
     previous = undefined;
+    errorCode = undefined;
   }
   return lists;
 }

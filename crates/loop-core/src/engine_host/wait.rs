@@ -1,4 +1,4 @@
-use super::{ShadowDevice, focused_editable};
+use super::{ShadowDevice, focused_editable, same_window};
 use crate::{gateway::GateError, phone::Phone, popups};
 use anyhow::{Context, Result, ensure};
 use loop_device::{
@@ -78,7 +78,7 @@ impl Condition {
                 let Some(old) = &previous.tree else {
                     return false;
                 };
-                if previous.foreground != frame.foreground {
+                if !same_window(previous, frame) {
                     return false;
                 }
                 if matches!(self, Self::Stable) {
@@ -177,13 +177,19 @@ impl<P: Phone> ShadowDevice<P> {
             if popups::find(tree, pkg, &[], &[], true).is_some() {
                 break "popup";
             }
-            if self.policy.as_ref().is_some_and(|p| !p.matches_app(pkg)) {
+            // During a cold start either the focus or the tree can still be
+            // the launcher. Poll only across this specific transition.
+            let launching = matches!(&condition, Condition::Package { value }
+                if self.policy.as_ref().is_none_or(|p| p.matches_app(Some(value)))
+                    && [pkg, tree.package()].into_iter().all(|part| part.is_some_and(|name|
+                        name == value || (crate::teach::is_launcher(name) && name != "com.android.systemui"))));
+            if !launching && self.policy.as_ref().is_some_and(|p| !p.matches_app(pkg)) {
                 break "outside_target_app";
             }
-            if tree.package() != pkg {
+            if !launching && tree.package() != pkg {
                 break "tree_unavailable";
             }
-            if condition.matches(&frame, tree, reference.as_ref()) {
+            if tree.package() == pkg && condition.matches(&frame, tree, reference.as_ref()) {
                 if include_frame && super::usable_tree_frame(&frame) {
                     let observation = super::observation_reply(&frame)?;
                     self.last_frame = Some(frame);
@@ -195,7 +201,7 @@ impl<P: Phone> ShadowDevice<P> {
             if matches!(condition, Condition::Stable)
                 || (matches!(condition, Condition::ListUpdated)
                     && reference.as_ref().is_none_or(|previous| {
-                        previous.foreground != frame.foreground || previous.tree.is_none()
+                        !same_window(previous, &frame)
                     }))
             {
                 reference = Some(frame);

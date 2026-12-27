@@ -104,6 +104,21 @@ test("列表卡片缺点赞时，详情页明确显示的点赞数可以补上",
   assert.ok(r.evidence);
 });
 
+test("核对唯一笔记的页头昵称和零赞，排除正文数字及同名评论作者", () => {
+  const request = rankedRequest("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我")!;
+  const list = new RankedResults(request);
+  list.observe(observation([{ title: "山谷露营", author: "", likes: "" }, { title: "水边营地", author: "乙", likes: "1" }]), undefined, 8);
+  const name = { text: "甲", desc: "", resourceId: "com.xingin.xhs:id/nickNameTV", clickable: false, editable: false, focused: false };
+  const detail: Observation = { ...observation([]), activity: ".NoteDetailActivity", texts: ["山谷露营", "今天获赞 99", "点赞 0"],
+    elements: [{ ...name, text: "评论人", bounds: [100, 1300, 550, 1420] }] };
+  list.observe(detail, "act.tap", 12);
+  assert.equal(list.evidence, null);
+  detail.elements!.push({ ...name, bounds: [270, 130, 405, 181] });
+  list.observe(detail, "act.wait", 17);
+  assert.equal(list.evidence, "1. 山谷露营 · 甲 · 0\n2. 水边营地 · 乙 · 1");
+  assert.deepEqual(list.sources[0], { title: 8, likes: 12, author: 17 });
+});
+
 test("详情页标题被截断时也能匹配到对应行并补点赞", () => {
   const request = rankedRequest("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我")!;
   const r = new RankedResults(request);
@@ -125,6 +140,29 @@ test("详情页标题被截断时也能匹配到对应行并补点赞", () => {
   r.observe(detail);
   assert.match(r.progress, /这露营装备够了吗？ #公园微野餐 #一起去露营 · jane · 0/);
   assert.ok(r.evidence);
+});
+
+test("视频笔记可从下方作者栏补昵称，只有点赞按钮时仍缺数字", () => {
+  const list = new RankedResults({ kind: "笔记", limit: 2, query: "露营" });
+  list.observe(observation([{ title: "山谷露营", author: "", likes: "" }]), undefined, 1);
+  list.observe({ ...observation([]), activity: ".DetailFeedActivity", texts: ["山谷露营", "点赞", "收藏0"],
+    elements: [{ text: "拍摄者", desc: "", resourceId: "com.xingin.xhs:id/matrixNickNameView",
+      clickable: false, editable: false, focused: false, bounds: [186, 2127, 522, 2201] }] }, "act.tap", 5);
+  assert.deepEqual(list.sources, [{ title: 1, author: 5 }]);
+  assert.equal(list.progress, "1. 山谷露营 · 拍摄者 · 缺点赞数");
+  const button = (left: number, right: number, text: string, desc: string) => ({
+    bounds: [left, 2428, right, 2560] as [number, number, number, number], text, desc,
+    clickable: true, enabled: true, editable: false, focused: false, labelFromChildren: !!text,
+  });
+  const bar = [button(0, 894, "说点什么...", ""), button(894, 1047, "1", ""),
+    button(1047, 1272, "", "收藏0"), button(1272, 1440, "", "评论 2")];
+  const detail = { ...observation([]), activity: ".DetailFeedActivity", texts: ["山谷露营", "1", "收藏0", "评论 2"] };
+  list.observe({ ...detail, elements: bar.slice(1) }, "act.wait", 6);
+  assert.deepEqual(list.sources, [{ title: 1, author: 5 }]);
+  const content = { ...button(0, 1440, "正文", ""), bounds: [0, 2236, 1440, 2326] as [number, number, number, number] };
+  list.observe({ ...detail, elements: [content, ...bar] }, "act.wait", 7);
+  assert.deepEqual(list.sources[0], { title: 1, author: 5, likes: 7 });
+  assert.equal(list.progress, "1. 山谷露营 · 拍摄者 · 1");
 });
 
 test("驳回时点名缺哪几行、缺什么字段", () => {

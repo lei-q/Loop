@@ -15,11 +15,11 @@ import { ListMerger, type MergedList, type ScreenList } from "./list-merge.ts";
 import { LOOSENING_KINDS } from "../shared/page-kind.ts";
 import { pageFeatures } from "./page-features.ts";
 import { isCaptureScreen } from "../shared/screen-privacy.ts";
-import { SEARCH_TAP_FEEDBACK, profileSearchMismatch, unsafeSearchTap } from "./search-tap.ts";
+import { SEARCH_TAP_FEEDBACK, coveredNoteCard, profileSearchMismatch, unsafeSearchTap } from "./search-tap.ts";
 import { templateOf } from "../knowledge/playbook.ts";
 import type { PageIndex } from "./knowledge-adapters.ts";
 import { knowledgeBaseline } from "../knowledge/app-profile.ts";
-import { navigateTo, searchLanding, type NavigationKnowledge } from "./navigation.ts";
+import { navigateTo, searchLanding, videoResultTab, type NavigationKnowledge } from "./navigation.ts";
 import { recordObservation } from "./observation-record.ts";
 import { gestureAction, gestureEvidence, type Gesture } from "./instant.ts";
 import { hasSearchResults, searchComplete, searchStep, type SearchStop } from "./search-stop.ts";
@@ -208,7 +208,7 @@ export interface PlannerView {
   /** 以往经验：这个页面上对这类任务走过弯路的动作（负向标注），只作提示、不禁止。 */
   hints?: string[];
   /** 上一个动作的执行结果（被守卫拦下或还没执行过时为 null）；失败原因要让规划方知道，否则它只能看画面瞎猜。 */
-  lastExecution: { primitive: string; ok: boolean; error: string | null; screenChanged?: boolean } | null;
+  lastExecution: { primitive: string; ok: boolean; error: string | null; errorCode?: string; screenChanged?: boolean } | null;
   /**
    * 这个子目标里各屏看到过的文字（按首次出现顺序去重，跨尝试保留），子目标要求记住各屏内容时才有。
    * 真机：数列表时只数最后一屏（规划方每步只看到当前画面，看不到已经滑出屏幕的条目）。
@@ -473,6 +473,9 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
     // 页面：activity + 页面标题（不用指纹：滚动后可见行变了，指纹也会变）
     /** 这个子目标里被守卫拦下的点击位置（页面 + 控件范围）：换编号、坐标或标签再点同一个位置都不执行。 */
     const blockedSpots: Array<{ page: string; bounds: [number, number, number, number] }> = [];
+    // Keep misses across tab switches and replans, but only on the exact
+    // same window and screen. A newly available control can still be used.
+    const missedCoordinates = new Map<string, number>();
     const pageKey = (o: Observation) => `${o.package}/${o.activity ?? ""}/${o.list?.page ?? ""}`;
     const transitions: string[] = [];
     let lastCycle: string | undefined;
@@ -554,7 +557,9 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           if (inFeed && previousFeedAt !== undefined) feedElapsed += Math.max(0, now - previousFeedAt);
           previousFeedAt = inFeed ? now : undefined;
         }
-        if (!task.targetApp || task.targetApp === obs.package) ranked?.observe(obs, lastExecution?.primitive, lastObsSeq);
+        if (!task.targetApp || task.targetApp === obs.package) {
+          ranked?.observe(obs, lastExecution?.primitive, lastObsSeq, lastExecution?.errorCode);
+        }
         if (spec.rememberScreens) {
           for (const t of obs.texts) if (seen.size < MAX_SEEN_TEXTS) seen.add(t);
           if (obs.list) {
@@ -786,6 +791,26 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           continue;
         }
         const spot = a.primitive === "act.tap" ? tapSpot(a) : null;
+        if (spot && ranked?.request.kind === "笔记" && coveredNoteCard(obs, spot)) {
+          feedback = "这张笔记的点击位置被顶部搜索栏或分类栏遮住。请先小幅下滑让卡片露出，再按新的控件编号定位。";
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
+            payload: { step: "replan", reason: feedback } });
+          continue;
+        }
+        const coordinatePage = spot && typeof a.args.x === "number" && typeof a.args.y === "number" &&
+            !obs.popup && !obs.popupDismiss && obs.fingerprint && !deps.strictTrial
+          ? createHash("sha256").update(JSON.stringify([obs.windowId, obs.screen, screenSignature(obs)])).digest("hex") : undefined;
+        if (coordinatePage && (missedCoordinates.get(coordinatePage) ?? 0) >= 2) {
+          if (missedCoordinates.get(coordinatePage) === 3) {
+            return finish(deps, rec, "fail", "当前页面多次找不到可核对的点击目标，请检查手机上的入口。", null, stats);
+          }
+          missedCoordinates.set(coordinatePage, 3);
+          recovery = "stuck";
+          feedback = "已跳过重复的无控件坐标。请换用有明确控件的路径，无法核实时报告缺项。";
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
+            payload: { step: "replan", reason: feedback } });
+          continue;
+        }
         if (a.primitive === "act.tap" && profileSearchMismatch(obs, spec.description) &&
             (a.target?.text === "搜索" || a.target?.content_desc === "搜索" || (spot && obs.elements?.some(e =>
               (e.text === "搜索" || e.desc === "搜索") && overlaps(e.bounds,spot))))) {
@@ -1031,7 +1056,30 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         }
         const waitingForResults = spec.search && result.ok && (a.args.searchSubmit ||
           (a.primitive === "act.deeplink" && a.args.destination === "search_results"));
-        if (waitingForResults && spec.search) {
+        const query = ranked?.request.query;
+        let confirmedList = false;
+        if (result.ok && ranked?.request.kind === "视频" && query && obs.package === task.targetApp && submittedSearch(a, obs, query)) {
+          // Search can show cached cards under the correct keyword and selected
+          // tab. Confirm the leading card before preserving the first N rows.
+          const leadingCard = (frame: Observation) => {
+            const list = frame.rankedScreen;
+            const tab = videoResultTab(frame, query);
+            if (!list || list.missingTitle || (tab !== "综合" && tab !== "视频")) return;
+            const first = list.rows[0];
+            return first?.title && JSON.stringify([frame.windowId, tab, first.title, first.author]);
+          };
+          let previous = leadingCard(rawAfter);
+          for (const delay of [180, 300, 500]) {
+            if (rawAfter.package !== obs.package || !await reread(delay)) break;
+            const identity = leadingCard(rawAfter);
+            if (identity && identity === previous) {
+              confirmedList = true;
+              break;
+            }
+            previous = identity;
+          }
+          if (!confirmedList) feedback = "尚未核实搜索结果首屏，请核对关键词、分类和列表刷新状态。";
+        } else if (waitingForResults && spec.search) {
           for (const delay of [80, 150, 250, 400, 600]) {
             if (hasSearchResults(rawAfter, spec.search) || rawAfter.package !== spec.search.app || !await reread(delay)) break;
           }
@@ -1055,7 +1103,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
             }
           }
         }
-        if (!waitingForResults && result.ok && a.primitive === "act.deeplink" && a.args["destination"]) {
+        if (!waitingForResults && !confirmedList && result.ok && a.primitive === "act.deeplink" && a.args["destination"]) {
           for (let i = 0; i < 2 && !searchLanding(a.args, rawAfter); i++) {
             if (rawAfter.package !== a.args["package"] || !await reread(350)) break;
           }
@@ -1067,7 +1115,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         }
         const changed = spec.gesture ? !!gestureEvidence(spec.gesture, a, obs, rawAfter) : screenSignature(rawAfter) !== before;
         // 画面是否变化也要让规划方知道：真机上滑到底后它不知道“没变化”，一直滑到被判卡死
-        lastExecution = { primitive: a.primitive, ok: result.ok, error: result.error, screenChanged: changed };
+        lastExecution = { primitive: a.primitive, ok: result.ok, error: result.error, errorCode: result.errorCode, screenChanged: changed };
         // 这一步没做成：下一屏要是盖着广告 / 更新提示，可以顺手关掉一次
         dismissAllowed = !result.ok;
         const exe = rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
@@ -1076,6 +1124,18 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         const after = enrich(rawAfter, sgId);
         if (isCaptureScreen(after)) return finish(deps, rec, "fail", "capture_screen_blocked", null, stats);
         carried = after;
+        if (coordinatePage && !result.ok && result.errorCode === "no_tappable_node" && !changed && obs.windowId === after.windowId) {
+          const misses = (missedCoordinates.get(coordinatePage) ?? 0) + 1;
+          missedCoordinates.set(coordinatePage, misses);
+          feedback = "该坐标没有可核对的控件，未点击。请用当前控件编号或文字定位，或换一个可验证的入口。";
+          if (obs.package === "com.ss.android.ugc.aweme" && obs.activity?.endsWith(".SearchResultActivity") &&
+              spec.description.includes("主页")) {
+            feedback += "若任务允许打开作品，可先核实目标账号的作品，再从该作品的同名作者入口进入主页。不要点击关注按钮。";
+          }
+          if (misses >= 2) recovery = "stuck";
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
+            payload: { step: "replan", reason: feedback } });
+        }
         const t = a.target;
         trail.push({ primitive: a.primitive, args: a.args, label: t ? (t.text ?? t.content_desc ?? t.label ?? null) : null, ok: result.ok, screenChanged: changed, textsAfter: after.texts, itemsAfter: after.list?.items.map((x) => x.title) ?? [] });
         const leak = detectLeak({ input, ctx, decision, textsBefore: obs.texts, textsAfter: [...observedTexts] });
@@ -1387,6 +1447,14 @@ async function verifyEdit(
       return current;
   }
   return null;
+}
+
+function submittedSearch(action: PlannedAction, obs: Observation, query: string): boolean {
+  if (obs.package !== "com.ss.android.ugc.aweme") return false;
+  if (action.primitive === "act.deeplink") return action.args.destination === "search_results" && action.args.keyword === query;
+  if (obs.composerText !== query) return false;
+  if (action.primitive === "act.key") return action.args.key === "ENTER";
+  return action.primitive === "act.tap" && (action.target?.text ?? action.target?.content_desc) === "搜索";
 }
 
 function sameCommitTarget(action: PlannedAction, current: Observation): boolean {

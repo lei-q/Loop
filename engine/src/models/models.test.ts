@@ -546,6 +546,21 @@ test("清单回滑仍断档时交还规划器，明确限制滑动时不自动�
   }
 });
 
+test("顶部残卡仅在作者和赞唯一匹配、上一屏末项完整重现时接续", async () => {
+  const { RankedResults } = await import("../execution/ranked-results.ts");
+  const frame = (cards: string) => rankedPhone([resultHeader() + cards], "com.ss.android.ugc.aweme", ".SearchResultActivity").observe();
+  const partial = '<node clickable="true" bounds="[550,200][1060,330]"><node resource-id="app:id/--" text="甲"/><node content-desc="未点赞，喜欢1，按钮"/></node>';
+  const tail = card("山顶", 10, "乙", "2");
+  const next = card("湖边", 550, "丙", "3");
+  for (const [author, overlap] of [["甲", true], ["丁", true], ["甲", false]] as const) {
+    const list = new RankedResults({ kind: "视频", limit: 3, query: "露营" });
+    list.observe(await frame(card("首条", 10, author, "1") + tail), undefined, 3);
+    list.observe(await frame(partial + (overlap ? tail : "") + next), "act.swipe", 7);
+    assert.equal(!!list.evidence, author === "甲" && overlap);
+    if (list.evidence) assert.deepEqual(list.sources.map(r => r.title), [3, 3, 7]);
+  }
+});
+
 test("双列视频顶部只剩作者和点赞数的无标题卡片不能由后面的卡片补位", async () => {
   const first = card("山顶", 10, "甲", "1");
   const partial = '<node clickable="true" bounds="[550,200][1060,330]"><node resource-id="app:id/--" text="乙"/><node content-desc="未点赞，喜欢2，按钮"/></node>';
@@ -575,6 +590,7 @@ test("小红书：只从当屏卡片补截图字段，跨屏保留零赞，不�
   const result = await run(phone, client, rankedTask("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我"));
   assert.equal(result.claims[0]?.evidence, "1. 山谷 · 甲 · 0\n2. 大海 · 乙 · 1.5万");
   assert.match(JSON.stringify(client.requests[1]!.parts), /山谷 · 甲 · 0/);
+  assert.ok(Math.abs(Number(phone.swipes[0]!.y1) - Number(phone.swipes[0]!.y2)) < phone.screen.height * 0.18);
 });
 
 test("首条缺字段时拒绝后续结果凑数；反复滑动不同画面、清单无新增时停止", async () => {
@@ -588,6 +604,51 @@ test("首条缺字段时拒绝后续结果凑数；反复滑动不同画面、�
   assert.equal(r.claims.length, 0);
   assert.ok(phone.swipes.length > 0 && phone.swipes.length <= 3);
   assert.match(r.reason, /清单无新增/);
+});
+
+test("抖音提交搜索后先核对刷新后的首卡再生成清单，期间只读屏", async () => {
+  const app = "com.ss.android.ugc.aweme";
+  const header = resultHeader();
+  const before = header + '<node text="搜索" clickable="true" bounds="[910,10][1070,120]"/>';
+  const cached = header + card("缓存一", 10, "甲", "1") + card("缓存二", 550, "乙", "2");
+  const fresh = header + card("首条", 10, "丙", "3") + card("第二条", 550, "丁", "4");
+  const frames = [before, cached, fresh, fresh];
+  const phone = new Phone();
+  phone.observe = () => rankedPhone([frames.shift()!], app, ".SearchResultActivity").observe();
+  const client = new FakeClient(['{"action":"tap","locator":{"text":"搜索"}}', '{"action":"done"}']);
+  const task = rankedTask("搜「露营」，把前两个视频的标题、作者、点赞数整理给我");
+  task.targetApp = app;
+  const result = await run(phone, client, task);
+  assert.equal(result.claims[0]?.evidence, "1. 首条 · 丙 · 3\n2. 第二条 · 丁 · 4");
+  assert.deepEqual(phone.executed, ["act.tap"]);
+  assert.equal(frames.length, 0);
+  assert.equal(client.requests.length, 2);
+});
+
+test("首屏缓存整体刷新，旧点按被拒后重建清单，滑过之后仍须首尾相连", async () => {
+  const { RankedResults } = await import("../execution/ranked-results.ts");
+  const frame = (cards: string, header = resultHeader()) =>
+    rankedPhone([header + cards], "com.ss.android.ugc.aweme", ".SearchResultActivity").observe();
+  const cached = await frame(card("缓存", 10, "甲", "1"));
+  const fresh = await frame(card("新首条", 10, "乙", "2") + card("第二条", 550, "丙", "3"));
+  for (const error of ["page_changed", "element_stale", "no_tappable_node", undefined]) {
+    const list = new RankedResults({ kind: "视频", limit: 2, query: "露营" });
+    list.observe(cached, undefined, 34);
+    list.observe(fresh, "act.tap", 39, error);
+    if (error === "page_changed" || error === "element_stale") {
+      assert.equal(list.evidence, "1. 新首条 · 乙 · 2\n2. 第二条 · 丙 · 3");
+      assert.deepEqual(list.sources.map(row => row.title), [39, 39]);
+    } else {
+      assert.equal(list.evidence, null);
+    }
+  }
+  const scrolled = new RankedResults({ kind: "视频", limit: 2, query: "露营" });
+  scrolled.observe(cached, undefined, 34);
+  scrolled.observe(fresh, "act.swipe", 39);
+  scrolled.observe(fresh, "act.tap", 44, "page_changed");
+  scrolled.observe(fresh, "act.wait", 49);
+  assert.equal(scrolled.evidence, null);
+  assert.equal(scrolled.needsOverlap, true);
 });
 
 test("等待搜索结果刷新时不能把两版首屏拼在一起", async () => {

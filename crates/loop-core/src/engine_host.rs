@@ -320,6 +320,11 @@ impl<P: Phone> ShadowDevice<P> {
                     if mode == ObserveMode::Tree && !usable_tree_frame(&frame) {
                         frame = self.gateway.observe(ObserveMode::Both).await?;
                     }
+                    if batch && frame.tree.as_ref().and_then(|tree| tree.package()).zip(frame.foreground_package())
+                        .is_some_and(|(tree, focus)| tree != focus && (crate::teach::is_launcher(tree) || crate::teach::is_launcher(focus))) {
+                        last = anyhow::anyhow!("桌面与应用正在切换，请重新读屏");
+                        continue;
+                    }
                     let usable = frame.tree.as_ref().is_some_and(|tree| {
                         !tree.nodes.is_empty() && tree.nodes.iter().all(|node| !node.password)
                     });
@@ -3388,6 +3393,32 @@ mod tests {
         let result = device.request("device.waitUntil", &request).await?;
         assert_eq!(result["status"], "tree_unavailable");
         assert!(device.last_frame.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn launch_wait_requires_both_focus_and_tree_on_the_requested_app() -> Result<()> {
+        let dir = TestDir::new();
+        let tree = |pkg: &str| format!(r#"<hierarchy display-width="720" display-height="1280"><node package="{pkg}" bounds="[0,0][720,1280]"/></hierarchy>"#);
+        let phone = crate::gateway::tests::FakePhone::new(&[tree("com.android.launcher3")]);
+        phone.focus("com.android.launcher3/.Home");
+        let mut device = ShadowDevice::new(&phone, Takeover::default(), "launch".into(), &dir.0.join("audit"))?;
+        device.policy = Some(ShadowPolicy::batch("com.example"));
+        let request = json!({"deviceId":"fake","runId":"launch","timeoutMs":2000,"returnFrame":true,
+            "condition":{"kind":"package","value":"com.example"}});
+        let load = async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            phone.focus("com.example/.Main");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            phone.show(tree("com.example"));
+        };
+        let (result, _) = tokio::join!(device.request("device.waitUntil", &request), load);
+        let result = result?;
+        assert_eq!(result["status"], "matched");
+        assert_eq!(result["observation"]["treeXml"], tree("com.example"));
+        phone.focus("com.other/.Main");
+        assert_eq!(device.request("device.waitUntil", &request).await?["status"], "outside_target_app");
+        assert!(phone.actions.lock().unwrap().is_empty());
         Ok(())
     }
 

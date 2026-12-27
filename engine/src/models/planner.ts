@@ -515,10 +515,10 @@ export function toStep(d: Decision, obs: Observation, elements: readonly ScreenE
       return act("act.launch", { package: d.package }, null, "");
     case "swipe": {
       if (!d.direction) return "swipe 需要 direction";
-      const rankedVideo = view.ranked?.request.kind === "视频" && obs.rankedScreen?.kind === "视频" &&
+      const rankedCards = view.ranked && view.ranked.request.kind !== "评论" && obs.rankedScreen?.kind === view.ranked.request.kind &&
         (d.direction === "up" || d.direction === "down");
-      const args = swipePixels({ direction: d.direction, ratio: rankedVideo ? 0.28 : 1 }, obs.screen ?? { width: 1080, height: 2400 });
-      if (args && rankedVideo) args.durationMs = 850;
+      const args = swipePixels({ direction: d.direction, ratio: rankedCards ? 0.28 : 1 }, obs.screen ?? { width: 1080, height: 2400 });
+      if (args && rankedCards) args.durationMs = 850;
       return args ? act("act.swipe", args, null, "") : "屏幕尺寸不足以滑动";
     }
     case "scroll":

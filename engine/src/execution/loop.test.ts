@@ -268,6 +268,30 @@ test("小红书全局搜索不误用个人页的同名搜索，明确搜索个�
   }
 });
 
+test("小红书笔记中心被固定分类栏遮挡时不点，重新定位露出的卡片", async () => {
+  const phone = new FakePhone();
+  const read = phone.observe.bind(phone);
+  phone.observe = async () => ({ ...await read(), activity: ".GlobalSearchActivity", screen: { width: 1440, height: 2560 },
+    rankedScreen: { kind: "笔记", rows: [{ title: "露营装备", author: "", likes: "" }] },
+    elements: [{ text: "", desc: "", clickable: false, editable: false, focused: false, scrollable: true, bounds: [12, 228, 1144, 360] }] });
+  const attempted: number[] = [];
+  phone.execute = async (_, __, target) => {
+    attempted.push(target!.bounds![1]);
+    return { ok: true, error: null };
+  };
+  let calls = 0;
+  const planner: Planner = { async next(view) {
+    if (attempted.length) return { kind: "give_up", reason: "核对结束" };
+    if (calls++) assert.match(view.feedback ?? "", /遮住/);
+    return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, targetKey: null, inverse: null,
+      target: { bounds: calls === 1 ? [15, 72, 713, 434] : [15, 449, 713, 1266] } } };
+  } };
+  const goal = "读取前两篇笔记的标题、作者和点赞数";
+  await runTask(deps(phone, planner), { ...replyTask("covered-card"), taskText: goal,
+    subgoals: [{ id: "task", description: goal, acceptanceRules: [], accept: () => false, plannerMayAccept: true }] });
+  assert.deepEqual(attempted, [449]);
+});
+
 test("小红书搜索入口等待聚焦后结束，公共技能与普通点击读取相同帧数", async () => {
   for (const via of [false, true]) {
     const phone = new FakePhone();
@@ -1251,6 +1275,33 @@ describe("运行级硬预算（P1-9）", () => {
 });
 
 describe("手机委托的无进展保护", () => {
+  test("同屏多次坐标无控件时换路，仍允许点按已定位控件和新页面", async () => {
+    for (const next of ["coordinate", "control", "new-page"]) {
+      const phone = new FakePhone();
+      const read = phone.observe.bind(phone);
+      phone.observe = async () => ({ ...await read(), windowId: next === "new-page" && phone.executions >= 2 ? 2 : 1 });
+      phone.execute = async () => {
+        phone.executions++;
+        return phone.executions <= 2 ? { ok: false, error: "找不到目标", errorCode: "no_tappable_node" } : { ok: true, error: null };
+      };
+      const planner: Planner = { async next(view) {
+        if (phone.executions === 3) return { kind: "claim_done", evidence: "已到达" };
+        if (phone.executions === 2 && next !== "new-page") {
+          assert.equal(view.recovery, "stuck");
+          assert.match(view.feedback ?? "", /控件编号|无控件坐标/);
+        }
+        const named = phone.executions === 2 && next === "control";
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1",
+          args: named ? {} : { x: 100 + phone.executions, y: 200 }, target: named ? tap("详情") : null,
+          targetKey: null, inverse: null } };
+      } };
+      const result = await runTask(deps(phone, planner), { ...replyTask("missing-" + next),
+        subgoals: [{ id: "task", description: "查看详情", acceptanceRules: [], accept: () => false, plannerMayAccept: true }] });
+      assert.equal(phone.executions, next === "coordinate" ? 2 : 3);
+      assert.equal(result.outcome, next === "coordinate" ? "fail" : "success");
+    }
+  });
+
   test("两页反复往返会要求换路，连续获取新记录时继续", async () => {
     for (const fresh of [false, true]) {
       const phone = new FakePhone();

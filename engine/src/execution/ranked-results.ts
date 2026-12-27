@@ -55,6 +55,23 @@ export function checkRanked(request: RankedRequest, claim: string): string | nul
 }
 
 const LIKE_COUNT = /^\d+(?:\.\d+)?[万亿wW]?\+?$/;
+
+/** 视频笔记的点赞数字可能只有文字。仅接受底部完整的评论输入、
+ * 点赞、收藏、评论四个相邻控件，缺数字时不推断为零。 */
+function videoLikes(obs: Observation): string | undefined {
+  if (!obs.screen || obs.package !== "com.xingin.xhs" || !obs.activity?.endsWith(".DetailFeedActivity")) return;
+  const { width, height } = obs.screen;
+  const bar = (obs.elements ?? []).filter(e => e.enabled !== false && e.clickable &&
+    e.bounds[1] > height * 0.85 && e.bounds[3] === height)
+    .sort((a, b) => a.bounds[0] - b.bounds[0]);
+  const [editor, likes, saves, comments] = bar;
+  if (bar.length !== 4 || !editor || !likes || !saves || !comments || !editor.text.startsWith("说点什么") ||
+      !likes.labelFromChildren || likes.desc || !LIKE_COUNT.test(likes.text) ||
+      !/^收藏\s*\d/.test(saves.desc) || !/^评论\s*\d/.test(comments.desc)) return;
+  if (editor.bounds[0] !== 0 || comments.bounds[2] !== width || !bar.every((e, i) =>
+    e.bounds[1] === likes.bounds[1] && e.bounds[3] === likes.bounds[3] && (!i || e.bounds[0] === bar[i - 1]!.bounds[2]))) return;
+  return likes.text;
+}
 const completeText = (s: string) => !!s && !/^(?:未知|不详|未显示|未获取|缺作者|缺点赞数|[-—?？]+)$|…$|\.{3}$|已截断/.test(s);
 
 /** 每个子目标独立持有，重试沿用首见次序。满额后只允许补缺，不置换任何一行。 */
@@ -84,6 +101,7 @@ export class RankedResults {
   private readonly screenLikes = new Map<number, string>();
   private sawCards = false;
   private gap = false;
+  private scrolled = false;
 
   get needsEvidence(): boolean {
     return this.sawCards && !this.evidence;
@@ -93,13 +111,14 @@ export class RankedResults {
     this.request = request;
   }
 
-  observe(obs: Observation, previousPrimitive?: string, seq?: number): void {
+  observe(obs: Observation, previousPrimitive?: string, seq?: number, errorCode?: string): void {
     this.frame = seq;
+    if (previousPrimitive === "act.swipe" && this.rows.length) this.scrolled = true;
     this.visible.clear();
     this.screenLikes.clear();
     this.currentTab = undefined;
     // 笔记详情页：列表卡片上没有的字段（常见是点赞数只有「赞」），从这条笔记的详情补。
-    if (/NoteDetail/i.test(obs.activity ?? "")) {
+    if (/NoteDetail/i.test(obs.activity ?? "") || (obs.package === "com.xingin.xhs" && obs.activity?.endsWith(".DetailFeedActivity"))) {
       if (!this.page?.startsWith(obs.package + "/")) return;
       this.fillFromDetail(obs);
       return;
@@ -122,22 +141,35 @@ export class RankedResults {
       if (this.initialTab && this.currentTab !== this.initialTab) return;
     }
     const sameCard = (a: RankedRow, b: RankedRow) => a.title === b.title && (!a.author || !b.author || a.author === b.author);
-    const overlap = screen.rows.some(row => this.rows.some(existing => sameCard(existing, row)));
+    const head = screen.clippedHead;
+    const priorTail = this.rows.at(-1);
+    // A clipped card alone cannot establish continuity. Also require the
+    // previous tail in full, following that uniquely matched earlier card.
+    const connectedHead = head && priorTail && this.verifiedVideoList &&
+      this.rows.filter(r => r.author === head.author && r.likes === head.likes).length === 1 &&
+      this.rows.some(r => r !== priorTail && r.author === head.author && r.likes === head.likes) &&
+      head.following.some(r => sameCard(priorTail, r) && r.author && r.author === priorTail.author);
+    const rows = connectedHead ? head.following : screen.rows;
+    const overlap = rows.some(row => this.rows.some(existing => sameCard(existing, row)));
     if (this.rows.length && !overlap) {
       if (screen.kind === "评论") return;
-      // 搜索加载过程中可能先展示缓存结果：首次滑动前原地等待，整屏已换，重建首屏。
-      if (previousPrimitive === "act.wait" && this.lastSwipe === null && !screen.missingTitle) {
+      // 搜索初帧可能来自缓存。宿主明确拒绝失效点按时，用户仍在原位，
+      // 仅在同词同分类的首屏整批刷新后重建，滑动后仍须核对上一屏末项。
+      const staleTap = previousPrimitive === "act.tap" && (errorCode === "page_changed" || errorCode === "element_stale");
+      const refreshed = previousPrimitive === "act.wait" || (staleTap && page === this.page && this.verifiedVideoList);
+      if (refreshed && !this.scrolled && !screen.missingTitle && screen.rows.length) {
         this.rows.length = 0;
         this.rowSources.clear();
+        this.initialTab = this.currentTab;
       }
     }
     // 双列视频底部往往仅有封面，滑动后须再看到上一屏末项，才能按顺序追加。
     const tail = this.rows.at(-1);
     const video = screen.kind === "视频";
     let connected = !video || !tail;
-    this.gap = !!screen.missingTitle;
+    this.gap = !!screen.missingTitle && !connectedHead;
     this.page = page;
-    for (const row of screen.rows) {
+    for (const row of rows) {
       const matches = this.rows.filter(r => sameCard(r, row));
       if (matches.length === 1) {
         const existing = matches[0]!;
@@ -194,12 +226,18 @@ export class RankedResults {
     }
   }
 
-  /** 详情页明确显示的点赞数，补到标题匹配、还缺点赞的那一条上。 */
+  /** 详情页只为唯一匹配的卡片补缺，不能用评论作者或正文里的数字补卡片。 */
   private fillFromDetail(obs: Observation): void {
+    if (this.request.kind !== "笔记" || obs.popup || obs.popupDismiss || obs.captureBlocked) return;
     const texts = obs.texts ?? [];
-    const all = [...texts, ...(obs.elements ?? []).flatMap((e) => [e.text, e.desc])];
-    const like = all.map((t) => t.match(/(?:点赞|赞)[：:，,]?\s*(\d[\d.]*[万亿wW]?\+?)/)?.[1]).find(Boolean);
-    if (!like) return;
+    const elements = obs.elements ?? [];
+    const all = [...texts, ...elements.flatMap((e) => [e.text, e.desc])];
+    const likeCounts = new Set(all.flatMap(t => {
+      const match = t.trim().match(/^(?:点赞|赞)[：:，,]?\s*(\d[\d.]*[万亿wW]?\+?)$/);
+      return match ? [match[1]!] : [];
+    }));
+    const videoCount = videoLikes(obs);
+    if (videoCount) likeCounts.add(videoCount);
     // 详情页的标题常常是截断的（「这露营装备够了吗？」），清单里还带话题和空格；按去空白/井号后的前 8 字匹配。
     const key = (s: string) => s.replace(/[#＃\s]+/g, "").slice(0, 8);
     const matches = this.rows.filter((r) => {
@@ -207,11 +245,20 @@ export class RankedResults {
       const k = key(r.title);
       return k.length >= 4 && texts.some((t) => t.length >= 4 && (key(t).startsWith(k) || k.startsWith(key(t))));
     });
-    const row = matches.length === 1 ? matches[0] : undefined;
-    if (row && !row.likes) {
-      row.likes = like;
-      this.markSources(row);
+    if (matches.length !== 1) return;
+    const row = matches[0]!;
+    const video = obs.activity?.endsWith(".DetailFeedActivity");
+    const authors = elements.filter(e => !e.labelFromChildren && e.enabled !== false && completeText(e.text.trim()) &&
+      e.bounds[1] >= 0 && obs.screen && (video
+        ? e.resourceId === "com.xingin.xhs:id/matrixNickNameView" && e.bounds[1] > obs.screen.height / 2
+        : e.resourceId === "com.xingin.xhs:id/nickNameTV" && e.bounds[3] <= obs.screen.height / 5));
+    if (authors.length === 1 && obs.package === "com.xingin.xhs") {
+      const author = authors[0]!.text.trim();
+      if (row.author && row.author !== author) return;
+      row.author ||= author;
     }
+    if (likeCounts.size === 1) row.likes ||= [...likeCounts][0]!;
+    this.markSources(row);
   }
 
   /** 还缺字段的行（给规划方点名用）。 */

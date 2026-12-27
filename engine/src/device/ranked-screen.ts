@@ -11,6 +11,8 @@ export interface RankedScreen {
   rows: RankedRow[];
   /** 只看见作者和赞、标题已滑出屏幕的卡片。后续条目不能越过它。 */
   missingTitle?: boolean;
+  /** 顶部唯一一张仅剩作者与赞数的旧卡片，其后的完整行仍需与上屏末项衔接。 */
+  clippedHead?: { author: string; likes: string; following: RankedRow[] };
 }
 
 const clean = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -83,6 +85,7 @@ export function rankedScreen(nodes: readonly UiNode[], pkg: string, width: numbe
     }
   }
   const cards: { x: number; y: number; row: RankedRow }[] = [];
+  const covers: { x: number; y: number }[] = [];
   nodes.forEach((node, i) => {
     if (!node.clickable || !node.bounds || node.password || (node.packageName && node.packageName !== pkg)) return;
     const [x, y, right, bottom] = node.bounds;
@@ -91,12 +94,29 @@ export function rankedScreen(nodes: readonly UiNode[], pkg: string, width: numbe
     const title = video ? parts.find((c) => c.resourceId.endsWith("/desc")) : parts.find((c) => c.text && c.bounds && c.bounds[2] - c.bounds[0] > width * 0.35);
     const author = parts.find((c) => c.resourceId.endsWith("/--"))?.text ?? "";
     const likes = parts.map((c) => c.contentDesc.match(/喜欢([\d.]+[万亿wW]?\+?)[，,]/)?.[1]).find(Boolean) ?? "";
-    if (!title?.text.trim() && !(video && author && likes)) return;
+    if (!title?.text.trim() && !(video && author && likes)) {
+      // A short right-hand video can expose its title before the taller
+      // left-hand card on the same row. Keep the empty cover's place.
+      if (video && node.resourceId.endsWith("/drk") && parts.some(c => c.resourceId.endsWith("/rat"))) {
+        covers.push({ x, y });
+      }
+      return;
+    }
     cards.push({ x, y, row: { title: clean(title?.text ?? ""), author: clean(author), likes } });
   });
   if (!cards.length) return;
   cards.sort((a, b) => a.y - b.y || a.x - b.x);
+  const hidden = cards.findIndex(card => covers.some(cover => cover.y < card.y ||
+    (cover.y === card.y && cover.x < card.x)));
+  if (hidden >= 0) cards.length = hidden;
   const gap = cards.findIndex(card => !card.row.title);
-  if (gap >= 0) return { kind: "视频", rows: cards.slice(0, gap).map(card => card.row), missingTitle: true };
+  if (gap >= 0) {
+    const result: RankedScreen = { kind: "视频", rows: cards.slice(0, gap).map(card => card.row), missingTitle: true };
+    if (gap === 0 && cards.length > 1 && cards.slice(1).every(card => card.row.title)) {
+      const { author, likes } = cards[0]!.row;
+      result.clippedHead = { author, likes, following: cards.slice(1).map(card => card.row) };
+    }
+    return result;
+  }
   return { kind: video ? "视频" : "笔记", rows: cards.map((c) => c.row) };
 }
