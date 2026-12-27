@@ -787,6 +787,9 @@ export class Engine {
     const rulebook = origin === "shadow" ? this.rulebook!.forShadowRun() : this.rulebook!;
     const manifest = this.hello!.primitiveManifest;
     const observable = new RpcObserver(this.endpoint, deviceId, runId, manifest, this.hooks.rpcTimeoutMs);
+    observable.allowVision = !!this.models?.consent.screenshots &&
+      [this.models.roles.execution_decision ?? this.models.roles.default, this.models.roles.advisor, this.models.roles.fallback,
+        this.models.roles.judging].some(role => role?.vision);
     const executor = new RpcExecutor(this.endpoint, deviceId, runId, manifest, observable, this.hooks.rpcTimeoutMs);
     const gateway = new PrimitiveGateway(
       new GuardService({ rulebook, manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 1000 }),
@@ -1572,6 +1575,15 @@ class RpcObserver implements Observer {
   lastSeen: string[] = [];
 
   preferTree = false;
+  allowVision = false;
+  private needsImage = false;
+
+  requireVision(): boolean {
+    if (!this.allowVision || !this.needsImage) return false;
+    this.preferTree = false;
+    this.needsImage = false;
+    return true;
+  }
   private readonly treeFrames: boolean;
   private readonly runId: string;
   readonly waitFor?: Observer["waitFor"];
@@ -1607,12 +1619,14 @@ class RpcObserver implements Observer {
     const raw = await this.endpoint.request("device.waitUntil", payload, timeoutMs + 1500);
     assertMessage("device.waitUntil.result", raw);
     const { status, ms, polls, observation } = raw as { status: string; ms: number; polls: number; observation?: unknown };
+    this.needsImage = !!observation;
     return { status, ms, polls, observation: observation ? this.parse(observation, started) : undefined };
   }
 
   async observe(): Promise<Observation> {
     const started = performance.now();
     const mode = this.preferTree && this.treeFrames ? "tree" : "both";
+    this.needsImage = mode === "tree";
     const raw = await this.endpoint.request("device.observe", { deviceId: this.deviceId, mode }, this.timeoutMs);
     return this.parse(raw, started);
   }
@@ -1709,6 +1723,7 @@ class RpcExecutor implements Executor {
       ...(r.ms !== undefined ? { ms: r.ms } : {}),
       ...(r.preflightMs !== undefined ? { preflightMs: r.preflightMs } : {}),
       ...(r.dispatchAtMs !== undefined ? { dispatchAtMs: r.dispatchAtMs } : {}),
+      ...(r.firstChangeMs !== undefined ? { firstChangeMs: r.firstChangeMs } : {}),
       ...(r.via ? { via: r.via } : {}),
       ...(r.notes?.length ? { notes: r.notes } : {}),
       ...(r.gate ? { gate: r.gate } : {}),

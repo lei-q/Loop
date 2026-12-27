@@ -26,7 +26,7 @@ function listenOnce(
   volume: (level: number) => void,
   started: () => void,
   ended: () => void,
-): Promise<string> {
+): Promise<{ text: string; complete: boolean }> {
   if (isTauri() && /Win/.test(navigator.platform)) {
     const stop = () => void invoke("desktop_stop_listening", { id }).catch(() => {});
     signal.addEventListener("abort", stop, { once: true });
@@ -36,7 +36,9 @@ function listenOnce(
       volume(value / 100);
       if (value >= 10) { started(); ended(); }
     };
-    return invoke<string>("desktop_listen", { id, level }).finally(() => signal.removeEventListener("abort", stop));
+    return invoke<string>("desktop_listen", { id, level })
+      .then(text => ({ text, complete: true }))
+      .finally(() => signal.removeEventListener("abort", stop));
   }
   const web = window as SpeechWindow;
   const Recognizer = web.SpeechRecognition ?? web.webkitSpeechRecognition;
@@ -48,20 +50,17 @@ function listenOnce(
     recognizer.continuous = false;
     const abort = () => recognizer.abort();
     signal.addEventListener("abort", abort, { once: true });
-    let result = "";
+    let result = { text: "", complete: false };
     recognizer.onspeechstart = started;
     recognizer.onspeechend = ended;
     recognizer.onresult = (event) => {
       if (signal.aborted) return;
       const parts = Array.from(event.results);
-      interim(parts.map((r) => r[0].transcript).join(""));
-      result = parts
-        .filter((r) => r.isFinal)
-        .map((r) => r[0].transcript)
-        .join("");
+      result = { text: parts.map(r => r[0].transcript).join(""), complete: parts.every(r => r.isFinal) };
+      interim(result.text);
     };
     recognizer.onerror = ({ error }) => {
-      if (error === "no-speech" || signal.aborted) resolve("");
+      if (error === "no-speech" || signal.aborted) resolve({ text: "", complete: false });
       else reject(Error(error === "not-allowed" ? "未获得麦克风权限，请检查系统设置" : "听写失败 · " + error));
     };
     recognizer.onend = () => {
@@ -124,11 +123,13 @@ export function useDictation(receive: (text: string, send: boolean, timing: Spee
         if (signal.aborted) break;
         setLevel(0);
         setInterim("");
-        const command = utterance(result, continuous);
+        const command = utterance(result.text, continuous);
         if (command.type === "stop") break;
-        if (command.type !== "ignore" && command.text) handlers.current.receive(command.text, command.type === "send", { speechEndMs, recognizedMs: Date.now() });
-        if (!continuous && !result) handlers.current.notify("没有听清，请再试一次");
-        if (continuous) await new Promise((done) => setTimeout(done, result ? 60 : 350));
+        if (command.type !== "ignore" && command.text) {
+          handlers.current.receive(command.text, result.complete && command.type === "send", { speechEndMs, recognizedMs: Date.now() });
+        }
+        if (!continuous && !result.text) handlers.current.notify("没有听清，请再试一次");
+        if (continuous) await new Promise((done) => setTimeout(done, result.text ? 60 : 350));
       } while (continuous && !signal.aborted);
     } catch (e) {
       if (!signal.aborted) handlers.current.notify(String(e));

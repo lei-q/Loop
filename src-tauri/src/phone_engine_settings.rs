@@ -66,6 +66,10 @@ fn path_value(s: &Settings, key: &str) -> Option<PathBuf> {
     s.extra.get(key).and_then(nonempty).map(PathBuf::from)
 }
 
+pub(crate) fn explicitly_disabled(s: &Settings) -> bool {
+    s.extra.get(SWITCH).is_some_and(|v| v.as_bool() != Some(true))
+}
+
 pub(crate) fn enabled(s: &Settings) -> bool {
     match s.extra.get(SWITCH) {
         Some(value) => value.as_bool() == Some(true),
@@ -172,7 +176,7 @@ fn managed_routes(s: &Settings, consent: ManagedModel) -> Result<Value> {
                 .unwrap_or("loop")
         );
     }
-    let mut role = serde_json::json!({ "endpoint": "main", "model": route.model.trim(), "vision": consent.screenshots });
+    let mut role = serde_json::json!({ "endpoint": "main", "model": route.model.trim(), "vision": consent.screenshots, "maxTokens": 4096 });
     if !anthropic && matches!(route.json.as_str(), "schema" | "object") {
         endpoint["json"] = serde_json::json!(route.json);
     }
@@ -345,8 +349,10 @@ mod tests {
             .insert("engineRoutes".into(), json!("old-routes.json"));
         assert!(enabled(&s));
         s.extra.insert(SWITCH.into(), json!(false));
+        assert!(explicitly_disabled(&s));
         assert!(resolve(&s, unused).unwrap().is_none());
         s.extra.insert(SWITCH.into(), json!(true));
+        assert!(!explicitly_disabled(&s));
         s.extra.remove("engineRoutes");
         assert_eq!(
             resolve(&s, unused).err().as_deref(),
@@ -421,8 +427,8 @@ mod tests {
         assert_eq!(
             config.routes["roles"],
             json!({
-                "execution_decision": { "endpoint": "main", "model": "test-model", "vision": false },
-                "learning": { "endpoint": "main", "model": "test-model", "vision": false }
+                "execution_decision": { "endpoint": "main", "model": "test-model", "vision": false, "maxTokens": 4096 },
+                "learning": { "endpoint": "main", "model": "test-model", "vision": false, "maxTokens": 4096 }
             })
         );
         assert_eq!(

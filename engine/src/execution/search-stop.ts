@@ -78,6 +78,8 @@ export function searchStep(goal: SearchStop, obs: Observation, trail: TrailStep[
     primitive, args, channel: "L0", target: null, targetKey: null, inverse: null,
   });
   const submitted = trail.some(s => s.ok && (s.primitive === "act.deeplink" && s.args.destination === "search_results" || s.args.searchSubmit));
+  // If a model already submitted a search, do not issue another press during a transition.
+  if (trail.some(s => s.ok && s.primitive === "act.input") && last?.ok && last.primitive === "act.tap" && last.label === "搜索") return;
   if (submitted || (last && !last.ok && last.primitive !== "act.deeplink")) return;
   if (trail.some(s => s.ok && !["act.launch", "act.wait", "act.deeplink", "act.input", "act.clear_input"].includes(s.primitive)
     && !(s.primitive === "act.tap" && s.label === "搜索"))) return;

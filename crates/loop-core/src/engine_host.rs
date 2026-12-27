@@ -36,6 +36,8 @@ struct ShadowPhone {
 
 struct MirrorDisplay {
     size: (u32, u32),
+    observed_us: u64,
+    requested_ms: u64,
     session: std::sync::Weak<loop_device::scrcpy::Session>,
 }
 
@@ -50,6 +52,9 @@ impl Phone for ShadowPhone {
     fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation> {
         Box::pin(async move {
             let session = self.device.mirror();
+            if let Some(session) = &session && mode == ObserveMode::Tree {
+                self.stream.watch(session);
+            }
             let frame = match &session {
                 Some(s) if mode == ObserveMode::Both => self.stream.observe(&self.device, s.clone()).await,
                 _ => None,
@@ -60,7 +65,10 @@ impl Phone for ShadowPhone {
             };
             *self.display.lock().unwrap() = session.and_then(|s| {
                 let size = obs.tree.as_ref()?.display_size?;
-                usable_tree_frame(&obs).then(|| MirrorDisplay { size, session: std::sync::Arc::downgrade(&s) })
+                let observed_us = obs.tree.as_ref()?.observed_us?;
+                usable_tree_frame(&obs).then(|| MirrorDisplay {
+                    size, observed_us, requested_ms: obs.at, session: std::sync::Arc::downgrade(&s),
+                })
             });
             obs
         })
@@ -73,8 +81,23 @@ impl Phone for ShadowPhone {
             if let Some(previous) = display && let Some(session) = self.device.mirror()
                 && previous.session.ptr_eq(&std::sync::Arc::downgrade(&session)) {
                 let start = std::time::Instant::now();
-                if session.gesture(action, previous.size).await? {
-                    return Ok(ActResult { ms: start.elapsed().as_millis() as u64, via: Some("scrcpy") });
+                let movement = self.stream.movement(&session, &previous, action);
+                let mut first_change_ms = None;
+                let sent = if let Some(movement) = movement {
+                    let gesture = session.gesture(action, previous.size);
+                    tokio::pin!(gesture);
+                    tokio::select! {
+                        written = &mut gesture => written?,
+                        change = movement => {
+                            first_change_ms = change;
+                            gesture.await?
+                        }
+                    }
+                } else {
+                    session.gesture(action, previous.size).await?
+                };
+                if sent {
+                    return Ok(ActResult { ms: start.elapsed().as_millis() as u64, via: Some("scrcpy"), first_change_ms });
                 }
             }
             self.device.act(action).await
@@ -469,6 +492,9 @@ impl<P: Phone> ShadowDevice<P> {
                         Ok(result) => {
                             let mut reply = json!({"ok": true, "ms": result.ms,
                                 "preflightMs": preflight_ms, "dispatchAtMs": dispatch_at});
+                            if let Some(at) = result.first_change_ms {
+                                reply["firstChangeMs"] = json!(at);
+                            }
                             if let Some(via) = result.via {
                                 reply["via"] = json!(via);
                             }
@@ -2816,7 +2842,7 @@ mod tests {
             self.actions.lock().unwrap().push(action.clone());
             Box::pin(async {
                 anyhow::ensure!(!self.disconnect, "device offline after dispatch");
-                Ok(ActResult { ms: 1, via: None })
+                Ok(ActResult { ms: 1, via: None, first_change_ms: None })
             })
         }
     }

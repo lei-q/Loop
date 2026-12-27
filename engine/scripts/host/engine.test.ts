@@ -212,27 +212,52 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
 }
 
 describe("假宿主 × 引擎：握手与运行", () => {
+  test("只读树无法推进搜索时先补同页图，再交给已授权视觉模型", async t => {
+    const d = desktop(t);
+    d.modelRoutes.consent.screenshots = true;
+    const backend = new FakeBackend();
+    let reads = 0;
+    const conn = await connect({ useModel: true, treeFrames: true, modelRoutes: d.modelRoutes,
+      backend: {
+        async observe(id) {
+          const o = await backend.observe(id);
+          return { ...o, package: "com.xingin.xhs", activity: ".Unknown", pngB64: ++reads === 1 ? null : d.frame };
+        },
+        act: async () => { throw Error("不应派发动作"); },
+      },
+    });
+    d.answers.push({ action: "fail", reason: "无法确认搜索框" });
+    await conn.host.request("run.start", { runId: "vision-fallback", deviceId: "fake-device",
+      scope: { kind: "account", account_id: "fake" }, taskText: "在小红书搜咖啡", targetApp: "com.xingin.xhs",
+      origin: "chat", budget: { maxSteps: 1 } });
+    const fin = await conn.nextFinished();
+    assert.equal(fin.outcome, "fail");
+    assert.ok(d.requests[0]?.includes(d.frame));
+    assert.equal(conn.actRequests.length, 0);
+  });
   test("单次手势离线执行，必须核对位移，失败也不重复下发", async () => {
-    for (const move of [true, false]) {
+    for (const mode of ["move", "static", "refresh"]) {
       let sent = false;
       const phone = new FakeBackend();
       const conn = await connect({ useModel: true, treeFrames: true, backend: {
         async observe(id) {
-          const top = sent && move ? 500 : 800;
+          const top = sent && mode === "move" ? 500 : 800;
+          const prefix = sent && mode === "refresh" ? "刷新后" : "原始";
           const treeXml = '<hierarchy><node package="com.demo.app" bounds="[0,0][1080,2400]">' +
-            '<node text="列表项" package="com.demo.app" bounds="[100,' + top + '][500,' + (top + 60) + ']"/></node></hierarchy>';
+            '<node text="' + prefix + 'A" package="com.demo.app" bounds="[100,' + top + '][500,' + (top + 60) + ']"/>' +
+            '<node text="' + prefix + 'B" package="com.demo.app" bounds="[100,1000][500,1100]"/></node></hierarchy>';
           return { ...await phone.observe(id), treeXml };
         },
         async act() { sent = true; return { ok: true, ms: 70 }; },
       } });
-      await conn.host.request("run.start", { runId: "swipe-" + move, deviceId: "fake-device",
+      await conn.host.request("run.start", { runId: "swipe-" + mode, deviceId: "fake-device",
         scope: { kind: "account", account_id: "fake" }, taskText: "向上滑一次", targetApp: "com.demo.app",
         origin: "chat", budget: { maxSteps: 1 } });
       const fin = await conn.nextFinished();
       assert.deepEqual(conn.actRequests.map(req => req.action.kind), ["swipe"], String(fin.result));
-      assert.equal(fin.outcome, move ? "success" : "partial", String(fin.result));
+      assert.equal(fin.outcome, mode === "move" ? "success" : "partial", String(fin.result));
       assert.equal(conn.events.some(e => e.type === "ModelCalled"), false);
-      assert.equal(conn.events.some(e => e.type === "SubgoalAccepted"), move);
+      assert.equal(conn.events.some(e => e.type === "SubgoalAccepted"), mode === "move");
     }
   });
   test("条件命中随回执复用一次新树，保留动作前后耗时", async () => {

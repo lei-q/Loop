@@ -1623,8 +1623,8 @@ async fn timed_chat(
     };
     let phones = view::phones(s).map_err(e)?;
     let accounts_v = view::accounts(s).map_err(e)?;
-    let mentioned: Vec<Value> = mentions
-        .unwrap_or_default()
+    let requested = mentions.unwrap_or_default();
+    let mentioned: Vec<Value> = requested
         .iter()
         .filter_map(|m| match m.kind.as_str() {
             "phone" => phones.iter().find(|p| p.id == m.id).map(|p| {
@@ -1641,6 +1641,9 @@ async fn timed_chat(
                 .map(|a| json!({ "kind": "account", "id": a.id, "label": a.handle })),
         })
         .collect();
+    if mentioned.len() != requested.len() {
+        return Err("指定的手机或账号已变化，请重新选择后发送。".into());
+    }
     let title_src = if text.is_empty() {
         attachments
             .first()
@@ -2071,7 +2074,8 @@ pub(crate) async fn run_turn(
     let mut instant = None;
     let chat = if engine.chats.modes(tid).stopped {
         Ok(json!({}))
-    } else if let Some(answer) = crate::phone_tools::instant::answer(&engine.phone_host(), tid, &req).map_err(e)? {
+    } else if !crate::phone_engine_settings::explicitly_disabled(&engine.settings())
+        && let Some(answer) = crate::phone_tools::instant::answer(&engine.phone_host(), tid, &req).map_err(e)? {
         instant = answer["instantTask"].as_str().map(str::to_owned);
         Ok(answer)
     } else if let Some(answer) =

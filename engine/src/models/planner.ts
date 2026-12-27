@@ -356,7 +356,7 @@ function describe(
 
 /** 从模型输出里取出 JSON 决策；失败时返回问题描述。 */
 export function parseDecision(text: string): Decision | string {
-  if (/^\s*<[^>]*DSML[^>]*>/i.test(text)) return "收到工具调用标记，请直接返回单步 JSON 对象";
+  if (/<[^>]*DSML[^>]*>/i.test(text)) return "收到工具调用标记，请直接返回单步 JSON 对象";
   const obj = firstJsonObject(text);
   if (obj === null) return "没有找到 JSON 对象";
   let raw: unknown;

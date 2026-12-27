@@ -161,7 +161,7 @@ pub(crate) fn answer(host: &PhoneHost, tid: &str, req: &Value) -> anyhow::Result
         Err(error) => return Ok(Some(json!({"text":error.to_string()}))),
     };
     Ok(Some(json!({
-        "text":format!("正在「{}」上执行。", receipt["phone"].as_str().unwrap_or("手机")),
+        "text":format!("已为「{}」登记任务。", receipt["phone"].as_str().unwrap_or("手机")),
         "instantTask":receipt["errandId"],
         "toolLog":[{"name":"phone_task", "args":args, "result":receipt.to_string(), "isError":false}]
     })))

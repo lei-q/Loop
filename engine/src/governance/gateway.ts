@@ -19,6 +19,7 @@ export interface ExecResult {
   suggestion?: string;
   ms?: number;
   dispatchAtMs?: number;
+  firstChangeMs?: number;
   preflightMs?: number;
   /** Fresh, validated observation returned by the same condition wait. */
   observation?: import("../execution/loop.ts").Observation;

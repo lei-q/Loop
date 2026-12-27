@@ -209,6 +209,7 @@ export interface Payloads {
     duration_ms: number;
     device_ms?: number;
     dispatch_at_ms?: number;
+    first_change_ms?: number;
     preflight_ms?: number;
     post_reads?: ObservationTiming[];
     via?: string;

@@ -266,7 +266,7 @@ async fn drive_with_engine(
     let search = instant && !start.goal.starts_with("只打开") && start.app.is_some();
     let resolved = if search && config::enabled(&settings) {
         config::resolve(&settings, &config::default_root())
-    } else if instant {
+    } else if instant && !config::explicitly_disabled(&settings) {
         config::local_engine(&settings, &config::default_root()).map(|root| Some(config::EngineConfig {
             root, routes: loop_core::engine_host::offline_routes(),
         }))

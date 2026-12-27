@@ -36,7 +36,8 @@ function anchors(obs: Observation, bounds: ScreenElement["bounds"]) {
     if (e.scrollable || e.labelFromChildren || e.editable || (!e.text && !e.desc)) continue;
     const [l, t, r, b] = e.bounds;
     const x = (l + r) / 2, y = (t + b) / 2;
-    if (x < left || x >= right || y < top || y >= bottom) continue;
+    // A partially visible card can be the only shared anchor after a fling.
+    if (r <= left || l >= right || b <= top || t >= bottom) continue;
     const key = JSON.stringify([e.resourceId, e.text, e.desc]);
     points.set(key, points.has(key) ? null : [x, y]);
   }
@@ -47,7 +48,7 @@ function anchors(obs: Observation, bounds: ScreenElement["bounds"]) {
 export function gestureEvidence(gesture: Gesture, action: PlannedAction, before: Observation, after: Observation): string | null {
   if (!available(after)) return null;
   if (gesture === "home") {
-    return /launcher/i.test(after.package + "/" + after.activity) && after.package !== before.package ? "已回到手机桌面。" : null;
+    return /launcher|[.]home$/i.test(after.package) && after.package !== before.package ? "已回到手机桌面。" : null;
   }
   if (gesture === "back") {
     if (before.inputFocused && !after.inputFocused && before.activity === after.activity) return null;
@@ -57,18 +58,15 @@ export function gestureEvidence(gesture: Gesture, action: PlannedAction, before:
   const screen = before.screen!;
   if (before.package !== after.package || before.activity !== after.activity || screen.width !== after.screen!.width || screen.height !== after.screen!.height) return null;
   const bounds = action.args.container as ScreenElement["bounds"] | undefined;
-  const region: ScreenElement["bounds"] = bounds ?? [0, screen.height * 0.12, screen.width, screen.height * 0.9];
+  const region: ScreenElement["bounds"] = bounds ?? [0, screen.height * 0.08, screen.width, screen.height * 0.94];
   const prior = anchors(before, region);
   const next = anchors(after, region);
   const axis = gesture === "up" || gesture === "down" ? 1 : 0;
   const sign = gesture === "up" || gesture === "left" ? -1 : 1;
-  let added = 0;
   for (const [key, point] of next) {
     if (!point) continue;
     const old = prior.get(key);
     if (old && (point[axis] - old[axis]) * sign >= 16) return "已滑动一次，已确认页面内容移动。";
-    if (!prior.has(key)) added++;
   }
-  const removed = [...prior.keys()].filter(key => !next.has(key)).length;
-  return added >= 2 && removed >= 2 ? "已滑动一次，可见内容已更新。" : null;
+  return null;
 }

@@ -371,6 +371,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
       ms: { type: N, optional: true },
       preflightMs: { type: N, optional: true },
       dispatchAtMs: { type: N, optional: true },
+      firstChangeMs: { type: N, optional: true },
       via: { type: S(["ime", "input", "paste", "scrcpy-text", "scrcpy"]), optional: true },
       outcomeUnknown: { type: B, optional: true },
       errorCode: { type: S(), optional: true },

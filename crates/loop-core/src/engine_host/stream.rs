@@ -30,6 +30,7 @@ impl Drop for Feed {
 }
 
 struct Frame {
+    received_ms: i64,
     pts: u64,
     width: u32,
     height: u32,
@@ -37,6 +38,42 @@ struct Frame {
 }
 
 impl Frame {
+    fn translated(&self, other: &Self, direction: (i32, i32)) -> bool {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if w < 96 || h < 96 || self.width != other.width || self.height != other.height {
+            return false;
+        }
+        // Compare the same texture at zero offset and several displacements in
+        // the requested direction. An unrelated animation is not a scroll.
+        let mut costs = [[0u64; 6]; 4];
+        let mut samples = 0;
+        for y in (h / 5..h * 4 / 5).step_by(12) {
+            for x in (w / 5..w * 4 / 5).step_by(12) {
+                let at = (y * w + x) * 3 + 1;
+                let value = self.rgb[at];
+                let (dx, dy) = direction;
+                for (dir, scores) in [(dx, dy), (-dx, -dy), (-dy, dx), (dy, -dx)]
+                    .iter()
+                    .zip(&mut costs)
+                {
+                    for (i, cost) in scores.iter_mut().enumerate() {
+                        let offset = (i * i + i) as i32;
+                        let shift_x = (dir.0 * offset).clamp(-(w as i32) / 6, w as i32 / 6);
+                        let shift_y = (dir.1 * offset).clamp(-(h as i32) / 6, h as i32 / 6);
+                        let next =
+                            (y as i32 + shift_y) as usize * w + (x as i32 + shift_x) as usize;
+                        *cost += u64::from(value.abs_diff(other.rgb[next * 3 + 1]));
+                    }
+                }
+                samples += 1;
+            }
+        }
+        let best = costs[0].iter().min().unwrap();
+        let other = costs[1..].iter().flatten().min().unwrap();
+        costs[0][0] > samples * 5 && best * 5 < costs[0][0] * 4 && best < other
+    }
+
     fn validate(&self, display: (u32, u32), observed_us: u64) -> Option<u64> {
         let skew = self.pts.checked_sub(observed_us)?;
         if skew > 200_000 || display.0 == 0 || display.1 == 0 {
@@ -137,6 +174,7 @@ impl Feed {
                 let mut rgb = vec![0; image.rgb8_len()];
                 image.write_rgb8(&mut rgb);
                 tx.send_replace(Some(Arc::new(Frame {
+                    received_ms: crate::runlog::now_ms(),
                     pts,
                     width: w as u32,
                     height: h as u32,
@@ -156,6 +194,55 @@ impl Feed {
 }
 
 impl Sampler {
+    pub(super) fn watch(&self, session: &Arc<Session>) {
+        self.subscribe(session);
+    }
+
+    // Measure the first substantial pixel change independently from the tree
+    // verification. Ignore system bars and require a fresh pre-action image.
+    pub(super) fn movement(
+        &self,
+        session: &Arc<Session>,
+        display: &super::MirrorDisplay,
+        action: &loop_device::device::Action,
+    ) -> Option<impl std::future::Future<Output = Option<i64>> + use<>> {
+        let loop_device::device::Action::Swipe { x1, y1, x2, y2, .. } = *action else {
+            return None;
+        };
+        let direction = ((x2 - x1).signum(), (y2 - y1).signum());
+        let mut frames = self.subscribe(session);
+        let before = frames.borrow_and_update().clone()?;
+        let dispatched = crate::runlog::now_ms();
+        // The dump begins on Android after the host requested it. Adding the
+        // elapsed host time gives a conservative upper bound at dispatch.
+        let elapsed = dispatched.checked_sub_unsigned(display.requested_ms)?;
+        if !(0..=1000).contains(&elapsed) || !(0..=500).contains(&(dispatched - before.received_ms))
+        {
+            return None;
+        }
+        let barrier = display
+            .observed_us
+            .checked_add((elapsed as u64 + 1) * 1000)?;
+        if before.pts > barrier || barrier - before.pts > 500_000 {
+            return None;
+        }
+        Some(async move {
+            loop {
+                frames.changed().await.ok()?;
+                let after = frames.borrow_and_update().clone()?;
+                if after.width != before.width || after.height != before.height {
+                    return None;
+                }
+                if after.pts <= barrier || after.received_ms < dispatched {
+                    continue;
+                }
+                if before.translated(&after, direction) {
+                    return Some(after.received_ms);
+                }
+            }
+        })
+    }
+
     fn subscribe(&self, session: &Arc<Session>) -> watch::Receiver<Option<Arc<Frame>>> {
         let mut active = self.active.lock().unwrap();
         if active
@@ -227,6 +314,22 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn movement_requires_translation_in_the_requested_direction() {
+        let sample = |offset: usize| Frame {
+            received_ms: 0,
+            pts: 0,
+            width: 240,
+            height: 240,
+            rgb: (0..240 * 240 * 3)
+                .map(|i| (((i / 720 + offset) * 37 + i % 720) % 251) as u8)
+                .collect(),
+        };
+        let before = sample(0);
+        assert!(before.translated(&sample(6), (0, -1)));
+        assert!(!before.translated(&before, (0, -1)));
+        assert!(!before.translated(&sample(6), (1, 0)));
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "LOOP_LATENCY_PHONE on an idle test display; decode locally and compare device clocks"]
     async fn live_frame_and_tree() -> anyhow::Result<()> {
@@ -273,6 +376,7 @@ mod tests {
     #[test]
     fn late_delivery_cannot_turn_an_old_frame_into_fresh_evidence() {
         let frame = Frame {
+            received_ms: 42,
             pts: 1_000_000,
             width: 576,
             height: 1024,

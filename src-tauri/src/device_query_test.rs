@@ -632,6 +632,10 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
     let phone = loop_core::view::phones(&state.store)?.into_iter()
         .find(|p| p.serial == serial).context("测试手机未连接")?;
     let result = async {
+        let stale = chat_impl(&state, String::new(), None, "向上滑一次".into(),
+            Some(vec![Mention { kind: "phone".into(), id: "removed-phone".into() }]),
+            None, None, None, None, None).await;
+        ensure!(stale.is_err_and(|s| s.contains("重新选择")));
         let send = async |text: &str| -> anyhow::Result<_> {
             if mirrored {
                 crate::desktop_voice::prepare_phone(&state, &phone.id).await?;

@@ -76,6 +76,13 @@ def run(p, base):
     say("无关对话")
     p.wait_for_function("!!window.mic")
     assert not p.evaluate("!!window.__lastChat")
+    p.evaluate("""()=>{const r=window.mic;window.mic=null;
+        r.onresult({results:[{isFinal:true,0:{transcript:'Loop，向上滑一次，发送'}},
+            {isFinal:false,0:{transcript:'，等等'}}]});r.onend()}""")
+    expect(box).to_have_value("向上滑一次，发送，等等")
+    assert not p.evaluate("!!window.__lastChat")
+    box.fill("")
+    p.wait_for_function("!!window.mic")
     p.evaluate("""()=>window.mic.onresult({results:[{isFinal:false,0:{transcript:'Loop，向上滑一次，发送'}}]})""")
     assert not p.evaluate("!!window.__lastChat")
     say("Loop，查看本周计划，发送。")

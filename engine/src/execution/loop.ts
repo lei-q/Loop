@@ -125,6 +125,8 @@ export interface DemoRecorder {
 
 /** 观察端口（设备与感知上下文提供）。执行不在这里：一切动作只能经原语网关执行。 */
 export interface Observer {
+  /** Transition to a fresh full observation if the next decision needs vision. */
+  requireVision?(): boolean;
   prepareTap?(action: PlannedAction): void;
   observe(): Promise<Observation>;
   waitFor?(condition: import("../shared/protocol.ts").WaitCondition, timeoutMs: number): Promise<Observation | undefined>;
@@ -599,6 +601,13 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `识别到${popup.why}，先点「${popup.button}」` } });
           s = { kind: "act", action: popupTap(popup) };
         } else {
+          // A local rule could not decide. Acquire a whole new frame before
+          // calling a visual planner, including when a wait returned only XML.
+          if (!obs.raw?.png && deps.observer.requireVision?.()) {
+            carried = await observe(sgId);
+            step--;
+            continue;
+          }
           s = await deps.planner.next({
             recovery,
             closing,

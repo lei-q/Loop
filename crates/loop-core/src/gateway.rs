@@ -481,7 +481,7 @@ pub(crate) mod tests {
             if let Some(next) = self.screens.lock().unwrap().pop_front() {
                 *self.current.lock().unwrap() = next;
             }
-            Box::pin(async { Ok(ActResult { ms: 1, via: None }) })
+            Box::pin(async { Ok(ActResult { ms: 1, via: None, first_change_ms: None }) })
         }
         fn wake<'a>(&'a self) -> BoxFut<'a, anyhow::Result<bool>> {
             let was = std::mem::replace(&mut *self.asleep.lock().unwrap(), false);
