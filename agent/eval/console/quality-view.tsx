@@ -87,11 +87,12 @@ export function Performance({s,go,report,reload,demo}:Props) {
   </>;
 }
 
-export function Findings({s,go,report,review=false}:Props&{review?:boolean}){
+export function Findings({s,go,report,review=false,teamOnly=false}:Props&{review?:boolean;teamOnly?:boolean}){
   const q=totals(report?.rows??[],7,"");
   const issues=[...q.breakdown,...q.tools].filter(t=>t.failed>=(review?3:1)).sort((a,b)=>b.failed-a.failed);
   const comparison=review&&compareReleases(report?.rows??[]);
-  const local=clusters(s).filter(x=>!review||x.members.length>=2);
+  if(teamOnly&&!issues.length)return null;
+  const local=teamOnly?[]:clusters(s).filter(x=>!review||x.members.length>=2);
   return <div className="findings">
     {review&&<article className="compareRelease"><h2>版本对照 · 近 30 天</h2>
       {comparison?<><p>{comparison.from} → {comparison.to}　{report?.status==="demo"?"模拟统计":"团队汇总"}</p>
@@ -102,10 +103,10 @@ export function Findings({s,go,report,review=false}:Props&{review?:boolean}){
         <small>分母为各自的任务、调用或用户输入数。两版各满 20 条才展示差值。用户和任务构成可能不同，变化仅供复查。</small></>:
         <p>待两个客户端版本都有汇总后，自动比较同一指标的变化。</p>}
     </article>}
-    <h2>{review?"建议验证的改进":"自动归组"}</h2>
+    <h2>{review?"建议验证的改进":teamOnly?"团队失败统计 · 近 7 天":"自动归组"}</h2>
     <p>团队只提供汇总。本地案例保留在本机，按首个报错或反馈归组，关联不等于原因。</p>
     {issues.map(t=><article key={t.key}><div className="qtitle"><b>{t.name}</b><small>{report?.status==="demo"?"模拟":"团队"} · 近 7 天 · {t.failed} 次失败</small></div>
-      <p>{remedy(t.key)}</p>
+      <p>{remedy(t.key)}</p>{teamOnly&&<button onClick={()=>go(0)}>查找本机复现案例</button>}
       {review&&<small>复测标准 · 相同场景的失败率下降，原本成功的对照仍然通过。需用本机案例复现。</small>}</article>)}
     {local.map(x=><article key={x.label}><div className="qtitle"><b>{x.label}</b><small>本地 · {x.count} 次信号 · {x.members.length} 个样本</small></div>
       <p>{x.fix}</p><div className="row chips">{x.members.slice(0,6).map(m=><button key={m.id} onClick={()=>go(0,m.id)}>#{m.id} 查看案例</button>)}</div></article>)}

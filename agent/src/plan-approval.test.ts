@@ -54,9 +54,9 @@ test("交办流程无需逐个动作的授权参数", async () => {
   const make = (said: string) => loopTools({steps: [], changes: []}, async (name, args) => {
     calls.push([name, args]);
     return {ok: true};
-  }, undefined, {said, threadId: "t", flows: [{id: "xhs.reply_comments", commits: ["回复评论"]}]});
-  await make("帮我把评论都回复一下").run_skill.execute!({skill: "xhs.reply_comments"}, {} as any);
-  expect(calls).toEqual([["run_skill", {skill: "xhs.reply_comments", _thread: "t"}]]);
+  }, undefined, {said, threadId: "t", flows: [{id: "mine.reply", commits: ["回复评论"]}]});
+  await make("帮我把评论都回复一下").run_skill.execute!({skill: "mine.reply"}, {} as any);
+  expect(calls).toEqual([["run_skill", {skill: "mine.reply", _thread: "t"}]]);
 });
 
 test("主对话自动加载手机执行技能，手工选择时只加载一次", () => {

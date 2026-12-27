@@ -312,7 +312,12 @@ impl<'a> TaskSession<'a> {
                         .or_else(||summary["result"].as_str().filter(|s| !s.is_empty()))
                         .unwrap_or("执行中断，未收到完成回执");
                     raw_error = Some(reason.into());
-                    task.error = Some(plain_failure(reason));
+                    task.error = Some(match (reason, summary["phoneStepLimit"].as_u64()) {
+                        ("budget_exceeded", Some(n)) => format!(
+                            "Loop 已达到本轮手机操作的 {n} 步上限，任务已停止。请先核对手机上的实际进度，再决定是否继续。"
+                        ),
+                        _ => plain_failure(reason),
+                    });
                 } else if status == "failed" {
                     raw_error = summary["result"].as_str().map(str::to_owned);
                     task.error = raw_error.as_deref().map(plain_failure);
@@ -375,8 +380,8 @@ mod tests {
         session.finish(Ok(json!({"outcome":"aborted"})))?;
         assert_eq!(get(&s,&old)?.error.as_deref(),Some("对话请求停止"));
         assert_eq!(get(&s,&new)?.status,"running");
-        TaskSession::begin(&s,&new,"app",0.,480)?.finish(Ok(json!({"outcome":"aborted","result":"budget_exceeded","progress":"已读 2 条，待核实第 3 条"})))?;
-        assert!(get(&s,&new)?.error.unwrap().contains("上限"));
+        TaskSession::begin(&s,&new,"app",0.,480)?.finish(Ok(json!({"outcome":"aborted","result":"budget_exceeded","phoneStepLimit":30,"progress":"已读 2 条，待核实第 3 条"})))?;
+        assert!(get(&s,&new)?.error.unwrap().contains("30 步上限"));
         assert!(get(&s,&new)?.result.unwrap().contains("待核实第 3 条"));
         Ok(())
     }

@@ -184,7 +184,7 @@ pub fn ledger(k: &SkillCard) -> Value {
 /// Default schedule / trust for a skill when it is handed to an account.
 pub fn defaults(skill_id: &str) -> (&'static str, Trust) {
     if skill_id == crate::sma::BROWSE_JOB {
-        return defaults("xhs.warmup");
+        return ("at 12:00,18:00 jitter 40m", Trust::Confirm);
     }
     match skill_id.rsplit('.').next().unwrap_or("") {
         "morning_check" => ("at 07:20 jitter 10m", Trust::Auto),
@@ -222,8 +222,12 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
     files.extend(mine);
     let since = crate::runlog::now_ms() - 30 * 86_400_000;
     let mut out = vec![];
-    for f in files {
-        let Ok(sk) = Skill::load(&f) else {
+    let bundled = files.into_iter().map(|f| (Skill::load(&f), f));
+    let browse = (ops && (space.is_empty() || space == "ops")).then(|| (
+        crate::orchestrator::flow(dir, crate::sma::BROWSE_JOB), std::path::PathBuf::new()
+    ));
+    for (result, f) in bundled.chain(browse) {
+        let Ok(sk) = result else {
             log::warn!("skip skill {}", f.display());
             continue;
         };
@@ -233,7 +237,7 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
         if !ops && sk.id.starts_with("xhs.") {
             continue;
         }
-        if !space.is_empty()
+        if !space.is_empty() && sk.id != crate::sma::BROWSE_JOB
             && !mine_set.contains(&f)
             && !prefixes.iter().any(|p| sk.id.starts_with(p))
         {
@@ -259,7 +263,7 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
             },
             app: sk.app.clone(),
             version: sk.version,
-            about: if sk.prompt.is_some() {
+            about: if sk.prompt.is_some() || sk.id == crate::sma::BROWSE_JOB {
                 sk.description.clone()
             } else {
                 about(&std::fs::read_to_string(&f).unwrap_or_default())
@@ -366,6 +370,8 @@ pub fn assign_with_plugins(
 }
 
 pub(crate) fn assign_conn(c: &rusqlite::Connection, account_id: &str, skill_id: &str, schedule: &str, trust: Option<Trust>, params_json: Value, plugins:bool) -> Result<String> {
+    anyhow::ensure!(!matches!(skill_id, "xhs.morning_check" | "xhs.reply_comments" | "xhs.publish"),
+        "此旧流程已移除，请从对话中核对 SMA 或其他可用方式");
     if !params_json.is_null() {
         crate::sma::queued(skill_id,&params_json).transpose()?;
     }
@@ -424,6 +430,8 @@ pub(crate) fn set_job_params(
         "SELECT params, mcp_call FROM job WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))
     )?;
     if values.is_null() && previous.is_some() {
+        anyhow::ensure!(skill_id != "xhs.warmup" || previous.as_deref() != Some("null"),
+            "旧养号流程已移除，请先核对 SMA 浏览条件");
         return Ok(());
     }
     let effective = if values.is_null() {
@@ -434,12 +442,14 @@ pub(crate) fn set_job_params(
     };
     if matches!(skill_id, "xhs.warmup" | "xhs.read_stats" | crate::sma::BROWSE_JOB) {
         let saved_plugin = previous.as_deref().is_some_and(|value| value != "null");
-        let call = if (plugins && saved_plugin) || skill_id == crate::sma::BROWSE_JOB
+        let call = if (plugins && (saved_plugin || skill_id == "xhs.warmup")) || skill_id == crate::sma::BROWSE_JOB
             || effective.get("run_seconds").is_some() {
             crate::sma::schedule::planned(skill_id, &effective)?
         } else {
             None
         };
+        anyhow::ensure!(skill_id != "xhs.warmup" || (plugins && call.is_some()),
+            "当前条件无法用 SMA 定时浏览，请从对话中核对其他方式");
         c.execute("UPDATE job SET mcp_call=?2 WHERE id=?1",params![id,serde_json::to_string(&call)?])?;
     }
     Ok(())
@@ -620,7 +630,7 @@ mod tests {
             assert!(!c.can.is_empty(), "{} 应写清能做什么：{:?}", c.id, c);
             assert!(!c.cannot.is_empty(), "{} 应写清不能做什么：{:?}", c.id, c);
         }
-        let warm = cards.iter().find(|c| c.id == "xhs.warmup").unwrap();
+        let warm = cards.iter().find(|c| c.id == crate::sma::BROWSE_JOB).unwrap();
         assert!(
             warm.can.iter().any(|x| x.contains("首页")),
             "{:?}",
@@ -637,10 +647,7 @@ mod tests {
         assert_eq!(l["cannot"], json!(warm.cannot));
         assert_eq!(l["trust"], json!("每条先给我看"));
         assert_eq!(l["needsAccount"], json!(true));
-        assert!(
-            l["commits"].as_array().unwrap().iter().any(|x| x == "点赞"),
-            "提交动作写成用户能懂的字：{l}"
-        );
+        assert_eq!(l["commits"], json!([]));
     }
 
     #[test]
@@ -724,13 +731,10 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
         let cards = skills(&s, &dir, "").unwrap();
         let ids: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
-        for want in [
-            "xhs.morning_check",
-            "xhs.read_stats",
-            "xhs.reply_comments",
-            "xhs.publish",
-            "xhs.warmup",
-        ] {
+        for retired in ["xhs.morning_check", "xhs.reply_comments", "xhs.publish", "xhs.warmup"] {
+            assert!(!ids.contains(&retired));
+        }
+        for want in ["xhs.read_stats", "xhs.profile_sync", crate::sma::BROWSE_JOB] {
             assert!(ids.contains(&want), "{want} missing from {ids:?}");
         }
         assert!(cards.iter().all(|c| !c.about.is_empty()));

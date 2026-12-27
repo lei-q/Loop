@@ -1,6 +1,6 @@
 import {lstatSync,readFileSync,readdirSync} from "node:fs";
 import {join,resolve} from "node:path";
-import {policies} from "./inventory";
+import {promptCatalog} from "./prompt-catalog";
 import type {Asset} from "./domain";
 
 // This source set contains only repository-owned material. No arbitrary path,
@@ -12,7 +12,7 @@ export function publicAssets(root=resolve(import.meta.dir,"../../..")) {
     body=body.replaceAll("\r\n","\n");
     entries.push({kind,id,body,rev:digest(body)});
   }
-  for(const [id,text] of Object.entries(policies))add("系统提示词","prompt/"+id,text);
+  for(const {id,body,prompt} of promptCatalog) entries.push({kind:"系统提示词",id:"prompt/"+id,body,rev:digest(body),prompt});
   const base=join(root,"skills");
   function scan(dir:string,prefix:string,depth:number){
     if(!lstatSync(dir,{throwIfNoEntry:false})?.isDirectory())return;

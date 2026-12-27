@@ -1,3 +1,4 @@
+import { livePrompt } from "../../../shared/live-prompts.ts";
 import { PAGE_RECOGNITION_PROMPT } from "../prompts.ts";
 export { PAGE_RECOGNITION_PROMPT };
 import type { PageKind } from "../shared/page-kind.ts";
@@ -28,7 +29,7 @@ export class PageRecognizer {
 
   async recognize(input: { package: string; activity: string; texts: readonly string[] }): Promise<PageGuess | null> {
     const text = `包名：${input.package}\nactivity：${input.activity}\n页面文字：${input.texts.slice(0, 30).join(" / ")}`;
-    const res = await this.router.call("page_recognition", { system: PAGE_RECOGNITION_PROMPT, parts: [{ type: "text", text }] });
+    const res = await this.router.call("page_recognition", { system: livePrompt("engine.PAGE_RECOGNITION_PROMPT", PAGE_RECOGNITION_PROMPT), parts: [{ type: "text", text }] });
     if (!res.ok) return null;
     const json = firstJsonObject(res.text);
     if (!json) return null;

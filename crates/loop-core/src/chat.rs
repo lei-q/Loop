@@ -1826,8 +1826,32 @@ mod tests {
         // Only the bundled ones: the user's folder (~/.loop/skills) is not this test's business.
         let ks = ai_skills_from(&dir, None, true);
         let ids: Vec<_> = ks.iter().map(|k| k.id.as_str()).collect();
-        assert_eq!(&ids[..4], ["write-doc", "web-search", "xhs-copy", "review"]);
-        for id in ["operations.competitor-research", "operations.ongoing-operations", "platforms.xhs", "learning.reflection", "execution.publishing", "execution.video-production"] {
+        assert_eq!(&ids[..2], ["web-search", "review"]);
+        assert!(!ids.contains(&"write-doc") && !ids.contains(&"xhs-copy"));
+        for (id, file) in [
+            ("speak-human", "checklist.md"),
+            ("operations.resonance-review", "mechanisms.md"),
+            ("operations.title-cover-intro", "angles.md"),
+            ("operations.title-cover-intro", "production-state.md"),
+            ("operations.title-cover-intro", "surfaces.md"),
+            ("execution.wechat-html", "styles.md"),
+            ("execution.wechat-html", "paste.md"),
+            ("prompt-clarifier", "cases.md"),
+            ("web-search", "evidence.md"),
+            ("execution.session-cleaner", "transcript.md"),
+            ("execution.docx", "word.md"),
+            ("execution.pdf", "processing.md"),
+            ("execution.pptx", "slides.md"),
+            ("execution.xlsx", "workbook.md"),
+        ] {
+            let method = ks.iter().find(|k| k.id == id).unwrap();
+            let folder = method.dir().unwrap();
+            let path = format!("references/{file}");
+            assert!(method.instructions.contains(&path), "{id} missing {path}");
+            assert!(skill_files(&folder).contains(&path));
+            assert!(!read_skill_file(&folder, &path).unwrap().trim().is_empty());
+        }
+        for id in ["execution.automation", "execution.docx", "execution.pdf", "execution.pptx", "execution.xlsx", "execution.session-cleaner", "prompt-clarifier", "operations.competitor-research", "operations.directional-browsing", "operations.ongoing-operations", "platforms.xhs", "learning.reflection", "execution.publishing", "execution.video-production"] {
             let k = ks.iter().find(|k| k.id == id).unwrap_or_else(|| panic!("missing {id}"));
             assert!(!k.instructions.is_empty() && !k.description.is_empty());
         }
@@ -1841,7 +1865,7 @@ mod tests {
         }
         let research = ks.iter().find(|k| k.id == "operations.competitor-research").unwrap();
         assert!(read_skill_file(&research.dir().unwrap(), "references/comparison.md").unwrap().contains("反例"));
-        let web = &ks[1];
+        let web = ks.iter().find(|k| k.id == "web-search").unwrap();
         assert_eq!(web.name, "网页搜索");
         assert_eq!(web.tools, ["web_search", "fetch_page"]);
         assert!(web.instructions.contains("web_search") && !web.instructions.starts_with("---"));

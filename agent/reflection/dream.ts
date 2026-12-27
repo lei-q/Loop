@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { DREAM_SYSTEM } from "../prompts/reflection";
 export { DREAM_SYSTEM };
 /**
@@ -75,7 +76,7 @@ export async function dream(router: Router, req: DreamRequest) {
   const { model, route } = router.model(cap);
   const res = await streamJson({
     model,
-    system: DREAM_SYSTEM,
+    system: livePrompt("DREAM_SYSTEM", DREAM_SYSTEM),
     prompt: buildDreamPrompt(req),
     ...(route.json === "none" ? {} : { output: Output.json() }),
     temperature: 0.2,

@@ -36,3 +36,14 @@ export function replyBlocks(text:string): ReplyBlock[] {
 export function readableReply(text:string) {
   return replyBlocks(text).map(b=>b.kind==="text" ? b.text : [b.title && "# "+b.title,b.body].filter(Boolean).join("\n\n")).join("\n\n");
 }
+
+// Display-only breaks. Leave Markdown, source material and the original task payload intact.
+export function actionLines(text:string) {
+  if (/^\s*(?:[#>*+|-]|\d+[.)]\s)|\x60|https?:\/\/|\[.*\]\(|\*\*|:::post/m.test(text)) return text;
+  return text.split("\n").map(line=>{
+    if (line.length<44) return line;
+    const steps=line.split(/(?<=[，。；！？])(?=\s*(?:首先|先(?:去|打开|检查|核对)|然后|之后|接着|随后|再(?:去|进|打|检查|读取|确认|核对|搜索|整理|把|将|看)|最后|第[一二三四五六七八九十\d]+步|完成后|如果|如需|遇到|注意|不会|不做|禁止))/u);
+    if(steps.length>1)return steps.join("\n\n");
+    return line.length>=85?line.replace(/([。！？；])(?=[^」』”’）)\s])/gu,"$1\n\n"):line;
+  }).join("\n");
+}

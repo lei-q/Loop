@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { businessReply } from "../prompts/operations";
 import { createHash } from "node:crypto";
 import { streamJson } from "../models/model-stream";
@@ -79,7 +80,7 @@ async function generate(
   // Keep the prefix stable as messages arrive. Volatile instructions go at the very end.
   const res = await streamJson({
     model,
-    system: businessReply(managed),
+    system: livePrompt(managed ? "business.managed" : "business.reply", businessReply(managed)),
     messages: [
       {
         role: "user", content: ["独立会话 " + id.slice(0, 24), "对话按时间排列", ...history].join("\n"),

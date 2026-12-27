@@ -1,3 +1,4 @@
+import { supportsSkill } from "../skills/task-methods";
 import { createHash } from "node:crypto";
 import {observer} from "./live-trace";
 import { toolFailed } from "./tool-outcome";
@@ -22,11 +23,12 @@ export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof ass
   const live=observer(req);
   const steps:Step[]=[];
   let catalogShown = false;
+  const automatic = (id:string) => req.aiSkills?.some(k => k.id === id && k.automatic);
   function include(parts:typeof policy.parts, phase:"initial"|"expanded") {
     if (lensActive()) {
       const sections = parts.map(p => ({ ...p, kind: p.selected ? "技能" : phase === "initial" ? "系统" : "补载",
         source: p.selected ? "aiSkills" : p.source ?? "agent/prompts/assemble.ts",
-        reason: p.selected ? "用户选择" : phase === "expanded" ? "load_capabilities" : p.reason ?? mode + " · " + p.id,
+        reason: p.selected ? (automatic(p.id) ? "按本轮需求加载" : "用户选择") : phase === "expanded" ? "load_capabilities" : p.reason ?? mode + " · " + p.id,
       }));
       if (phase === "initial") {
         const user = req.messages.at(-1)?.text.split(/【关联资料|\n（附件：/)[0];
@@ -44,7 +46,9 @@ export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof ass
         continue;
       }
       const body=p.selected ? req.aiSkills?.find(k=>k.id===p.id)?.instructions ?? p.text : p.text;
-      steps.push({kind:p.selected?"selected":"policy",id:identifier(p.id)??"unknown",
+      const auto = p.selected && automatic(p.id);
+      steps.push({kind:auto?"skill":p.selected?"selected":"policy",id:identifier(p.id)??"unknown",
+        ...(auto ? {status:"loaded" as const} : {}),
         rev:version(body),chars:p.text.length,phase});
       live?.policy(steps.at(-1)!,body,p.reason);
     }
@@ -80,7 +84,7 @@ export function traceTurn(req:ChatRequest,mode:Mode,policy:ReturnType<typeof ass
   function finish(initialTools:string[],pi:boolean):SkillTrace{
     const all=steps;
     const ids=(names:string[])=>names.map(identifier).filter((s):s is string=>!!s).slice(0,250);
-    const offered=catalogShown?(req.skillCatalog??[]).filter(k=>pi || /^(operations|learning|platforms|execution)[.]/.test(k.id)).map(k=>k.id):[];
+    const offered=catalogShown?(req.skillCatalog??[]).filter(k=>pi || supportsSkill(k)).map(k=>k.id):[];
     const catalog=ids(offered),initial=ids(initialTools);
     const partial=all.length>120||catalog.length!==offered.length||initial.length!==initialTools.length;
     return {v:1,mode,steps:all.slice(0,120),catalog,initialTools:initial,...(partial?{partial:true}:{})};

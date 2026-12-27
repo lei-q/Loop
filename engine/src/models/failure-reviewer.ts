@@ -1,3 +1,4 @@
+import { livePrompt } from "../../../shared/live-prompts.ts";
 import { ATTRIBUTION_PROMPT } from "../prompts.ts";
 export { ATTRIBUTION_PROMPT };
 import type { BlobReader } from "../evolution/abstraction.ts";
@@ -34,7 +35,7 @@ export class ModelFailureReviewer implements FailureReviewer {
     const png = frame && frame.type === "ObservationTaken" && frame.payload.frame && this.router.canSeeScreens("judging") ? this.blobs(runId)(frame.payload.frame) : null;
     if (png) parts.push({ type: "image", data: png, mimeType: "image/png" });
     for (let i = 0; i < 2; i++) {
-      const res = await this.router.call("judging", { system: ATTRIBUTION_PROMPT, parts });
+      const res = await this.router.call("judging", { system: livePrompt("engine.ATTRIBUTION_PROMPT", ATTRIBUTION_PROMPT), parts });
       if (!res.ok) return { unavailable: `复核模型调用失败：${res.error}` };
       const obj = firstJsonObject(res.text);
       if (!obj) continue;

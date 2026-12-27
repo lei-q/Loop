@@ -542,7 +542,7 @@ fn queued_chat_run_keeps_the_original_thread() -> Result<()> {
     let thread = crate::chat::new_thread(&e.store, "t", &[])?;
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
     for _ in 0..2 {
-        let args = json!({"skill":"xhs.reply_comments","account":"a1","_thread":thread});
+        let args = json!({"skill":"xhs.profile_sync","account":"a1","_thread":thread});
         let result = crate::assistant::tool(&e.store, &dir, "run_skill", &args)?;
         let run = e.orch.next_queued("B", now_ms())?.unwrap();
         assert_eq!(run.id, result["runId"]);
@@ -982,7 +982,7 @@ async fn a_skill_that_ran_through_before_is_not_rewritten() {
 #[tokio::test]
 async fn one_off_browse_keeps_duration_and_does_not_replace_schedule() {
     let e = env(("00:00", "00:00"));
-    let skill = Skill::parse("id: xhs.warmup\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - finish: { result: { ok: true } }\n").unwrap();
+    let skill = flow(std::path::Path::new(""), crate::sma::BROWSE_JOB).unwrap();
     crate::spaces::assign(
         &e.store,
         "a1",
@@ -1123,7 +1123,7 @@ async fn sma_failure_is_terminal_and_not_replayed_after_restart() {
 }
 
 #[tokio::test]
-async fn sma_preserves_keywords_and_likes_and_leaves_follow_to_the_skill() {
+async fn sma_preserves_keywords_and_likes_and_rejects_unavailable_follow() {
     let e = env(("00:00", "00:00"));
     e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(|run| {
         if run.call.arguments["script"] == crate::sma::Script::Keyword.id() {
@@ -1133,16 +1133,9 @@ async fn sma_preserves_keywords_and_likes_and_leaves_follow_to_the_skill() {
         }
         Box::pin(async { Ok("完成".into()) })
     }));
-    let skill=Skill::parse("id: xhs.warmup\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - finish: { result: { ok: true } }\n").unwrap();
-    e.orch
-        .skills
-        .lock()
-        .unwrap()
-        .insert(skill.id.clone(), Arc::new(skill));
     for params in [
         json!({"topics":["猫"],"run_seconds":60}),
         json!({"like":true,"run_seconds":60}),
-        json!({"follow":"是"}),
     ] {
         let job =
             crate::spaces::assign(&e.store, "a1", "xhs.warmup", "manual", None, params).unwrap();
@@ -1151,7 +1144,8 @@ async fn sma_preserves_keywords_and_likes_and_leaves_follow_to_the_skill() {
         wait_idle(&e.orch).await;
         assert_eq!(status(&e.store, &run), "done");
     }
-    assert_eq!(e.phones_made.load(Ordering::SeqCst), 1);
+    assert!(crate::spaces::assign(&e.store, "a1", "xhs.warmup", "manual", None, json!({"follow":"是"})).is_err());
+    assert_eq!(e.phones_made.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -1175,10 +1169,11 @@ async fn sma_publish_uses_the_confirmed_album_once() {
     )
     .unwrap();
     let scheduled = crate::publish::confirm(&e.store, &draft, None, None, None).unwrap();
-    // A new confirmation selects the prompt. Simulate an older already-approved SMA run.
-    let previous = crate::sma::schedule::confirmed_post(&crate::publish::get(&e.store, &id).unwrap()).unwrap();
-    assert_eq!(e.store.conn().execute("UPDATE run SET mcp_call=?2 WHERE id=?1 AND mcp_call='null'",
-        params![scheduled.run_id,serde_json::to_string(&previous).unwrap()]).unwrap(),1);
+    // New confirmations must pin the reviewed SMA call without any native skill file.
+    let saved: String = e.store.conn().query_row("SELECT mcp_call FROM run WHERE id=?1",
+        [&scheduled.run_id], |row| row.get(0)).unwrap();
+    let expected = crate::sma::schedule::confirmed_post(&crate::publish::get(&e.store, &id).unwrap()).unwrap();
+    assert_eq!(serde_json::from_str::<McpCall>(&saved).unwrap(), expected);
     e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(move |run| {
         assert_eq!(run.call.arguments["script"], "xhs/base/xhs_note_publisher");
         assert_eq!(run.call.arguments["params"]["folder_name"], folder);

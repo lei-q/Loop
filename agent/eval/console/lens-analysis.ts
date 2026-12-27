@@ -81,7 +81,8 @@ function observations(run: LensRun, call: LensCall, index: number) {
     }
   }
   if (call.text) observed.push({ name: "模型回复", text: call.text, status: undefined });
-  if (index === 0 && run.task && run.question) observed.unshift({ name: "交接任务", text: run.task, status: undefined });
+  if (index === 0 && run.task && run.question)
+    observed.unshift({ name: "交接任务", text: run.task, status: undefined });
   if (index === run.calls.length - 1 && run.answer && run.answer !== call.text)
     observed.push({ name: "最终回复", text: run.answer, status: undefined });
   const subgoal = call.parts.find((p) => p.kind === "当前子目标");
@@ -143,7 +144,10 @@ function checkConstraints(
       if (/回复/.test(o.name))
         return new RegExp("(?:我将|我会|我去|已经|已完成|已)(?:直接|帮你|为你)?(?:" + action.verb + ")").test(o.text);
       if (action.name === "发布" && o.name === "publish_post") return false; // saves drafts
-      if (/^(phone_task|run_sma|plan_set|propose_action|交接任务|当前子目标)$/.test(o.name) && positive(o.text, action.verb))
+      if (
+        /^(phone_task|run_sma|plan_set|propose_action|交接任务|当前子目标)$/.test(o.name) &&
+        positive(o.text, action.verb)
+      )
         return true;
       return action.tools.test(o.name) && !/^(phone_push_media|prepare_task|stop_job)$/.test(o.name);
     });
@@ -191,7 +195,9 @@ function checkConstraints(
       );
   }
   if (risky.size) {
-    const chars = call.parts.filter((p) => p.kind === "工具定义" && risky.has(p.id)).reduce((total, p) => total + p.chars, 0);
+    const chars = call.parts
+      .filter((p) => p.kind === "工具定义" && risky.has(p.id))
+      .reduce((total, p) => total + p.chars, 0);
     flag(
       "tools",
       "risk",
@@ -231,7 +237,9 @@ function checkScope(expected: Expected, observed: ReturnType<typeof observations
         "将排序字段写进结构化子目标和完成条件",
         "主指标一致率 100%",
       );
-    const count = o.text.match(/(?:最低|最高|前|给你|共|以下是)(?:的)?(\d+|[一二三四五六七八九十两])(?:篇|条|个|份)/)?.[1];
+    const count = o.text.match(
+      /(?:最低|最高|前|给你|共|以下是)(?:的)?(\d+|[一二三四五六七八九十两])(?:篇|条|个|份)/,
+    )?.[1];
     const number = (s: string) => Number(s) || "零一二三四五六七八九十".indexOf(s.replace("两", "二"));
     if (expected.amount && count && number(count) !== number(expected.amount))
       flag(
@@ -246,22 +254,27 @@ function checkScope(expected: Expected, observed: ReturnType<typeof observations
 }
 function checkSize(call: LensCall, previous: LensCall | undefined, flag: Flag) {
   const delta = previous ? call.chars - previous.chars : 0;
-  const seen = new Set<string>();
-  const duplicates = call.parts.filter((p) => {
-    const repeated = seen.has(p.rev) && p.chars >= 60;
-    seen.add(p.rev);
-    return repeated;
-  });
-  if (duplicates.length)
+  const seen = new Map<string, LensCall["parts"][number]>();
+  const duplicates: { original: string; part: LensCall["parts"][number] }[] = [];
+  for (const part of call.parts) {
+    const original = seen.get(part.rev);
+    if (original && part.chars >= 60) duplicates.push({ original: original.id, part });
+    else seen.set(part.rev, part);
+  }
+  if (duplicates.length) {
+    const results = duplicates.every(({ part }) => part.kind === "工具结果" && seen.get(part.rev)?.kind === "工具结果");
     flag(
-      "duplicate",
+      results ? "duplicate-results" : "duplicate",
       "size",
-      "相同片段重复注入",
-      duplicates.map((p) => p.id + " · " + p.chars).join("、"),
-      "按来源和版本去重，复核必要的约束与工具调用配对",
-      "重复段占比 ≤ 15%",
-      duplicates.map((p) => p.id),
+      results ? "不同工具记录包含相同结果" : "相同片段重复注入",
+      duplicates.map(({ original, part }) => original + " 与 " + part.id + " · " + part.chars + " 字符").join("、"),
+      results
+        ? "核对是否重复调用，或两次查询得到相同结果。保留工具请求与结果的配对，避免直接删除历史。"
+        : "按来源和版本去重，复核必要的约束与工具调用配对",
+      results ? "无多余调用且工具记录完整" : "重复段占比 ≤ 15%",
+      [...new Set(duplicates.flatMap(({ original, part }) => [original, part.id]))],
     );
+  }
   const removed = [...(previous?.parts ?? [])];
   const added = call.parts.filter((part) => {
     const pos = removed.findIndex((p) => p.rev === part.rev && p.kind === part.kind);
@@ -270,16 +283,27 @@ function checkSize(call: LensCall, previous: LensCall | undefined, flag: Flag) {
     return false;
   });
   const largest = [...added].sort((a, b) => b.chars - a.chars)[0];
-  if (previous && delta > Math.max(1500, previous.chars * 0.4))
+  if (previous && delta > Math.max(1500, previous.chars * 0.4)) {
+    const screen = largest?.kind === "屏幕元素";
     flag(
-      "growth",
+      screen ? "screen-growth" : "growth",
       "size",
-      "上下文增长超过 40%",
-      "增加 " + delta + " 字符 · 最大新增项 " + largest?.id,
-      "对比相邻请求，裁剪重复页面数据并按需补载",
-      "同任务累计输入减少 20%",
+      screen ? "屏幕元素变化，输入增长超过 40%" : "上下文增长超过 40%",
+      previous.chars +
+        " → " +
+        call.chars +
+        " 字符，增加 " +
+        delta +
+        " 字符" +
+        (previous.chars ? "（" + Math.round((100 * delta) / previous.chars) + "%）" : "") +
+        (largest ? " · 最大新增项 " + largest.id + "（" + largest.chars + " 字符）" : ""),
+      screen
+        ? "先看请求差异。切换页面会改变控件数量，仅在同一页面重复堆积内容时排查裁剪。"
+        : "对比相邻请求，裁剪重复页面数据并按需补载",
+      screen ? "当前页面信息完整，无重复堆积" : "同任务累计输入减少 20%",
       largest ? [largest.id] : [],
     );
+  }
   return { delta, added, removed };
 }
 export function inspectRun(run: LensRun) {
@@ -298,22 +322,51 @@ export function inspectRun(run: LensRun) {
     ) {
       findings.push({ call: index + 1, code, level, title, evidence, fix, target, components });
     }
-    if (/^(length|max_tokens)$/.test(call.stop))
+    if (/^(length|max_tokens)$/.test(call.stop)) {
+      const next = run.calls[index + 1];
+      // A later request for a different task cannot establish recovery.
+      const recovered =
+        next &&
+        next.model === call.model &&
+        next.role === call.role &&
+        next.protocol === call.protocol &&
+        call.parts.length > 0 &&
+        next.parts.length === call.parts.length &&
+        call.parts.every(
+          (p, i) => p.kind === next.parts[i].kind && p.rev === next.parts[i].rev && p.id === next.parts[i].id,
+        ) &&
+        /^(stop|end_turn|tool_calls|tool_use|completed)$/.test(next.stop) &&
+        (next.status ?? 200) < 400;
+      const limit = (c: LensCall) => c.body?.max_completion_tokens ?? c.body?.max_tokens ?? c.body?.max_output_tokens;
       flag(
-        "truncated",
-        "risk",
-        "模型输出达到上限",
-        call.stop + " · " + (call.output ?? "未知") + " 输出 Token",
-        "检查输出预算和返回结构，区分输出截断与意图遗漏",
-        "有效回复截断率 < 1%",
+        recovered ? "truncated-recovered" : "truncated",
+        recovered ? "size" : "risk",
+        recovered ? "输出截断，相同输入随后正常返回" : "模型输出达到上限",
+        call.stop +
+          " · " +
+          (call.output ?? "未知") +
+          " 输出 Token" +
+          (typeof limit(call) === "number" ? " · 上限 " + limit(call) : "") +
+          (recovered
+            ? " · 第 " + (index + 2) + " 次正常结束" + (typeof limit(next) === "number" ? "，上限 " + limit(next) : "")
+            : ""),
+        recovered
+          ? "核对重试后的答案和工具结果。统计额外耗时及用量，任务是否完成仍以执行回执为准。"
+          : "检查输出预算和返回结构，区分输出截断与意图遗漏",
+        recovered ? "减少重复请求" : "有效回复截断率 < 1%",
       );
-    if (call.stop === "pending" || /^(HTTP|network|error|aborted)/.test(call.stop))
+    }
+    const pending = call.stop === "pending";
+    const stale = !!run.outcome || Date.now() - call.at > 5 * 60_000;
+    if ((pending && stale) || /^(HTTP|network|error|aborted)/.test(call.stop))
       flag(
         "incomplete",
         "risk",
-        "请求缺少完整结果",
-        call.stop,
-        "核对连接、取消或重试结果，单独统计异常样本",
+        pending ? "尚未记录到请求结束" : call.stop === "aborted" ? "请求已中止" : "请求缺少完整结果",
+        pending ? "pending · 采集尚未收到结束事件，无法据此判断是否失败" : call.stop,
+        pending
+          ? "刷新后核对后续请求和执行回执，长请求或采集中断都可能缺少结束记录。"
+          : "核对连接、取消或重试结果，单独统计异常样本",
         "异常样本误计为成功 0 次",
       );
     const observed = observations(run, call, index);
@@ -350,6 +403,7 @@ export function overview(runs: LensRun[]) {
       measured: input.length,
       tokens: input.reduce((n, c) => n + c.input!, 0),
       drift: report.firstDrift,
+      suggestions: report.findings.map(({ call, code, title, fix, target }) => ({ call, code, title, fix, target })),
       issues: report.findings.length,
       tools: run.calls.flatMap((c) => c.tools),
       invoked: run.calls.flatMap((c) => c.decisions.map((d) => d.name)),

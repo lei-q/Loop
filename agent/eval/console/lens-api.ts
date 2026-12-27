@@ -1,3 +1,4 @@
+import { commands, historySteps, phoneCount,phoneNames } from "./phone-commands";
 import { z } from "zod";
 import { cloudReport } from "./cloud";
 import { knowledgeRef } from "./phone-knowledge";
@@ -32,6 +33,8 @@ const request = z.discriminatedUnion("op", [
   modelPair.extend({ op: z.literal("models"), dataset: z.string() }).strict(),
   z.object({ op: z.literal("regression"), id: z.string(), trial: z.string() }).strict(),
   z.object({ op: z.literal("list") }),
+  z.object({ op: z.literal("phone"), id: z.string() }),
+  z.object({ op: z.literal("steps"), id: z.string().optional() }),
   z.object({ op: z.literal("configure"), mode: z.enum(["off", "stats", "deep"]) }),
   z.object({ op: z.literal("clear") }),
   z.object({ op: z.literal("show"), id: z.string() }),
@@ -63,7 +66,7 @@ const request = z.discriminatedUnion("op", [
   }),
 ]);
 let fixtures: Promise<LensRun[]> | undefined;
-function localRuns() {
+export function localRuns() {
   const runs = readLens();
   const parents = new Map<string, LensRun>();
   for (const run of runs) {
@@ -107,6 +110,7 @@ export async function lensApi(demo: boolean, raw: unknown) {
     configureLens("off");
     lensFiles(true);
   }
+  if(q.op==="steps")return historySteps(q.id);
   const runs = demo ? await (fixtures ??= examples()) : localRuns();
   const get = (id: string) => {
     const run = runs.find((r) => r.id === id);
@@ -150,6 +154,11 @@ export async function lensApi(demo: boolean, raw: unknown) {
       }
       throw Error("该导航包尚无匹配的真机配对报告");
     }
+    case "phone": {
+      const selected=get(q.id);
+      const linked=chainFor(selected,runs);
+      return {steps: commands(linked), linked:linked.filter(r=>phoneCount(r)).length};
+    }
     case "review": {
       const run = get(q.id);
       const item = run.experiments?.find(e => e.trial === q.trial);
@@ -163,7 +172,11 @@ export async function lensApi(demo: boolean, raw: unknown) {
     case "clear": {
       const settings = demo ? undefined : lensSettings();
       const traces = Object.fromEntries(runs.flatMap(r => r.trace && r.method === "engine" ? [[knowledgeRef(r.trace), r.id]] : []));
-      return { ...overview(runs), traces, mode: settings?.mode, until: settings?.until, targets: demo ? [] : replayTargets() };
+      const list=overview(runs);
+      const rows=list.rows.map((row,i)=>({...row,phone:phoneCount(runs[i]),phoneNames:phoneNames(runs[i]),
+        toolErrors:runs[i].calls.flatMap((c,index)=>c.decisions.filter(d=>d.status==="failed"||d.status==="blocked").map(d=>({name:d.name,call:index+1}))),
+        actions:runs[i].events.filter(e=>e.name==="ActionRequested").length}));
+      return { ...list, rows, traces, mode: settings?.mode, until: settings?.until, targets: demo ? [] : replayTargets() };
     }
     case "show": {
       const run = get(q.id);
@@ -301,3 +314,25 @@ export type LensList = Extract<LensResponse, { rows: unknown }>;
 export type LensDetail = Extract<LensResponse, { run: unknown }>;
 export type Experiments = Extract<LensResponse, { results: unknown }>;
 export type FrozenBatch = Extract<LensResponse, { snapshots: unknown }>;
+
+
+// Count distinct tasks. A tool shown to the model is not proof of an invocation.
+export function usageByCapability(runs: LensRun[]) {
+  const result: Record<string, {count:number; run:string; call:number}> = {};
+  for (const run of runs) {
+    const seen = new Set<string>();
+    run.calls.forEach((c,index)=>{
+      const add=(key:string)=>{
+        if(seen.has(key))return;
+        seen.add(key);
+        (result[key]??={count:0,run:run.id,call:index+1}).count++;
+      };
+      for (const d of c.decisions) add("工具|"+d.name);
+      for (const p of c.parts) {
+        if(p.kind==="技能")add("技能|"+p.id);
+        if(p.kind==="系统"||p.kind==="补载")add("规则|"+p.id);
+      }
+    });
+  }
+  return result;
+}

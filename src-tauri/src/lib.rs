@@ -21,6 +21,7 @@ mod device_link;
 mod dispatch;
 mod engine;
 mod ext_cmds;
+mod live_prompts;
 mod idle;
 mod idle_feedback;
 mod experience;

@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { REPLY_SYSTEM } from "../prompts/operations";
 export { REPLY_SYSTEM };
 /**
@@ -76,7 +77,7 @@ export function buildReplyPrompt(r: ReplyRequest, contextWindow = MAX_CONTEXT_WI
   lines.push(`</comment>`);
   const prompt = lines.join("\n");
   // 使用 pi 的估算口径，给生成留出空间。不能为了塞进窗口而丢掉账号规则或评论。
-  const input = estimateTextTokens(REPLY_SYSTEM) + estimateTextTokens(prompt);
+  const input = estimateTextTokens(livePrompt("REPLY_SYSTEM", REPLY_SYSTEM)) + estimateTextTokens(prompt);
   if (input + REPLY_OUTPUT_TOKENS > contextWindow) {
     throw new Error(`写回复的输入预计超过模型上下文窗口（${contextWindow} token），请精简人设或换用长上下文模型`);
   }
@@ -141,7 +142,7 @@ export async function reply(router: Router, req: ReplyRequest) {
   const prompt = buildReplyPrompt(req, route.contextWindow);
   const res = await streamJson({
     model,
-    system: REPLY_SYSTEM,
+    system: livePrompt("REPLY_SYSTEM", REPLY_SYSTEM),
     prompt,
     ...(route.json === "none" ? {} : { output: Output.json() }),
     temperature: 0.7,

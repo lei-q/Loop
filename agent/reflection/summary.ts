@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { SUMMARY_SYSTEM } from "../prompts/reflection";
 export { SUMMARY_SYSTEM };
 /**
@@ -44,7 +45,7 @@ export async function summarize(router: Router, req: SummaryRequest) {
   const { model, route } = router.model(cap);
   const res = await streamJson({
     model,
-    system: SUMMARY_SYSTEM,
+    system: livePrompt("SUMMARY_SYSTEM", SUMMARY_SYSTEM),
     prompt: buildSummaryPrompt(req),
     ...(route.json === "none" ? {} : { output: Output.json() }),
     temperature: 0.2,

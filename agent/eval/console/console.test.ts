@@ -65,3 +65,22 @@ test("错误修正不能伤及已通过样本，不能切换成写回或覆盖�
     expect(replay({...row,question},guide).route).toBe(route);
   expect(s.rounds.length).toBe(2);
 });
+
+test("问题处理要求复测、拒绝旧证据，删除时清理处理记录",()=>{
+ const s=fresh("test")
+ add(s)
+ const x=s.samples[0]
+ const base={type:"intervention",id:x.id,revision:x.revision,count:x.count}
+ const record=(state:string,note="")=>update(s,{...base,state,note},"test")
+ expect(()=>record("resolved","通过")).toThrow("复测")
+ expect(()=>record("dismissed")).toThrow("依据")
+ record("working")
+ record("retest","改好后重新验证")
+ record("resolved","通过，token=secret")
+ expect(s.interventions?.at(-1)?.note).not.toContain("secret")
+ expect(x.status).toBe("pending")
+ x.count++
+ expect(()=>record("working")).toThrow("变化")
+ update(s,{type:"remove",id:x.id,revision:x.revision},"test")
+ expect(s.interventions).toHaveLength(0)
+})

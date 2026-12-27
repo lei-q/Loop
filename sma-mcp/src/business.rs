@@ -27,9 +27,27 @@ fn valid_link(platform: &str, input: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
         && !path.is_empty()
-        && path
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._/~%?=".contains(&b) || (platform == "threads" && b == b'@'))
+        && path.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || b"-._/~%?=".contains(&b)
+                || (platform == "threads" && b == b'@')
+        })
+}
+
+pub(crate) fn host_only(flow: &str, key: &str) -> bool {
+    matches!(
+        key,
+        "file"
+            | "folder_name"
+            | "meme_folder"
+            | "images_nums"
+            | "deep_parse"
+            | "enable_like_collect"
+            | "max_repeat"
+            | "comment_max_retries"
+            | "max_reply_count"
+            | "meme_prob"
+    ) || (key == "enable_ai_agent" && flow != "XHSNurturing")
 }
 
 pub fn validate(job: &Request) -> Result<()> {
@@ -119,13 +137,12 @@ pub fn validate(job: &Request) -> Result<()> {
             p.get("search_keywords").is_none_or(Value::is_string),
             "搜索词格式有误"
         );
-        ensure!(
-            p.as_object()
-                .unwrap()
-                .keys()
-                .all(|k| matches!(k.as_str(), "run_seconds" | "search_keywords")),
-            "养号参数有误"
-        );
+        if job.script == super::catalog::Script::Keyword {
+            ensure!(
+                p["only_follow_page"] != 1,
+                "开启 only_follow_page 会跳过关键词搜索，请核对浏览目标"
+            );
+        }
     }
     if spec.flow == "XHSContentCollect" && p["mode"] != "feed" {
         ensure!(present("search_keywords"), "关键词采集需要搜索词");
@@ -156,23 +173,7 @@ pub fn validate(job: &Request) -> Result<()> {
         ensure!(present(key), "缺少 SMA 参数 {key}");
     }
     for (key, value) in p.as_object().context("业务参数格式异常")? {
-        ensure!(
-            !matches!(
-                key.as_str(),
-                "file"
-                    | "folder_name"
-                    | "meme_folder"
-                    | "images_nums"
-                    | "enable_ai_agent"
-                    | "deep_parse"
-                    | "enable_like_collect"
-                    | "max_repeat"
-                    | "comment_max_retries"
-                    | "max_reply_count"
-                    | "meme_prob"
-            ),
-            "该参数由宿主设置：{key}"
-        );
+        ensure!(!host_only(&spec.flow, key), "该参数由宿主设置：{key}");
         if key == "analyze_n_posts" {
             ensure!(
                 value.as_u64().is_some_and(|n| (1..=50).contains(&n)),
@@ -277,11 +278,14 @@ pub fn snapshot(job: &Request, data: &Value) -> Result<loop_core::stats::Snapsho
                 .filter(|n| *n >= 0. && n.fract() == 0. && *n < i64::MAX as f64)
                 .map(|n| n as i64)
         };
-        let source_url = row["source_url"].as_str()
+        let source_url = row["source_url"]
+            .as_str()
             .and_then(|s| s.split(['?', '#']).next())
             .filter(|url| valid_link(job.script.platform(), url));
         // Facebook returns a permalink and metrics, without a separate title.
-        let title = row["title"].as_str().filter(|s| !s.trim().is_empty())
+        let title = row["title"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
             .or(source_url.filter(|_| job.script.platform() == "facebook"));
         let item = PostStat {
             title: title.unwrap_or_default().into(),
@@ -362,9 +366,13 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
                     .is_none_or(|url| url == &p["target_url_list"])
         }
         "collect" if spec.flow == "XHSSearchSuggestCollector" => {
-            let keywords = p["search_keywords"].as_str().context(error.to_owned())?.replace("\\n", "\n");
+            let keywords = p["search_keywords"]
+                .as_str()
+                .context(error.to_owned())?
+                .replace("\\n", "\n");
             records.iter().all(|row| {
-                populated(row, "keyword") && populated(row, "suggestions")
+                populated(row, "keyword")
+                    && populated(row, "suggestions")
                     && keywords.lines().any(|word| row["keyword"] == word.trim())
             })
         }
@@ -436,14 +444,20 @@ fn preserves_note_identity_and_attributed_growth_without_tracking_parameters() -
         "script":"xhs/collect/xhs_metrics_tsdb_scraper","account":"a","params":{},"_thread":"t"
     }))?;
     let metrics = serde_json::json!({"view_count":30,"exposure":60,"followers_gained":2});
-    let result = snapshot(&job, &serde_json::json!({"records":[{
-        "title":"雨天客片","source_url":"https://www.xiaohongshu.com/explore/123?share=example",
-        "metrics_text":metrics.to_string()
-    }]}))?;
-    let post=serde_json::to_value(&result.posts[0])?;
-    assert_eq!(post["source_url"],"https://www.xiaohongshu.com/explore/123");
-    assert_eq!(post["followers_gained"],2);
-    assert_eq!(post["exposure"],60);
+    let result = snapshot(
+        &job,
+        &serde_json::json!({"records":[{
+            "title":"雨天客片","source_url":"https://www.xiaohongshu.com/explore/123?share=example",
+            "metrics_text":metrics.to_string()
+        }]}),
+    )?;
+    let post = serde_json::to_value(&result.posts[0])?;
+    assert_eq!(
+        post["source_url"],
+        "https://www.xiaohongshu.com/explore/123"
+    );
+    assert_eq!(post["followers_gained"], 2);
+    assert_eq!(post["exposure"], 60);
     assert!(post["published_at"].is_null());
     Ok(())
 }

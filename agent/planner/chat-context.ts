@@ -1,3 +1,4 @@
+import { fileMethodIds, scheduleIntent } from "../skills/task-methods";
 import { launchOnly } from "../phone/phone-target";
 import type { ChatRequest } from "./chat";
 import type { HarnessTool } from "./harness";
@@ -51,6 +52,7 @@ export function contextMode(r: ChatRequest): Mode {
     )
   )
     return "account";
+  if (fileMethodIds(q).length || scheduleIntent.test(q)) return "full";
   if (
     /^(请|帮我|给我|请帮我)?(写|改写|润色|起草|优化文案|改稿|想几个选题)/.test(q) &&
     !/发布|定时|手机|搜索|上网|发送|记住|设置|执行|安排|安装|人设|计划|流程|技能/.test(q)

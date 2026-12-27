@@ -4,8 +4,27 @@ use super::*;
 use anyhow::{Context, ensure};
 use std::path::Path;
 
+// Some providers quote JSON integer references. Never infer an index from a label or coordinate.
+fn node_index(index: &Value) -> Option<usize> {
+    match index {
+        Value::String(s) if s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(),
+        _ => usize::try_from(index.as_u64()?).ok(),
+    }
+}
+
+#[test]
+fn node_references_accept_decimal_strings_but_not_arbitrary_input() {
+    for value in [json!(7), json!("7")] {
+        assert_eq!(node_index(&value), Some(7));
+    }
+    for value in [json!(null), json!(false), json!("-1"), json!(""), json!("+7"),
+        json!("7.0"), json!(7.1), json!("[7]"), json!("18446744073709551616")] {
+        assert_eq!(node_index(&value), None);
+    }
+}
+
 fn node<'t>(tree: &'t UiTree, index: &Value) -> Option<&'t Node> {
-    let n = tree.nodes.get(usize::try_from(index.as_u64()?).ok()?)?;
+    let n = tree.nodes.get(node_index(index)?)?;
     (!n.password && !n.bounds.is_empty()).then_some(n)
 }
 

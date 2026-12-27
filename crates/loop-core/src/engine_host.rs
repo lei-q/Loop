@@ -1263,7 +1263,7 @@ pub async fn run_phone_task<P: Phone>(
         events,
         control,
     };
-    run_engine(
+    let mut summary = run_engine(
         phone,
         takeover,
         engine_root,
@@ -1280,7 +1280,12 @@ pub async fn run_phone_task<P: Phone>(
         Some(desktop),
         read_only,
     )
-    .await
+    .await?;
+    // The host sends only maxSteps in the phone engine budget. Timeout is enforced separately.
+    if summary["result"] == "budget_exceeded" {
+        summary["phoneStepLimit"] = json!(max_steps);
+    }
+    Ok(summary)
 }
 
 /// 空闲复验：以只读路径重放一条流程，结果由引擎按复用回写记入该分区的知识库。

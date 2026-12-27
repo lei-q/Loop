@@ -6,7 +6,7 @@ import { representativeTask } from "./representative-tasks.ts";
 
 test("固定只读任务逐一映射到对应应用的代表任务，参数和否定要求不误计", () => {
   const tasks = readFileSync(new URL("../../eval-dev/m1/echo-hand-m1-readonly.yaml", import.meta.url), "utf8");
-  const matches = [...tasks.matchAll(/^  goal: (.+)\n  app: (.+)$/gm)];
+  const matches = [...tasks.matchAll(/^  goal: (.+)\r?\n  app: (.+)$/gm)];
   assert.equal(matches.length, 9);
   for (const app of ["com.xingin.xhs", "com.ss.android.ugc.aweme"]) {
     const names = matches.filter((m) => m[2] === app).map((m) => representativeTask(app, m[1]!));

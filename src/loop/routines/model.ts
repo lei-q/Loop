@@ -72,7 +72,6 @@ export const presets: Template[] = [
   {
     name: "新号培养",
     rules: {
-      check: defaults.check,
       browse: { schedule: "at 09:30,14:00,19:30", seconds: 600 },
       stats: defaults.stats,
     },
@@ -80,21 +79,15 @@ export const presets: Template[] = [
   {
     name: "常规运营",
     rules: {
-      check: defaults.check,
       browse: defaults.browse,
-      reply: defaults.reply,
       stats: defaults.stats,
       review: defaults.review,
     },
   },
-  {
-    name: "互动维护",
-    rules: { check: defaults.check, reply: { schedule: "every 1h", count: 20 }, stats: defaults.stats },
-  },
-  { name: "仅做监测", rules: { check: defaults.check, stats: defaults.stats, profile: defaults.profile } },
+  { name: "仅做监测", rules: { stats: defaults.stats, profile: defaults.profile } },
 ];
 export function capabilities(platform: string): Key[] {
-  if (platform === "xhs") return ["check", "browse", "reply", "stats", "review"];
+  if (platform === "xhs") return ["browse", "stats", "review"];
   return ["douyin", "bilibili", "kuaishou", "weibo"].includes(platform) ? ["profile"] : [];
 }
 export function keyOf(skill: string): Key {
@@ -128,7 +121,7 @@ export function portable(j: Job): Rule {
 export function copy(r: Row): Template {
   const rules: Rules = {};
   for (const j of r.jobs)
-    if (j.schedule !== "manual" && (j.enabled || r.hold.jobs.some((x) => x.id === j.id)))
+    if (capabilities(r.platform).includes(keyOf(j.skill)) && j.schedule !== "manual" && (j.enabled || r.hold.jobs.some((x) => x.id === j.id)))
       rules[keyOf(j.skill)] = portable(j);
   if (r.review?.enabled || r.hold.review) rules.review = { schedule: String(r.review!.hours) };
   return { name: r.handle, rules };
@@ -203,7 +196,10 @@ export function compile(r: Row, d: Draft, until?: number): Change {
   const mode = d.mode ?? "edit";
   const patch = { ...d.perRow?.[r.id], ...d.patch };
   const edits: Edit[] = [];
-  for (const k of capabilities(r.platform)) {
+  // 旧任务仍可停用，不能再从模板创建或重新启用。
+  const available = capabilities(r.platform);
+  for (const k of keys) {
+    if (!available.includes(k) && !((k === "check" || k === "reply") && (mode === "pause" || (mode === "week" && k === "reply") || patch[k] === null))) continue;
     let v = patch[k];
     if (mode === "pause") v = null;
     if (mode === "week" && paused(r)) continue;

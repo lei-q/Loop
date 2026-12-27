@@ -10,7 +10,6 @@ import {
   type Key,
   type Rule,
   pure,
-  hasTopic,
   presets,
   compile,
   asPatch,
@@ -53,7 +52,7 @@ export function needsSma(ctx: Ctx, changes: Change[]) {
       c.edits.some(
         (e) =>
           e.enabled &&
-          (e.skill === pure || (e.skill === "xhs.warmup" && !e.topics?.length && !c.before.jobs.some(hasTopic))),
+          (e.skill === pure || e.skill === "xhs.warmup"),
       ),
     ) && !(ctx.sma.state?.ready && ctx.sma.state.scripts.some((id) => "sma." + id === pure))
   );

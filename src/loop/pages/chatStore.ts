@@ -16,7 +16,7 @@ export const TODAY = "__today";
  * thinks and looks up meanwhile (思考 on); `thinking`: it was asked to think (for「思考中…」when
  * nothing streams, e.g. with a PDF along).
  */
-export type Pending = { modes?: ChatModes; actualThread?: string; stopping?: boolean; paths?:string[]; source?: string; threadId: string; text: string; at: number; meta?: MessageMeta; stream?: string; thinking?: boolean; timeline?: ThinkingItem[] };
+export type Pending = { phase?:"think"|"step"|"reply"; modes?: ChatModes; actualThread?: string; stopping?: boolean; paths?:string[]; source?: string; threadId: string; text: string; at: number; meta?: MessageMeta; stream?: string; thinking?: boolean; timeline?: ThinkingItem[] };
 
 /** The 思考 switch: on / off and 浅 / 中 / 深, the same in every topic, remembered. */
 export type ThinkPref = { on: boolean; level: ThinkLevel };
@@ -107,7 +107,8 @@ function applyDelta({ key, delta, reset, thinking, step }: { key: string; delta:
     }
     if (step) timeline.push({ t: "step", label: step });
   }
-  set({ pending: { ...state.pending, [key]: { ...p, timeline, stream: (reset ? "" : p.stream ?? "") + delta } } });
+  const phase = delta.trim() ? "reply" : step ? "step" : thinking ? "think" : reset ? undefined : p.phase;
+  set({ pending: { ...state.pending, [key]: { ...p, phase, timeline, stream: (reset ? "" : p.stream ?? "") + delta } } });
 }
 
 export function useChat(): State {

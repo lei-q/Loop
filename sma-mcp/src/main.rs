@@ -99,25 +99,19 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 impl Service {
     fn call(&mut self, name: &str, args: Value) -> Result<Value> {
         if name == "sma_search" {
-            let platform = args["platform"].as_str().unwrap_or("").to_lowercase();
-            let intent = args["intent"].as_str().unwrap_or("").to_lowercase();
-            let scripts: Vec<_> = loop_core::sma::scripts()
-                .map(|s| s.spec())
-                .filter(|s| {
-                    let index = format!(
-                        "{} {} {} {} {}",
-                        s.platform, s.id, s.title, s.intent, s.kind
-                    )
-                    .to_lowercase();
-                    index.contains(&platform) && index.contains(&intent)
-                })
-                .map(|s| json!({"id":s.id,"title":s.title,"platform":s.platform,"kind":s.kind}))
-                .collect();
+            let scripts = sma_mcp::catalog::search(
+                args["platform"].as_str().unwrap_or(""),
+                args["intent"].as_str().unwrap_or(""),
+            );
             return Ok(json!({"scripts":scripts}));
         }
         if name == "sma_describe" {
             let script = Script::find(field(&args, "script")?).context("脚本不可执行")?;
-            return Ok(json!(script.spec()));
+            return Ok(if self.catalog_only {
+                sma_mcp::catalog::chat_spec(script)
+            } else {
+                json!(script.spec())
+            });
         }
         ensure!(!self.catalog_only, "请通过 Loop 确认卡提交设备任务");
         match name {

@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { decisionReply } from "../prompts/decision";
 import { streamJson } from "../models/model-stream";
 import { cost, type Router } from "../models/router";
@@ -24,7 +25,7 @@ export function readDecision(raw: string, reply: string) {
 export async function interpretDecision(router: Router, input: DecisionInput) {
   const { model, route } = router.model(router.configured("chat") ? "chat" : "reply");
   const res = await streamJson({
-    model, system: decisionReply,
+    model, system: livePrompt("decisionReply", decisionReply),
     prompt: JSON.stringify(input), maxOutputTokens: 512,
   });
   const usage = { inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens,

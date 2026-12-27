@@ -248,6 +248,12 @@ pub fn goal(text: &str, app: Option<&str>) -> Option<Script> {
     if text.is_empty() || SKIP.is_match(&command) || text.matches("https://").count() > 1 {
         return None;
     }
+    // Negative interaction constraints do not change a keyword-only request into feed browsing.
+    if text.contains("养号") && !text.contains("搜索") && text.contains("方向")
+        && business::business_goal(&NEGATIVE.replace_all(&text, ""), app) == Some(Script::Keyword)
+    {
+        return Some(Script::Keyword);
+    }
     if let Some(hit) = business::business_goal(&text, app) {
         return Some(hit);
     }
@@ -322,9 +328,11 @@ pub fn warmup(params: &Value) -> Option<(Script, Value)> {
         .into_iter()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .take(3)
-        .collect::<Vec<_>>()
-        .join("\n");
+        .collect::<Vec<_>>();
+    if keywords.len() > 3 || keywords.iter().any(|word| word.chars().count() > 100 || word.contains(['\n', '\r'])) {
+        return None;
+    }
+    let keywords = keywords.join("\n");
     if keywords.is_empty() && !like {
         return None;
     }
@@ -333,6 +341,9 @@ pub fn warmup(params: &Value) -> Option<(Script, Value)> {
         Some(v) => v.clone(),
         None => serde_json::json!(DEFAULT_SECONDS),
     };
+    if !seconds.as_u64().is_some_and(|n| (10..=1800).contains(&n)) {
+        return None;
+    }
     Some((
         if like { Script::Like } else { Script::Keyword },
         serde_json::json!({"run_seconds":seconds,"search_keywords":keywords}),
@@ -517,6 +528,9 @@ mod tests {
     }
     #[test]
     fn scheduled_scope_preserves_topics_and_permissions() {
+        assert_eq!(goal("每天小红书养号，方向是 AI 工具，不点赞、不关注", None), Some(Script::Keyword));
+        assert!(warmup(&json!({"topics":["1","2","3","4"]})).is_none());
+        assert!(warmup(&json!({"topics":["1"],"run_seconds":1})).is_none());
         assert_eq!(
             queued(
                 "xhs.warmup",

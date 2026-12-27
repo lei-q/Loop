@@ -1,11 +1,17 @@
 import { useState, useEffect } from "react";
+import { Reader, SkillLinks, Attachment, SkillTree, Browser, includesRow, category, labels } from "./skill-reader";
 import { diffLines } from "diff";
-import platforms from "../../../src/loop/platforms.json";
+
 import type { Detail, Row, Preview } from "./skill-library";
 import type { Revision } from "./domain";
 import type { Files, info } from "./skill-files";
 
+export type SkillFocus = { id: string; context?: string; origin: string };
+type Turn = { question: string; analysis: string; body: string };
+type Thread = { draft: string; turns: Turn[]; opened: boolean; source: string };
 type Props = {
+  focus?: SkillFocus;
+  back: () => void;
   dirty: { current: boolean };
   demo: boolean;
   open: () => void;
@@ -16,32 +22,28 @@ type Props = {
 const main = "SKILL.md",
   short = (v?: string) => v?.slice(0, 10) || "—";
 const time = (n?: number) => (n ? new Date(n).toLocaleString("zh-CN", { hour12: false }) : "尚未检查");
-const labels: Record<string, string> = {
-  general: "通用",
-  operations: "运营",
-  platforms: "平台知识",
-  execution: "执行",
-  learning: "学习",
-  ai: "基础",
-  ...Object.fromEntries(platforms.map((p) => [p.id, p.name])),
-};
-const category = (key: string) => labels[key.split("/")[0]] || key;
 const status = (r: Row) =>
-  r.error
-    ? "检查失败"
-    : r.pending
-      ? "有新版"
-      : r.draft
-        ? "候选"
-        : r.ignored
-          ? "已忽略"
-          : r.watch
-            ? "监控中"
-            : r.source
-              ? "已暂停"
-              : "未关联";
+  r.deleted
+    ? "已删除"
+    : r.archived
+      ? "已归档"
+      : r.disabled
+        ? "本机停用"
+        : r.error
+          ? "检查失败"
+          : r.pending
+            ? "有新版"
+            : r.draft
+              ? "候选"
+              : r.ignored
+                ? "已忽略"
+                : r.watch
+                  ? "监控中"
+                  : r.source
+                    ? "已暂停"
+                    : "本地技能";
 const tone = (r: Row) => (r.error ? "sk-fail" : r.pending ? "sk-warn" : r.draft || r.watch ? "sk-ok" : "");
-const topics = ["全部", "上游更新", "候选", "未关联"];
+const topics = ["全部", "上游更新", "候选", "本地技能", "已停用", "已归档", "已删除"];
 const confirmAI = () =>
   confirm(
     "将所填需求或该技能的原版、仓库版、新版和已保存候选的主文档交给 Codex CLI 分析。请确认内容可发送且不含私人信息。",
@@ -109,8 +111,8 @@ function Importer({
       }
       show(p);
       credit(p.snap.author);
-      const path = p.snap.source?.path?.split("/").at(-2);
-      name((path || p.meta.name).replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 48));
+      sort(p.recommendation.group);
+      name(p.recommendation.slug);
     });
   }
   async function upload(list: File[]) {
@@ -135,9 +137,8 @@ function Importer({
     const p = await call("preview", { files, excluded });
     show(p);
     credit(p.snap.author);
-    name(
-      (list[0]?.webkitRelativePath.split("/")[0] || p.meta.name).replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 48),
-    );
+    sort(p.recommendation.group);
+    name(p.recommendation.slug);
   }
   const p = preview?.snap;
   return (
@@ -148,8 +149,7 @@ function Importer({
       </div>
       {link ? (
         <p>
-          以本次读取的版本作为跟踪起点，保留 LOOP
-          正文。若已关联，将替换原跟踪起点。关联后可点「检查此项」读取当前版本。
+          以本次读取的版本作为跟踪起点，保留 LOOP 正文。若已关联，将替换原跟踪起点。关联后可点「检查此项」读取当前版本。
         </p>
       ) : (
         <div className="filters">
@@ -271,13 +271,59 @@ function Importer({
           </h3>
           <p>{preview.meta.description}</p>
           <Checks meta={preview.meta} />
+          {!link && (
+            <div className="sk-review">
+              <b>
+                推荐 {labels[preview.recommendation.group]} · {preview.recommendation.reason}
+              </b>
+              <p>
+                新建位置 · skills/{group}/{slug}/SKILL.md　可在下方调整
+              </p>
+              {!preview.recommendation.matches.length && <small>未发现同名或明显相似的内置技能</small>}
+              {preview.recommendation.matches.map((m) => (
+                <div className="sk-bar" key={m.key}>
+                  <span>
+                    {m.name} · {m.key} · {m.why} {m.blocked}
+                  </span>
+                  {!m.blocked && (
+                    <button
+                      onClick={() => {
+                        if (
+                          confirm(
+                            "合并至 " +
+                              m.key +
+                              " 的候选？保留原配置和来源，仅追加正文和无冲突的附件。请在差异中核对权限和许可。",
+                          )
+                        )
+                          run(
+                            async () =>
+                              done(
+                                await call("integrate", {
+                                  key: m.key,
+                                  token: m.token,
+                                  current: m.current,
+                                  ticket: preview.ticket,
+                                  approved: true,
+                                }),
+                              ),
+                            "已合并为候选，请核对差异",
+                          );
+                      }}
+                    >
+                      合并到此技能
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           {preview.analysis && <p>{preview.analysis}</p>}
           <div className="sk-cols">
             {!link && (
               <>
                 <label>
                   分类
-                  <select value={group} onChange={(e) => sort(e.target.value)}>
+                  <select aria-label="分类" value={group} onChange={(e) => sort(e.target.value)}>
                     {groups.map((g) => (
                       <option value={g} key={g}>
                         {labels[g]} · {g}
@@ -344,7 +390,15 @@ function Importer({
   );
 }
 
-export function Skills({ dirty, demo, open, count, track, legacy }: Props) {
+export function Skills({ dirty, demo, open, count, track, legacy, focus, back }: Props) {
+  const [file, pickFile] = useState(main);
+  const [threads, update] = useState<Record<string, Thread>>({});
+  function pick(path: string) {
+    const pane = document.querySelector(".sk-grid");
+    if (pane && pane.getBoundingClientRect().top < 0) pane.scrollIntoView({ block: "start" });
+    pickFile(path);
+    sessionStorage.setItem("lib.file", path);
+  }
   const [rows, list] = useState<Row[]>([]),
     [groups, group] = useState<string[]>([]),
     [d, detail] = useState<Detail>(),
@@ -385,7 +439,10 @@ export function Skills({ dirty, demo, open, count, track, legacy }: Props) {
     group(data.groups);
     count(data.rows.filter((r) => r.watch && (r.pending || r.error)).length);
   }
-  function select(value?: Detail) {
+  function select(value?: Detail, path?: string) {
+    const selected = path ?? (value?.key === d?.key ? file : main);
+    if (!d || d.key !== value?.key || path || !value?.row.documents.includes(selected))
+      pick(value?.row.documents.includes(selected) || value?.b.excluded.includes(selected) ? selected : main);
     dirty.current = false;
     mark(false);
     reset((n) => n + 1);
@@ -396,8 +453,8 @@ export function Skills({ dirty, demo, open, count, track, legacy }: Props) {
   async function done(value: Detail & { removed?: boolean }) {
     const data = await call("list");
     apply(data);
-    if (!value.removed && (!matches(topic, value.row) || query)) {
-      filter(0);
+    if (!value.removed && (!matches(topic, value.row) || !includesRow(value.row, query))) {
+      filter(value.row.deleted ? 6 : value.row.archived ? 5 : 0);
       search("");
       history.replaceState(null, "", "#skills");
     }
@@ -406,44 +463,61 @@ export function Skills({ dirty, demo, open, count, track, legacy }: Props) {
   async function refresh(all = false) {
     const data = await call(all ? "checkAll" : "list");
     apply(data);
-    const prev = d?.key || sessionStorage.getItem("lib.key");
+    const prev = d?.key || focus?.id || sessionStorage.getItem("lib.key");
+    if (!d && focus?.id && !data.rows.some((r: Row) => r.id === prev || r.key === prev)) {
+      fail("没有找到对应的内置技能 " + prev + "，可能属于个人安装或旧版记录。请从目录选择。");
+      return;
+    }
     const row =
-      data.rows.find((r: Row) => r.key === prev && (!topic || topic !== 1 || r.pending || r.error)) ||
+      data.rows.find(
+        (r: Row) => (r.key === prev || r.id === prev) && (!topic || topic !== 1 || r.pending || r.error),
+      ) ||
       data.rows.find((r: Row) => r.pending || r.error) ||
       data.rows[0];
-    select(row ? await call("read", { key: row.key }) : undefined);
+    if (row && !matches(topic, row)) filter(row.deleted ? 6 : row.archived ? 5 : 0);
+    select(
+      row ? await call("read", { key: row.key }) : undefined,
+      !d && row?.key === sessionStorage.getItem("lib.key") ? sessionStorage.getItem("lib.file") || main : undefined,
+    );
   }
   useEffect(() => {
     if (!demo) run(() => refresh());
   }, [demo]);
   if (demo)
     return (
-      <div className="sk-card">
-        <p>内置技能和上游来源保存在本地工作区。个人技能仍在 LOOP 客户端安装。</p>
-        <button onClick={open}>切换到本地工作区</button>
-      </div>
+      <>
+        {focus && <button onClick={back}>← 返回{focus.origin}</button>}
+        <Browser open={open} initial={focus?.id} />
+      </>
     );
-  const matches = (i: number, r: Row) => [true, r.pending || r.error, r.draft, !r.source][i];
-  const visible = rows.filter(
-    (r) =>
-      matches(topic, r) &&
-      [r.name, r.author, r.key, category(r.key)].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
-  );
+  const matches = (i: number, r: Row) =>
+    [
+      !r.archived && !r.deleted,
+      !r.archived && (r.pending || r.error),
+      r.draft,
+      !r.archived && !r.deleted && !r.source,
+      r.disabled && !r.archived && !r.deleted,
+      r.archived,
+      r.deleted,
+    ][i];
+  const visible = rows.filter((r) => matches(topic, r) && includesRow(r, query));
   function narrow(i: number, q: string) {
     if (!leave()) return;
     filter(i);
     search(q);
     history.replaceState(null, "", i === 1 ? "#updates" : "#skills");
-    const r = rows.find(
-      (x) =>
-        matches(i, x) &&
-        [x.name, x.author, x.key, category(x.key)].join(" ").toLowerCase().includes(q.trim().toLowerCase()),
-    );
+    const r = rows.find((x) => matches(i, x) && includesRow(x, q));
     if (!r) select(undefined);
     else if (!q) run(async () => select(await call("read", { key: r.key })));
   }
   return (
     <div className="sk">
+      {focus && (
+        <div className="sk-bar">
+          <button onClick={back}>← 返回{focus.origin}</button>
+          <small>{focus.context}</small>
+        </div>
+      )}
       {(busy || note || error) && (
         <div className={"sk-toast " + (error ? "sk-fail" : "")} role={error ? "alert" : "status"}>
           {busy ? "处理中…" : error || note}
@@ -476,6 +550,7 @@ export function Skills({ dirty, demo, open, count, track, legacy }: Props) {
           />
         ) : (
           <>
+            <p className="subtle">全局基础规则在「提示词」中查看，执行时自动生效。这里的技能按需加载。通用方法可跨任务复用，对话专项用于手机执行、文案和复盘。</p>
             <div className="sk-bar">
               <div className="filters">
                 {topics.map((t, i) => (
@@ -521,36 +596,53 @@ export function Skills({ dirty, demo, open, count, track, legacy }: Props) {
                 <input
                   type="search"
                   value={query}
-                  placeholder="搜索技能、分类、作者"
+                  placeholder="搜索技能、目录、文件或作者"
                   aria-label="搜索技能"
                   onChange={(e) => search(e.target.value)}
                   disabled={editing}
                 />
-                <div className="sk-scroll">
-                  {visible.map((r) => (
-                    <button
-                      key={r.key}
-                      aria-pressed={d?.key === r.key}
-                      onClick={() => {
-                        if (leave()) run(async () => select(await call("read", { key: r.key })));
-                      }}
-                    >
-                      <span>
-                        {r.name}
-                        <small>
-                          {category(r.key)} · {r.id}
-                        </small>
-                      </span>
-                      <small className={tone(r)}>{status(r)}</small>
-                    </button>
-                  ))}
-                  {!visible.length && <p>{topic === 1 && !query ? "暂无待处理更新" : "没有匹配的技能"}</p>}
-                </div>
+                <SkillTree
+                  rows={visible}
+                  query={query}
+                  selected={d?.key}
+                  file={file}
+                  status={status}
+                  tone={tone}
+                  empty={topic === 1 && !query ? "暂无待处理更新" : "没有匹配的技能"}
+                  open={(r, path) => {
+                    if (d?.key === r.key) {
+                      pick(path);
+                      return;
+                    }
+                    if (leave()) run(async () => select(await call("read", { key: r.key }), path));
+                  }}
+                />
               </div>
               {d && visible.some((r) => r.key === d.key) ? (
                 <Editor
                   key={d.key + d.token + d.b.revision + sequence}
-                  {...{ d, run, track, done, legacy }}
+                  {...{ d, run, track, done, legacy, file, pick }}
+                  related={
+                    <SkillLinks
+                      rows={rows}
+                      selected={d.key}
+                      choose={(r) => {
+                        if (leave())
+                          run(async () => {
+                            const next = await call("read", { key: r.key });
+                            if (!matches(topic, r) || !includesRow(r, query)) {
+                              search("");
+                              filter(r.deleted ? 6 : r.archived ? 5 : 0);
+                              history.replaceState(null, "", "#skills");
+                            }
+                            select(next, main);
+                          });
+                      }}
+                    />
+                  }
+                  context={focus?.id === d.row.id || focus?.id === d.key ? focus?.context : undefined}
+                  thread={threads[d.key + "/" + file]}
+                  updateThread={(value) => update((t) => ({ ...t, [d.key + "/" + file]: value }))}
                   dirty={(v) => {
                     dirty.current = v;
                     mark(v);
@@ -604,7 +696,13 @@ function Diff({ a, b }: { a: string; b: string }) {
   );
 }
 function Editor({
+  related,
   d,
+  file,
+  pick,
+  context,
+  thread,
+  updateThread,
   run,
   done,
   track,
@@ -612,7 +710,13 @@ function Editor({
   link,
   legacy,
 }: {
+  related: import("react").ReactNode;
   d: Detail;
+  file: string;
+  pick: (p: string) => void;
+  context?: string;
+  thread?: Thread;
+  updateThread: (t: Thread) => void;
   run: Run;
   done: (d: Detail) => Promise<void>;
   track: Props["track"];
@@ -624,14 +728,17 @@ function Editor({
   const target = x?.target || latest,
     initial = x?.files || b.files;
   const [files, edit] = useState(initial),
-    [file, pick] = useState(main),
-    [compare, mode] = useState(row.pending ? 1 : 0);
-  const [ai, advice] = useState<{ analysis: string; body: string }>(),
-    [test, record] = useState(""),
+    [compare, mode] = useState(row.pending ? 1 : 4);
+  useEffect(() => {
+    mode(row.pending ? 1 : 4);
+  }, [file]);
+  const [test, record] = useState(""),
     [regression, check] = useState(""),
     [reviewer, who] = useState(localStorage.getItem("reviewer") || ""),
     [pass, approve] = useState(false);
   const changed = JSON.stringify(initial) !== JSON.stringify(files);
+  const [impact, inspect] = useState<import("./skill-lifecycle").Impact>(),
+    [typed, typeId] = useState("");
   const params = { key, token: d.token, current: b.revision };
   const act = (op: string, more: object = {}, note = "") =>
     run(async () => {
@@ -650,6 +757,27 @@ function Editor({
   const past = legacy.filter((v) => v.id === (b.flat ? key + ".md" : key + "/" + file)),
     old = past.filter((v) => past.some((a) => a.base === v.base && a.before === b.files[file])).at(-1);
   const omit = [...new Set([...(d.omitted || []), ...(target?.excluded || []), ...b.excluded])];
+  const saved = initial[file] ?? "";
+  function discuss() {
+    const selection = window.getSelection();
+    const excerpt =
+      selection?.anchorNode?.parentElement?.closest(".sr-reading") &&
+      selection.focusNode?.parentElement?.closest(".sr-reading")
+        ? selection.toString().trim().slice(0, 1600)
+        : "";
+    change({
+      opened: !opened,
+      ...(!opened && excerpt && !question.trim() ? { draft: "请看这段内容\n" + excerpt + "\n\n我的问题是 " } : {}),
+    });
+    if (!opened)
+      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".sr-discuss textarea")?.focus());
+  }
+  const discussion: Thread = thread ?? { opened: !!context, draft: "", turns: [], source: saved };
+  const change = (patch: Partial<Thread>) => updateThread({ ...discussion, ...patch });
+  const { draft: question, turns, opened } = discussion;
+  const stale = discussion.source !== saved;
+  const ai = turns.at(-1);
+  const label = b.flat ? key + ".md" : key + "/" + file;
   const hidden = x?.remove || (!x && !row.builtin);
   const blocked = changed || !!meta.errors.length;
   const ready = x?.proof && !blocked;
@@ -666,7 +794,7 @@ function Editor({
           </h2>
         </div>
         <div className="sk-actions">
-          {src && (
+          {src && !row.archived && !row.deleted && (
             <>
               <button disabled={changed} onClick={() => act("check")}>
                 检查此项
@@ -676,12 +804,124 @@ function Editor({
               </button>
             </>
           )}
-          {((row.builtin && !x) || (!row.builtin && x && !x.target)) && (
+          {!row.archived && ((row.builtin && !x) || (!row.builtin && x && !x.target)) && (
             <button onClick={link}>{src ? "更换来源" : "关联来源"}</button>
           )}
         </div>
       </div>
       <p>{row.description}</p>
+      {row.builtin && (
+        <>
+          <div className="sk-actions">
+            <b>
+              {row.disabled === undefined ? "本机设置无法读取" : row.disabled ? "本机停用" : "本机启用"} · {row.id}
+            </b>
+            {(!row.archived || row.disabled === false) && (
+              <button
+                disabled={changed || row.disabled === undefined}
+                onClick={() => {
+                  if (
+                    confirm(
+                      (row.disabled ? "启用" : "停用") +
+                        "本机技能 " +
+                        row.id +
+                        "？将修改 LOOP 设置，重新打开客户端后核对。进行中任务不受影响。",
+                    )
+                  )
+                    act(
+                      row.disabled ? "enable" : "disable",
+                      { approved: true, expected: !row.disabled },
+                      "已修改本机开关",
+                    );
+                }}
+              >
+                {row.disabled ? "启用本机" : "停用本机"}
+              </button>
+            )}
+            <button
+              disabled={changed || !!x || row.disabled === undefined}
+              onClick={() => {
+                if (
+                  confirm(
+                    row.archived
+                      ? "恢复到归档前的本机开关和监控状态？"
+                      : "移出常用目录，停用本机并暂停上游监控？仓库文档保留。",
+                  )
+                )
+                  act(row.archived ? "restore" : "archive", { approved: true, expected: !row.disabled });
+              }}
+            >
+              {row.archived ? "恢复归档" : "归档"}
+            </button>
+            <button disabled={changed} onClick={() => run(async () => inspect(await call("impact", params)))}>
+              检查依赖与删除
+            </button>
+          </div>
+          {row.archived && row.disabled === false && <p className="sk-warn">客户端已重新启用，请核对本机开关。</p>}
+          {impact && (
+            <div className="sk-review">
+              <b>
+                {impact.database} · 引用 {impact.refs.length} · 排程 {impact.jobs} · 暂停 {impact.paused} · 未完成{" "}
+                {impact.running}
+              </b>
+              <p>
+                检查范围为当前仓库与本机。其他设备和外部脚本需人工核对。删除仅在审核发布后提交本机
+                Git，已安装版本不会同步卸载。
+              </p>
+              <details>
+                <summary>查看引用及受管文件 · {impact.files.length} 份</summary>
+                <pre>{[...impact.refs, ...impact.files, ...impact.other].join("\n")}</pre>
+              </details>
+              {impact.blockers.map((v) => (
+                <p className="sk-fail" key={v}>
+                  {v}
+                </p>
+              ))}
+              {x ? (
+                <p>请先处理当前候选</p>
+              ) : (
+                !impact.blockers.length && (
+                  <div className="sk-actions">
+                    <label>
+                      输入技能标识 {row.id}
+                      <input value={typed} onChange={(e) => typeId(e.target.value)} />
+                    </label>
+                    <button
+                      disabled={changed || typed !== row.id}
+                      onClick={() =>
+                        act("remove", { approved: true, confirmation: typed }, "删除候选已生成，请核对下方审核记录")
+                      }
+                    >
+                      生成删除候选
+                    </button>
+                  </div>
+                )
+              )}
+              <button
+                onClick={() => {
+                  inspect(undefined);
+                  typeId("");
+                }}
+              >
+                收起检查
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {!!d.audit?.length && (
+        <details>
+          <summary>管理记录 · {d.audit.length}</summary>
+          {d.audit.map((v, i) => (
+            <p key={i}>
+              {time(v.at)} · {v.action}
+            </p>
+          ))}
+        </details>
+      )}
+      {row.archived && <p>已移出常用目录，暂停监控。恢复后会沿用归档前的本机开关。</p>}
+      {row.deleted && <p>已从仓库移除。可从下方发布记录生成回滚候选，试用并审核后恢复。</p>}
+      {related}
       {src ? (
         <div className="sk-source">
           <p>
@@ -740,9 +980,7 @@ function Editor({
                   三方合并到候选
                 </button>
               ) : (
-                <small>
-                  {x.target?.digest === latest?.digest ? "正在审核此版本" : "已有候选，处理后可合并新版"}
-                </small>
+                <small>{x.target?.digest === latest?.digest ? "正在审核此版本" : "已有候选，处理后可合并新版"}</small>
               )}
               {!x && (
                 <button
@@ -762,157 +1000,264 @@ function Editor({
         </div>
       ) : (
         <small>
-          未关联上游 · {d.author || meta.author || "作者未知"}　
+          未关联来源 · {d.author || meta.author || "作者未知"}　
           {row.builtin ? "关联后可每天比较原作者的更新。" : "可在录入公开链接时自动关联。"}
         </small>
       )}
-      <Checks meta={meta} />
-      <details>
+      <details open={meta.errors.length > 0 || !!x || undefined}>
         <summary>
-          许可与附件 · {target?.license || meta.license ? "查看许可" : "未识别许可"}　{omit.length} 项不随候选发布
+          工具、依赖与许可　
+          {meta.errors.length
+            ? meta.errors.length + " 项待修正"
+            : meta.warnings.length
+              ? meta.warnings.length + " 项需核对"
+              : ""}
         </summary>
-        <pre>{target?.license || meta.license || "请自行核对使用与分发许可"}</pre>
-        {omit.length > 0 && (
-          <>
-            <p>未导入的上游文件和保留在仓库的其他文件</p>
-            <pre>{omit.join("\n")}</pre>
-          </>
-        )}
+        <Checks meta={meta} />
+        <details>
+          <summary>
+            许可与附件 · {target?.license || meta.license ? "查看许可" : "未识别许可"}　{omit.length} 项不随候选发布
+          </summary>
+          <pre>{target?.license || meta.license || "请自行核对使用与分发许可"}</pre>
+          {omit.length > 0 && (
+            <>
+              <p>未导入的上游文件和保留在仓库的其他文件</p>
+              <pre>{omit.join("\n")}</pre>
+            </>
+          )}
+        </details>
       </details>
-      {!hidden && (
-        <>
-          <div className="sk-bar">
-            <h3>
-              {x ? x.origin + " · 候选" : "仓库正文"}
-              {changed ? " · 未保存" : ""}
-            </h3>
-            <div className="sk-actions">
-              <select aria-label="文档" value={file} onChange={(e) => pick(e.target.value)}>
-                {paths.map((p) => (
-                  <option key={p}>{p}</option>
-                ))}
-              </select>
-              <button
-                onClick={() => {
-                  if (confirmAI()) run(async () => advice(await call("suggest", { ...params, approved: true })));
-                }}
-                disabled={changed}
-              >
-                Codex 评估与适配
-              </button>
-            </div>
-          </div>
-          {ai && (
-            <div className="sk-source">
-              <p>{ai.analysis}</p>
-              <details>
-                <summary>查看主文档改动</summary>
-                <Diff a={files[main]} b={ai.body} />
-              </details>
-              <button
-                onClick={() => {
-                  edit({ ...files, [main]: ai.body });
-                  dirty(true);
-                  pick(main);
-                  mode(0);
-                }}
-              >
-                采用到编辑区
-              </button>
-            </div>
-          )}
-          <div className="filters">
-            {["编辑", "三方对照", "上游改动", "本地改动"].map((t, i) =>
-              i && i !== 3 && !base ? null : (
-                <button key={t} aria-pressed={compare === i} onClick={() => mode(i)}>
-                  {t}
+      {b.excluded.includes(file) ? (
+        <Attachment key={file} id={key} path={file} />
+      ) : (
+        !hidden &&
+        !row.archived && (
+          <>
+            <div className="sk-bar sr-toolbar">
+              <h3>
+                {x ? x.origin + " · 候选" : "仓库正文"}
+                {changed ? " · 未保存" : ""}
+              </h3>
+              <div className="sk-actions">
+                <select aria-label="文档" value={file} onChange={(e) => pick(e.target.value)}>
+                  {paths.map((p) => (
+                    <option key={p}>{p}</option>
+                  ))}
+                </select>
+                <button
+                  aria-expanded={opened}
+                  title="可先选中阅读区的一段文字"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={discuss}
+                >
+                  {opened ? "收起讨论" : "和 Codex 讨论"}
                 </button>
-              ),
-            )}
-          </div>
-          {compare === 1 ? (
-            <div className="sk-cols">
-              {[base?.files, b.files, target?.files].map((p, i) => (
-                <div key={i}>
-                  <b>{["原作者基线", "LOOP 仓库", "上游对照版"][i]}</b>
-                  <pre>{p?.[file] ?? "无此文件"}</pre>
-                </div>
-              ))}
+              </div>
             </div>
-          ) : compare === 2 ? (
-            <Diff a={base?.files[file] || ""} b={target?.files[file] || ""} />
-          ) : compare === 3 ? (
-            <Diff a={b.files[file] || ""} b={files[file] || ""} />
-          ) : files[file] === undefined ? (
-            <p>候选不包含此文件</p>
-          ) : (
-            <textarea
-              aria-label="技能正文"
-              spellCheck={false}
-              rows={10}
-              value={files[file]}
-              onChange={(e) => set(e.target.value)}
-            />
-          )}
-          <div className="sk-actions">
-            {target && (
+            {opened && (
+              <div className="sr-discuss">
+                <div className="sk-bar">
+                  <b>和 Codex 讨论 · {file}</b>
+                  {!!turns.length && (
+                    <button className="link" onClick={() => change({ turns: [], source: saved })}>
+                      清空讨论
+                    </button>
+                  )}
+                </div>
+                {turns.map((t, i) => (
+                  <div key={i} className="sr-turn">
+                    <b>{t.question}</b>
+                    <p>{t.analysis}</p>
+                  </div>
+                ))}
+                {ai && stale && <p className="sk-warn">文件已变化。旧建议仅供查阅，发送下一问将基于最新保存的文件。</p>}
+                {ai && !stale && ai.body !== saved && (
+                  <>
+                    <details open>
+                      <summary>建议改动 · {file}</summary>
+                      <Diff a={saved} b={ai.body} />
+                    </details>
+                    <button
+                      disabled={changed}
+                      onClick={() => {
+                        set(ai.body);
+                        mode(0);
+                        change({ opened: false });
+                      }}
+                    >
+                      采用到编辑区
+                    </button>
+                  </>
+                )}
+                <label>
+                  描述问题或继续追问
+                  <textarea
+                    aria-label="描述问题或继续追问"
+                    rows={3}
+                    maxLength={4500}
+                    value={question}
+                    placeholder="实际发生了什么？希望 LOOP 怎么做？例如，只分析误触发原因，先不要改正文。"
+                    onChange={(e) => change({ draft: e.target.value })}
+                  />
+                </label>
+                <div className="sk-actions">
+                  <button
+                    className="primary"
+                    disabled={changed || !saved}
+                    onClick={() => {
+                      const q = question.trim() || "评估适用条件、依赖和风险，提出最小修改和回归用例。";
+                      const history = stale ? [] : turns.slice(-3);
+                      if (
+                        !confirm(
+                          "将你的问题、最近讨论与建议稿，以及 " +
+                            label +
+                            " 的已保存各版本交给本机 Codex CLI，可能发送至模型服务。不附带诊断日志。确认发送？",
+                        )
+                      )
+                        return;
+                      run(async () => {
+                        const result = await call("suggest", {
+                          ...params,
+                          path: file,
+                          prompt: q,
+                          approved: true,
+                          conversation: history
+                            .map((t) => t.question + "\n" + t.analysis)
+                            .join("\n")
+                            .slice(-20000),
+                          previous: (history.at(-1)?.body.length ?? 0) <= 60000 ? history.at(-1)?.body : undefined,
+                        });
+                        change({
+                          draft: "",
+                          turns: [...(stale ? [] : turns), { question: q, ...result }],
+                          source: saved,
+                        });
+                      });
+                    }}
+                  >
+                    {!question.trim() ? "评估与适配" : turns.length ? "继续追问" : "发送给 Codex"}
+                  </button>
+                  <button
+                    onClick={() =>
+                      run(
+                        () =>
+                          navigator.clipboard.writeText(
+                            [
+                              "请在 LOOP 仓库检查 skills/" + label,
+                              "仓库版本 " + short(b.revision),
+                              context,
+                              question.trim() || ai?.question || "请分析并提供修改和验证建议。",
+                              x ? "本机另有尚未发布的候选，请先核对版本。" : "",
+                            ]
+                              .filter(Boolean)
+                              .join("\n"),
+                          ),
+                        "已复制问题和文件位置，可粘贴到本次对话",
+                      )
+                    }
+                  >
+                    复制问题给我
+                  </button>
+                  <small>{changed ? "先保存候选，再基于新内容追问。" : "讨论仅在本页保留。采用后仍需保存候选。"}</small>
+                </div>
+              </div>
+            )}
+            <div className="filters">
+              {["阅读", "编辑", "三方对照", "上游改动", "本地改动"].map((t, j) => {
+                const i = (j + 4) % 5;
+                return i && i < 3 && !base ? null : (
+                  <button key={t} aria-pressed={compare === i} onClick={() => mode(i)}>
+                    {t}
+                  </button>
+                );
+              })}
+            </div>
+            {compare === 1 ? (
+              <div className="sk-cols">
+                {[base?.files, b.files, target?.files].map((p, i) => (
+                  <div key={i}>
+                    <b>{["原作者基线", "LOOP 仓库", "上游对照版"][i]}</b>
+                    <pre>{p?.[file] ?? "无此文件"}</pre>
+                  </div>
+                ))}
+              </div>
+            ) : compare === 2 ? (
+              <Diff a={base?.files[file] || ""} b={target?.files[file] || ""} />
+            ) : compare === 3 ? (
+              <Diff a={b.files[file] || ""} b={files[file] || ""} />
+            ) : files[file] === undefined ? (
+              <p>候选不包含此文件</p>
+            ) : compare === 4 ? (
+              <Reader key={file} path={label} value={files[file]} />
+            ) : (
+              <textarea
+                aria-label="技能正文"
+                spellCheck={false}
+                rows={10}
+                value={files[file]}
+                onChange={(e) => set(e.target.value)}
+              />
+            )}
+            <div className="sk-actions" hidden={compare === 4 && !changed && !x?.conflicts.length}>
+              {target && (
+                <button
+                  onClick={() => {
+                    set(target.files[file]);
+                    mode(0);
+                  }}
+                >
+                  {target.files[file] == null ? "采用上游删除" : "采用上游文件"}
+                </button>
+              )}
+              {row.builtin && (
+                <button
+                  onClick={() => {
+                    set(b.files[file]);
+                    mode(0);
+                  }}
+                >
+                  保留仓库文件
+                </button>
+              )}
+              {old && (
+                <button
+                  onClick={() => {
+                    set(old.body);
+                    mode(0);
+                  }}
+                >
+                  载入旧版候选 #{old.no}
+                </button>
+              )}
+              {changed && (
+                <button
+                  onClick={() => {
+                    edit(initial);
+                    dirty(false);
+                  }}
+                >
+                  撤销编辑
+                </button>
+              )}
               <button
+                className="primary"
+                disabled={!changed && !x?.conflicts.length}
                 onClick={() => {
-                  set(target.files[file]);
-                  mode(0);
+                  if (x?.conflicts.length && !confirm("请逐项核对并确认已处理文件冲突 " + x.conflicts.join("、")))
+                    return;
+                  act("save", { files, approved: true }, "已保存候选，验证记录需针对新内容重新填写");
                 }}
               >
-                {target.files[file] == null ? "采用上游删除" : "采用上游文件"}
+                保存候选
               </button>
-            )}
-            {row.builtin && (
-              <button
-                onClick={() => {
-                  set(b.files[file]);
-                  mode(0);
-                }}
-              >
-                保留仓库文件
-              </button>
-            )}
-            {old && (
-              <button
-                onClick={() => {
-                  set(old.body);
-                  mode(0);
-                }}
-              >
-                载入旧版候选 #{old.no}
-              </button>
-            )}
-            {changed && (
-              <button
-                onClick={() => {
-                  edit(initial);
-                  dirty(false);
-                }}
-              >
-                撤销编辑
-              </button>
-            )}
-            <button
-              className="primary"
-              disabled={!changed && !x?.conflicts.length}
-              onClick={() => {
-                if (x?.conflicts.length && !confirm("请逐项核对并确认已处理文件冲突 " + x.conflicts.join("、")))
-                  return;
-                act("save", { files, approved: true }, "已保存候选，验证记录需针对新内容重新填写");
-              }}
-            >
-              保存候选
-            </button>
-          </div>
-        </>
+            </div>
+          </>
+        )
       )}
       {x && (
         <div className="sk-review">
           <div className="sk-bar">
-            <h3>{x.remove ? "回滚将移除新增技能" : "试用与发布"}</h3>
+            <h3>{x.remove ? "删除候选 · 核对影响与回归后发布" : "试用与发布"}</h3>
             <button
               onClick={() => {
                 if (confirm("放弃当前候选和它的试用记录？")) act("discard", {}, "已放弃候选");

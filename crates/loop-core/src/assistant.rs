@@ -165,7 +165,7 @@ fn find_job(
         s(args, "account").ok_or_else(|| anyhow!("要说是哪个账号（account），或者给 job_id"))?;
     let a = resolve_account(store, who)?;
     let skill = s(args, "skill")
-        .ok_or_else(|| anyhow!("要说哪条流程（skill：流程 id 或名字，例如 xhs.warmup 或 养号）"))?;
+        .ok_or_else(|| anyhow!("要说哪条流程（skill：流程 id 或名字，例如 xhs.read_stats 或 读数据）"))?;
     let jobs = crate::view::jobs(store, &a.id)?;
     let find = jobs.iter().find(|j| {
         j.skill_id == skill
@@ -258,22 +258,18 @@ fn update_job(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resu
             merged.insert(k.clone(), v.clone());
         }
         let merged = Value::Object(merged);
-        let bound = if job.skill_id == crate::sma::BROWSE_JOB
-            || (job.skill_id == "xhs.warmup"
-                && merged.get("run_seconds").is_some()
-                && crate::sma::queued(&job.skill_id, &merged).is_some())
-        {
-            let seconds = crate::sma::queued(&job.skill_id, &merged).expect("SMA 纯浏览")?;
-            json!({"run_seconds":seconds})
+        let bound = if job.skill_id == crate::sma::BROWSE_JOB || job.skill_id == "xhs.warmup" {
+            if let Some(seconds) = crate::sma::queued(&job.skill_id, &merged) {
+                json!({"run_seconds":seconds?})
+            } else {
+                anyhow::ensure!(crate::sma::warmup(&merged).is_some(), "当前浏览要求无法交给 SMA，请在对话中重新安排");
+                merged
+            }
         } else {
             let skill = crate::skill::Skill::load(&crate::orchestrator::skill_path(
                 skills_dir,
                 &job.skill_id,
             ))?;
-            let mut merged = merged;
-            if job.skill_id == "xhs.warmup" && !obj.contains_key("run_seconds") {
-                merged.as_object_mut().unwrap().remove("run_seconds");
-            }
             serde_json::to_value(skill.bind(&merged)?)?
         };
         let mut conn = store.conn();
@@ -1260,7 +1256,7 @@ pub fn tool(
                 None => json!({ "id": id, "missing": "这条流程现在找不到：别假装能跑，告诉用户" }),
             });
             Ok(json!({
-                "id": k.id, "name": k.name, "instructions": k.instructions, "tools": k.tools,
+                "id": k.id, "name": k.name, "source": k.source, "instructions": k.instructions, "tools": k.tools,
                 "files": dir.as_ref().map(|d| crate::chat::skill_files(d)).unwrap_or_default(),
                 "dir": dir.as_ref().map(|d| d.to_string_lossy()),
                 "missing": k.missing_requires(),
@@ -2659,11 +2655,8 @@ mod tests {
             "next run is planned afresh from the new schedule"
         );
         assert_eq!(j.params["topics"], json!(["Zsiga", "BJD"]));
-        assert_eq!(
-            j.params["like"],
-            json!(false),
-            "defaults are filled in: {j:?}"
-        );
+        assert_ne!(j.params["like"], json!(true));
+        assert_eq!(crate::sma::warmup(&j.params).unwrap().0, crate::sma::Script::Keyword);
         assert_eq!(
             r["job"]["scheduleSaid"].as_str().unwrap(),
             "每天 12:00、18:30（每次可能晚最多 40 分钟）"

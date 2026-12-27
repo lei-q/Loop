@@ -144,7 +144,10 @@ async fn serve_model_request(
             .map(|f| &f["parameters"])
             .or_else(|| body.pointer("/response_format/json_schema/schema"))
         {
-            prompt.push_str(&format!("\n只输出符合以下 schema 的 JSON：{schema}"));
+            const LIVE_TEMPLATE: &str = r#"只输出符合以下 schema 的 JSON：{{schema}}"#;
+            prompt.push('\n');
+            prompt.push_str(&crate::live_prompts::template("host.sma", LIVE_TEMPLATE)
+                .replace("{{schema}}", &schema.to_string()));
         }
         ensure!(prompt.len() <= 128 * 1024, "SMA 文本请求过长");
         let answer = agent.sma_text(account, run_id, prompt).await?;

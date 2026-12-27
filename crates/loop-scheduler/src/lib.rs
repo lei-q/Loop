@@ -213,7 +213,10 @@ pub fn schedule_due(store: &Store, now: i64, version_of: impl Fn(&str) -> u32) -
         let mut stmt = c.prepare(
                 "SELECT j.id, j.account_id, j.skill_id, j.schedule, j.priority, j.next_at, a.phone_id, p.timezone
                  FROM job j JOIN account a ON a.id = j.account_id JOIN phone p ON p.id = a.phone_id
-                 WHERE (j.next_at IS NULL OR j.next_at<=?1) AND j.enabled = 1 AND a.status != 'paused' AND a.removed_at IS NULL AND p.removed_at IS NULL",
+                 WHERE (j.next_at IS NULL OR j.next_at<=?1) AND j.enabled = 1
+                   AND (j.skill_id NOT IN ('xhs.morning_check','xhs.reply_comments','xhs.warmup','xhs.publish')
+                        OR (j.mcp_call IS NOT NULL AND j.mcp_call <> 'null'))
+                   AND a.status != 'paused' AND a.removed_at IS NULL AND p.removed_at IS NULL",
             )?;
         stmt.query_map([now], |r| {
             Ok((

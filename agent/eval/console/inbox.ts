@@ -1,18 +1,13 @@
+import {resolve} from "node:path";
 import { Database } from "bun:sqlite";
 import { existsSync,statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join,resolve } from "node:path";
 import { emptyLabel, mask, type Store, type Sample } from "./domain";
 import { fingerprint } from "./store";
 import { evidence } from "./evidence";
 import { reusable } from "./life";
 
-export function location(){
-  if(process.env.LOOP_DB)return resolve(process.env.LOOP_DB);
-  if(process.platform==="win32"&&process.env.APPDATA)return join(process.env.APPDATA,"com.loop.desktop","loop.db");
-  const root=process.platform==="darwin"?join(homedir(),"Library/Application Support"):process.env.XDG_DATA_HOME||join(homedir(),".local/share");
-  return join(root,"com.loop.desktop","loop.db");
-}
+import {location} from "./desktop-location";
+export {location};
 export function available(){return existsSync(location())}
 type Message={seq:number;at:number;role:string;body:string;prior:number|null;platform:string;files:number};
 // Read only user-facing text and the platform of account-owned threads. Do not

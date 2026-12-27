@@ -458,7 +458,7 @@ export function useOnboarding(ctx: Ctx, platform: string) {
   const t = supported
     ? chosen?.platform === platform
       ? chosen.t
-      : (preferences().defaults[platform] ?? presets[3])
+      : (preferences().defaults[platform] ?? presets[2])
     : undefined;
   const pick = (value?: Template) => {
     choose({ platform, t: value });

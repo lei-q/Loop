@@ -1,3 +1,4 @@
+import { livePrompt } from "../../../shared/live-prompts.ts";
 import { MERGE_SYSTEM_PROMPT } from "../prompts.ts";
 export { MERGE_SYSTEM_PROMPT };
 import type { ModelRequest, ModelResponse, ModelRole } from "../models/client.ts";
@@ -91,7 +92,7 @@ export async function reviewSkillMerges(manager: SkillManager, opts: { model: Me
   let res: ModelResponse;
   try {
     res = await opts.model.call("learning", {
-      system: MERGE_SYSTEM_PROMPT,
+      system: livePrompt("engine.MERGE_SYSTEM_PROMPT", MERGE_SYSTEM_PROMPT),
       parts: [{ type: "text", text: `技能清单（共 ${pool.length} 条）：\n${skillLines(pool)}` }],
     });
   } catch (e) {

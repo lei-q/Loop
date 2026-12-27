@@ -1,4 +1,5 @@
 import { resolveLocator } from "../execution/locator.ts";
+import { livePrompt } from "../../../shared/live-prompts.ts";
 import { SYSTEM_PROMPT } from "../prompts.ts";
 export { SYSTEM_PROMPT };
 import { submittedContent, type Observation, type Planner, type PlannedAction, type PlannerView, type ScreenElement, type Step } from "../execution/loop.ts";
@@ -142,7 +143,8 @@ export class ModelPlanner implements Planner {
       const png = this.router.canSeeScreens(role) ? (obs.raw?.png ?? null) : null;
       const parts: Part[] = [{ type: "text", text: describe(view, hist, elements, note, this.router.mayShareUiTree, !!png, this.memory?.block ?? null, budget, this.skills?.block ?? null) }];
       if (png) parts.push({ type: "image", data: png, mimeType: "image/png" });
-      const system = this.allowLongPress ? SYSTEM_PROMPT + "\n需要长按时用 long_press，用 element 或 locator 选择可长按控件。" : SYSTEM_PROMPT;
+    const baseSystem = livePrompt("engine.SYSTEM_PROMPT", SYSTEM_PROMPT);
+      const system = this.allowLongPress ? baseSystem + "\n需要长按时用 long_press，用 element 或 locator 选择可长按控件。" : baseSystem;
       const advice = role === "advisor" ? "\n请独立核对最近失败的路径和缺失证据，选择不同且仍在原任务范围内的下一步。" : "";
       const res = await this.router.call(role, { system: system + advice, parts });
       view.recordModelCall({

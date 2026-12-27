@@ -1,3 +1,4 @@
+import { livePrompt } from "../../../../shared/live-prompts.ts";
 import { RESEARCH_SYSTEM_PROMPT } from "../../prompts.ts";
 export { RESEARCH_SYSTEM_PROMPT };
 import type { ModelRequest, ModelResponse, ModelRole } from "../../models/client.ts";
@@ -140,7 +141,7 @@ export async function researchRun(input: ResearchInput): Promise<ResearchResult>
   let res: ModelResponse;
   try {
     res = await input.model.call("evolution", {
-      system: RESEARCH_SYSTEM_PROMPT,
+      system: livePrompt("engine.RESEARCH_SYSTEM_PROMPT", RESEARCH_SYSTEM_PROMPT),
       parts: [{ type: "text", text: digest.text }],
     });
   } catch (e) {

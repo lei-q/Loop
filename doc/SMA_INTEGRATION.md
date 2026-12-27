@@ -3,6 +3,24 @@
 > 当前集成以 [共享注册表](../sma-mcp/plugin/sma_script_specs.json) 为准。上游 86 个业务脚本中，Threads 登录和 Everleagues 注册充值由人工处理。其余 84 个脚本随包分发。小红书文字卡片、关键词养号、点赞养号复用上游脚本，分别绑定参数、授权和回执。历史真机验收见下文。
 > 组件来源：<https://gitee.com/callfans/sma_autoui>（本地 `~/PycharmProjects/sma_autoui`，wheel `dist/sma_autoui-1.5.0-py3-none-any.whl`，脚本在 `script/`）。
 
+## 更新时同步技能
+
+1. 更新前记录上游提交、未提交变更和当前 LOOP 插件版本。对比上次引入版本到新版本的完整差异，记录上游提交号或包版本。包括共享基类、运行库、文档、配置、移除及改名的入口。仅有打包文件时，明确比较范围。
+2. 对照源码、注册表、桥接执行和回执逐项核对。先同步已审阅脚本、注册表、bundle、依赖和必要的适配，再运行下方第一条检查。脚本指纹不同、字段定义改变或依赖变化时，即使可选字段名相同也要复查默认值、授权、组合和实际行为。
+3. 核对 `sma-mcp/plugin/skills/` 的说明和 `skills/execution/phone-operation/SKILL.md` 的用法与索引。新增平台要加查阅入口，删除平台要清理失效引用。手写案例与平台表分开维护。确认后才刷新表格和 `sma-mcp/skill-inputs.json`，检查生成差异，普通模式重新测试。只改上游文档等未进入插件的内容时，依靠第 1 步的完整差异检查。
+4. 在更新说明中列出版本差异、哪些技能改了、哪些无需调整及原因、测试结果和未验证范围。设备验证和安装情况单独说明。
+
+在仓库根目录用 PowerShell 执行。第一条只检查，发现差异先按以上步骤核对，确认后再执行后续命令。
+
+```powershell
+cargo test --locked -p sma-mcp --lib skill_references_match_chat_catalog
+$env:UPDATE_SMA_REFERENCES = '1'
+try { cargo test --locked -p sma-mcp --lib skill_references_match_chat_catalog }
+finally { Remove-Item -LiteralPath Env:UPDATE_SMA_REFERENCES }
+cargo test --locked -p sma-mcp
+bun test ./agent/src/sma-priority.test.ts ./agent/src/sma-spec.test.ts
+```
+
 ## 官方插件
 
 在桌面端「设置 → 插件」点击「安装 SMA」。已有旧版 bundle 的用户首次启动时迁移，保留原环境目录和已审核排程。停用或卸载后原生手机操作仍可用。通过「环境与云机」检查进度、取消安装和重试。升级时安装新插件目录并重新允许运行。重启 Loop 后载入新增的脚本契约。已有任务要求平台、应用、媒体类型和动作授权兼容。
@@ -107,6 +125,7 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 | 入口 | 范围 | 在对话中尝试 |
 |---|---|---|
 | `xhs/base/xhs_ces_nurturing` | `run_seconds` 为 10–1800 的整数。限时浏览推荐流，不接受关键词、互动概率或采集参数 | 「用 SMA 在 @我的小红书账号 上纯浏览 60 秒」 |
+| `xhs/base/xhs_keyword_nurturing` | 已登记的关键词养号入口，共用 `xhs/base/xhs_ces_nurturing.py`。除 `search_keywords`、`run_seconds` 外，还保留脚本登记的互动概率、评分、热门内容、AI Agent 和关注页参数 | 「用 SMA 搜索 AI 工具并按脚本参数养号」 |
 | `douyin/douyin_comment` | `target_url_list` 只接受一个规范视频链接或短链接，`comment_list` 为一条不超过 200 字的原文。固定先点赞后评论 | 指定绑定的抖音账号、作品链接、点赞授权和评论原文；核对后再确认 |
 
 - [对话工具](../agent/skills/loop-tools.ts)：P2 命中时不必说出 SMA 或脚本名。禁止从自动唤醒和不可信内容发起，抖音仍检查用户是否明确允许点赞和评论。
@@ -140,7 +159,7 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 | 「在小红书浏览一分钟，不点赞、不关注」 | 命中纯浏览。目标唯一、时长明确且无附件、显式技能和前置 hook 时，直接创建待确认卡，不调用模型操控手机。 |
 | 「小红书纯浏览」→「60 秒」 | 先问时长；只有纯时长回复可补全上条缺时长的请求。多账号需明确账号或手机，不随机挑。 |
 | 「给这条抖音视频点赞并评论『好看』」 | 命中评论流程，仍需一个合法作品链接、原文、两项授权和确认卡。没有授权不得自动点赞。 |
-| 「看看抖音视频评论」「小红书搜美食养号」「只打开小红书」 | 不属于这两条脚本的执行范围，沿用原处理链。 |
+| 「看看抖音视频评论」「小红书搜美食养号」「只打开小红书」 | 前两项先匹配 SMA 的对应脚本和参数，最后一项沿用手机执行链。 |
 | 环境未装或脚本未导入 | 自动准备环境，桌面对话可直接打开 SMA 环境面板；不调用旧流程凑数。 |
 
 ## 7. P2：执行入口和定时任务

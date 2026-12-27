@@ -31,6 +31,14 @@ export function DiagnosticCard() {
     [address, setAddress] = useState(""),
     [invite, setInvite] = useState("");
   const [centers, setCenters] = useState<{ address: string; pin: string }[]>([]);
+  const pin = invite.trim().split(".")[1];
+  const selected = centers.filter(c => c.address === address.trim());
+  const mismatch = !!pin && selected.length > 0 && !selected.some(c => c.pin === pin);
+  const changeAddress = (value: string) => {
+    setAddress(value);
+    fail("");
+    say("");
+  };
   const [days, setDays] = useState(1),
     [history, setHistory] = useState(30);
   const [policy, setPolicy] = useState<Policy>({ modules, auto: false, detail: false, ai: false, live: false });
@@ -69,7 +77,7 @@ export function DiagnosticCard() {
   }
   const period = history ? (history === 30 ? "最近 30 分钟" : "最近 24 小时") : "从授权开始";
   async function act(op: string) {
-    if (busy) return;
+    if (busy || (op === "pair" && mismatch)) return;
     const tracking =
       policy.level === "deep"
         ? "深度调试，含用户输入、回复、提示词、上下文和工具摘要的脱敏片段，可能仍有敏感信息"
@@ -109,9 +117,10 @@ export function DiagnosticCard() {
       if (op === "discover") {
         const found = await call<typeof centers>({ op });
         setCenters(found);
-        const match = found.find((c) => invite.split(".")[1] === c.pin);
-        if (match || found.length === 1) setAddress((match ?? found[0]).address);
-        if (!found.length) say("没有发现诊断中心。可手动填写地址，或检查本地网络权限。");
+        const match = found.find(c => c.pin === pin);
+        if (match) changeAddress(match.address);
+        else if (pin) say("未发现与配对码匹配的局域网中心。仅本机模式不广播地址，请核对调试台的接收地址。");
+        else say(found.length ? "请粘贴配对码，或手动选择对应的接收地址。" : "没有发现诊断中心，请按调试台显示的地址填写。");
       } else if (op === "export") {
         const out = await call<{ count: number; cancelled?: boolean }>({
           op,
@@ -223,8 +232,12 @@ export function DiagnosticCard() {
                   autoComplete="off"
                   value={invite}
                   onChange={(e) => {
-                    setInvite(e.target.value);
+                    const next = e.target.value;
+                    setInvite(next);
+                    const match = centers.find(c => c.pin === next.trim().split(".")[1]);
+                    if (match) setAddress(match.address);
                     fail("");
+                    say("");
                   }}
                   placeholder="粘贴调试台生成的配对码"
                 />
@@ -234,10 +247,7 @@ export function DiagnosticCard() {
                 <div className="row2">
                   <input
                     value={address}
-                    onChange={(e) => {
-                      setAddress(e.target.value);
-                      fail("");
-                    }}
+                    onChange={(e) => changeAddress(e.target.value)}
                     placeholder="192.168.1.100:17323"
                   />
                   <button type="button" className="btn sm" onClick={() => act("discover")}>
@@ -245,10 +255,15 @@ export function DiagnosticCard() {
                   </button>
                 </div>
               </label>
+              <div className="row2">
+                <button type="button" className="btn sm" onClick={() => changeAddress("127.0.0.1:17323")}>使用本机地址</button>
+                <small>仅当同一台电脑上的调试台显示「仅本机」时使用。局域网接收请填配对码旁的地址。</small>
+              </div>
+              {mismatch && <p role="alert" className="down">已选地址与配对码属于不同接收中心。请核对地址，或在对应调试台重新生成配对码。</p>}
               {!!centers.length && (
                 <div className="row2">
                   {centers.map((c) => (
-                    <button key={c.address + c.pin} className="btn sm" onClick={() => setAddress(c.address)}>
+                    <button key={c.address + c.pin} className="btn sm" disabled={!!pin && pin !== c.pin} onClick={() => changeAddress(c.address)}>
                       {c.address} · {c.pin.slice(0, 8)}
                     </button>
                   ))}
@@ -354,7 +369,7 @@ export function DiagnosticCard() {
           </small>
           <button
             className="btn sm pri"
-            disabled={!allowed.length || (!offline && (!alias.trim() || !address.trim() || !invite.trim()))}
+            disabled={!allowed.length || (!offline && (mismatch || !alias.trim() || !address.trim() || !invite.trim()))}
             onClick={() => act(offline ? "export" : "pair")}
           >
             {offline ? "选择保存位置" : "确认授权并连接"}
@@ -365,6 +380,7 @@ export function DiagnosticCard() {
       {error && (
         <p role="alert" className="down">
           {error}
+          {error.includes("接收中心身份与配对码不符") && "。请在生成配对码的调试台核对接收地址和端口。仅本机模式请点「使用本机地址」，无需查找中心。"}
         </p>
       )}
       {!!status?.audit.length && (

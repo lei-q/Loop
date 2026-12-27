@@ -1,0 +1,20 @@
+{
+  "bridge.py": "1a26240932d55cc71a6ac0bbb2447c1f92fe3c093b2184b57976a4ca3894824d",
+  "bundle": "1.5.0-loop.3",
+  "platform/app:com.android.chrome": "2b714fb9ff60dd91c326b02ee2cd128acba8842cf93e67615a203ad50fd17d89",
+  "platform/app:com.coolapk.market": "06f98070ea93d875914670f7c61e417e8d4bdcb9ae5f3bac1faa525d06b5e61c",
+  "platform/app:com.kuaishou.nebula": "2e14398f6d4998729b3473ddbce564ee4d60c6718e97fd75cfe5160970ad5372",
+  "platform/app:com.larus.nova": "4ed8769fd4e995395293fa48427d5081a51cf75b28eb0fc24914d29a01b5971d",
+  "platform/bilibili": "e0a9657c168978563bc2647fbf3f0f217b4ec4155c17801a5f0775b7f6d192b8",
+  "platform/douyin": "921c69ffd1a7709042cfa980cb8101c4a663004e65f240f9827ed11453673590",
+  "platform/facebook": "ed4eef19d9dc850410b2cc4bf2754c962c45bf112a96cb3d215734f82461d854",
+  "platform/instagram": "458f13c8386711f06e0e08eb174b6284632208dc2512f79f677f7c703f70f04d",
+  "platform/kuaishou": "260e4f0e534646f0522b26710b1b0471591ef6ae13a0cc53547f01147ad0b59b",
+  "platform/reddit": "a33f651b9ae15ee21f10e3a696571592f145a62db8d574717cf49fca081d104f",
+  "platform/threads": "e44e0402c8302b5082ed5a76d4ff6c4292fe50060289335a3589ed919140867b",
+  "platform/tiktok": "fefbcc4ec87d45f722c759fdc7db2f8ad6c54e639d6e14ebbd03f9a90d15614d",
+  "platform/weibo": "993cba4fb49a5e448aff4320f1f41a05d544e48ce3a37c657ac2fb18092d9cde",
+  "platform/x": "7fa18aed35e299ce5b341371a837ab542578ef4cafde8779671921f4bf07a078",
+  "platform/xhs": "c792580016ea11df9d8826436d2f1e29cd6743cfc83b683a17d69266cf77ffcd",
+  "sma_autoui-1.5.0-py3-none-any.whl": "331a1748926aa3c40c2bdfc3bf07ca58b555145d9030c0fe4ea1a6fcc157ccb3"
+}

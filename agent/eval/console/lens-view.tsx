@@ -1,3 +1,4 @@
+import { PhonePanel, ToolStats } from "./phone-view";
 import { useEffect, useState } from "react";
 import type { DeviceRegression, Experiment, LensCall, LensMode } from "../../../shared/lens";
 import type { LensList, LensDetail, Experiments, FrozenBatch } from "./lens-api";
@@ -435,24 +436,44 @@ function Lab({ detail, index, list, api }: { detail: LensDetail; index: number; 
   );
 }
 
+type PromptView = (call: LensCall, method: string, source:{run:string;call:number}) => import("react").ReactNode;
+export type WorkLink = {
+  manage: (id:string,context?:string)=>void;
+  initial?: { run: string; call: number; output?:boolean; tool?:string; failedCall?:number };
+  phone?:(id:string)=>void;
+};
 function Inspector({
+  work,
+  prompts,
   detail,
   list,
   api,
   open,
 }: {
+  work: WorkLink;
+  prompts: PromptView;
   detail: LensDetail;
   list: LensList;
   api: Request;
   open: (id: string) => void;
 }) {
   const { run, analysis } = detail;
-  const [step, setStep] = useState(0);
-  const [tab, setTab] = useState(0);
+  const focused = work.initial?.run === run.id ? work.initial : undefined;
+  const [step, setStep] = useState(()=>{
+    if(focused?.failedCall)return focused.failedCall-1;
+    if(focused?.tool){
+      const proposed=run.calls.findLastIndex(c=>c.decisions.some(d=>d.name===focused.tool));
+      if(proposed>=0)return proposed;
+      return Math.max(0,run.calls.findLastIndex(c=>c.tools.includes(focused.tool!)));
+    }
+    return (focused?.call ?? analysis.findings[0]?.call ?? 1) - 1;
+  });
+  const [tab, setTab] = useState(focused?.output?2:focused?.tool?0:focused || analysis.findings.length ? 1 : 0);
   const index = Math.min(step, run.calls.length - 1);
   const call = run.calls[index];
   const diff = analysis.calls[index];
   const issues = analysis.findings.filter((f) => f.call === index + 1);
+  const phoneRow=list.rows.find(r=>r.id===run.id&&r.phone);
   const related = list.rows.filter((r) => r.id !== run.id && detail.chain.some((item) => item.id === r.id));
   return (
     <section>
@@ -472,8 +493,10 @@ function Inspector({
           </button>
         )}
       </div>
-      <h2>{run.question || run.task || "仅统计请求成分"}</h2>
+      <h2>{run.question || run.task || (run.mode==="stats"?"仅统计请求成分":"未记录任务原文")}</h2>
       {run.question && run.task && <p>交接任务　{run.task}</p>}
+      {work.phone&&(phoneRow||related.some(r=>r.phone))&&<button className="primary" onClick={()=>work.phone?.(phoneRow?.id??related.find(r=>r.phone)!.id)}>查看手机命令{phoneRow?.actions?" · "+phoneRow.actions+" 个动作":""} →</button>}
+      {focused?.tool&&<p>已定位到工具 <code>{focused.tool}</code> {focused.failedCall?"的异常请求":focused.output?"的最近一次提议":"的最近一次提供记录"}。</p>}
       <div className="row">
         {analysis.labels.map((label) => (
           <span className="tag mint" key={label}>
@@ -515,7 +538,7 @@ function Inspector({
       })}
       {run.events.length > 0 && (
         <details>
-          <summary>手机执行轨迹 · {run.events.length} 条</summary>
+          <summary>原始执行事件 · {run.events.length} 条</summary>
           {run.events.map((event, i) => (
             <p key={i}>
               {time(event.at)}　{event.name}　{event.status}
@@ -544,17 +567,20 @@ function Inspector({
             </small>
           </div>
           <p>
-            输入 {call.input ?? "—"} · 命中缓存 {call.cached ?? "—"} · 输出 {call.output ?? "—"} Token　{call.tools.length}{" "}
-            个工具
+            输入 {call.input ?? "—"} · 命中缓存 {call.cached ?? "—"} · 输出 {call.output ?? "—"} Token　
+            {call.tools.length} 个工具
           </p>
           {call.omitted && <p className="warn">{call.omitted}</p>}
           <div className="filters">
-            {["请求成分", "诊断 · " + issues.length, "输出与执行", "请求差异", "实验室"].map((title, i) => (
-              <button key={i} aria-pressed={i === tab} onClick={() => setTab(i)}>
-                {title}
-              </button>
-            ))}
+            {["请求成分", "诊断 · " + issues.length, "输出与执行", "请求差异", "试跑对照", "本轮提示词"].map(
+              (title, i) => (
+                <button key={i} aria-pressed={i === tab} onClick={() => setTab(i)}>
+                  {title}
+                </button>
+              ),
+            )}
           </div>
+          {tab === 5 && prompts(call, run.method,{run:run.id,call:index+1})}
           {tab === 0 && (
             <>
               <Components key={call.id} call={call} findings={issues} />
@@ -568,7 +594,17 @@ function Inspector({
           )}
           {tab === 1 &&
             (issues.length ? (
-              issues.map((f, i) => <Recommendation key={i} item={f} />)
+              issues.map((f, i) => (
+                <div key={i}>
+                  <Recommendation item={f} />
+                  <div className="row">
+                    <button className="primary" onClick={()=>setTab(5)}>核对并修改本轮提示词</button>
+                    {call.parts.filter(p=>p.kind==="技能").map(p=><button key={p.id} onClick={()=>work.manage(p.id,f.title)}>查看技能 · {p.id}</button>)}
+                    <button onClick={()=>setTab(2)}>核对执行结果</button>
+                    {run.mode==="deep"&&<button onClick={()=>setTab(4)}>试跑对照</button>}
+                  </div>
+                </div>
+              ))
             ) : (
               <p>{run.mode === "stats" ? "当前仅有统计。深度采集可核对原话与决策。" : "本轮没有命中诊断规则。"}</p>
             ))}
@@ -618,60 +654,37 @@ function Inspector({
   );
 }
 
-function Health({ list, open }: { list: LensList; open: (id: string) => void }) {
-  const tools = new Map<string, { seen: number; called: number }>();
-  for (const row of list.rows) {
-    for (const name of row.tools) {
-      const stats = tools.get(name) ?? { seen: 0, called: 0 };
-      stats.seen++;
-      tools.set(name, stats);
-    }
-    for (const name of row.invoked) {
-      const stats = tools.get(name);
-      if (stats) stats.called++;
-    }
-  }
-  return (
-    <div className="layout">
-      <section>
-        <b>工具可见与提议次数</b>
-        {[...tools]
-          .sort((a, b) => b[1].seen - a[1].seen)
-          .map(([name, v]) => (
-            <div className="lensTool" key={name}>
-              <code>{name}</code>
-              <small>
-                {v.seen} / {v.called}
-              </small>
-            </div>
-          ))}
-      </section>
-      <section>
-        <b>优化建议 · 按涉及任务数排序</b>
-        {list.pool.map(({ finding, ids }) => (
-          <div key={finding.code}>
-            <Recommendation item={finding} />
-            <div className="row">
-              <small>{ids.length} 个任务</small>
-              {ids.slice(0, 5).map((id) => (
-                <button key={id} className="link" onClick={() => open(id)}>
-                  {time(list.rows.find((r) => r.id === id)!.at)} →
-                </button>
-              ))}
-            </div>
-          </div>
-        ))}
-        {!list.pool.length && <p>当前没有命中规则的任务。</p>}
-      </section>
-    </div>
-  );
+function Priorities({list,open}:{list:LensList;open:(id:string,call:number,code:string)=>void}){
+  return <section className="lp-priorities">
+    <div className="lp-controls row"><b>优先排查</b><small>{time(list.rows[list.rows.length-1].at)} 至 {time(list.rows[0].at)} · 点击查看受影响任务和建议</small></div>
+    {list.pool.map(({finding:f,ids})=>{
+      const context=list.rows.filter(r=>ids.includes(r.id)&&r.question);
+      const target=context[0]??list.rows.find(r=>r.id===ids[0]);
+      if(!target)return null;
+      const call=target.suggestions.find(v=>v.code===f.code)?.call??f.call;
+      return <button key={f.code} onClick={()=>open(target.id,call,f.code)}>
+        <b>{f.title}</b><span>{f.fix}</span>
+        <strong>{context.length!==ids.length&&context.length>0?context.length+" 条有原文 / ":""}{ids.length} 条记录 →</strong>
+      </button>;
+    })}
+    {!list.pool.length&&<p>当前记录没有触发诊断规则。可在下方选任务，检查回复与实际执行结果。</p>}
+  </section>
 }
-export function Lens({ demo, trace }: { demo: boolean; trace?: string }) {
+export function Lens({ demo, trace, prompts, work,phone,phones }: { trace?:string; phone?:string;phones:(id?:string)=>void; work: WorkLink; demo: boolean; prompts: PromptView }) {
   const [list, setList] = useState<LensList>();
   const [detail, setDetail] = useState<LensDetail>();
-  const [id, setId] = useState("");
+  const [id, setId] = useState(work.initial?.run || "");
   const [query, setQuery] = useState("");
-  const [health, setHealth] = useState(false);
+  const [focus, focusOn] = useState(work.initial);
+  const [visited,visit]=useState(phone!==undefined);
+  const [returnTo,back]=useState<"phone"|"tools">();
+  useEffect(()=>{if(phone!==undefined){
+    visit(true);
+    requestAnimationFrame(()=>document.querySelector(".lp-tabs")?.scrollIntoView({block:"nearest"}));
+  }},[phone]);
+  const [issueOnly,filter] = useState(false);
+  const [group,groupBy] = useState("");
+  const [jump,jumpTo] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const api: Request = async (command) => {
@@ -702,8 +715,8 @@ export function Lens({ demo, trace }: { demo: boolean; trace?: string }) {
         const match = next.traces[trace];
         if (!match) setError("没有找到对应的手机请求，记录可能未采集或已过期。");
         setId(match ?? "");
-      } else if (!next.rows.find((r) => r.id === id)) {
-        setId(trace ? "" : next.rows[0]?.id ?? "");
+      } else if (!next.rows.find((r) => r.id === id) && (id !== work.initial?.run || op === "clear")) {
+        setId(trace ? "" : next.rows.find(r=>r.question)?.id ?? next.rows[0]?.id ?? "");
       }
     } catch (e) {
       setError((e as Error).message);
@@ -717,7 +730,7 @@ export function Lens({ demo, trace }: { demo: boolean; trace?: string }) {
   useEffect(() => {
     let live = true;
     setDetail(undefined);
-    if (id && list)
+    if (id && list?.rows.some(row=>row.id===id))
       api<LensDetail>({ op: "show", id })
         .then((d) => {
           if (live) setDetail(d);
@@ -729,29 +742,56 @@ export function Lens({ demo, trace }: { demo: boolean; trace?: string }) {
       live = false;
     };
   }, [id, list]);
-  if (!list) return <p>{error || "正在读取请求…"}</p>;
-  const open = (id: string) => {
-    setQuery("");
-    setHealth(false);
-    setId(id);
-  };
-  const rows = list.rows.filter((r) =>
-    [r.question, r.route, r.method, ...r.roleNames].join(" ").toLowerCase().includes(query.toLowerCase()),
+  const rows = (list?.rows??[]).filter((r) =>
+    (!issueOnly || r.issues>0) && (!group||r.suggestions.some(f=>f.code===group)) && [r.question, r.route, r.method, ...r.roleNames].join(" ").toLowerCase().includes(query.toLowerCase()),
   );
+  if(group)rows.sort((a,b)=>Number(!!b.question)-Number(!!a.question));
+  const first=rows[0]?.id;
+  const selected=rows.some(r=>r.id===id);
+  useEffect(()=>{
+    if(first&&!selected&&(query||issueOnly||group)){focusOn(undefined);setId(first)}
+  },[first,selected,query,issueOnly,group]);
+  if (!list) return error?<p role="alert">{error} <button onClick={()=>refresh()}>重试</button></p>:<p>正在读取请求…</p>;
+  const inspect=(run:string,call:number,tool?:string,failedCall?:number)=>{
+    const row=list.rows.find(r=>r.id===run);
+    phones(undefined);back(tool?"tools":"phone");
+    setId(run);groupBy("");filter(false);setQuery("");jumpTo(n=>n+1);
+    focusOn({run,call,tool,failedCall,output:!tool||!!row?.invoked.includes(tool)});
+    requestAnimationFrame(()=>document.querySelector(".lens-main .layout")?.scrollIntoView({block:"start"}));
+  };
+  const open = (id: string,call?:number,code="") => {
+    back(undefined);
+    groupBy(code);jumpTo(n=>n+1);
+    setQuery("");
+    filter(false);
+    focusOn(call?{run:id,call}:undefined);
+    setId(id);
+    if(call)requestAnimationFrame(()=>document.querySelector(".lens-main .layout")?.scrollIntoView({block:"start"}));
+  };
   const total = (field: "calls" | "measured" | "tokens") => list.rows.reduce((n, r) => n + r[field], 0);
   return (
     <div className="lens">
+      {!demo&&(visited||phone!==undefined)&&<div hidden={phone===undefined}>
+       <PhonePanel list={list} api={api} active={phone!==undefined} initial={phone} view={inspect} refresh={()=>refresh()} busy={busy}/>
+       {error&&<p role="alert" className="red">{error}</p>}
+      </div>}
+      <div className="lens-main" hidden={phone!==undefined}>
       <div className="row lensHead">
         {demo ? (
           <small>示例使用当前仓库组装的请求和模拟回复。切换到本地工作区即可采集。</small>
         ) : (
           <>
             {(["off", "stats", "deep"] as const).map((mode) => (
-              <button disabled={busy} aria-pressed={mode === list.mode} key={mode} onClick={() => refresh("configure", mode)}>
+              <button
+                disabled={busy}
+                aria-pressed={mode === list.mode}
+                key={mode}
+                onClick={() => refresh("configure", mode)}
+              >
                 {mode === "off" ? "关闭采集" : titles[mode]}
               </button>
             ))}
-            <small>{list.mode === "off" ? "默认关闭" : time(list.until!) + " 自动关闭"}</small>
+            <small>{list.mode === "off" ? "要看请求正文，请开启深度采集" : time(list.until!) + " 自动关闭"}</small>
             <button className="danger" disabled={busy} onClick={() => refresh("clear")}>
               清空记录
             </button>
@@ -768,7 +808,7 @@ export function Lens({ demo, trace }: { demo: boolean; trace?: string }) {
       )}
       <div className="lensStats">
         {[
-          ["任务", list.rows.length],
+          ["留存记录 · 最多 500 条", list.rows.length],
           ["模型请求", total("calls")],
           ["有诊断项", list.rows.filter((r) => r.issues).length],
           ["疑似偏离", list.rows.filter((r) => r.drift).length],
@@ -780,14 +820,11 @@ export function Lens({ demo, trace }: { demo: boolean; trace?: string }) {
           </div>
         ))}
       </div>
-      <div className="filters">
-        <button aria-pressed={!health} onClick={() => setHealth(false)}>
-          任务透视
-        </button>
-        <button aria-pressed={health} onClick={() => setHealth(true)}>
-          优化建议 · {list.pool.length}
-        </button>
-      </div>
+      {!!list.rows.length&&<Priorities list={list} open={open}/>}
+      <ToolStats list={list} open={(run,name,failed)=>inspect(run,1,name,failed)}/>
+      {!!list.rows.length&&<div className="filters"><button aria-pressed={!issueOnly&&!group} onClick={()=>{filter(false);groupBy("");setQuery("")}}>全部任务</button>
+        <button aria-pressed={issueOnly} onClick={()=>{groupBy("");filter(true);setQuery("");setId(list.rows.find(r=>r.issues)?.id??"")}}>有诊断项</button>
+        {group&&<button aria-pressed="true" onClick={()=>groupBy("")}>{list.pool.find(p=>p.finding.code===group)?.finding.title} · {rows.length} ×</button>}</div>}
       {!list.rows.length ? (
         <section>
           <h2>等待本机模型请求</h2>
@@ -796,8 +833,6 @@ export function Lens({ demo, trace }: { demo: boolean; trace?: string }) {
             中发一条消息，再点刷新。
           </p>
         </section>
-      ) : health ? (
-        <Health list={list} open={open} />
       ) : (
         <div className="layout">
           <aside>
@@ -812,12 +847,15 @@ export function Lens({ demo, trace }: { demo: boolean; trace?: string }) {
             </div>
             <div className="scroll">
               {rows.map((r: Row) => (
-                <button key={r.id} className="item" aria-pressed={r.id === id} onClick={() => setId(r.id)}>
+                <button key={r.id} className="item" aria-pressed={r.id === id} onClick={() => {
+                  const call=group?r.suggestions.find(f=>f.code===group)?.call:undefined;
+                  focusOn(call?{run:r.id,call}:undefined);setId(r.id)
+                }}>
                   <div>
                     {r.method} · {r.route || titles[r.mode]}
                     <em>{time(r.at)}</em>
                   </div>
-                  <p>{r.question || "仅成分统计"}</p>
+                  <p>{r.question || (r.mode==="stats"?"仅成分统计":"无任务原文 · "+r.roleNames.join("、"))}</p>
                   <small>
                     {r.calls} 次请求　{r.measured ? format(r.tokens) + " 输入 Token" : ""}　
                     <span className={r.drift ? "red" : "warn"}>
@@ -834,9 +872,19 @@ export function Lens({ demo, trace }: { demo: boolean; trace?: string }) {
               {!rows.length && <p className="sidehead">未找到任务</p>}
             </div>
           </aside>
-          {detail?.run.id === id && <Inspector key={id} detail={detail} list={list} api={api} open={open} />}
+          {!rows.length && <section>没有匹配的任务。<button onClick={()=>{groupBy("");filter(false);setQuery("")}}>清除筛选</button></section>}
+          {!!rows.length&&!selected&&!query&&!issueOnly&&<section>该记录已过期或不在最近的任务中。<button onClick={()=>open(rows[0]!.id)}>查看最近任务</button></section>}
+          {selected && detail?.run.id !== id && !error && <section role="status">正在读取请求…</section>}
+          {selected && detail?.run.id === id && (
+            <div className="ph-inspect">
+             {returnTo==="phone"&&<button onClick={()=>{back(undefined);phones("")}}>← 返回手机命令</button>}
+             {returnTo==="tools"&&<button onClick={()=>{back(undefined);document.querySelector(".ph-tools")?.scrollIntoView({block:"start"})}}>← 返回工具统计</button>}
+            <Inspector work={{...work,initial:focus,phone:demo?undefined:phones}} prompts={prompts} key={id+"-"+focus?.call+"-"+jump} detail={detail} list={list} api={api} open={open} />
+            </div>
+          )}
         </div>
       )}
+      </div>
     </div>
   );
 }

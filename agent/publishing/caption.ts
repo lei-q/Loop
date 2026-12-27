@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { CAPTION_SYSTEM } from "../prompts/operations";
 export { CAPTION_SYSTEM };
 /**
@@ -74,7 +75,7 @@ export async function caption(router: Router, req: CaptionRequest) {
   for (const img of (req.images ?? []).slice(0, 4)) content.push({ type: "image", image: img, mediaType: "image/jpeg" });
   const res = await streamJson({
     model,
-    system: CAPTION_SYSTEM,
+    system: livePrompt("CAPTION_SYSTEM", CAPTION_SYSTEM),
     messages: [{ role: "user", content }],
     ...(jsonMode === "none" ? {} : { output: Output.json() }),
     temperature: 0.8,

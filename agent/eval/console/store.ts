@@ -26,6 +26,7 @@ const life=z.object({
   evaluate:z.boolean(),training:z.boolean(),replaces:z.array(id).max(500),
 }).strict();
 const actions=z.discriminatedUnion("type",[
+  z.object({type:z.literal("intervention"),id,revision:id,count:id,state:z.enum(["working","retest","resolved","dismissed"]),note:field(1000)}).strict(),
   z.object({type:z.literal("asset"),id:z.string().min(1).max(220),parent:z.string().regex(/^[0-9a-f]{16}$/),author:required(50),reason:required(600),checks:required(800),body:z.string().max(60000),rollback:id.optional()}),
   z.object({type:z.literal("release"),no:id,author:required(50),release:z.string().regex(/^v?\d+\.\d+\.\d+$/)}),
   z.object({type:z.literal("candidate"),signature:z.string().min(1).max(10000),decision:z.enum(["approve","dismiss","restore"]),parent:z.number().int().nonnegative(),author:required(50)}),
@@ -56,6 +57,15 @@ export function update(s:Store, action:unknown, engine:string) {
   const now=new Date().toISOString();
   function invalidate(id:number){
     for(const e of s.exports??[])if(e.ids.includes(id)&&!e.withdrawn.includes(id))e.withdrawn.push(id);
+  }
+  if(a.type==="intervention"){
+    const item=s.samples.find(x=>x.id===a.id&&x.status!=="excluded")
+    if(!item||item.revision!==a.revision||item.count!==a.count)throw Error("样本已变化，请刷新并核对证据")
+    const previous=s.interventions?.findLast(x=>x.id===item.id&&x.revision===a.revision&&x.count===a.count)
+    if(a.state==="resolved"&&previous?.state!=="retest")throw Error("需要先登记处理措施并复测")
+    if(a.state!=="working"&&!a.note)throw Error("请填写处理依据或复测结果")
+    ;(s.interventions??=[]).push({id:a.id,revision:a.revision,count:a.count,state:a.state,note:a.note,at:now})
+    return
   }
   if(a.type==="release"){
     if(!s.assets?.some(v=>v.no===a.no))throw Error("找不到本地版本");
@@ -201,6 +211,7 @@ export function update(s:Store, action:unknown, engine:string) {
   if(a.type==="remove"){
     invalidate(a.id);
     s.samples=s.samples.filter(x=>x.id!==a.id);
+    if(s.interventions)s.interventions=s.interventions.filter(x=>x.id!==a.id);
     for(const r of s.rounds)if(r.evidence)r.evidence=r.evidence.filter(v=>v.id!==a.id);
     return;
   }

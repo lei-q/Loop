@@ -19,17 +19,87 @@ def run(p, url, root):
     def field(name):
         return p.get_by_label(name,exact=True)
     p.goto(url+"/#skills")
-    click("切换到本地工作区")
-    bundled = sum(1 for folder in (root/"skills").iterdir() if folder.is_dir() and folder.name!="playbooks"
+    expect(p.locator(".sr-md")).to_be_visible()
+    field("工作区").select_option("demo")
+    click("排查问题")
+    click("案例问题")
+    p.locator(".iq-list button").filter(has_text="小红书最近粉丝涨没涨").first.click()
+    click("开始处理")
+    expect(p.locator(".iq section .tag").first).to_have_text("处理中")
+    field("处理记录").fill("调整了趋势判断条件")
+    p.screenshot(path=out/"issue-queue.png")
+    p.set_viewport_size({"width":390,"height":844})
+    p.emulate_media(color_scheme="light")
+    assert p.evaluate("document.documentElement.scrollWidth<=innerWidth"),p.evaluate("document.documentElement.scrollWidth")
+    p.screenshot(path=out/"issue-small.png")
+    p.set_viewport_size({"width":1440,"height":960})
+    p.emulate_media(color_scheme="dark")
+    click("查看技能 · review")
+    expect(p.locator(".sr-reading")).to_contain_text("ai/review.md")
+    click("← 返回排查问题")
+    expect(field("处理记录")).to_have_value("调整了趋势判断条件")
+    click("记录措施，待复测")
+    field("复测结果").fill("原用例与对照都通过")
+    click("复测通过，归档")
+    expect(p.locator(".iq section .tag").first).to_have_text("已解决")
+    click("重新打开")
+    expect(p.locator(".iq section .tag").first).to_have_text("处理中")
+    click("提示词与能力")
+    click("技能管理")
+    field("工作区").select_option("local")
+    bundled = sum(1 for folder in (root/"skills").iterdir() if folder.is_dir() and folder.name not in {"playbooks", "loop-android"}
                   for item in folder.iterdir() if (item/"SKILL.md").is_file() or
                   (item.is_file() and item.suffix==".md" and item.stem!="README"))
-    expect(p.locator(".sk-scroll button")).to_have_count(bundled)
+    expect(p.locator(".sk-scroll .sr-entry")).to_have_count(bundled)
     p.screenshot(path=out/"skills.png")
+    click("全部展开")
+    assert p.locator(".sr-files:visible").count()>3
+    click("收起")
+    assert p.locator(".sr-entry:visible").count()==0
+    p.locator(".sr-group").first.click()
+    p.locator(".sr-entry").first.click()
+    click("openai.yaml 附件")
+    expect(p.locator(".sr-reading")).to_contain_text("agents/openai.yaml")
+    field("搜索技能").fill("comparison.md")
+    click("comparison.md")
+    expect(p.locator(".sr-reading")).to_contain_text("references/comparison.md")
+    field("搜索技能").fill("")
+    p.screenshot(path=out/"skill-reading.png")
+    click("查看原文")
+    expect(p.locator(".sr-full")).to_be_visible()
+    p.locator(".sr-full").evaluate("""el=>{const range=document.createRange();range.selectNodeContents(el);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range)}""")
+    click("和 Codex 讨论")
+    assert "请看这段内容" in field("描述问题或继续追问").input_value()
+    field("描述问题或继续追问").fill("模拟失败")
+    click("发送给 Codex")
+    expect(p.get_by_role("alert")).to_contain_text("模拟失败")
+    expect(field("描述问题或继续追问")).to_have_value("模拟失败")
+    field("描述问题或继续追问").fill("请只改表格")
+    click("发送给 Codex")
+    expect(p.locator(".sr-turn")).to_contain_text("只修改参考文件")
+    field("描述问题或继续追问").fill("补充单位")
+    click("继续追问")
+    expect(p.locator(".sr-turn").last).to_contain_text("已保留之前的讨论")
+    p.screenshot(path=out/"skill-discuss.png")
+    click("采用到编辑区")
+    expect(field("技能正文")).to_have_value("建议的参考内容")
+    click("撤销编辑")
+    click("能力目录")
+    field("搜索能力").fill("phone-execution")
+    click("阅读与维护")
+    expect(p.locator(".sr-reading")).to_contain_text("ai/phone-execution/SKILL.md")
+    click("← 返回能力目录")
+    expect(field("搜索能力")).to_have_value("phone-execution")
+    click("技能管理")
+    expect(p.locator(".sr-reading")).to_contain_text("ai/phone-execution/SKILL.md")
+    expect(p.locator(".sr-md")).to_be_visible()
+    click("编辑")
     original=field("技能正文").input_value()
     click("关联来源")
     p.get_by_placeholder("https://github.com/作者/仓库").fill("https://example.org/link")
     click("读取来源")
     click("确认关联")
+    click("编辑")
     expect(field("技能正文")).to_have_value(original)
     click("暂停监控")
     expect(p.locator(".sk-card")).to_contain_text("监控已暂停")
@@ -44,10 +114,11 @@ def run(p, url, root):
     click("读取来源")
     field("目录标识").fill("demo")
     click("保存为候选")
+    click("编辑")
     expect(field("技能正文")).to_have_value(doc)
     with p.expect_download() as download:
         click("下载试用包")
-    assert download.value.suggested_filename.startswith("trial-general-demo")
+    assert download.value.suggested_filename.startswith("trial-operations-demo")
     field("审核人").fill("测试")
     field("试用场景和结果").fill("周报试用通过")
     field("回归用例和结果").fill("非目标任务未触发")
@@ -55,7 +126,7 @@ def run(p, url, root):
     click("登记验证")
     click("确认发布到本机仓库")
     expect(p.locator(".sk-card")).to_contain_text("1 次本机提交")
-    assert (root/"skills/general/demo/SKILL.md").read_text(encoding="utf8")==doc
+    assert (root/"skills/operations/demo/SKILL.md").read_text(encoding="utf8")==doc
     click("检查此项")
     expect(p.locator(".sk-card")).to_contain_text("上游有更新")
     click("上游改动")
@@ -68,7 +139,8 @@ def run(p, url, root):
     click("编辑")
     expect(field("技能正文")).to_have_value(doc+"新增建议\n")
     click("实时追踪 →")
-    p.get_by_role("button",name="能力全景",exact=False).first.click()
+    p.get_by_role("button",name="提示词与能力",exact=False).first.click()
+    p.get_by_role("button",name="技能管理").first.click()
     expect(p.locator(".sk-card")).to_contain_text("正在审核此版本")
     click("放弃候选")
     expect(p.locator(".sk-card")).to_contain_text("三方合并到候选")
@@ -81,6 +153,7 @@ def run(p, url, root):
     expect(p.get_by_role("alert")).to_contain_text("已存在")
     field("目录标识").fill("demo2")
     click("保存为候选")
+    click("编辑")
     expect(field("技能正文")).to_have_value(doc+"新文档")
     click("放弃候选")
     click("＋ 录入技能")
@@ -96,42 +169,56 @@ def run(p, url, root):
     p.screenshot(path=out/"skill-small.png",full_page=True)
     assert p.evaluate("document.documentElement.scrollWidth <= innerWidth"),p.evaluate("document.documentElement.scrollWidth")
     assert not errors,errors
-    print("PASS · built-in index, invalid/retry, import, trial ZIP, review, Git, diff, ignore, merge, trace return, duplicate, discard, file, narrow")
+    print("PASS · triage, archive, reopen, draft return, tree, raw, excerpt, retry, follow-up, built-in index, invalid/retry, import, trial ZIP, review, Git, diff, ignore, merge, trace return, duplicate, discard, file, narrow")
 
-with tempfile.TemporaryDirectory() as tmp:
-    root=Path(tmp)
-    shutil.copytree("skills",root/"skills")
-    for args in [["init","-q"],["config","user.name","tester"],["config","user.email","tester@example.org"],["config","commit.gpgsign","false"],["add","skills"],["commit","-qm","test"]]:
-        subprocess.run(["git",*args],cwd=root,check=True,capture_output=True)
-    with tempfile.NamedTemporaryFile(dir=source.parent,suffix=".ts",delete=False) as f:
-        path=Path(f.name)
-        code=source.read_text(encoding="utf8")
-        hook="const library=new SkillLibrary(folder,undefined,hub.db);"
-        assert hook in code
-        code=code.replace(hook,'import {snapshot} from "./skill-source";let calls=0;const library=new SkillLibrary(folder,folder,hub.db,async source=>{if(source.url==="bad")throw Error("无效地址");return snapshot({"SKILL.md":'+json.dumps(doc)+'+(source.url.endsWith("/doc")&&calls++?"新增建议\\n":"")},source)});')
-        f.write(code.encode())
-    with socket.socket() as s:
-        s.bind(("127.0.0.1",0))
-        port=s.getsockname()[1]
-    url="http://127.0.0.1:"+str(port)
-    env=dict(os.environ,LOOP_DB=tmp+"/loop.db",LOOP_LENS_DIR=tmp+"/lens",LOOP_CONSOLE_DIR=tmp,LOOP_CONSOLE_PORT=str(port),LOOP_EXPERIENCE_ORIGIN="")
-    for key in ["LOOP_OPEN_CONSOLE","LOOP_OPEN_SKILLS","LOOP_OPEN_DIAGNOSTICS"]:env.pop(key,None)
-    service=subprocess.Popen([os.getenv("BUN_BIN") or shutil.which("bun") or "bun",str(path)],env=env)
-    try:
-        with sync_playwright() as pw:
-            b=pw.chromium.launch(channel="msedge" if sys.platform=="win32" else "chrome")
-            p=b.new_page(viewport={"width":1440,"height":960},color_scheme="dark")
-            for _ in range(50):
-                try:
-                    urllib.request.urlopen(url,timeout=1).close()
-                    break
-                except OSError:time.sleep(.1)
-            try:run(p,url,root)
-            except Exception:
-                print(p.locator(".sk-toast").all_text_contents(),p.locator("body").inner_text()[-180:])
-                raise
-            finally:b.close()
-    finally:
-        service.terminate()
-        service.wait()
-        path.unlink(missing_ok=True)
+def isolated(run):
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        shutil.copytree("skills",root/"skills")
+        for args in [["init","-q"],["config","user.name","tester"],["config","user.email","tester@example.org"],["config","commit.gpgsign","false"],["add","skills"],["commit","-qm","test"]]:
+            subprocess.run(["git",*args],cwd=root,check=True,capture_output=True)
+        with tempfile.NamedTemporaryFile(dir=source.parent,suffix=".ts",delete=False) as f:
+            path=Path(f.name)
+            code=source.read_text(encoding="utf8")
+            shutil.copytree("shared",root/"shared")
+            assert "new PromptStore(db)" in code
+            code=code.replace("new PromptStore(db)",'new PromptStore(db,folder+"/shared/loop-prompts.json")')
+            hook="const library=new SkillLibrary(folder,undefined,hub.db);"
+            assert hook in code
+            code=code.replace(hook,'import {snapshot} from "./skill-source";let calls=0;const library=new SkillLibrary(folder,folder,hub.db,async source=>{if(source.url==="bad")throw Error("无效地址");return snapshot({"SKILL.md":'+json.dumps(doc)+'+(source.url.endsWith("/doc")&&calls++?"新增建议\\n":"")},source)});')
+            code=code.replace("},source)});", """},source)},async input=>{
+                const v=JSON.parse(input);
+                if(v.需求==="模拟失败")throw Error("模拟失败");
+                if(v.文件!=="references/comparison.md"||!v.仓库)throw Error("文件不匹配");
+                return JSON.stringify({analysis:v.之前的讨论?.includes("请只改表格")?"已保留之前的讨论":"只修改参考文件",body:"建议的参考内容"})
+            });""")
+            assert "JSON.parse(input)" in code
+            f.write(code.encode())
+        with socket.socket() as s:
+            s.bind(("127.0.0.1",0))
+            port=s.getsockname()[1]
+        url="http://127.0.0.1:"+str(port)
+        env=dict(os.environ,LOOP_DB=tmp+"/loop.db",LOOP_LENS_DIR=tmp+"/lens",LOOP_CONSOLE_DIR=tmp,LOOP_CONSOLE_PORT=str(port),LOOP_EXPERIENCE_ORIGIN="")
+        for key in ["LOOP_OPEN_CONSOLE","LOOP_OPEN_SKILLS","LOOP_OPEN_DIAGNOSTICS"]:env.pop(key,None)
+        service=subprocess.Popen([os.getenv("BUN_BIN") or shutil.which("bun") or "bun",str(path)],env=env)
+        try:
+            with sync_playwright() as pw:
+                b=pw.chromium.launch(channel="msedge" if sys.platform=="win32" else "chrome")
+                p=b.new_page(viewport={"width":1440,"height":960},color_scheme="dark")
+                for _ in range(50):
+                    try:
+                        urllib.request.urlopen(url,timeout=1).close()
+                        break
+                    except OSError:time.sleep(.1)
+                try:run(p,url,root)
+                except Exception:
+                    print(p.locator(".sk-toast").all_text_contents(),p.locator("body").inner_text()[:490],p.locator("body").inner_text()[-150:])
+                    raise
+                finally:b.close()
+        finally:
+            service.terminate()
+            service.wait()
+            path.unlink(missing_ok=True)
+
+if __name__=="__main__":
+    isolated(run)

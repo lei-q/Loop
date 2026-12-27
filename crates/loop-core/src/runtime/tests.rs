@@ -1115,9 +1115,29 @@ steps:
   - finish: { result: { ok: true } }
 "#;
 
-fn bundled(name: &str) -> Skill {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/xhs");
-    Skill::load(&dir.join(name).join("SKILL.md")).unwrap()
+// Exercise safeguards for old checkpoints with test-only metadata, outside the skill registry.
+fn legacy_fixture(name: &str) -> Skill {
+    let mut meta = json!({"id":format!("xhs.{name}"),"app":"com.xingin.xhs","version":1,"steps":[]});
+    match name {
+        "warmup" => {
+            meta["params"] = json!([
+                {"name":"topics","type":"list","required":false},
+                {"name":"like","type":"bool","required":false,"default":"否"},
+                {"name":"follow","type":"bool","required":false,"default":"否"}
+            ]);
+            meta["commits"] = json!({"like":{"button":{"label_regex":"^点赞( [0-9]+)?$"}},"follow":{"button":{"text":"关注"}}});
+        }
+        "publish" => meta["commits"] = json!({"publish":{"button":{"text":"发笔记"}}}),
+        "reply_comments" => {
+            meta["params"] = json!([{"name":"limit","type":"number","required":false,"default":"20"}]);
+            meta["commits"] = json!({"reply":{"button":{"text":"发送"}}});
+        }
+        "morning_check" => {}
+        _ => panic!("unknown fixture"),
+    }
+    let mut skill: Skill = serde_json::from_value(meta).unwrap();
+    skill.prompt = Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/mock-prompt.md"));
+    skill
 }
 
 struct Decisions(std::sync::Mutex<std::collections::VecDeque<Value>>);
@@ -1129,8 +1149,13 @@ impl Agent for Decisions {
         assert_eq!(method, "skill_step");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
         let id = params["skill"].as_str().unwrap();
-        let file = crate::orchestrator::skill_path(&dir, id);
-        assert_eq!(params["app"], Skill::load(&file).unwrap().app);
+        let skill = match id {
+            "xhs.morning_check" | "xhs.publish" | "xhs.reply_comments" | "xhs.warmup" =>
+                legacy_fixture(id.strip_prefix("xhs.").unwrap()),
+            _ => Skill::load(&crate::orchestrator::skill_path(&dir, id)).unwrap(),
+        };
+        assert_eq!(params["app"], skill.app);
+        let file = skill.prompt.unwrap();
         let text = std::fs::read_to_string(file).unwrap();
         assert_eq!(params["instructions"], text.split_once("\n---").unwrap().1.trim());
         assert!(!params["instructions"].as_str().unwrap().contains("steps:"));
@@ -1145,7 +1170,7 @@ async fn prompt_reads_real_nodes_only_and_rejects_unapproved_submits() {
         ("1.2万", "", [40, 300, 140, 380], false),
         ("发送", "", [40, 400, 140, 480], true),
     ]);
-    let skill = bundled("morning_check");
+    let skill = legacy_fixture("morning_check");
     for (action, ok) in [
         (
             json!({"kind":"done","fields":{"followers":1,"published":"bad"}}),
@@ -1179,7 +1204,7 @@ async fn prompt_reads_real_nodes_only_and_rejects_unapproved_submits() {
 
 #[tokio::test]
 async fn reply_stops_unproductive_waits_without_guessing_account_status() {
-    let skill = bundled("reply_comments");
+    let skill = legacy_fixture("reply_comments");
     let page = screen(&[("加载中", "", [10, 300, 500, 800], false)]);
     let agent = Decisions(std::sync::Mutex::new(vec![json!({"kind":"wait"}); 4].into()));
     let (out, actions, _, _) = run_skill(&skill, &[page], &agent, RunOptions::default()).await;
@@ -1204,7 +1229,7 @@ async fn douyin_profile_rejects_author_on_recommendation_tab() {
 
 #[tokio::test]
 async fn warmup_without_topics_reads_feed_without_search_or_engagement() {
-    let skill = bundled("warmup");
+    let skill = legacy_fixture("warmup");
     let page = screen(&[("", "笔记 首页推荐", [10, 300, 500, 800], true)]);
     for input in [json!({}), json!({"topics":[]})] {
         let agent = Decisions(std::sync::Mutex::new([
@@ -1220,7 +1245,7 @@ async fn warmup_without_topics_reads_feed_without_search_or_engagement() {
 
 #[tokio::test]
 async fn warmup_only_likes_when_enabled_and_skips_missing_buttons() {
-    let skill = bundled("warmup");
+    let skill = legacy_fixture("warmup");
     for (like, button, expected) in [
         (true, "点赞 8", true),
         (false, "点赞 8", false),
@@ -1397,7 +1422,7 @@ async fn prompt_job_uses_live_nodes_and_saves_the_snapshot_with_plugin_installed
 #[tokio::test]
 async fn prompt_publication_rechecks_approval_and_only_finishes_after_receipt() -> Result<()> {
     let store = store_with_account();
-    let skill = bundled("publish");
+    let skill = legacy_fixture("publish");
     for changed in [true, false] {
         let content = crate::publish::create(
             &store,
@@ -2010,7 +2035,7 @@ fn step_paths_drop_foreach_numbers() {
 
 #[tokio::test]
 async fn xhs_notification_review_and_rule_routing() {
-    let skill = bundled("reply_comments");
+    let skill = legacy_fixture("reply_comments");
     let s = store_with_account();
     s.conn().execute_batch(
         "INSERT INTO skill(id, app) VALUES ('xhs.reply_comments','x');

@@ -30,7 +30,6 @@ test("templates only copy portable values and resolve topics per account", () =>
   const template = copy(food);
   assert.deepEqual(template.rules, {
     browse: { schedule: "at 09:00", seconds: 900 },
-    reply: { schedule: "every 2h", count: 8 },
   });
   const edits = compile(tea, { ids: [tea.id], patch: asPatch(template) }).edits;
   assert.deepEqual(edits[0], {
@@ -40,9 +39,9 @@ test("templates only copy portable values and resolve topics per account", () =>
     seconds: 900,
     topics: ["红茶", "乌龙"],
   });
-  assert.equal(edits[1].trust, undefined);
+  assert.equal(edits.length, 1, "不复制下线的回复流程");
   assert.equal(compile(kitten, { ids: [kitten.id], patch: asPatch(template) }).edits[0].skill, pure);
-  assert.deepEqual(compile(dy, { ids: [dy.id], patch: asPatch(presets[3]) }).edits, [
+  assert.deepEqual(compile(dy, { ids: [dy.id], patch: asPatch(presets[2]) }).edits, [
     { skill: "douyin.profile_sync", enabled: true, schedule: "at 09:00" },
   ]);
 });
@@ -69,9 +68,8 @@ test("relative changes preserve unrelated work and use each target's duration", 
   assert.ok(isRoutine(more));
   const reply = intent(more, rows, presets, [], food.id);
   assert.deepEqual(reply.ids, [food.id]);
-  assert.deepEqual(compile(food, reply).edits, [
-    { skill: "xhs.reply_comments", schedule: "every 1h", count: 8, enabled: true },
-  ]);
+  assert.deepEqual(compile(food, reply).edits, []);
+  assert.match(reply.note, /SMA/);
 });
 test("travel mode, default onboarding and same-name ambiguity", () => {
   const text = "这周出差，所有账号只做基础维护。";
@@ -98,7 +96,7 @@ test("an unchanged plan creates no job, paused jobs stay paused after resume", (
   stopped.hold = { jobs: [stopped.jobs[1]], review: null, until: null };
   assert.deepEqual(
     compile(stopped, { ids: [food.id], mode: "resume" }).edits.map((e) => e.skill),
-    ["xhs.reply_comments"],
+    [],
   );
   assert.equal(valid("check", { schedule: "at 24:00" }), false);
   assert.equal(valid("stats", { ...defaults.stats, count: 51 }), false);
@@ -109,9 +107,9 @@ test("suggestions require recurring evidence and never turn on paused work", () 
   const proposals = suggest({ rows, activity }, () => 480, now);
   assert.deepEqual(
     proposals.map((p) => p.draft.ids),
-    [[tea.id], [dy.id], [food.id]],
+    [[tea.id], [dy.id]],
   );
-  assert.match(proposals[2].body, /20:00–22:00/);
+  assert.ok(!proposals.some(p => p.draft.expand === "reply"));
   assert.deepEqual(
     suggest({ rows: [food], activity: activity.slice(1) }, () => 480, now),
     [],
@@ -125,7 +123,7 @@ test("daily proposals respect each account's goal, capabilities and approval set
   const d = proposePlan([leads, dy], [leads.id, dy.id]);
   const proposed = compile(leads, d).edits;
   assert.ok(proposed.some(e => e.skill === "review"));
-  assert.ok(proposed.some(e => e.skill === "xhs.reply_comments" && !("trust" in e)));
+  assert.ok(!proposed.some(e => ["xhs.morning_check","xhs.reply_comments"].includes(e.skill)));
   assert.deepEqual(compile(dy, d).edits.map(e => e.skill), ["douyin.profile_sync"]);
   assert.equal(recommend(manual).patch.reply, undefined);
   assert.equal(recommend(stopped).patch.reply, undefined);
@@ -139,13 +137,13 @@ test("chat proposals use a scoped preview and temporary observation preserves un
   const d = intent(text, rows, presets, [tea.id]);
   assert.deepEqual(d.ids, [tea.id]);
   assert.equal(d.recommendation, true);
-  assert.ok(compile(tea, d).edits.some(e => e.skill === "xhs.reply_comments"));
+  assert.ok(compile(tea, d).edits.some(e => e.skill === "xhs.read_stats"));
   const r = { ...food, jobs: [...food.jobs, job("xhs.read_stats")] };
   const watch = intent("这个号先观察一周，不要主动互动", [r], presets, [r.id]);
   assert.equal(watch.sevenDays, true);
   assert.equal(compile(r, watch, 123).until, 123);
   assert.deepEqual(compile(r, watch, 123).edits.map(e => e.skill), ["xhs.warmup", "xhs.reply_comments"]);
   assert.deepEqual(compile(r, intent("保持基础维护", [r], presets, [r.id])).edits.map(e => e.skill),
-    ["xhs.morning_check", "xhs.warmup", "xhs.reply_comments"]);
+    ["xhs.warmup", "xhs.reply_comments"]);
   assert.equal(isRoutine("我的运营方案怎么样？"), false);
 });

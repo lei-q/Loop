@@ -1,7 +1,7 @@
 import type { Mode } from "../planner/chat-context";
 
 export function focusedSystem(mode: Mode) {
-  const core = `用简洁自然的中文，先给结论。数据注明时间，缺证据再查。其他话题用 recall，相关记忆用 search_memory。遇到必须本人完成的验证时请求接管。
+  const core = `数据注明时间，缺证据再查。其他话题用 recall，相关记忆用 search_memory。遇到必须本人完成的验证时请求接管。
 缺少工具、流程或技能时按组调用 load_capabilities，按原授权继续。`;
   if (mode === "launch") return core + "\n本轮仅打开指定应用，交办后等待回执。";
   if (mode === "metrics")

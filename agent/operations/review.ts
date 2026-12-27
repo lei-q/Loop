@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { isStepCount, tool } from "ai";
 import { z } from "zod";
 import { collectStream } from "../models/model-stream";
@@ -47,7 +48,7 @@ export async function analyzeAccount(router: Router, req: ReviewRequest) {
   };
   const res = await collectStream({
     model, tools, stopWhen:isStepCount(7), maxOutputTokens:2000, abortSignal:AbortSignal.timeout(80_000),
-    system: [reviewPolicy, JSON.stringify(z.toJSONSchema(findingSchema)),
+    system: [livePrompt("reviewPolicy", reviewPolicy), JSON.stringify(z.toJSONSchema(findingSchema)),
       ...req.methods.map(m=>m.id+" · "+m.description)].join("\n"),
     prompt: JSON.stringify({facts:withMetrics(req.facts),context:req.context}),
   });

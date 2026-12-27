@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { EXPLORE_SYSTEM } from "../prompts/phone";
 export { EXPLORE_SYSTEM };
 /**
@@ -84,7 +85,7 @@ export function parseAction(text: string): ExploreAction {
 
 export async function exploreStep(router: Router, req: ExploreStepRequest) {
   requirePhoneModel(router);
-  const { text, ...answer } = await phoneJson(router, req, EXPLORE_SYSTEM, buildExplorePrompt(req));
+  const { text, ...answer } = await phoneJson(router, req, livePrompt("EXPLORE_SYSTEM", EXPLORE_SYSTEM), buildExplorePrompt(req));
   return { ...answer, action: parseAction(text) };
 }
 

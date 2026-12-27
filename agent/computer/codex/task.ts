@@ -1,3 +1,4 @@
+import { livePrompt } from "../../../shared/live-prompts";
 import { prepareDelivery } from "./delivery";
 export { deliveredFiles } from "./delivery";
 import { CODEX_DEVELOPER_INSTRUCTIONS, VIDEO_INSTRUCTIONS, MOTION_INSTRUCTIONS } from "../../prompts/computer";
@@ -123,14 +124,14 @@ export function codexThreadConfig(cfg: ReturnType<typeof codexProviderConfig>, n
 export function codexThreadStartParams(req: Pick<ComputerTaskRequest, "model" | "workdir" | "readOnly" | "network" | "webResearch" | "video">, cfg: ReturnType<typeof codexProviderConfig>, motion = false) {
   const web = req.webResearch !== false;
   const video = req.video && !req.readOnly;
-  const dynamicTools = [...(web ? CODEX_WEB_TOOLS : []), ...(video && motion ? [motionTool, motionGuideTool] : [])];
+  const dynamicTools = [...(web ? CODEX_WEB_TOOLS : []), ...(video && motion ? [motionTool, motionGuideTool] : [])].map(t => ({...t, description:livePrompt("tool.codex."+t.name, t.description)}));
   return {
     model: req.model,
     cwd: req.workdir,
     sandbox: req.readOnly ? "read-only" : "workspace-write",
     approvalPolicy: "on-request",
     config: codexThreadConfig(cfg, !!req.network),
-    developerInstructions: CODEX_DEVELOPER_INSTRUCTIONS + (video ? VIDEO_INSTRUCTIONS + (motion ? MOTION_INSTRUCTIONS : "") : ""),
+    developerInstructions: livePrompt("CODEX_DEVELOPER_INSTRUCTIONS", CODEX_DEVELOPER_INSTRUCTIONS) + (video ? livePrompt("VIDEO_INSTRUCTIONS", VIDEO_INSTRUCTIONS) + (motion ? livePrompt("MOTION_INSTRUCTIONS", MOTION_INSTRUCTIONS) : "") : ""),
     ...(dynamicTools.length ? { dynamicTools } : {}),
   };
 }
