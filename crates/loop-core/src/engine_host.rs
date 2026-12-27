@@ -96,8 +96,13 @@ impl Phone for ShadowPhone {
                 } else {
                     session.gesture(action, previous.size).await?
                 };
-                if sent {
-                    return Ok(ActResult { ms: start.elapsed().as_millis() as u64, via: Some("scrcpy"), first_change_ms });
+                if let Some(timing) = sent {
+                    return Ok(ActResult {
+                        ms: start.elapsed().as_millis() as u64,
+                        via: Some("scrcpy"),
+                        control: Some(timing),
+                        first_change_ms,
+                    });
                 }
             }
             self.device.act(action).await
@@ -457,6 +462,11 @@ impl<P: Phone> ShadowDevice<P> {
                                 "rejected", Some("page_changed")),
                         };
                         let now = pending.frame();
+                        if raw["searchSubmit"] == true && !same_editor(before, now) {
+                            return self.complete(id, raw, sequence,
+                                json!({"ok":false,"error":"搜索框或关键词已变化，请重新观察"}),
+                                "rejected", Some("text_focus_lost"));
+                        }
                         if before.foreground == now.foreground && !target::current(before, now, raw) {
                             return self.complete(id, raw, sequence,
                                 json!({"ok":false,"error":"目标控件已改变或无法唯一定位，请重新观察"}),
@@ -494,6 +504,9 @@ impl<P: Phone> ShadowDevice<P> {
                                 "preflightMs": preflight_ms, "dispatchAtMs": dispatch_at});
                             if let Some(at) = result.first_change_ms {
                                 reply["firstChangeMs"] = json!(at);
+                            }
+                            if let Some(timing) = result.control {
+                                reply["control"] = json!(timing);
                             }
                             if let Some(via) = result.via {
                                 reply["via"] = json!(via);
@@ -2842,7 +2855,7 @@ mod tests {
             self.actions.lock().unwrap().push(action.clone());
             Box::pin(async {
                 anyhow::ensure!(!self.disconnect, "device offline after dispatch");
-                Ok(ActResult { ms: 1, via: None, first_change_ms: None })
+                Ok(ActResult { ms: 1, via: None, first_change_ms: None, control: None })
             })
         }
     }
@@ -3122,6 +3135,19 @@ mod tests {
         assert_eq!(device.request("device.act", &tap).await?["blocked"]["reason"], "commit_denied");
         assert_eq!(device.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 3);
         assert_eq!(device.gateway.phone_ref().calls.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn search_submit_rechecks_the_editor_even_if_the_button_is_unchanged() -> Result<()> {
+        let dir = TestDir::new();
+        let mut device = ShadowDevice::new(FakePhone::default(), Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        device.request("device.observe", &json!({"deviceId":"fixture","mode":"both"})).await?;
+        device.gateway.phone_ref().actions.lock().unwrap().push(Action::Key { code: KEY_DEL });
+        let result = device.request("device.act", &json!({"deviceId":"fixture","runId":"r1","actionId":"a",
+            "action":{"kind":"tap","target":{"bounds":[110,10,200,100]},"searchSubmit":true}})).await?;
+        assert_eq!(result["errorCode"], "text_focus_lost");
+        assert_eq!(device.gateway.phone_ref().calls.load(Ordering::Relaxed), 0);
         Ok(())
     }
 

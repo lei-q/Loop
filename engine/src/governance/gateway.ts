@@ -20,6 +20,7 @@ export interface ExecResult {
   ms?: number;
   dispatchAtMs?: number;
   firstChangeMs?: number;
+  control?: { queueMs: number; writeMs: number };
   preflightMs?: number;
   /** Fresh, validated observation returned by the same condition wait. */
   observation?: import("../execution/loop.ts").Observation;

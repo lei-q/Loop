@@ -269,7 +269,7 @@ describe("假宿主 × 引擎：握手与运行", () => {
       backend: {
         observe(id) { reads++; return backend.observe(id); },
         async act(id, action) {
-          return { ...await backend.act(id, action), preflightMs: 26, dispatchAtMs: 1001 };
+          return { ...await backend.act(id, action), preflightMs: 26, dispatchAtMs: 1001, control: { queueMs: 2, writeMs: 3 } };
         },
       },
       planner: { async next(view) {
@@ -288,6 +288,8 @@ describe("假宿主 × 引擎：握手与运行", () => {
     const receipt = events.filter(e => e.type === "ActionExecuted").at(-1)!.payload;
     assert.equal(receipt.dispatch_at_ms, 1001);
     assert.equal(receipt.preflight_ms, 26);
+    assert.equal(receipt.queue_ms, 2);
+    assert.equal(receipt.write_ms, 3);
     assert.equal((receipt.post_reads as {totalMs:number}[])[0]?.totalMs, 1);
   });
   test("条件等待只发一次只读请求，之后使用新观察", async () => {

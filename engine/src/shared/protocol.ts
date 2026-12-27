@@ -358,6 +358,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
       action: {
         type: obj({
           kind: { type: S(["tap", "longPress", "swipe", "text", "key", "back", "home", "launch", "stop", "keyboard", "navigate"]) },
+          searchSubmit: { type: B, optional: true },
           searchTab: { type: obj({ keyword: { type: S() }, category: { type: S(["综合", "视频", "用户", "直播"]) } }), optional: true },
         }),
       },
@@ -372,6 +373,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
       preflightMs: { type: N, optional: true },
       dispatchAtMs: { type: N, optional: true },
       firstChangeMs: { type: N, optional: true },
+      control: { type: obj({ queueMs: { type: N }, writeMs: { type: N } }), optional: true },
       via: { type: S(["ime", "input", "paste", "scrcpy-text", "scrcpy"]), optional: true },
       outcomeUnknown: { type: B, optional: true },
       errorCode: { type: S(), optional: true },

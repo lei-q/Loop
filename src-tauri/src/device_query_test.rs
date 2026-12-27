@@ -671,6 +671,8 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
                     op["dispatch_at_ms"].as_i64().map(|ms| ms-task.created_at));
                 if mirrored && matches!(op["kind"].as_str(),Some("swipe" | "home" | "back" | "tap")) {
                     ensure!(op["via"] == "scrcpy", "没有走投屏控制");
+                    ensure!(op["queue_ms"].is_u64() && op["write_ms"].is_u64(), "缺少投屏写入计时");
+                    eprintln!("queue_ms={} write_ms={}", op["queue_ms"], op["write_ms"]);
                 }
             }
             eprintln!("{text} registered_ms={} finished_ms={} status={} steps={} cost={}",

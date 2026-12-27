@@ -1724,6 +1724,7 @@ class RpcExecutor implements Executor {
       ...(r.preflightMs !== undefined ? { preflightMs: r.preflightMs } : {}),
       ...(r.dispatchAtMs !== undefined ? { dispatchAtMs: r.dispatchAtMs } : {}),
       ...(r.firstChangeMs !== undefined ? { firstChangeMs: r.firstChangeMs } : {}),
+      ...(r.control ? { control: r.control } : {}),
       ...(r.via ? { via: r.via } : {}),
       ...(r.notes?.length ? { notes: r.notes } : {}),
       ...(r.gate ? { gate: r.gate } : {}),
@@ -1757,6 +1758,7 @@ function toHostAction(
       return null;
     }
     case "act.tap":
+      if (args.searchSubmit === true) return { kind: "tap", target: t, searchSubmit: true };
       if (args["category"] && args["keyword"]) {
         return { kind: "tap", target: t, searchTab: { keyword: args["keyword"], category: args["category"] } };
       }

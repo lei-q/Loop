@@ -57,8 +57,11 @@ impl Takeover {
 
     /// 接管后快速交还或连接变化也会使读屏失效。
     pub async fn interrupted(&self) {
+        self.interrupted_since(self.generation()).await;
+    }
+
+    async fn interrupted_since(&self, generation: u64) {
         let mut state = self.0.subscribe();
-        let generation = state.borrow().1;
         let _ = state.wait_for(|(held, current)| *held || *current != generation).await;
     }
 }
@@ -194,7 +197,7 @@ impl<P: Phone> Gateway<P> {
         let generation = self.takeover.generation();
         let obs = tokio::select! {
             biased;
-            _ = self.takeover.interrupted() => return Err(GateError::TakenOver),
+            _ = self.takeover.interrupted_since(generation) => return Err(GateError::TakenOver),
             obs = self.phone.observe(mode) => obs,
         };
         self.check_open()?;
@@ -395,8 +398,19 @@ impl<P: Phone> Gateway<P> {
         }
         // An observation above can span both takeover and release.
         self.check_open()?;
+        let generation = self.takeover.generation();
         self.check_generation()?;
         *self.last_tree.lock().unwrap() = None;
+        if matches!(action, Action::Swipe { .. } | Action::Tap { .. } | Action::Home | Action::Back) {
+            // Dropping the pending receipt cancels queued scrcpy gestures. A
+            // write already in progress may have reached the phone.
+            return tokio::select! {
+                biased;
+                _ = self.takeover.interrupted_since(generation) => Err(GateError::Device(
+                    anyhow::anyhow!("手机已接管或连接已变化，请核对动作结果"))),
+                result = self.phone.act(action) => result.map_err(GateError::Device),
+            };
+        }
         self.phone.act(action).await.map_err(GateError::Device)
     }
 
@@ -481,7 +495,7 @@ pub(crate) mod tests {
             if let Some(next) = self.screens.lock().unwrap().pop_front() {
                 *self.current.lock().unwrap() = next;
             }
-            Box::pin(async { Ok(ActResult { ms: 1, via: None, first_change_ms: None }) })
+            Box::pin(async { Ok(ActResult { ms: 1, via: None, first_change_ms: None, control: None }) })
         }
         fn wake<'a>(&'a self) -> BoxFut<'a, anyhow::Result<bool>> {
             let was = std::mem::replace(&mut *self.asleep.lock().unwrap(), false);
@@ -781,6 +795,26 @@ pub(crate) mod tests {
         g.observe(ObserveMode::Tree).await.unwrap();
         assert!(g.token.lock().unwrap().is_none());
         assert!(g.phone.actions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn handback_cancels_an_inflight_gesture_even_without_a_poll_while_held() {
+        struct Queued;
+        impl Phone for Queued {
+            fn serial(&self) -> &str { "queued" }
+            fn observe(&self, _: ObserveMode) -> BoxFut<'_, Observation> { unreachable!() }
+            fn act<'a>(&'a self, _: &'a Action) -> BoxFut<'a, anyhow::Result<ActResult>> {
+                Box::pin(std::future::pending())
+            }
+        }
+        let g = Gateway::read_only(Queued, Takeover::default());
+        let gesture = g.act(&Action::Back);
+        tokio::pin!(gesture);
+        assert!(tokio::time::timeout(Duration::from_millis(10), &mut gesture).await.is_err());
+        g.takeover.take();
+        g.takeover.release();
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(1), gesture).await,
+            Ok(Err(GateError::Device(_)))));
     }
 
     #[tokio::test]

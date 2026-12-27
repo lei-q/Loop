@@ -77,12 +77,21 @@ pub struct SessionInfo {
 
 pub type Packet = tokio_tungstenite::tungstenite::Bytes;
 
+/// Host-side times. A completed socket write is not a device acknowledgement.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlTiming {
+    pub queue_ms: u64,
+    pub write_ms: u64,
+}
+
 enum ControlWrite {
     Packet(Vec<u8>),
     Gesture {
         points: Vec<Vec<u8>>,
         duration: Duration,
-        done: oneshot::Sender<()>,
+        queued: tokio::time::Instant,
+        done: oneshot::Sender<ControlTiming>,
     },
 }
 
@@ -196,24 +205,23 @@ impl Session {
         &self,
         action: &crate::device::Action,
         display: (u32, u32),
-    ) -> Result<bool> {
+    ) -> Result<Option<ControlTiming>> {
         let Some((points, duration)) = gesture_packets(action, display, self.video_size()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let (done, receipt) = oneshot::channel();
         let write = ControlWrite::Gesture {
             points,
             duration,
+            queued: tokio::time::Instant::now(),
             done,
         };
-        if self.control_tx.try_send(write).is_err() {
-            return Ok(false);
-        }
-        tokio::time::timeout(duration + Duration::from_secs(2), receipt)
+        self.control_tx.try_send(write).map_err(|_| anyhow!("投屏控制队列已满或断开，请核对手机"))?;
+        let timing = tokio::time::timeout(duration + Duration::from_secs(2), receipt)
             .await
             .context("触控写入超时，请核对手机")?
             .context("投屏连接中断，请核对手机")?;
-        Ok(true)
+        Ok(Some(timing))
     }
 
     fn to_px(&self, nx: f32, ny: f32) -> (i32, i32, u16, u16) {
@@ -758,6 +766,7 @@ async fn write_control(
         ControlWrite::Gesture {
             points,
             duration,
+            queued,
             mut done,
         } => {
             if done.is_closed() {
@@ -781,7 +790,10 @@ async fn write_control(
                 w.write_all(packet).await?;
             }
             w.flush().await?;
-            let _ = done.send(());
+            let _ = done.send(ControlTiming {
+                queue_ms: start.duration_since(queued).as_millis() as u64,
+                write_ms: start.elapsed().as_millis() as u64,
+            });
             Ok(())
         }
     }
@@ -809,6 +821,22 @@ mod gesture_tests {
     }
 
     #[tokio::test]
+    async fn control_receipt_separates_queue_from_socket_write() {
+        let (points, duration) = gesture_packets(
+            &Action::Tap { x: 40, y: 40 }, (720, 1280), (720, 1280),
+        ).unwrap();
+        let (mut writer, mut reader) = tokio::io::duplex(128);
+        let (done, receipt) = oneshot::channel();
+        let queued = tokio::time::Instant::now() - Duration::from_millis(30);
+        write_control(&mut writer, ControlWrite::Gesture { points, duration, queued, done }).await.unwrap();
+        assert!(receipt.await.unwrap().queue_ms >= 30);
+        let mut packets = [0; 64];
+        reader.read_exact(&mut packets).await.unwrap();
+        assert_eq!(packets[1], control::ACTION_DOWN);
+        assert_eq!(packets[33], control::ACTION_UP);
+    }
+
+    #[tokio::test]
     async fn cancelled_swipe_releases_finger_and_drops_queued_gestures() {
         let swipe = Action::Swipe {
             x1: 400,
@@ -826,6 +854,7 @@ mod gesture_tests {
             ControlWrite::Gesture {
                 points: points.clone(),
                 duration,
+                queued: tokio::time::Instant::now(),
                 done,
             },
         )
@@ -838,6 +867,7 @@ mod gesture_tests {
                 ControlWrite::Gesture {
                     points,
                     duration,
+                    queued: tokio::time::Instant::now(),
                     done,
                 },
             )

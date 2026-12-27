@@ -16,6 +16,7 @@ export function actionOutcome(result: ExecResult, changed: boolean, duration: nu
     ...(result.ms !== undefined ? { device_ms: result.ms } : {}),
     ...(result.dispatchAtMs !== undefined ? { dispatch_at_ms: result.dispatchAtMs } : {}),
     ...(result.firstChangeMs !== undefined ? { first_change_ms: result.firstChangeMs } : {}),
+    ...(result.control ? { queue_ms: result.control.queueMs, write_ms: result.control.writeMs } : {}),
     ...(result.preflightMs !== undefined ? { preflight_ms: result.preflightMs } : {}),
     ...(result.via ? { via: result.via } : {}),
     ...(result.outcomeUnknown ? { outcome_unknown: true } : {}),

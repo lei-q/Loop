@@ -139,6 +139,8 @@ pub enum Action {
 pub struct ActResult {
     pub ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<crate::scrcpy::ControlTiming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub first_change_ms: Option<i64>,
     /// How text was entered, when relevant: `input` or `paste`.
     pub via: Option<&'static str>,
@@ -684,6 +686,7 @@ impl Device {
             }
         }
         Ok(ActResult {
+            control: None,
             first_change_ms: None,
             ms: start.elapsed().as_millis() as u64,
             via,

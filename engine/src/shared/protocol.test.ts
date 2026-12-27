@@ -112,6 +112,11 @@ describe("协议 schema：每条消息都有可校验的样本", () => {
     assert.equal(validate(message("device.observe.result")!, { ...frame, stream: { frameAtMs: 42 } }).ok, false);
     assert.ok(validate(message("device.act.result")!, { ok: true, via: "scrcpy", ms: 20, firstChangeMs: 140 }).ok);
     assert.equal(validate(message("device.act.result")!, { ok: true, firstChangeMs: "old" }).ok, false);
+    assert.ok(validate(message("device.act.result")!, { ok: true, control: { queueMs: 3, writeMs: 240 } }).ok);
+    assert.equal(validate(message("device.act.result")!, { ok: true, control: { queueMs: 3 } }).ok, false);
+    const tap = { ...VALID["device.act"] as object, action: { kind: "tap", searchSubmit: true } };
+    assert.ok(validate(message("device.act")!, tap).ok);
+    assert.equal(validate(message("device.act")!, { ...tap, action: { kind: "tap", searchSubmit: 1 } }).ok, false);
   });
   test("条件等待只能在命中时附上完整的观察", () => {
     const response = message("device.waitUntil.result")!;
