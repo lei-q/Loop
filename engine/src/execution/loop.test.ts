@@ -937,6 +937,52 @@ describe("规划方要看得到画面是否变化、各屏见过什么（小红�
     assert.equal(views[1]!.lastExecution?.screenChanged, true);
     assert.equal(views[2]!.lastExecution?.screenChanged, false, "再执行一次画面没变");
   });
+
+  test("页面变化但目标证据不增长时先触发换路恢复", async () => {
+    const phone = new FakePhone();
+    phone.execute = async () => { phone.executions++; return { ok: true, error: null }; };
+    phone.observe = async () => ({ ...(await FakePhone.prototype.observe.call(phone)),
+      fingerprint: `screen-${phone.executions}`,
+      rankedScreen: { kind: "笔记", rows: [{ title: "第一篇", author: "甲", likes: "10" }] },
+    });
+    const views: PlannerView[] = [];
+    const planner: Planner = { async next(view) {
+      views.push(view);
+      if (view.recovery === "stuck") return { kind: "give_up", reason: "换路后仍缺少完整清单" };
+      return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: tap("店铺"), targetKey: null, inverse: null } };
+    }};
+    const result = await runTask(deps(phone, planner), {
+      runId: "evidence-stuck", scope: ACC, deviceId: "dev-1", trigger: "user", mode: "execution",
+      targetApp: "com.xingin.xhs", taskText: "前 2 篇笔记的标题、作者、点赞数",
+      subgoals: [{ id: "rows", description: "前 2 篇笔记的标题、作者、点赞数", acceptanceRules: [], accept: () => false, plannerMayAccept: true }],
+    });
+    assert.equal(result.outcome, "fail");
+    assert.ok(views.some(v => v.recovery === "stuck" && v.feedback?.includes("没有新增目标证据")));
+    const events = readRun(root, ACC, "evidence-stuck").events;
+    assert.ok(events.some(e => e.type === "Escalated" && e.payload.correction === "evidence_stagnation"));
+  });
+
+  test("离开目标应用时先触发回到目标应用的恢复规划", async () => {
+    const phone = new FakePhone();
+    let left = false;
+    phone.observe = async () => ({ ...(await FakePhone.prototype.observe.call(phone)), package: left ? "com.other.app" : "com.xingin.xhs" });
+    phone.execute = async () => { left = true; phone.executions++; return { ok: true, error: null }; };
+    const views: PlannerView[] = [];
+    const planner: Planner = { async next(view) {
+      views.push(view);
+      if (view.recovery === "stuck") return { kind: "give_up", reason: "先回到目标应用" };
+      return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: tap("店铺"), targetKey: null, inverse: null } };
+    }};
+    const result = await runTask(deps(phone, planner), {
+      runId: "foreign-app", scope: ACC, deviceId: "dev-1", trigger: "user", mode: "execution",
+      targetApp: "com.xingin.xhs", taskText: "查看目标应用内容",
+      subgoals: [{ id: "target", description: "查看目标应用内容", acceptanceRules: [], accept: () => false, plannerMayAccept: true }],
+    });
+    assert.equal(result.outcome, "fail");
+    assert.ok(readRun(root, ACC, "foreign-app").events.some(e => e.type === "Escalated" && e.payload.reason.includes("不是目标应用")));
+    const events = readRun(root, ACC, "foreign-app").events;
+    assert.ok(events.some(e => e.type === "Escalated" && e.payload.correction === "return_to_target_app"));
+  });
 });
 
 describe("自报核对看整个子目标，不只看本次尝试（小红书：第二次尝试已在目标页上，被误判“还没进入”）", () => {

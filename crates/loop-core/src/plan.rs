@@ -149,17 +149,23 @@ pub fn attach_errand(store: &Store, thread_id: &str, seq: i64, errand_id: &str) 
 /// user stopped goes back to `todo`, so the next turn sees it is still to do and the user's reason is theirs to give.
 pub fn sync_errand(store: &Store, errand_id: &str) -> Result<()> {
     let e = crate::phone_task::get(store, errand_id)?;
+    sync_errand_conn(&store.conn(), &e)
+}
+
+pub(crate) fn sync_errand_conn(c: &rusqlite::Connection, e: &crate::phone_task::PhoneTask) -> Result<()> {
     let (status, note) = match e.status.as_str() {
         "done" => ("done", e.result.clone().unwrap_or_default()),
+        "failed" if e.has_partial_progress() => ("failed", format!("{} {}",
+            e.error.as_deref().unwrap_or_default(), e.result.as_deref().unwrap_or_default())),
         "failed" => ("failed", e.error.clone().unwrap_or_default()),
-        "stopped" if e.answer.as_deref() == Some("partial") => ("skipped", e.result.clone().unwrap_or_default()),
+        "stopped" if e.answer.as_deref() == Some("skip") => ("skipped", e.result.clone().unwrap_or_default()),
         "stopped" if e.answer.as_deref() == Some("end") => ("skipped", "用户已结束本次，不再重试".into()),
         "stopped" => ("todo", "用户停掉了这一步的手机任务".to_string()),
         _ => return Ok(()),
     };
-    store.conn().execute(
+    c.execute(
         "UPDATE plan_step SET status=?2, note=?3, updated_at=?4 WHERE thread_id=?1 AND errand_id=?5",
-        params![e.thread_id, status, clip(&note, NOTE_MAX), now_ms(), errand_id],
+        params![e.thread_id, status, clip(&note, NOTE_MAX), now_ms(), e.id],
     )?;
     Ok(())
 }

@@ -284,6 +284,11 @@ export class RankedResults {
     return this.rows.map((r, i) => `${i + 1}. ${r.title}${SEP}${r.author || "缺作者"}${SEP}${r.likes || "缺点赞数"}`).join("\n");
   }
 
+  /** 已经建立的清单行数。用于判断页面变化是否带来了新的目标证据。 */
+  get count(): number {
+    return this.rows.length;
+  }
+
   get evidence(): string | null {
     if (this.rows.length !== this.request.limit || this.rows.some((r) => !r.author || (!r.likes && this.request.kind !== "评论"))) return null;
     const formatted = this.progress;

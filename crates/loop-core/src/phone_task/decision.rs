@@ -59,9 +59,31 @@ pub(super) fn recover(c: &Connection) -> Result<()> {
           AND e.status IN ('asking','need_you') AND json_extract(e.question,'$.askId')=ask.id)",
         [now_ms()],
     )?;
+    // Older versions used the same marker for a user skip and an incomplete engine result.
+    // Repair the receipt without dispatching anything on startup.
+    let legacy = {
+        let mut query = c.prepare("SELECT id FROM errand WHERE status='stopped' AND answer='partial' AND result IS NOT NULL")?;
+        query.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for id in legacy {
+        if let Some((choice, _)) = refusal(c, &id)? {
+            c.execute("UPDATE errand SET answer=?2 WHERE id=?1", params![id, choice])?;
+            continue;
+        }
+        c.execute("UPDATE errand SET status='failed',answer=NULL,error=coalesce(error,'手机只取得了部分结果，任务未完成。') WHERE id=?1", [&id])?;
+        let task = c.query_row(&format!("SELECT {COLS} FROM errand WHERE id=?1"), [&id], from_row)?;
+        if let Some(intent) = &task.intent_id {
+            crate::task_intent::set_result_conn(c, intent, "failed", task.result.as_deref(), task.error.as_deref())?;
+        }
+        let linked: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM plan_step WHERE errand_id=?1 AND
+            (status='doing' OR (status='skipped' AND note LIKE '部分进展（未完整核实）：%')))", [&id], |r| r.get(0))?;
+        if linked {
+            crate::plan::sync_errand_conn(c, &task)?;
+        }
+    }
     // Also repair a crash between saving a terminal task and updating the plan.
     c.execute("UPDATE plan_step SET status='skipped', note=coalesce((SELECT result FROM errand WHERE id=plan_step.errand_id),'本次已结束，不再重试'),updated_at=?1
-        WHERE status IN ('doing','todo') AND errand_id IN (SELECT id FROM errand WHERE status='stopped' AND answer IN ('end','partial'))", [now_ms()])?;
+        WHERE status IN ('doing','todo') AND errand_id IN (SELECT id FROM errand WHERE status='stopped' AND answer IN ('end','skip'))", [now_ms()])?;
     Ok(())
 }
 
@@ -402,12 +424,18 @@ mod tests {
         s.ensure_dev_phone("fake")?;
         let thread = crate::chat::new_thread(&s, "t", &[])?;
         let id = create_from_chat(&s, &thread, None, "fake", "核对评论", None, "", false)?;
+        crate::plan::set(&s, &thread, &["核对评论".into(), "整理结论".into()])?;
+        crate::plan::attach_errand(&s, &thread, 1, &id)?;
         let session = TaskSession::begin(&s, &id, "app", 0., 480)?;
         session.finish(Ok(
             json!({"outcome":"partial","result":"只看到 3 条，另 2 条未核实"}),
         ))?;
         let task = get(&s, &id)?;
-        assert_eq!(task.status, "stopped");
+        let plan = crate::plan::get(&s, &thread)?;
+        assert_eq!(plan[0].status, "failed");
+        assert_eq!(plan[1].status, "todo");
+        assert_eq!(task.status, "failed");
+        assert!(plan[0].note.contains("另 2 条未核实"));
         assert!(task.result.unwrap().contains("另 2 条未核实"));
         assert!(crate::view::asks(&s)?.is_empty());
         Ok(())

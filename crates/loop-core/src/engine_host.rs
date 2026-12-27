@@ -1421,7 +1421,9 @@ pub async fn run_phone_task<P: Phone>(
     )
     .await?;
     // The host sends only maxSteps in the phone engine budget. Timeout is enforced separately.
-    if summary["result"] == "budget_exceeded" {
+    if summary["result"] == "budget_exceeded"
+        || (summary["outcome"] == "partial" && summary["steps"].as_u64() == Some(u64::from(max_steps)))
+    {
         summary["phoneStepLimit"] = json!(max_steps);
     }
     Ok(summary)

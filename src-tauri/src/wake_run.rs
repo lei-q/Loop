@@ -52,10 +52,6 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
     let Ok(x) = phone_task::get(&engine.store, &id) else {
         return;
     };
-    // The step this task was for moves on with it, whether or not anyone is woken (a task the user stopped too).
-    if let Err(err) = loop_core::plan::sync_errand(&engine.store, &id) {
-        log::warn!("plan step for errand {id}: {err:#}");
-    }
     if x.origin != "chat" || !x.is_over() || x.status == "stopped" {
         return;
     }

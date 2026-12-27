@@ -325,27 +325,28 @@ impl<'a> TaskSession<'a> {
                     task.error = Some(reason.into());
                     raw_error = task.error.clone();
                 }
-                if summary["outcome"] == "partial" && summary["pendingActionId"].is_null() {
-                    // Never promote unverified progress to a completed claim, or auto-wake to repeat it.
+                let partial = summary["outcome"] == "partial" && summary["pendingActionId"].is_null();
+                let exhausted = status == "stopped" && summary["result"] == "budget_exceeded"
+                    && summary["phoneStepLimit"].is_u64();
+                if (partial || exhausted) && self.ctl.stop_reason.get().is_none() {
+                    // The phone attempt ended. The conversation still owes the user a result.
+                    let progress = if partial { &summary["result"] } else { &summary["progress"] };
+                    let progress = progress.as_str().filter(|p| !p.trim().is_empty()).unwrap_or("尚未核实最终结果");
+                    let reason = match summary["phoneStepLimit"].as_u64() {
+                        Some(n) => format!("本轮手机操作已达到 {n} 步上限，任务未完成。"),
+                        None => "手机只取得了部分结果，任务未完成。".into(),
+                    };
+                    task.status = "failed".into();
+                    task.result = Some(format!("部分进展（未完整核实）：{}", clip(progress, 3000)));
+                    task.error = Some(reason.clone());
+                    raw_error = Some(reason);
+                } else if status == "stopped" || partial {
                     task.status = "stopped".into();
-                    task.answer = Some("partial".into());
-                    task.result = Some(format!("部分进展（未完整核实）：{}",clip(summary["result"].as_str().unwrap_or("尚有缺项"),3000)));
-                } else if status == "stopped" {
-                    if summary["result"] == "budget_exceeded" && self.ctl.stop_reason.get().is_none()
-                        && let Some(progress) = summary["progress"].as_str().filter(|p| !p.is_empty())
-                    {
-                        task.result = Some(format!("部分进展（未完整核实）：{}", clip(progress, 3000)));
-                    }
                     let reason = self.ctl.stop_reason.get().copied()
                         .or_else(||summary["result"].as_str().filter(|s| !s.is_empty()))
                         .unwrap_or("执行中断，未收到完成回执");
                     raw_error = Some(reason.into());
-                    task.error = Some(match (reason, summary["phoneStepLimit"].as_u64()) {
-                        ("budget_exceeded", Some(n)) => format!(
-                            "Loop 已达到本轮手机操作的 {n} 步上限，任务已停止。请先核对手机上的实际进度，再决定是否继续。"
-                        ),
-                        _ => plain_failure(reason),
-                    });
+                    task.error = Some(plain_failure(reason));
                 } else if status == "failed" {
                     raw_error = summary["result"].as_str().map(str::to_owned);
                     task.error = raw_error.as_deref().map(plain_failure);
@@ -370,12 +371,16 @@ impl<'a> TaskSession<'a> {
             });
             task.error = None;
         } else if let Some((_, progress)) = refusal
-            && task.status != "done" && task.answer.as_deref() != Some("partial")
+            && task.status != "done"
         {
             task.status = "stopped".into();
-            task.answer = Some("partial".into());
+            task.answer = Some("skip".into());
+            let progress = task.result.take().unwrap_or(progress);
             task.result = Some(format!("已跳过这一步。此前进展（未完整核实）：{progress}"));
             task.error = None;
+        }
+        if task.status == "stopped" && task.answer.is_some() {
+            raw_error = None;
         }
         if self.submitted_clicks > 0 && task.status != "done" {
             let detail = task.error.as_deref().unwrap_or("任务已停止");

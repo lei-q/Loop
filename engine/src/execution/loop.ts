@@ -500,6 +500,12 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
       // 卡死后给规划方一次带当前画面和动作意图的恢复机会。恢复仍走正常规划和守卫，
       // 但同一尝试只触发一次，避免在无法解决的设备故障上无限调用模型。
       let stuckRecoveryUsed = false;
+      let evidenceStagnation = 0;
+      let lastEvidence = "";
+      let evidenceRecoveryUsed = false;
+      let foreignAppRecoveryUsed = false;
+      let targetAppObserved = false;
+      let forcedRecoveryAction: PlannedAction | null = null;
       /** 动作执行后的观察，直接作为下一步的观察，不再重复观察同一个画面。 */
       let carried: Observation | null = null;
       let previousFeedAt: number | undefined;
@@ -524,6 +530,20 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         const obs = carried ?? (await observe(sgId));
         if (isCaptureScreen(obs)) return finish(deps, rec, "fail", "capture_screen_blocked", null, stats);
         carried = null;
+        if (task.targetApp && obs.package === task.targetApp) targetAppObserved = true;
+        if (task.targetApp && !feedMs && targetAppObserved && obs.package && obs.package !== task.targetApp && !foreignAppRecoveryUsed) {
+          const reason = "当前前台是 " + obs.package + "，不是目标应用 " + task.targetApp + "。先回到目标应用再继续，不能在错误应用上操作。";
+          foreignAppRecoveryUsed = true;
+          recovery = "stuck";
+          feedback = reason;
+          forcedRecoveryAction = { primitive: "act.launch", channel: "L0", args: { package: task.targetApp }, target: null, targetKey: null, inverse: null };
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
+            payload: { step: "replan", reason, correction: "return_to_target_app", from_app: obs.package, target_app: task.targetApp } });
+        } else if (task.targetApp && !feedMs && targetAppObserved && obs.package && obs.package !== task.targetApp && lastExecution) {
+          failureReason = "连续两次观察都离开了目标应用，自动纠正没有解决。";
+          attemptFailed = true;
+          break;
+        }
         screenOnlyReads = obs.screenOnly ? screenOnlyReads + 1 : 0;
         if (screenOnlyReads > 3) {
           return finish(deps, rec, "fail", "连续读屏失败，只有截图，已停止操作。请检查手机读屏服务后继续。", null, stats);
@@ -560,6 +580,26 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         if (!task.targetApp || task.targetApp === obs.package) {
           ranked?.observe(obs, lastExecution?.primitive, lastObsSeq, lastExecution?.errorCode);
         }
+        if (ranked && lastExecution?.screenChanged && ranked.progress) {
+          if (ranked.progress === lastEvidence) evidenceStagnation++;
+          else evidenceStagnation = 0;
+          lastEvidence = ranked.progress;
+          if ((ranked.count < ranked.request.limit || ranked.needsEvidence) && evidenceStagnation >= 3) {
+            const reason = "页面在变化，但连续 " + evidenceStagnation + " 次没有新增目标证据（当前已核实 " + ranked.count + "/" + ranked.request.limit + " 条）。请换入口、补读缺项或报告阻碍。";
+            rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
+              payload: { step: "replan", reason, correction: "evidence_stagnation", evidence_count: ranked.count, target_count: ranked.request.limit } });
+            if (!evidenceRecoveryUsed) {
+              evidenceRecoveryUsed = true;
+              recovery = "stuck";
+              feedback = reason;
+              evidenceStagnation = 0;
+            } else {
+              failureReason = "页面持续变化但没有新增目标证据，自动换路后仍未能补齐。";
+              attemptFailed = true;
+              break;
+            }
+          }
+        }
         if (spec.rememberScreens) {
           for (const t of obs.texts) if (seen.size < MAX_SEEN_TEXTS) seen.add(t);
           if (obs.list) {
@@ -593,7 +633,10 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         const searchAction: PlannedAction | undefined = spec.search && !feedback && !closing && !skipped && !opts.resume && !stats.leaks && !task.playbookId
           ? searchStep(spec.search, obs, trail, !!spec.directSearch) : undefined;
         let s: Step;
-        if (spec.gesture) {
+        if (forcedRecoveryAction) {
+          s = { kind: "act", action: forcedRecoveryAction };
+          forcedRecoveryAction = null;
+        } else if (spec.gesture) {
           if (trail.length || lastDecision || opts.resume || task.targetApp !== obs.package || !task.executeTask) {
             return finish(deps, rec, "fail", "当前页面或操作状态已变化，请检查手机。", null, stats);
           }
@@ -1665,6 +1708,8 @@ async function finish(
     if (stats.ranked?.progress && !lines.includes(stats.ranked.progress)) lines.push(stats.ranked.progress);
     const missing = stats.ranked?.needsEvidence ? stats.ranked.hint : "最终结果与尚未完成的步骤";
     progress = [lines.join("\n").slice(0,2300), "待核实：" + missing].filter(Boolean).join("\n");
+  } else if (stats.ranked?.progress) {
+    progress = [stats.ranked.progress.slice(0, 2300), "待核实：" + stats.ranked.hint].join("\n");
   }
   return { runId: rec.run.runId, outcome, reason, pendingActionId, ...(pendingWord ? { pendingWord } : {}),
     ...(progress ? { progress } : {}), leaks: stats.leaks, assisted: stats.assisted, claims: stats.claims };

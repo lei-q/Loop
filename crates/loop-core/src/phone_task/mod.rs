@@ -155,6 +155,10 @@ impl PhoneTask {
     pub fn is_over(&self) -> bool {
         matches!(self.status.as_str(), "done" | "failed" | "stopped")
     }
+
+    pub fn has_partial_progress(&self) -> bool {
+        self.status == "failed" && matches!(self.mode.as_str(), "do" | "explore") && self.result.is_some()
+    }
 }
 
 const COLS: &str = "id, thread_id, message_id, phone_id, account_id, intent_id, goal, app, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at, origin, brief, mode";
@@ -413,6 +417,9 @@ fn save(store: &Store, e: &PhoneTask) -> Result<()> {
     )?;
     anyhow::ensure!(updated == 1, "手机任务已移除");
     decision::sync(&tx, e)?;
+    if e.is_over() {
+        crate::plan::sync_errand_conn(&tx, e)?;
+    }
     if let Some(intent_id) = e.intent_id.as_deref() {
         crate::task_intent::set_result_conn(&tx, intent_id, &e.status, e.result.as_deref(), e.error.as_deref())?;
     }
@@ -451,7 +458,7 @@ fn recover_sessions(store: &Store, keep_queued: bool) -> Result<usize> {
             let (answer, note) = if choice == "end" {
                 ("end", "按你的决定结束本次，不再重试。".to_owned())
             } else {
-                ("partial", format!("已跳过这一步，汇报中断。此前进展（未完整核实）：{progress}"))
+                ("skip", format!("已跳过这一步，汇报中断。此前进展（未完整核实）：{progress}"))
             };
             tx.execute("UPDATE errand SET answer=?2,result=?3,error=NULL WHERE id=?1",params![id,answer,note])?;
             if let Some(intent) = intent {

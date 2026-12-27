@@ -124,6 +124,11 @@ export interface Payloads {
     conflict?: NavigationConflict;
     landing_mismatch?: boolean;
     replay?: ReplayRef;
+    correction?: string;
+    evidence_count?: number;
+    target_count?: number;
+    from_app?: string;
+    target_app?: string;
   };
   RunInterrupted: { last_seq: number; detected_at: string };
   RunResumed: { from_subgoal_id: string };
