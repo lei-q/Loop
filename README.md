@@ -83,10 +83,9 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   cargo run -p loopd -- loop-mcp
   ```
 
-  MCP 进程需要继承 Loop 的模型路由配置。可以把路由 JSON 放在文件中：
-  ```bash
-  LOOP_ENGINE_DIR=engine LOOP_MODEL_ROUTES=path/to/model-routes.json cargo run -p loopd -- loop-mcp
-  ```
+  `loop_run` 每次接单时读取 Loop「设置 → 用哪个模型 → 手机操作」中的模型、供应商和数据共享选项。模型或密钥更新后，下次任务自动生效。无需在 IDE 中复制密钥或另建路由文件。未配置模型时仍可查看设备、观察页面和诊断。
+
+  设置文件默认是 `~/.loop/settings.json`，也可通过 `LOOP_SETTINGS` 指定。旧的调试变量仍可覆盖桌面配置，`LOOP_MODEL_ROUTES_JSON` 优先于 `LOOP_MODEL_ROUTES`。要跟随桌面端，请勿设置这两个变量。
 
   在支持 stdio MCP 的 IDE 中，配置可以采用下面的通用形态，`cwd` 改成 Loop 仓库路径：
   ```json
@@ -97,8 +96,7 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
         "args": ["run", "-p", "loopd", "--", "loop-mcp"],
         "cwd": "/absolute/path/to/Loop",
         "env": {
-          "LOOP_ENGINE_DIR": "engine",
-          "LOOP_MODEL_ROUTES": "/absolute/path/to/model-routes.json"
+          "LOOP_ENGINE_DIR": "/absolute/path/to/Loop/engine"
         }
       }
     }

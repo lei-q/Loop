@@ -1,5 +1,5 @@
 {
-  "bridge.py": "1a26240932d55cc71a6ac0bbb2447c1f92fe3c093b2184b57976a4ca3894824d",
+  "bridge.py": "8b38a09ca554cce398a9911783f88b0b852f9a4babd432d336aa049a34e85f2f",
   "bundle": "1.5.0-loop.3",
   "platform/app:com.android.chrome": "2b714fb9ff60dd91c326b02ee2cd128acba8842cf93e67615a203ad50fd17d89",
   "platform/app:com.coolapk.market": "06f98070ea93d875914670f7c61e417e8d4bdcb9ae5f3bac1faa525d06b5e61c",
@@ -15,6 +15,6 @@
   "platform/tiktok": "fefbcc4ec87d45f722c759fdc7db2f8ad6c54e639d6e14ebbd03f9a90d15614d",
   "platform/weibo": "993cba4fb49a5e448aff4320f1f41a05d544e48ce3a37c657ac2fb18092d9cde",
   "platform/x": "7fa18aed35e299ce5b341371a837ab542578ef4cafde8779671921f4bf07a078",
-  "platform/xhs": "c792580016ea11df9d8826436d2f1e29cd6743cfc83b683a17d69266cf77ffcd",
+  "platform/xhs": "492e6bc4922e7d712d661ee3235ac8a782602e7494bd057af0558c53f06553ca",
   "sma_autoui-1.5.0-py3-none-any.whl": "331a1748926aa3c40c2bdfc3bf07ca58b555145d9030c0fe4ea1a6fcc157ccb3"
 }

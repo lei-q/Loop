@@ -39,6 +39,7 @@ pub mod research;
 pub mod orchestrator;
 pub mod pagemap;
 pub mod phone;
+pub mod phone_model;
 pub mod phone_task;
 pub mod text_watch;
 pub mod plan;

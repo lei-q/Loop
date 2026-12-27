@@ -3529,9 +3529,7 @@
     "app": "com.xingin.xhs",
     "platform": "xhs",
     "intent": "analysis",
-    "needs": [
-      "target_url"
-    ],
+    "needs": [],
     "gates": [],
     "browse": false,
     "kind": "analysis",
@@ -3558,9 +3556,13 @@
       "sentiment_requirement": {
         "help": "自定义舆情分析要求（如：重点关注负面口碑/价格讨论），为空则用默认分析框架",
         "type": "str"
+      },
+      "resume_current": {
+        "help": "已在目标笔记页时从当前页面继续，跳过打开链接和搜索",
+        "type": "bool"
       }
     },
-    "sha256": "1ae875b89c4fb097796a45678f92b95d8df35da753cdab2fadd5a0237e022379"
+    "sha256": "4b79795ad7bf2a6b0e6e0f7470212ae82bba6eb0b52d195c9ab0cb8935c9a650"
   },
   {
     "id": "xhs/base/xhs_video_publisher",

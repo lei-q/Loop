@@ -1301,7 +1301,9 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
               ))}</div>
             </>}
             {live && <WaitBack phone={phone} />}
-            {errand.result && <p style={{whiteSpace:"pre-wrap"}}>{errand.result}</p>}
+            {errand.result && <section className="task-brief" aria-label="任务简报">
+              <strong>任务简报</strong><p>{errand.result}</p>
+            </section>}
             {errand.status === "stopped" && !errand.error && !errand.result && <p>任务中断，未记录停止原因。请先核对手机进度。</p>}
             {errand.mode === "sma" && errand.status === "stopped" && errand.runId && <p>如操作已提交，请先在手机上核实，不要重复执行。</p>}
             {errand.error && errand.status !== "done" && <div className="task-err">

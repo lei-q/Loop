@@ -5,7 +5,7 @@
 //! only path that can operate a phone.
 
 use anyhow::{Context, Result, bail, ensure};
-use loop_core::engine_host;
+use loop_core::{engine_host, phone_model, settings};
 use loop_device::device::{Device, ObserveMode};
 use loop_device::scrcpy::SessionManager;
 use serde_json::{Value, json};
@@ -29,7 +29,6 @@ const MAX_EVENTS: usize = 200;
 struct Config {
     mirrors: Arc<SessionManager>,
     engine_root: PathBuf,
-    routes: Option<Value>,
     data_root: PathBuf,
     output_root: PathBuf,
     max_steps: u32,
@@ -71,25 +70,42 @@ fn safe_component(value: &str) -> String {
         .collect()
 }
 
-fn read_routes() -> Result<Option<Value>> {
+// 每次接单重新解析，确保切换模型、更新密钥和撤销共享在下一次任务生效。
+fn read_routes() -> Result<Value> {
     if let Some(raw) = env::var_os("LOOP_MODEL_ROUTES_JSON") {
         let raw = raw.to_string_lossy();
-        return Ok(Some(serde_json::from_str(&raw).context("LOOP_MODEL_ROUTES_JSON 不是 JSON")?));
+        return serde_json::from_str(&raw).context("LOOP_MODEL_ROUTES_JSON 不是 JSON");
     }
     if let Some(path) = env::var_os("LOOP_MODEL_ROUTES") {
         let path = PathBuf::from(path);
-        return Ok(Some(serde_json::from_slice(
+        return serde_json::from_slice(
             &std::fs::read(&path).with_context(|| format!("读不到模型路由文件 {}", path.display()))?,
-        )?));
+        ).context("LOOP_MODEL_ROUTES 指向的文件不是有效的 JSON");
     }
-    Ok(None)
+    saved_routes(&settings::path())
+}
+
+fn saved_routes(path: &Path) -> Result<Value> {
+    let saved = settings::load(path).context("无法读取 Loop 设置，请检查手机操作模型配置")?;
+    phone_model::resolve(&saved)
+        .map_err(anyhow::Error::msg)?
+        .context("请在 Loop 的「设置 → 用哪个模型 → 手机操作」中启用手机引擎并确认共享选项")
 }
 
 fn config(mirrors: Arc<SessionManager>) -> Result<Config> {
     let cwd = env::current_dir()?;
-    let engine_root = env::var_os("LOOP_ENGINE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| cwd.join("engine"));
+    // IDE 的当前目录可能是任意项目，不能把用户保存的密钥发给该目录下的 engine。
+    let engine_root = match env::var_os("LOOP_ENGINE_DIR") {
+        Some(path) if !path.is_empty() => cwd.join(path),
+        _ => {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine");
+            if cfg!(debug_assertions) && source.join("scripts/host/engine-main.ts").is_file() {
+                source
+            } else {
+                env::current_exe()?.parent().context("找不到 loopd 所在目录")?.to_owned()
+            }
+        }
+    };
     let data_root = env::var_os("LOOP_MCP_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".loop").join("phone-engine").join("mcp"));
@@ -101,7 +117,7 @@ fn config(mirrors: Arc<SessionManager>) -> Result<Config> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(40)
         .clamp(1, 200);
-    Ok(Config { mirrors, engine_root, routes: read_routes()?, data_root, output_root, max_steps })
+    Ok(Config { mirrors, engine_root, data_root, output_root, max_steps })
 }
 
 fn tools() -> Vec<Value> {
@@ -111,7 +127,7 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_list_devices","description":"List connected Android devices.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"loop_observe","description":"Observe a phone through Loop and return the foreground app, UI tree and optional screenshot.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"mode":{"enum":["both","tree","screen"]},"includeScreenshot":{"type":"boolean"}},"required":["phoneId"]}}),
         json!({"name":"loop_diagnose","description":"Run a bounded health diagnosis for an app on a phone.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text},"required":["phoneId","package"]}}),
-        json!({"name":"loop_run","description":"Start a high-level phone task in the background. All phone actions still pass through Loop's engine host and safety gateway.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text,"task":text,"accountId":text,"maxSteps":integer,"readOnly":{"type":"boolean"}},"required":["phoneId","package","task"]}}),
+        json!({"name":"loop_run","description":"Start a high-level phone task in the background. Matching current-page SMA tasks are handed to SMA with Loop's selected phone model. Other tasks pass through Loop's engine host and safety gateway.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text,"task":text,"accountId":text,"maxSteps":integer,"readOnly":{"type":"boolean"}},"required":["phoneId","package","task"]}}),
         json!({"name":"loop_get_run","description":"Get the current status, recent events and result of a Loop task.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text},"required":["runId"]}}),
         json!({"name":"loop_get_trace","description":"Read bounded diagnostic artifacts for a Loop task, including host audit and engine trajectory files.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text,"maxBytes":{"type":"integer","minimum":1024,"maximum":1048576}},"required":["runId"]}}),
         json!({"name":"loop_cancel","description":"Stop a running Loop task. A stopped task is not automatically retried.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text},"required":["runId"]}}),
@@ -197,9 +213,12 @@ async fn run_task(state: &State, args: &Value) -> Result<Value> {
     let package = args["package"].as_str().context("package 需要是字符串")?.to_owned();
     let goal = args["task"].as_str().context("task 需要是字符串")?.to_owned();
     ensure!(!goal.trim().is_empty(), "task 不能为空");
-    let routes = state.config.routes.clone().context(
-        "没有模型路由。请在 MCP 进程环境中设置 LOOP_MODEL_ROUTES 或 LOOP_MODEL_ROUTES_JSON",
-    )?;
+    if let Some(script) = loop_core::sma::goal(&goal, Some(&package))
+        .filter(|script| script.spec().flow == "XHSPublicOpinion" && resume_current_goal(&goal))
+    {
+        return run_sma_task(state, args, &phone_id, &package, &goal, script).await;
+    }
+    let routes = read_routes()?;
     ensure!(state.config.engine_root.is_dir(), "找不到引擎目录 {}，请设置 LOOP_ENGINE_DIR", state.config.engine_root.display());
     let max_steps = args["maxSteps"].as_u64().unwrap_or(state.config.max_steps as u64)
         .clamp(1, state.config.max_steps as u64) as u32;
@@ -273,6 +292,63 @@ async fn run_task(state: &State, args: &Value) -> Result<Value> {
     });
     *run.handle.lock().await = Some(handle);
     Ok(json!({"runId":run_id,"status":"running","phoneId":response_phone_id,"package":response_package,"maxSteps":max_steps,"readOnly":read_only}))
+}
+
+fn resume_current_goal(goal: &str) -> bool {
+    let current = ["当前", "已经打开", "已打开", "现在打开", "这个帖子", "当前帖子", "当前笔记"];
+    let target = ["帖子", "笔记", "评论区", "评论"];
+    current.iter().any(|word| goal.contains(word)) && target.iter().any(|word| goal.contains(word))
+}
+
+async fn run_sma_task(
+    state: &State,
+    args: &Value,
+    phone_id: &str,
+    package: &str,
+    goal: &str,
+    script: loop_core::sma::Script,
+) -> Result<Value> {
+    let account = args["accountId"].as_str().unwrap_or("mcp").to_owned();
+    let run_id = loop_core::runlog::new_id("mcp-sma");
+    let output_dir = state.config.output_root.join(&run_id);
+    std::fs::create_dir_all(&output_dir)?;
+    let run = Arc::new(RunState {
+        id: run_id.clone(), device_id: phone_id.to_owned(), package: package.to_owned(), goal: goal.to_owned(),
+        started_at: Instant::now(), output_dir, events: Mutex::new(Vec::new()),
+        pending_action_id: Mutex::new(None), engine_run_id: Mutex::new(None), summary: Mutex::new(None),
+        error: Mutex::new(None), control: Mutex::new(None), handle: Mutex::new(None),
+    });
+    state.runs.lock().await.insert(run_id.clone(), run.clone());
+    let routes = read_routes()?;
+    let run_for_task = run.clone();
+    let phone = phone_id.to_owned();
+    let account_for_task = account.clone();
+    let task_id = run_id.clone();
+    let script_id = script.id().to_owned();
+    let handle = tokio::spawn(async move {
+        let progress_run = run_for_task.clone();
+        let result = crate::sma_bridge::run(
+            &task_id,
+            &phone,
+            &account_for_task,
+            &script_id,
+            json!({"resume_current":true}),
+            routes,
+            |message| {
+                if let Ok(mut events) = progress_run.events.try_lock() {
+                    events.push(json!({"source":"sma","message":message}));
+                    if events.len() > MAX_EVENTS { events.remove(0); }
+                }
+                Ok(())
+            },
+        ).await;
+        match result {
+            Ok(summary) => *run_for_task.summary.lock().await = Some(summary),
+            Err(error) => *run_for_task.error.lock().await = Some(format!("{error:#}")),
+        }
+    });
+    *run.handle.lock().await = Some(handle);
+    Ok(json!({"runId":run_id,"status":"running","execution":"sma","script":script.id(),"phoneId":phone_id,"package":package}))
 }
 
 async fn get_run(state: &State, args: &Value) -> Result<Value> {
@@ -423,6 +499,77 @@ pub async fn mcp(mirrors: Arc<SessionManager>) -> Result<()> {
 mod tests {
     use super::*;
 
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Result<Self> {
+            let dir = env::temp_dir().join(loop_core::runlog::new_id("mcp-model-test"));
+            std::fs::create_dir(&dir)?;
+            Ok(Self(dir))
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn follows_desktop_phone_model_and_rechecks_consent_on_each_run() -> Result<()> {
+        let dir = Fixture::new()?;
+        let path = dir.0.join("settings.json");
+        let mut saved = json!({
+            "experimentalPhoneEngine":true,
+            "phoneEngineSource":"settings",
+            "providers":{"demo":{"apiKey":"fixture-key","baseUrl":"https://example.invalid/v1"}},
+            "models":{
+                "phone":{"provider":"demo","model":"phone-1","protocol":"openai","json":"schema"},
+                "chat":{"provider":"demo","model":"chat-model","protocol":"openai"}
+            },
+            "phoneEngineConsent":{
+                "providerId":"demo","model":"phone-1","protocol":"openai",
+                "confirmedBaseUrl":"https://example.invalid/v1",
+                "screenshots":false,"acknowledgedAt":"2026-12-14"
+            }
+        });
+        let reload = |s: &Value| -> Result<Value> {
+            std::fs::write(&path, serde_json::to_vec(s)?)?;
+            saved_routes(&path)
+        };
+        let first = reload(&saved)?;
+        assert_eq!(first["roles"]["execution_decision"]["model"], "phone-1");
+        assert_eq!(first["roles"]["execution_decision"]["vision"], false);
+        assert_eq!(first["consent"]["screenshots"], false);
+        assert_eq!(first["endpoints"]["main"]["json"], "schema");
+        saved["models"]["phone"]["model"] = json!("phone-2");
+        assert!(reload(&saved).is_err());
+        saved["phoneEngineConsent"]["model"] = json!("phone-2");
+        saved["providers"]["demo"]["apiKey"] = json!("rotated");
+        let next = reload(&saved)?;
+        assert_eq!(next["roles"]["execution_decision"]["model"], "phone-2");
+        assert_eq!(next["endpoints"]["main"]["apiKey"], "rotated");
+        saved["experimentalPhoneEngine"] = json!(false);
+        assert!(reload(&saved).is_err());
+        saved["experimentalPhoneEngine"] = json!(true);
+        saved["providers"]["demo"]["baseUrl"] = json!("https://other.invalid/v1");
+        let error = reload(&saved).unwrap_err().to_string();
+        assert!(error.contains("重新确认") && !error.contains("rotated"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "使用本机 Loop 设置和引擎验证握手，不调用模型或手机"]
+    async fn local_settings_pass_engine_handshake() -> Result<()> {
+        let dir = Fixture::new()?;
+        let cfg = config(SessionManager::new(dir.0.join("unused")))?;
+        let routes = read_routes()?;
+        engine_host::fetch_revalidation_queue(
+            &cfg.engine_root, &routes, &dir.0, "fixture", Some(1), None,
+        ).await?;
+        Ok(())
+    }
+
     #[test]
     fn safe_components_cannot_escape_run_directories() {
         assert_eq!(safe_component("../../xhs"), ".._.._xhs");
@@ -435,5 +582,18 @@ mod tests {
         for name in ["loop_list_devices", "loop_observe", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject"] {
             assert!(names.contains(&name.to_owned()), "missing {name}");
         }
+    }
+
+    #[test]
+    fn current_xhs_comment_tasks_resume_sma() {
+        assert!(resume_current_goal("收集当前已经打开的小红书帖子评论，并进行分析"));
+        assert!(resume_current_goal("分析当前笔记的评论"));
+        assert!(!resume_current_goal("搜索小红书帖子并分析评论"));
+        let script = loop_core::sma::goal(
+            "收集当前已经打开的小红书帖子中的评论，并进行分析",
+            Some("com.xingin.xhs"),
+        )
+        .expect("current XHS comment analysis should route to SMA");
+        assert_eq!(script.spec().flow, "XHSPublicOpinion");
     }
 }

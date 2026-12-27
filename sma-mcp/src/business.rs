@@ -147,6 +147,13 @@ pub fn validate(job: &Request) -> Result<()> {
     if spec.flow == "XHSContentCollect" && p["mode"] != "feed" {
         ensure!(present("search_keywords"), "关键词采集需要搜索词");
     }
+    if spec.flow == "XHSPublicOpinion" {
+        let resume = p["resume_current"] == true;
+        ensure!(
+            resume || present("target_url") || (present("author_user_id") && present("article_title")),
+            "舆情分析需要目标链接、作者与标题，或 resume_current=true"
+        );
+    }
     if spec.kind == "live_comment" {
         ensure!(
             !p["dispatch_content"]
@@ -434,6 +441,53 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
             summary.push('\n');
             summary.extend(line.chars().take(500));
         }
+    }
+    if spec.flow == "XHSNurturing" {
+        let planned_text = p["search_keywords"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("\\n", "\n");
+        let planned = planned_text
+            .lines()
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>();
+        let searched = record["searches"]
+            .as_object()
+            .map(|words| {
+                words
+                    .iter()
+                    .map(|(word, count)| format!("{}（{}次）", word, count.as_u64().unwrap_or(0)))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let searched_text = if searched.is_empty() {
+            "未记录".to_owned()
+        } else {
+            searched.join("、")
+        };
+        let details = record["notes"].as_u64().unwrap_or(0) + record["videos"].as_u64().unwrap_or(0);
+        let likes = record["likes"].as_u64().unwrap_or(0);
+        let saves = record["saves"].as_u64().unwrap_or(0);
+        let follows = record["follows"].as_u64().unwrap_or(0);
+        let comments = record["comments"].as_u64().unwrap_or(0);
+        let duration = if record["reached"] == true {
+            "已达到设定时长"
+        } else {
+            "未记录达到设定时长"
+        };
+        summary.push_str(&format!(
+            "\n任务简报\n时长：{}\n计划搜索：{}\n实际提交搜索：{}\n浏览轮数：{}\n进入内容：{} 篇\n互动：点赞 {}、收藏 {}、关注 {}、评论 {}",
+            duration,
+            if planned.is_empty() { "未指定".to_owned() } else { planned.join("、") },
+            searched_text,
+            record["rounds"].as_u64().unwrap_or(0),
+            details,
+            likes,
+            saves,
+            follows,
+            comments,
+        ));
     }
     Ok(summary)
 }

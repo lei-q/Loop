@@ -206,14 +206,55 @@ def business_params(spec, supplied):
     return {k: v for k, v in p.items() if k in fields}
 
 
+class XhsBrowse:
+    """Observe the existing flow only. A card selection isn't a detail view."""
+    def __init__(self, flow):
+        self.flow = flow
+        self.searches = {}
+        self.notes = self.videos = self.likes = self.saves = self.follows = self.comments = 0
+        find = flow.driver.find_element
+
+        def observe(*args, **kwargs):
+            hit = find(*args, **kwargs)
+            intent = kwargs.get('intent')
+            if intent == ('检测视频页面', 'Detect video page') and hit.element:
+                self.videos += 1
+            elif intent == ('检测图文笔记', 'Detect image-text note') and hit.element:
+                self.notes += 1
+            return hit
+        flow.driver.find_element = observe
+
+    def record(self, action, subject, result):
+        if action == '搜索关键词' and result == '已提交' and isinstance(subject, str) and subject.strip():
+            word = subject.strip()
+            self.searches[word] = self.searches.get(word, 0) + 1
+        elif action == '点赞' and result == '双击屏幕':
+            self.likes += 1
+        elif action == '收藏' and result == '已点击收藏':
+            self.saves += 1
+        elif action == '关注':
+            self.follows += 1
+        elif action in ('评论', '发送评论'):
+            self.comments += 1
+    def receipt(self, events):
+        rounds = self.flow.view_count
+        reached = f'浏览 {rounds} 轮，达到设定时长 {self.flow.run_seconds} 秒' in events
+        return dict(rounds=rounds, reached=reached, searches=self.searches,
+                    notes=self.notes, videos=self.videos, likes=self.likes, saves=self.saves,
+                    follows=self.follows, comments=self.comments)
+
+
 class Evidence:
     def __init__(self):
         self.events = []
         self.rows = []
+        self.browse = None
 
     def record(self, action=None, subject=None, result=None, **kwargs):
         if isinstance(result, tuple):
             result = result[0]
+        if self.browse:
+            self.browse.record(action[0] if isinstance(action, tuple) else action, subject, result)
         if isinstance(result, str):
             self.events.append(result)
 
@@ -239,6 +280,8 @@ class Evidence:
             return self.rows
         if kind == 'nurture':
             ok = max(getattr(flow, k, 0) for k in ('view_count', 'total_scanned')) > 0
+            if spec['flow'] == 'XHSNurturing':
+                ok = ok and any('达到设定时长' in v for v in events)
             if spec['flow'] == 'TikTokNurturing':
                 ok = f"达到设定时长 {params['run_seconds']} 秒" in events
         elif kind == 'profile':
@@ -268,7 +311,10 @@ class Evidence:
             ok = False
         if not ok:
             raise RuntimeError('business result unconfirmed')
-        return [dict(flow=spec['flow'], verified=True)]
+        row = dict(flow=spec['flow'], verified=True)
+        if self.browse:
+            row.update(self.browse.receipt(events))
+        return [row]
 
 
 def unique_element(driver, xpath):
@@ -434,6 +480,7 @@ def run_business(mod, driver, job):
             flow._like_live = exact_likes
         if spec['flow'] == 'XHSNurturing':
             ensure_xhs_home(driver)
+            events.browse = XhsBrowse(flow)
             # CES scores may otherwise raise both like and save probabilities.
             flow._adjust_interaction_probability = lambda score: None
             if not params.get('search_keywords'):
@@ -483,6 +530,10 @@ def execute(job):
                 noReset=True, fullReset=False, skipUnlock=True, skipLogcatCapture=True,
                 skipDeviceInitialization=True, disableSuppressAccessibilityService=True,
                 skipServerInstallation=job['reuseServer'], newCommandTimeout=90)
+    if business and business['flow'] == 'XHSPublicOpinion' and job['params'].get('resume_current'):
+        # Appium must attach to the page the user prepared. Launching the app here
+        # would discard the note context before the SMA flow can verify it.
+        caps['autoLaunch'] = False
     if business and business['kind'] == 'send':
         caps.pop('appPackage')
         caps.pop('appActivity')

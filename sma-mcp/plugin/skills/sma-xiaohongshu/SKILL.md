@@ -10,3 +10,5 @@ description: 小红书图文、视频、文字卡片、浏览和运营数据的�
 重复纯浏览通过 xhs.warmup 的计划卡核对每次秒数与节奏。草稿或排期用 publish_post 保存后由用户审核。运营数据用 xhs.read_stats，notes 在 1 到 50 之间；回执只反映本次成功采集的指标。
 
 采集搜索联想词时选择 xhs/collect/xhs_search_suggest_collect，search_keywords 按行填写，max_suggestions 为每个词保留 1–50 条。按搜索词分别汇报实际采集的建议。
+
+用户已经进入目标笔记、当前帖子或评论区时，分析评论优先使用 xhs/base/xhs_public_opinion，并传 resume_current=true。脚本会核验前台仍是小红书笔记详情页，跳过打开链接和搜索，直接采集正文、评论并分析。页面核验失败时停止并报告当前页面，不能返回首页后重试。

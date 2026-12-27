@@ -21,6 +21,14 @@ pub(crate) fn hint(script: Script) -> Value {
         "media":spec.media,"fields":chat["fields"],"notes":chat["notes"]})
 }
 
+/// Whether the user says the target page is already open. The SMA script still
+/// verifies the page before acting, so this is only a handoff hint.
+pub(crate) fn resume_current(text: &str) -> bool {
+    let current = ["当前", "已经打开", "已打开", "现在打开", "这个帖子", "当前帖子", "当前笔记"];
+    let target = ["帖子", "笔记", "评论区", "评论"];
+    current.iter().any(|word| text.contains(word)) && target.iter().any(|word| text.contains(word))
+}
+
 /// Older plugins search by substring. Intersect their actual inventory with
 /// the approved catalog, using the same package matching as newer plugins.
 pub(crate) async fn discover(name: &str, args: &Value) -> Result<Value> {

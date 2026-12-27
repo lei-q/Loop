@@ -50,6 +50,7 @@
 mod android;
 mod eval;
 mod loop_mcp;
+mod sma_bridge;
 mod shadow_engine;
 
 use anyhow::{Context, Result, bail};
@@ -72,7 +73,8 @@ async fn main() -> Result<()> {
     let shadow_eval = args.first().is_some_and(|arg| arg == "eval")
         && args.iter().any(|arg| arg == "--shadow-engine");
     let settings_path = loop_core::settings::path();
-    let settings = if shadow_eval {
+    let loop_mcp = args.first().is_some_and(|arg| arg == "loop-mcp");
+    let settings = if shadow_eval || loop_mcp {
         loop_core::settings::load(&settings_path)
     } else {
         loop_core::settings::load_or_migrate(&settings_path, &[PathBuf::from(".env")])
@@ -82,6 +84,7 @@ async fn main() -> Result<()> {
             loop_device::adb::set_adb_path(Some(PathBuf::from(&st.adb.path)))
         }
         Ok(_) => {}
+        Err(_) if loop_mcp => eprintln!("无法读取 Loop 设置，手机任务需在设置可用后启动"),
         Err(e) => eprintln!("settings: {e:#}"),
     }
     let arg = |i: usize| args.get(i).map(String::as_str);
@@ -100,7 +103,7 @@ async fn main() -> Result<()> {
                 .join("../../src-tauri/resources/scrcpy-server")
         });
     let mirrors = SessionManager::new(jar);
-    if args.first().map(String::as_str) == Some("loop-mcp") {
+    if loop_mcp {
         return loop_mcp::mcp(mirrors).await;
     }
     let device = |i: usize| -> Result<Device> {
