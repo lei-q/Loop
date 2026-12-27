@@ -260,6 +260,42 @@ describe("假宿主 × 引擎：握手与运行", () => {
       assert.equal(conn.events.some(e => e.type === "SubgoalAccepted"), mode === "move");
     }
   });
+  test("返回同名同布局页面时通过系统窗口切换核验", async t => {
+    const phone = new FakeBackend();
+    const conn = await connect({ useModel: true, treeFrames: true, backend: {
+      async observe(id) {
+        return { ...await phone.observe(id), windowId: phone.actions.length ? 41 : 42 };
+      },
+      act: (id, action) => phone.act(id, action),
+    } });
+    t.after(() => rmSync(conn.dataDir, { recursive: true, force: true }));
+    await conn.host.request("run.start", { runId: "back-window", deviceId: "fake-device",
+      scope: { kind: "account", account_id: "fake" }, taskText: "返回上一页", targetApp: "com.demo.app",
+      origin: "chat", budget: { maxSteps: 1 } });
+    assert.equal((await conn.nextFinished()).outcome, "success");
+    assert.deepEqual(phone.actions.map(action => action.kind), ["back"]);
+  });
+  test("返回只收起输入框时保留未核实状态，只按一次并告知检查当前页", async t => {
+    const phone = new FakeBackend();
+    const conn = await connect({ useModel: true, treeFrames: true, backend: {
+      async observe(id) {
+        const treeXml = '<hierarchy><node package="com.demo.app" bounds="[0,0][1080,2400]">' +
+          '<node class="android.widget.EditText" package="com.demo.app" focused="' + (phone.actions.length === 0) +
+          '" bounds="[100,100][900,200]"/></node></hierarchy>';
+        return { ...await phone.observe(id), treeXml };
+      },
+      act: (id, action) => phone.act(id, action),
+    } });
+    t.after(() => rmSync(conn.dataDir, { recursive: true, force: true }));
+    await conn.host.request("run.start", { runId: "back-editor", deviceId: "fake-device",
+      scope: { kind: "account", account_id: "fake" }, taskText: "返回上一页", targetApp: "com.demo.app",
+      origin: "chat", budget: { maxSteps: 1 } });
+    const fin = await conn.nextFinished();
+    assert.equal(fin.outcome, "partial");
+    assert.match(String(fin.result), /尚未确认回到上一页/);
+    assert.deepEqual(phone.actions.map(action => action.kind), ["back"]);
+    assert.equal(conn.events.some(e => e.type === "ModelCalled"), false);
+  });
   test("条件命中随回执复用一次新树，保留动作前后耗时", async () => {
     const backend = new FakeBackend();
     const fallback = scriptedPlanner();

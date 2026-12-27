@@ -642,9 +642,17 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             let started = Instant::now();
-            let response = timed_chat(&state, String::new(), None, text.to_owned(),
-                Some(vec![Mention { kind: "phone".into(), id: phone.id.clone() }]),
-                None, None, None, None, None, None).await.map_err(anyhow::Error::msg)?;
+            // Exercise the desktop wire format and persisted card. Both marks
+            // are synthetic here, so this test cannot measure ASR latency.
+            let mark = loop_core::runlog::now_ms();
+            let speech = json!({"speechEndMs":mark, "recognizedMs":mark});
+            let request: ChatInput = serde_json::from_value(json!({
+                "threadId":"", "text":text, "mentions":[{"kind":"phone", "id":phone.id}],
+                "speech":speech,
+            }))?;
+            let response = timed_chat(&state, request.thread_id, request.project_id, request.text,
+                request.mentions, request.skills, request.files, request.stream_key,
+                request.thinking, request.modes, request.speech).await.map_err(anyhow::Error::msg)?;
             let registered = started.elapsed();
             let action = &response["action"];
             ensure!(action["instant"] == true && action["phoneId"] == phone.id, "没有命中选中的手机");
@@ -662,6 +670,8 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
             ensure!(crate::phone_tools::instant::registered(&state.store, &task));
             let (_, card) = loop_core::chat::message_action(&state.store, &task.message_id)?;
             let timing = &card["timing"];
+            ensure!(timing["speech"] == speech, "语音计时未随任务卡保存");
+            ensure!(timing["submittedMs"].as_i64().is_some_and(|at| at >= mark));
             ensure!(timing["finishedMs"].is_i64() && timing["verifiedMs"].is_i64(), "缺少结束计时");
             eprintln!("timing={timing}");
             for entry in &task.history {

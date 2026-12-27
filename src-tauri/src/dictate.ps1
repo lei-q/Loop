@@ -14,7 +14,8 @@ try {
     $last = -1
     while (!($done = Get-Event -SourceIdentifier Done -ErrorAction SilentlyContinue)) {
         $level = [Math]::Round($engine.AudioLevel / 5) * 5
-        if ($level -ne $last) {
+        # The last voiced sample marks the end of speech even at a steady level.
+        if ($level -ge 10 -or $level -ne $last) {
             [Console]::WriteLine("level:" + $level)
             $last = $level
         }

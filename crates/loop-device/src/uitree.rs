@@ -97,6 +97,9 @@ impl Node {
 #[serde(rename_all = "camelCase")]
 pub struct UiTree {
     pub rotation: u8,
+    /// Accessibility window identity is local to a device session, not a page fingerprint.
+    #[serde(skip)]
+    pub window_id: Option<u32>,
     /// Logical display from the on-device reader, including in split screen and dialogs.
     #[serde(skip)]
     pub display_size: Option<(u32, u32)>,
@@ -150,6 +153,7 @@ impl UiTree {
                             .filter(|n| (1..=65535).contains(n)))
                     };
                     tree.display_size = dimension("display-width")?.zip(dimension("display-height")?);
+                    tree.window_id = attr(&e, "window-id")?.and_then(|s| s.parse().ok());
                     tree.observed_us = attr(&e, "observed-us")?.and_then(|s| s.parse().ok());
                 }
                 Event::Eof => break,

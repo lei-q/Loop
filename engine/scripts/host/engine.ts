@@ -1643,6 +1643,7 @@ class RpcObserver implements Observer {
       environment: r.environment ?? null,
     });
     const at = /^\d+$/.test(r.at) ? Number(r.at) : Date.parse(r.at);
+    if (r.windowId !== undefined && Number.isSafeInteger(r.windowId) && r.windowId >= 0) obs.windowId = r.windowId;
     const { screencapMs, dumpMs, foregroundMs, totalMs } = r.timings;
     if (r.stream && obs.raw?.png) obs.stream = { frameAtMs: r.stream.frameAtMs, skewMs: r.stream.skewMs };
     obs.timings = {

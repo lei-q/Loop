@@ -131,6 +131,9 @@ pub fn observation_reply(obs: &Observation) -> Result<Value> {
             "totalMs": obs.timings.total_ms,
         },
     });
+    if let Some(id) = obs.tree.as_ref().and_then(|tree| tree.window_id) {
+        reply["windowId"] = json!(id);
+    }
     if let Some(timing) = &obs.stream_timing {
         reply["stream"] = json!({"frameAtMs":timing.frame_at_ms,"skewMs":timing.skew_ms});
     }
@@ -385,7 +388,7 @@ impl<P: Phone> ShadowDevice<P> {
                     Some(Action::Swipe { .. }) if raw.get("container").is_some() => {
                         let before = frame.as_ref().unwrap();
                         let current = self.gateway.observe(ObserveMode::Tree).await;
-                        if !current.as_ref().is_ok_and(|now| before.foreground == now.foreground
+                        if !current.as_ref().is_ok_and(|now| same_window(before, now)
                             && scroll_container(raw, now).is_some_and(|id| Some(id) == scroll_container(raw, before))) {
                             return self.complete(id, raw, sequence,
                                 json!({"ok":false,"error":"滚动区域已经变化，请重新观察"}),
@@ -473,8 +476,8 @@ impl<P: Phone> ShadowDevice<P> {
                                 "rejected", Some("element_stale"));
                         }
                         if !same_target(before, now, x, y)
-                            || !now.tree.as_ref().zip(before.tree.as_ref()).is_some_and(|(live, old)|
-                                live.rotation == old.rotation && live.display_size.is_none_or(|size| Some(size) == screen_dims(before))
+                            || !now.tree.as_ref().is_some_and(|live|
+                                live.display_size.is_none_or(|size| Some(size) == screen_dims(before))
                                     && any_tappable(live, now.foreground_package(), x, y))
                             || (raw["exploreSearch"] == true && !android::search_entry(now, raw))
                             || raw.get("searchTab").is_some_and(|req| !android::category_action(now, req, raw)) {
@@ -726,8 +729,15 @@ pub(crate) fn xhs_search_input(frame: &Observation) -> bool {
         && focused_editable(frame).is_some()
 }
 
+fn same_window(before: &Observation, now: &Observation) -> bool {
+    before.foreground.is_some() && before.foreground == now.foreground
+        && before.tree.as_ref().zip(now.tree.as_ref()).is_some_and(|(old, live)| {
+            old.window_id == live.window_id && old.rotation == live.rotation
+        })
+}
+
 fn same_editor(before: &Observation, now: &Observation) -> bool {
-    before.foreground == now.foreground && text_ready(now)
+    same_window(before, now) && text_ready(now)
         && focused_editable(before).zip(focused_editable(now)).is_some_and(|(a,b)|
             a.id == b.id && a.class == b.class && a.text == b.text
                 && (!a.id.is_empty() || a.bounds == b.bounds))
@@ -741,7 +751,7 @@ fn clear_confirmed(before: &Observation, now: &Observation, previously_written: 
     let Some((old, field)) = focused_editable(before).zip(focused_editable(now)) else {
         return false;
     };
-    if before.foreground != now.foreground || old.id != field.id || old.class != field.class
+    if !same_window(before, now) || old.id != field.id || old.class != field.class
         || (old.id.is_empty() && old.bounds != field.bounds) {
         return false;
     }
@@ -761,7 +771,7 @@ fn clear_confirmed(before: &Observation, now: &Observation, previously_written: 
 /// 点击前核对：前台一致，且点击点下的节点（文字、描述、类名、边界）与上次观察一致。
 /// 整棵树逐字节比较会把键盘联想区、光标闪烁这类无关变化当成翻页，误伤正常提交。
 fn same_target(before: &Observation, now: &Observation, x: i32, y: i32) -> bool {
-    if before.foreground.is_none() || before.foreground != now.foreground {
+    if !same_window(before, now) {
         return false;
     }
     let area = |n: &loop_device::uitree::Node| {
@@ -3361,7 +3371,7 @@ mod tests {
     #[tokio::test]
     async fn wait_returns_fresh_tree_with_display_geometry_only_when_requested() -> Result<()> {
         let dir = TestDir::new();
-        let xml = r#"<hierarchy display-width="1080" display-height="1920" rotation="1"><node package="com.demo" text="就绪" bounds="[0,0][90,40]"/></hierarchy>"#;
+        let xml = r#"<hierarchy display-width="1080" display-height="1920" rotation="1" window-id="42"><node package="com.demo" text="就绪" bounds="[0,0][90,40]"/></hierarchy>"#;
         let phone = crate::gateway::tests::FakePhone::new(&[xml.to_owned()]);
         phone.focus("com.demo/.Main");
         let mut device = ShadowDevice::new(phone, Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
@@ -3370,6 +3380,7 @@ mod tests {
         let result = device.request("device.waitUntil", &request).await?;
         assert_eq!(result["status"], "matched");
         assert_eq!(result["observation"]["screen"], json!({"width":1080,"height":1920}));
+        assert_eq!(result["observation"]["windowId"], 42);
         assert_eq!(result["observation"]["treeXml"], xml);
         assert!(result["observation"]["pngB64"].is_null());
         assert_eq!(screen_dims(device.last_frame.as_ref().unwrap()), Some((1080,1920)));
@@ -4535,6 +4546,13 @@ exec sleep 15
         assert!(!clear_confirmed(&link, &frame(&"a".repeat(58)), false));
         let word = frame("标题🎀");
         assert!(same_editor(&word, &word));
+        let mut previous = word.clone();
+        previous.tree.as_mut().unwrap().window_id = Some(7);
+        let mut next = previous.clone();
+        next.tree.as_mut().unwrap().window_id = Some(8);
+        assert!(!same_target(&previous, &next, 150, 60));
+        assert!(!same_editor(&previous, &next));
+        assert!(!same_editor(&previous, &word));
         assert!(!same_editor(&word, &link));
         assert!(!clear_confirmed(&word, &word, true));
         assert!(clear_confirmed(&word, &frame(""), true));

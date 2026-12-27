@@ -11,6 +11,7 @@ import type { TargetElement } from "../../src/trajectory/events.ts";
 
 /** `device.observe.result` 的形状（契约 §2.1），时间戳都按本机时间给。 */
 export interface RawObservation {
+  windowId?: number;
   stream?: { frameAtMs: number; skewMs: number };
   at: string;
   package: string;

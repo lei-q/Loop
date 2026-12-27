@@ -149,6 +149,8 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
       if (mode === "orb") changeMode("capsule");
     },
     () => {
+      // Only a manually opened preview may change the target between utterances.
+      if (phone && !autoPhone.current) voicePhone.current = phone;
       const id = voicePhone.current;
       if (id && id === phone && isTauri() && !ctx.taken.includes(id) && voiceDraft.current === chat.view.draftId) {
         void invoke("desktop_prepare_phone", { phoneId: id }).catch(() => {});

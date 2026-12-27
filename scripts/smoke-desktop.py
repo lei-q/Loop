@@ -83,18 +83,46 @@ def run(p, base):
     assert not p.evaluate("!!window.__lastChat")
     box.fill("")
     p.wait_for_function("!!window.mic")
+    p.evaluate("""()=>{const r=window.mic;window.mic=null;
+        r.onspeechstart();r.onspeechend();
+        r.onresult({results:[{isFinal:true,0:{transcript:'Loop，向上滑一次，发送'}}]});
+        r.onspeechstart();r.onend()}""")
+    expect(box).to_have_value("向上滑一次")
+    assert not p.evaluate("!!window.__lastChat")
+    box.fill("")
+    p.wait_for_function("!!window.mic")
     p.evaluate("""()=>window.mic.onresult({results:[{isFinal:false,0:{transcript:'Loop，向上滑一次，发送'}}]})""")
     assert not p.evaluate("!!window.__lastChat")
     say("Loop，查看本周计划，发送。")
     expect(side.locator(".desk-line.assistant")).to_contain_text("演示模式")
     assert p.evaluate("window.__lastChat.text.startsWith('查看本周计划')")
     assert p.evaluate("window.__lastChat.speech.speechEndMs <= window.__lastChat.speech.recognizedMs")
+    # A new manual selection applies to the next command. A change mid-sentence
+    # only yields a draft, even if the final result includes the terminator.
+    def preview(name):
+        side.locator('[aria-label="形态与窗口"]').click()
+        side.locator(".desk-more").get_by_text(name, exact=True).click()
+        expect(l("[data-panel=phone]")).to_contain_text(name)
+
+    preview("猫与书房")
+    say("Loop，向上滑一次，发送。")
+    p.wait_for_function("window.__lastChat.text==='向上滑一次'")
+    assert p.evaluate("window.__lastChat.mentions") == [{"kind": "phone", "id": "C"}]
+    p.wait_for_function("!!window.mic")
+    p.evaluate("()=>window.mic.onspeechstart()")
+    preview("树语")
+    say("Loop，向下滑一次，发送。")
+    expect(box).to_have_value("向下滑一次")
+    assert p.evaluate("window.__lastChat.text==='向上滑一次'")
+    box.fill("")
     say("Loop，继续，发送。")
     p.wait_for_function("window.__lastChat.text==='继续'")
     assert p.evaluate("!!window.__lastChat.threadId")
+    assert p.evaluate("window.__lastChat.mentions") == [{"kind": "phone", "id": "A"}]
     say("Loop，停止聆听")
     expect(l(".desk-listening")).to_have_count(0)
-    print("PASS 单次听写、连续两轮免手动指令、语音停止")
+    l("[data-panel=phone] .pip-close").click()
+    print("PASS 单次听写、改口、跨句切换手机、句中换机留草稿、语音停止")
 
     job("running")
     phone = l("[data-panel=phone]")

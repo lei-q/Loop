@@ -51,7 +51,13 @@ function listenOnce(
     const abort = () => recognizer.abort();
     signal.addEventListener("abort", abort, { once: true });
     let result = { text: "", complete: false };
-    recognizer.onspeechstart = started;
+    recognizer.onspeechstart = () => {
+      if (signal.aborted) return;
+      // A new speech segment invalidates the previous apparent terminator
+      // even if the recognizer stops before sending the amended transcript.
+      result.complete = false;
+      started();
+    };
     recognizer.onspeechend = ended;
     recognizer.onresult = (event) => {
       if (signal.aborted) return;
@@ -111,21 +117,25 @@ export function useDictation(receive: (text: string, send: boolean, timing: Spee
       do {
         let speechEndMs: number | undefined;
         let prepared = false;
-        const start = () => {
+        const prepareOnce = () => {
           if (!continuous || prepared || signal.aborted) return;
           prepared = true;
           handlers.current.prepare();
         };
         const result = await listenOnce(crypto.randomUUID(), signal, text => {
-          if (text) start();
+          if (text) prepareOnce();
           setInterim(text);
-        }, setLevel, start, () => { speechEndMs = Date.now(); });
+        }, setLevel, () => {
+          // A recognizer may resume the same sentence after a short pause.
+          speechEndMs = undefined;
+          prepareOnce();
+        }, () => { speechEndMs = Date.now(); });
         if (signal.aborted) break;
         setLevel(0);
         setInterim("");
         const command = utterance(result.text, continuous);
-        if (command.type === "stop") break;
-        if (command.type !== "ignore" && command.text) {
+        if (result.complete && command.type === "stop") break;
+        if ((command.type === "draft" || command.type === "send") && command.text) {
           handlers.current.receive(command.text, result.complete && command.type === "send", { speechEndMs, recognizedMs: Date.now() });
         }
         if (!continuous && !result.text) handlers.current.notify("没有听清，请再试一次");

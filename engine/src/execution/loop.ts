@@ -31,6 +31,7 @@ import { actionOutcome, RunRecorder, UNKNOWN_OUTCOME, type Mode, type Trigger } 
 
 /** 一次观察的结构化结果（设备与感知上下文提供）。 */
 export interface Observation {
+  windowId?: number;
   stream?: { frameAtMs: number; skewMs: number };
   timings?: ObservationTiming;
   /** 感知端已移除取景画面；不可再送往规划器。 */
@@ -1037,7 +1038,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         } else if (result.ok && !writing && PAGE_NAV.has(a.primitive)) {
           const settleMs = deps.settleMs ?? 1200;
           // 搜索等延迟切页，首帧仍是旧屏。返回时即使首帧已变，也可能是新 Activity 配上旧树。
-          if (screenSignature(rawAfter) === before) await reread(settleMs);
+          if (screenSignature(rawAfter) === before && rawAfter.windowId === obs.windowId) await reread(settleMs);
           // 搜索页的 Activity 常先于输入框出现。把过渡帧留在本步内，避免多问一次模型并误学空页面。
           const searchEntry = a.primitive === "act.tap" && !obs.inputFocused && (a.target?.text ?? a.target?.content_desc) === "搜索" &&
               obs.package === "com.xingin.xhs" && obs.activity?.endsWith(".IndexActivityV2");
@@ -1094,7 +1095,12 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           if (stopped()) return finish(deps, rec, "aborted", "cancelled", null, stats);
           if (!result.ok || leak) return finish(deps, rec, "fail", result.error || "操作未通过核验，请检查手机。", null, stats);
           const claim = gestureEvidence(spec.gesture, a, obs, after);
-          if (!claim) return finish(deps, rec, "partial", "手势已发出，未确认页面移动。请检查是否已到边界。", null, stats);
+          if (!claim) {
+            let reason = "手势已发出，未确认页面移动。请检查是否已到边界。";
+            if (spec.gesture === "back") reason = "已按一次返回键，尚未确认回到上一页。请查看手机是否仍在当前页。";
+            if (spec.gesture === "home") reason = "已按一次主页键，尚未确认回到手机桌面。请查看手机。";
+            return finish(deps, rec, "partial", reason, null, stats);
+          }
           rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId,
             payload: { subgoal_id: sgId, rule_results: { gesture: true }, claim } });
           accepted = true;
@@ -1361,6 +1367,7 @@ async function verifyEdit(
       isCaptureScreen(current) ||
       current.package !== before.package ||
       current.activity !== before.activity ||
+      current.windowId !== before.windowId ||
       current.popup ||
       !current.inputFocused ||
       current.composerText === null

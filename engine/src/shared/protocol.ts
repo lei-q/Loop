@@ -270,6 +270,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
 ];
 
 const OBSERVATION_FIELDS: Fields = {
+  windowId: { type: N, optional: true },
   stream: { type: obj({ frameAtMs: { type: N }, skewMs: { type: N } }), optional: true },
   at: { type: S() },
   package: { type: S() },

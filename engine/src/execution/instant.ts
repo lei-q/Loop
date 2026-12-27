@@ -53,12 +53,16 @@ export function gestureEvidence(gesture: Gesture, action: PlannedAction, before:
     return /launcher|[.]home$/i.test(after.package) && after.package !== before.package ? "已回到手机桌面。" : null;
   }
   if (gesture === "back") {
+    if (before.windowId !== undefined && after.windowId !== undefined && before.windowId !== after.windowId) {
+      return "已返回，手机窗口已切换。";
+    }
     if (before.inputFocused && !after.inputFocused && before.activity === after.activity) return null;
     return after.activity !== before.activity || after.package !== before.package || after.fingerprint !== before.fingerprint
       ? "已返回，手机页面已变化。" : null;
   }
   const screen = before.screen!;
-  if (before.package !== after.package || before.activity !== after.activity || screen.width !== after.screen!.width || screen.height !== after.screen!.height) return null;
+  if (before.package !== after.package || before.activity !== after.activity || before.windowId !== after.windowId ||
+      screen.width !== after.screen!.width || screen.height !== after.screen!.height) return null;
   const bounds = action.args.container as ScreenElement["bounds"] | undefined;
   const region: ScreenElement["bounds"] = bounds ?? [0, screen.height * 0.08, screen.width, screen.height * 0.94];
   const prior = anchors(before, region);

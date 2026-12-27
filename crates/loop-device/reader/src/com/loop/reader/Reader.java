@@ -201,6 +201,7 @@ public final class Reader {
         count = 0;
         StringBuilder sb = new StringBuilder(32 * 1024);
         sb.append("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy ").append(display)
+          .append(" window-id=\"").append(root.getWindowId()).append("\"")
           .append(" observed-us=\"").append(observedUs).append("\">");
         node(sb, root, 0);
         if (!display.equals(displayAttributes())) throw new IllegalStateException("display changed during read");
