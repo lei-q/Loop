@@ -1320,12 +1320,12 @@ function resolveTaskTap(action: PlannedAction, obs: Observation): PlannedAction 
   const x = Math.floor((spot[0] + spot[2]) / 2), y = Math.floor((spot[1] + spot[3]) / 2);
   const area = ({ bounds: [l, t, r, b] }: ScreenElement) => (r - l) * (b - t);
   const elements = obs.elements ?? [];
-    const hit = elements.filter(({ bounds: [l, t, r, b], enabled, text, desc }) =>
+  const hit = elements.filter(({ bounds: [l, t, r, b], enabled, text, desc }) =>
     enabled !== false && l <= x && x < r && t <= y && y < b && (text.trim() || desc.trim()))
     .sort((a, b) => area(a) - area(b) || Number(b.clickable) - Number(a.clickable))[0]
     ?? elements.filter(({ enabled, text, desc }) => enabled !== false && !!action.target &&
       [text.trim(), desc.trim()].some(candidate => [action.target?.text, action.target?.content_desc, action.target?.label]
-        .map(value => value?.trim()).filter(Boolean).some(value => value === candidate || value.includes(candidate) || candidate.includes(value))))
+        .flatMap(value => value ? [value.trim()] : []).some(value => value === candidate || value.includes(candidate) || candidate.includes(value))))
       .sort((a, b) => area(a) - area(b))[0];
   if (!hit) return action;
   // 只补上判定所需的名称，绝不把原坐标移到重叠控件的中心。
