@@ -5,7 +5,7 @@ import type { GuardContext, GuardDecision, GuardInput, PageKind } from "../gover
 import { toGuardDecidedPayload } from "../governance/guard.ts";
 import { detectLeak, handleLeak, type LeakNotification } from "../governance/leak.ts";
 import { PendingAction, type Intent, type PendingActionRepository } from "../governance/pending-action.ts";
-import type { BlobRef, Channel, Payloads, ReplayRef, Scope, SkillRef, TargetElement } from "../trajectory/events.ts";
+import type { BlobRef, Channel, ObservationTiming, Payloads, ReplayRef, Scope, SkillRef, TargetElement } from "../trajectory/events.ts";
 import { readRun, type TrajectoryWriter } from "../trajectory/writer.ts";
 import { requestAssistance, type AssistanceSpec, type HumanChannel } from "./assistance.ts";
 import { feedDurationMs, singleSwipe, type ClaimContext, type TrailStep } from "./completion-criteria.ts";
@@ -29,6 +29,7 @@ import { actionOutcome, RunRecorder, UNKNOWN_OUTCOME, type Mode, type Trigger } 
 
 /** 一次观察的结构化结果（设备与感知上下文提供）。 */
 export interface Observation {
+  timings?: ObservationTiming;
   /** 感知端已移除取景画面；不可再送往规划器。 */
   captureBlocked?: boolean;
   /** 这一屏整理出的列表条目（设备与感知按控件树整理；数列表时跨屏合并后交给规划方）。 */
@@ -122,6 +123,7 @@ export interface DemoRecorder {
 /** 观察端口（设备与感知上下文提供）。执行不在这里：一切动作只能经原语网关执行。 */
 export interface Observer {
   observe(): Promise<Observation>;
+  waitFor?(condition: import("../shared/protocol.ts").WaitCondition, timeoutMs: number): Promise<Observation | undefined>;
 }
 
 export interface PlannedAction {
@@ -942,18 +944,32 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         const writing = result.ok && task.trigger !== "submission" && obs.inputFocused &&
           (a.primitive === "act.input" || a.primitive === "act.clear_input");
         let rawAfter: Observation;
+        const postReads: ObservationTiming[] = [];
+        const readAfter = async (ready?: Observation) => {
+          const frame = ready ?? await deps.observer.observe();
+          if (frame.timings) postReads.push(frame.timings);
+          return frame;
+        };
         if (writing) {
-          const confirmed = await verifyEdit(deps, obs, a, sleep);
+          const confirmed = await verifyEdit(deps, obs, a, sleep, readAfter);
           if (!confirmed) {
             const unknown = { ...result, ok: false, outcomeUnknown: true, errorCode: "input_unconfirmed",
               error: "未能核对同一输入框的内容，请检查手机后再继续" };
             rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
-              payload: actionOutcome(unknown, false, deps.now() - startedAt) });
+              payload: { ...actionOutcome(unknown, false, deps.now() - startedAt), post_reads: postReads } });
             return finish(deps, rec, "fail", UNKNOWN_OUTCOME, null, stats);
           }
           rawAfter = confirmed;
         } else {
-          rawAfter = await deps.observer.observe();
+          let ready = result.observation;
+          if (result.ok && deps.observer.waitFor && !deps.signal?.aborted) {
+            if (a.primitive === "act.launch" && typeof a.args.package === "string") {
+              ready = await deps.observer.waitFor({ kind: "package", value: a.args.package }, 3500).catch(() => undefined);
+            } else if (a.primitive === "act.deeplink" && a.args.destination === "search") {
+              ready = await deps.observer.waitFor({ kind: "input_focused" }, 2500).catch(() => undefined);
+            }
+          }
+          rawAfter = await readAfter(ready);
         }
         // 只重读，不重发。切页中间可能短暂出现漏拦提示，不能让后续画面将其抹掉。
         const observedTexts = new Set(rawAfter.texts);
@@ -962,7 +978,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           if (stopped() || isCaptureScreen(rawAfter) || rawAfter.popup || rawAfter.popupDismiss) return false;
           await sleep(ms);
           if (stopped()) return false;
-          rawAfter = await deps.observer.observe();
+          rawAfter = await readAfter();
           for (const text of rawAfter.texts) observedTexts.add(text);
           return true;
         };
@@ -1006,7 +1022,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         // 这一步没做成：下一屏要是盖着广告 / 更新提示，可以顺手关掉一次
         dismissAllowed = !result.ok;
         const exe = rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
-          payload: actionOutcome(result, changed, deps.now() - startedAt) });
+          payload: { ...actionOutcome(result, changed, deps.now() - startedAt),
+            ...(postReads.length ? { post_reads: postReads } : {}) } });
         const after = enrich(rawAfter, sgId);
         if (isCaptureScreen(after)) return finish(deps, rec, "fail", "capture_screen_blocked", null, stats);
         carried = after;
@@ -1269,6 +1286,7 @@ async function verifyEdit(
   before: Observation,
   action: PlannedAction,
   sleep: (ms: number) => Promise<void>,
+  readAfter: () => Promise<Observation>,
 ): Promise<Observation | null> {
   const typed = action.primitive === "act.clear_input" ? "" : String(action.args.text ?? "");
   const focused = (o: Observation) => o.elements?.filter((e) => e.focused && e.editable && e.enabled !== false) ?? [];
@@ -1278,7 +1296,7 @@ async function verifyEdit(
   for (const delay of [0, 180, 320]) {
     if (delay) await sleep(Math.min(delay, deps.settleMs ?? delay));
     if (deps.signal?.aborted) return null;
-    const current = await deps.observer.observe().catch(() => null);
+    const current = await readAfter().catch(() => null);
     if (
       !current ||
       isCaptureScreen(current) ||

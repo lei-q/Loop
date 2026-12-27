@@ -99,7 +99,7 @@ export class Perception {
       }
       this.pendingHint = null;
     }
-    const screen = screenSize(nodes) ?? raw.screen;
+    const screen = raw.screen ?? screenSize(nodes);
     const showsHint = !!input && input.text !== "" && key !== null && (this.hints.get(key)?.has(input.text) ?? false);
     const shown = showsHint ? nodes.map((n) => (n === input ? { ...n, text: "" } : n)) : nodes;
     const page = pkg === "com.tencent.mm" ? wechatPage(activity, shown, screen) : {};

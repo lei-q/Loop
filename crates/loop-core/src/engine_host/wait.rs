@@ -131,6 +131,8 @@ impl<P: Phone> ShadowDevice<P> {
         let condition: Condition = serde_json::from_value(params["condition"].clone())?;
         condition.validate()?;
         let start = Instant::now();
+        let include_frame = params["returnFrame"] == true;
+        let generation = self.gateway.takeover().generation();
         let deadline = start + Duration::from_millis(ms);
         let mut polls = 0u32;
         // 等待开始后旧帧失效，下一次动作必须使用新观察。列表与初始帧比较，布局与前一帧比较。
@@ -150,7 +152,7 @@ impl<P: Phone> ShadowDevice<P> {
                 Ok(Err(e)) => return Err(e.into()),
                 Ok(Ok(frame)) => frame,
             };
-            if self.gateway.takeover().is_held() {
+            if self.gateway.takeover().is_held() || self.gateway.takeover().generation() != generation {
                 break "takeover";
             }
             let Some(tree) = &frame.tree else {
@@ -181,6 +183,12 @@ impl<P: Phone> ShadowDevice<P> {
                 break "tree_unavailable";
             }
             if condition.matches(&frame, tree, reference.as_ref()) {
+                if include_frame && super::usable_tree_frame(&frame) {
+                    let observation = super::observation_reply(&frame)?;
+                    self.last_frame = Some(frame);
+                    return Ok(json!({"status":"matched", "polls":polls,
+                        "ms":start.elapsed().as_millis(), "observation":observation}));
+                }
                 break "matched";
             }
             if matches!(condition, Condition::Stable)

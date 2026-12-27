@@ -80,6 +80,7 @@ const MODEL_ROUTES = {
 };
 
 interface HarnessOptions {
+  treeFrames?: boolean;
   deferred?: boolean;
   scope?: Scope;
   longPress?: boolean;
@@ -185,7 +186,7 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
     hostVersion: "test",
     deviceIds: ["fake-device"],
     ...(opts.scope ? {scope:opts.scope} : {}),
-    primitiveManifest: ["act.tap", ...(opts.deferred ? ["memory.reflectPending"] : []), ...(opts.waitUntil ? ["device.waitUntil"] : []), ...(opts.longPress ? ["act.longPress"] : [])],
+    primitiveManifest: ["act.tap", ...(opts.treeFrames ? ["device.treeFrame"] : []), ...(opts.deferred ? ["memory.reflectPending"] : []), ...(opts.waitUntil ? ["device.waitUntil"] : []), ...(opts.longPress ? ["act.longPress"] : [])],
     safetyFloor: { commitWords: [], humanOnlyKinds: [], taintedPolicy: true },
     modelRoutes: opts.modelRoutes ?? MODEL_ROUTES,
     dataDir,
@@ -211,6 +212,36 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
 }
 
 describe("假宿主 × 引擎：握手与运行", () => {
+  test("条件命中随回执复用一次新树，保留动作前后耗时", async () => {
+    const backend = new FakeBackend();
+    const fallback = scriptedPlanner();
+    let reads = 0;
+    let waited = false;
+    const { events, fin } = await runOnce({ treeFrames: true,
+      backend: {
+        observe(id) { reads++; return backend.observe(id); },
+        async act(id, action) {
+          return { ...await backend.act(id, action), preflightMs: 26, dispatchAtMs: 1001 };
+        },
+      },
+      planner: { async next(view) {
+        if (waited) return fallback.next(view);
+        return { kind: "act", action: { primitive: "act.wait", channel: "L0", args: { condition: { kind: "text", value: "设置" } },
+          target: null, targetKey: null, inverse: null } };
+      } },
+      async waitUntil(params) {
+        waited = true;
+        assert.equal((params as { returnFrame: boolean }).returnFrame, true);
+        return { status: "matched", polls: 1, ms: 80, observation: await backend.observe("fake-device") };
+      },
+    });
+    assert.equal(fin.outcome, "success");
+    assert.equal(reads, 2);
+    const receipt = events.filter(e => e.type === "ActionExecuted").at(-1)!.payload;
+    assert.equal(receipt.dispatch_at_ms, 1001);
+    assert.equal(receipt.preflight_ms, 26);
+    assert.equal((receipt.post_reads as {totalMs:number}[])[0]?.totalMs, 1);
+  });
   test("条件等待只发一次只读请求，之后使用新观察", async () => {
     let calls = 0;
     const fallback = scriptedPlanner();

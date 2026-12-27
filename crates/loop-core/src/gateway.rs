@@ -44,7 +44,7 @@ impl Takeover {
         self.0.borrow().0
     }
 
-    fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         self.0.borrow().1
     }
 
@@ -108,6 +108,24 @@ pub struct Gateway<P: Phone> {
     last_tree: Mutex<Option<UiTree>>,
     /// Set once an only-you screen is seen; cleared only by `resolve_human_only`.
     frozen: Mutex<Option<HumanOnlyHit>>,
+}
+
+/// The bridge and the gateway check the same freshly sampled tree. Exclusive access
+/// prevents another observation or dispatch from replacing it before consumption.
+pub(crate) struct PendingTap<'a, P: Phone> {
+    gateway: &'a mut Gateway<P>,
+    action: &'a Action,
+    frame: Observation,
+}
+
+impl<P: Phone> PendingTap<'_, P> {
+    pub(crate) fn frame(&self) -> &Observation {
+        &self.frame
+    }
+
+    pub(crate) async fn dispatch(self) -> Result<ActResult, GateError> {
+        self.gateway.act_checked(self.action, false, Some(&self.frame)).await
+    }
 }
 
 impl<P: Phone> Gateway<P> {
@@ -259,7 +277,16 @@ impl<P: Phone> Gateway<P> {
     }
 
     pub async fn act(&self, action: &Action) -> Result<ActResult, GateError> {
-        self.act_checked(action, false).await
+        self.act_checked(action, false, None).await
+    }
+
+    pub(crate) async fn prepare_tap<'a>(
+        &'a mut self,
+        action: &'a Action,
+    ) -> Result<PendingTap<'a, P>, GateError> {
+        self.check_generation()?;
+        let frame = self.observe(ObserveMode::Tree).await?;
+        Ok(PendingTap { gateway: self, action, frame })
     }
 
     // 只由宿主核对前后两帧的搜索页和聚焦输入框后调用，不借用提交令牌。
@@ -269,11 +296,12 @@ impl<P: Phone> Gateway<P> {
                 code: KEYCODE_ENTER,
             },
             true,
+            None,
         )
         .await
     }
 
-    fn check_generation(&self) -> Result<(), GateError> {
+    pub(crate) fn check_generation(&self) -> Result<(), GateError> {
         if *self.observed_generation.lock().unwrap() != self.takeover.generation() {
             self.revoke();
             *self.last_tree.lock().unwrap() = None;
@@ -286,6 +314,7 @@ impl<P: Phone> Gateway<P> {
         &self,
         action: &Action,
         search_enter: bool,
+        fresh: Option<&Observation>,
     ) -> Result<ActResult, GateError> {
         self.check_open()?;
         self.check_generation()?;
@@ -295,7 +324,14 @@ impl<P: Phone> Gateway<P> {
                 if self.read_only
                     || (self.last_tree.lock().unwrap().is_none() && !self.commit_buttons.is_empty())
                 {
-                    let obs = self.observe(ObserveMode::Tree).await?;
+                    let sampled;
+                    let obs = match fresh {
+                        Some(frame) => frame,
+                        None => {
+                            sampled = self.observe(ObserveMode::Tree).await?;
+                            &sampled
+                        }
+                    };
                     self.check_open()?;
                     if self.read_only
                         && !obs.tree.as_ref().is_some_and(|tree| {

@@ -6,6 +6,16 @@
 
 export const SCHEMA_VERSION = 1 as const;
 
+/** 从设备读屏开始到引擎解析结束。并行的三个分支耗时不可相加。 */
+export interface ObservationTiming {
+  startedAtMs?: number;
+  screencapMs: number;
+  dumpMs: number;
+  foregroundMs: number;
+  totalMs: number;
+  roundTripMs: number;
+}
+
 /** 可能含个人信息的字段：不得写入全局作用域，不得回流上传。 */
 export type Sensitive<T> = T & { readonly __sensitive?: true };
 
@@ -131,7 +141,8 @@ export interface Payloads {
     features?: import("../shared/page-features.ts").PageFeatures;
     frame: BlobRef | null;
     frame_source: "stream" | "adb";
-    frame_age_ms: number;
+    frame_age_ms: number | null;
+    timings?: ObservationTiming;
     tree: BlobRef | null;
     tree_frame_skew_ms: number | null;
     package: string;
@@ -195,6 +206,9 @@ export interface Payloads {
     screen_changed: boolean;
     duration_ms: number;
     device_ms?: number;
+    dispatch_at_ms?: number;
+    preflight_ms?: number;
+    post_reads?: ObservationTiming[];
     via?: string;
     outcome_unknown?: boolean;
     error_code?: string;

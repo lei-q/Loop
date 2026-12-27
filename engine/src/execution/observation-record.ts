@@ -19,7 +19,9 @@ export function recordObservation(rec: RunRecorder, obs: Observation, subgoalId:
     payload: {
       frame,
       frame_source: "adb",
-      frame_age_ms: 0,
+      // ADB 只能确定读屏开始时刻，作为帧龄上界。未知时保留缺测。
+      frame_age_ms: frame && obs.timings?.startedAtMs ? Math.max(0, Date.now() - obs.timings.startedAtMs) : null,
+      ...(obs.timings ? { timings: obs.timings } : {}),
       tree,
       tree_frame_skew_ms: null,
       package: obs.package,

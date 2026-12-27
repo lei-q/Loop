@@ -269,6 +269,20 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
   { name: "feedback.http.result", direction: "host->engine", fields: {ok:{type:B}, data:{type:ANY,optional:true}} },
 ];
 
+const OBSERVATION_FIELDS: Fields = {
+  at: { type: S() },
+  package: { type: S() },
+  activity: { type: S() },
+  treeXml: { type: nullable(S()) },
+  treeError: { type: nullable(S()) },
+  pngB64: { type: nullable(S()) },
+  screenError: { type: nullable(S()) },
+  screen: { type: obj({ width: { type: N }, height: { type: N } }) },
+  // 设备环境条件（如 input_method），引擎据此自动检测人是否已处理完关口（v1.1 补）
+  environment: { type: ANY, optional: true },
+  timings: { type: obj({ screencapMs: { type: N }, dumpMs: { type: N }, foregroundMs: { type: N }, totalMs: { type: N } }) },
+};
+
 /** 引擎 → 宿主：握手应答、设备原语请求与结果、运行事件。 */
 export const ENGINE_TO_HOST: readonly MessageSchema[] = [
   {
@@ -284,25 +298,14 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
   {
     name: "device.observe.result",
     direction: "host->engine",
-    fields: {
-      at: { type: S() },
-      package: { type: S() },
-      activity: { type: S() },
-      treeXml: { type: nullable(S()) },
-      treeError: { type: nullable(S()) },
-      pngB64: { type: nullable(S()) },
-      screenError: { type: nullable(S()) },
-      screen: { type: obj({ width: { type: N }, height: { type: N } }) },
-      // 设备环境条件（如 input_method），引擎据此自动检测人是否已处理完关口（v1.1 补）
-      environment: { type: ANY, optional: true },
-      timings: { type: obj({ screencapMs: { type: N }, dumpMs: { type: N }, foregroundMs: { type: N }, totalMs: { type: N } }) },
-    },
+    fields: OBSERVATION_FIELDS,
   },
   {
     name: "device.waitUntil",
     direction: "engine->host",
     fields: {
       deviceId: { type: S() }, runId: { type: S() }, timeoutMs: { type: N },
+      returnFrame: { type: B, optional: true },
       condition: { type: obj({ kind: { type: S(WAIT_KINDS) }, value: { type: S(), optional: true }, gone: { type: B, optional: true } }) },
     },
     check: (v) => validWait(v["condition"], v["timeoutMs"]) ? null : "等待条件或时限无效",
@@ -313,6 +316,12 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     fields: {
       status: { type: S(["matched", "timeout", "tree_timeout", "tree_unavailable", "device_offline", "device_unauthorized", "popup", "takeover", "human_only", "outside_target_app"]) },
       ms: { type: N }, polls: { type: N },
+      observation: { type: obj(OBSERVATION_FIELDS), optional: true },
+    },
+    check(value) {
+      if (!value.observation) return null;
+      const frame = value.observation as { treeXml: string | null; treeError: string | null };
+      return value.status === "matched" && frame.treeXml && !frame.treeError ? null : "只有命中的新观察可继续使用";
     },
   },
   {
@@ -346,6 +355,8 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     fields: {
       ok: { type: B },
       ms: { type: N, optional: true },
+      preflightMs: { type: N, optional: true },
+      dispatchAtMs: { type: N, optional: true },
       via: { type: S(["ime", "input", "paste", "scrcpy-text"]), optional: true },
       outcomeUnknown: { type: B, optional: true },
       errorCode: { type: S(), optional: true },

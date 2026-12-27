@@ -104,6 +104,19 @@ const VALID: Record<string, unknown> = {
 };
 
 describe("协议 schema：每条消息都有可校验的样本", () => {
+  test("条件等待只能在命中时附上完整的观察", () => {
+    const response = message("device.waitUntil.result")!;
+    const matched = { ...VALID["device.waitUntil.result"] as object, observation: VALID["device.observe.result"] };
+    assert.ok(validate(response, matched).ok);
+    assert.equal(validate(response, { ...matched, status: "timeout" }).ok, false);
+    assert.equal(validate(response, { ...matched, observation: { treeXml: "<hierarchy/>" } }).ok, false);
+  });
+  test("派发时点和检查耗时兼容旧回执", () => {
+    const response = message("device.act.result")!;
+    assert.ok(validate(response, { ok: true, ms: 12 }).ok);
+    assert.ok(validate(response, { ok: true, dispatchAtMs: 900, preflightMs: 65 }).ok);
+    assert.equal(validate(response, { ok: true, preflightMs: "65" }).ok, false);
+  });
   test("同帧定位要求明确条件、合法边界，不能混用坐标", () => {
     const tap = (locator: unknown, extra = {}) => validate(message("device.act")!, {
       ...VALID["device.act"] as object,

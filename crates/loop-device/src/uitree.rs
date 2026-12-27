@@ -97,6 +97,9 @@ impl Node {
 #[serde(rename_all = "camelCase")]
 pub struct UiTree {
     pub rotation: u8,
+    /// Logical display from the on-device reader, including in split screen and dialogs.
+    #[serde(skip)]
+    pub display_size: Option<(u32, u32)>,
     pub nodes: Vec<Node>,
     // 同一次读屏的原始数据，仅供进程内桥接读取，不改变产品 JSON。
     #[serde(skip)]
@@ -139,6 +142,11 @@ impl UiTree {
                     if let Some(r) = attr(&e, "rotation")? {
                         tree.rotation = r.parse().unwrap_or(0);
                     }
+                    let dimension = |name| -> Result<Option<u32>> {
+                        Ok(attr(&e, name)?.and_then(|s| s.parse().ok())
+                            .filter(|n| (1..=65535).contains(n)))
+                    };
+                    tree.display_size = dimension("display-width")?.zip(dimension("display-height")?);
                 }
                 Event::Eof => break,
                 _ => {}

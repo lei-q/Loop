@@ -18,6 +18,10 @@ export interface ExecResult {
   errorCode?: string;
   suggestion?: string;
   ms?: number;
+  dispatchAtMs?: number;
+  preflightMs?: number;
+  /** Fresh, validated observation returned by the same condition wait. */
+  observation?: import("../execution/loop.ts").Observation;
   via?: "ime" | "input" | "paste" | "scrcpy-text";
   /** 失败原因是设备环境不满足（如输入法不对），操作手机解决不了，需要人处理；附上关口说明。 */
   gate?: EnvironmentGate;

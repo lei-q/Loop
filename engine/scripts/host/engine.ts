@@ -271,7 +271,7 @@ export class Engine {
       this.models = models;
       this.hello = cfg;
       const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch", "android.exploreSearch", "memory.reflectPending"];
-      for (const feature of ["device.waitUntil", "act.longPress", "act.deeplink", "device.searchTab"]) {
+      for (const feature of ["device.waitUntil", "device.treeFrame", "act.longPress", "act.deeplink", "device.searchTab"]) {
         if (cfg.primitiveManifest.includes(feature)) capabilities.push(feature);
       }
       const reply = { kernelVersion: "0.1.0", capabilities, schemaVersion: 1 };
@@ -781,8 +781,9 @@ export class Engine {
     const writer = new TrajectoryWriter({ root });
     const knowledge = KnowledgeStore.open(join(this.hello!.dataDir, "knowledge"));
     const rulebook = origin === "shadow" ? this.rulebook!.forShadowRun() : this.rulebook!;
-    const observable = new RpcObserver(this.endpoint, deviceId, this.hooks.rpcTimeoutMs);
-    const executor = new RpcExecutor(this.endpoint, deviceId, runId, this.hello!.primitiveManifest, this.hooks.rpcTimeoutMs);
+    const manifest = this.hello!.primitiveManifest;
+    const observable = new RpcObserver(this.endpoint, deviceId, runId, manifest, this.hooks.rpcTimeoutMs);
+    const executor = new RpcExecutor(this.endpoint, deviceId, runId, manifest, observable, this.hooks.rpcTimeoutMs);
     const gateway = new PrimitiveGateway(
       new GuardService({ rulebook, manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 1000 }),
       executor,
@@ -1220,6 +1221,7 @@ export class Engine {
     };
     const prep = this.prepare(runId, req.deviceId, req.origin);
     const { task, hit } = this.buildTask(req, prep.knowledge);
+    prep.observer.preferTree = !!task.subgoals[0]?.launchOnly || !this.models?.consent.screenshots;
     // 当时是哪种模式就按哪种续：不能因为今天命中了可信 playbook 就换掉
     task.mode = started.mode;
     task.trigger = started.trigger;
@@ -1553,23 +1555,43 @@ class RpcObserver implements Observer {
   /** 最近一屏的文字：宿主卡片要显示「最后看到什么」。 */
   lastSeen: string[] = [];
 
-  constructor(endpoint: RpcEndpoint, deviceId: string, timeoutMs?: number) {
+  preferTree = false;
+  private readonly treeFrames: boolean;
+  private readonly runId: string;
+  readonly waitFor?: Observer["waitFor"];
+
+  constructor(endpoint: RpcEndpoint, deviceId: string, runId: string, manifest: readonly string[], timeoutMs?: number) {
     this.endpoint = endpoint;
     this.deviceId = deviceId;
+    this.runId = runId;
+    this.treeFrames = manifest.includes("device.treeFrame");
+    if (this.treeFrames && manifest.includes("device.waitUntil")) {
+      this.waitFor = async (condition, timeout) => (await this.wait(condition, timeout)).observation;
+    }
     this.timeoutMs = timeoutMs;
   }
 
+  async wait(condition: unknown, timeoutMs: number) {
+    const payload = { deviceId: this.deviceId, runId: this.runId, condition, timeoutMs,
+      ...(this.treeFrames ? { returnFrame: true } : {}) };
+    assertMessage("device.waitUntil", payload);
+    const started = performance.now();
+    const raw = await this.endpoint.request("device.waitUntil", payload, timeoutMs + 1500);
+    assertMessage("device.waitUntil.result", raw);
+    const { status, ms, polls, observation } = raw as { status: string; ms: number; polls: number; observation?: unknown };
+    return { status, ms, polls, observation: observation ? this.parse(observation, started) : undefined };
+  }
+
   async observe(): Promise<Observation> {
-    const raw = await this.endpoint.request("device.observe", { deviceId: this.deviceId, mode: "both" }, this.timeoutMs);
+    const started = performance.now();
+    const mode = this.preferTree && this.treeFrames ? "tree" : "both";
+    const raw = await this.endpoint.request("device.observe", { deviceId: this.deviceId, mode }, this.timeoutMs);
+    return this.parse(raw, started);
+  }
+
+  private parse(raw: unknown, started: number): Observation {
     assertMessage("device.observe.result", raw);
-    const r = raw as {
-      package: string;
-      activity: string | null;
-      treeXml: string | null;
-      pngB64: string | null;
-      screen: { width: number; height: number };
-      environment?: Record<string, boolean> | null;
-    };
+    const r = raw as import("./backend.ts").RawObservation;
     const obs = this.perception.observe({
       treeXml: r.treeXml,
       pkg: r.package,
@@ -1578,6 +1600,13 @@ class RpcObserver implements Observer {
       screen: r.screen,
       environment: r.environment ?? null,
     });
+    const at = /^\d+$/.test(r.at) ? Number(r.at) : Date.parse(r.at);
+    const { screencapMs, dumpMs, foregroundMs, totalMs } = r.timings;
+    obs.timings = {
+      ...(Number.isSafeInteger(at) && at > 0 ? { startedAtMs: at } : {}),
+      screencapMs, dumpMs, foregroundMs, totalMs,
+      roundTripMs: Math.round(performance.now() - started),
+    };
     this.lastSeen = obs.texts.slice(0, 20);
     return obs;
   }
@@ -1592,7 +1621,10 @@ class RpcExecutor implements Executor {
 
   private readonly manifest: readonly string[];
 
-  constructor(endpoint: RpcEndpoint, deviceId: string, runId: string, manifest: readonly string[], timeoutMs?: number) {
+  private readonly observer: RpcObserver;
+
+  constructor(endpoint: RpcEndpoint, deviceId: string, runId: string, manifest: readonly string[], observer: RpcObserver, timeoutMs?: number) {
+    this.observer = observer;
     this.manifest = manifest;
     this.endpoint = endpoint;
     this.deviceId = deviceId;
@@ -1608,14 +1640,10 @@ class RpcExecutor implements Executor {
   ): Promise<ExecResult> {
     if (primitive === "act.wait") {
       if (args["condition"] && this.manifest.includes("device.waitUntil")) {
-        const payload = { deviceId: this.deviceId, runId: this.runId, condition: args["condition"], timeoutMs: args["timeoutMs"] ?? 5000 };
         try {
-          assertMessage("device.waitUntil", payload);
-          const raw = await this.endpoint.request("device.waitUntil", payload, Number(payload.timeoutMs) + 1500);
-          assertMessage("device.waitUntil.result", raw);
-          const { status, ms, polls } = raw as { status: string; ms: number; polls: number };
+          const { status, ms, polls, observation } = await this.observer.wait(args.condition, Number(args.timeoutMs ?? 5000));
           const notes = [`等待条件检查 ${polls} 次，耗时 ${ms} 毫秒`];
-          if (status === "matched") return { ok: true, error: null, ms, notes };
+          if (status === "matched") return { ok: true, error: null, ms, notes, observation };
           const suggestion = status === "device_unauthorized" ? "请在手机上确认调试授权" :
             status === "device_offline" ? "请重新连接手机" : "请重新观察手机，核对当前页面";
           return { ok: false, error: `等待条件未满足（${status}）`, errorCode: status, ms, notes, suggestion };
@@ -1650,6 +1678,8 @@ class RpcExecutor implements Executor {
       ...(r.errorCode ? { errorCode: r.errorCode } : {}),
       ...(r.suggestion ? { suggestion: r.suggestion } : {}),
       ...(r.ms !== undefined ? { ms: r.ms } : {}),
+      ...(r.preflightMs !== undefined ? { preflightMs: r.preflightMs } : {}),
+      ...(r.dispatchAtMs !== undefined ? { dispatchAtMs: r.dispatchAtMs } : {}),
       ...(r.via ? { via: r.via } : {}),
       ...(r.notes?.length ? { notes: r.notes } : {}),
       ...(r.gate ? { gate: r.gate } : {}),

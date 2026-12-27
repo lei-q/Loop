@@ -193,20 +193,39 @@ public final class Reader {
             info.flags ^= flag;
             ua.setServiceInfo(info);
         }
+        String display = displayAttributes();
         AccessibilityNodeInfo root = ua.getRootInActiveWindow();
         if (root == null) return null;
-        deadline = System.currentTimeMillis() + BUDGET_MS;
+        deadline = android.os.SystemClock.uptimeMillis() + BUDGET_MS;
         count = 0;
         StringBuilder sb = new StringBuilder(32 * 1024);
-        sb.append("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">");
+        sb.append("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy ").append(display).append('>');
         node(sb, root, 0);
+        if (!display.equals(displayAttributes())) throw new IllegalStateException("display changed during read");
         sb.append("</hierarchy>");
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
+    // A dialog's root bounds are not the display size. Older devices can fall back to screencap.
+    static String displayAttributes() {
+        try {
+            Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object manager = global.getMethod("getInstance").invoke(null);
+            Object info = global.getMethod("getDisplayInfo", int.class).invoke(manager, 0);
+            Class<?> type = info.getClass();
+            int width = type.getField("logicalWidth").getInt(info);
+            int height = type.getField("logicalHeight").getInt(info);
+            int rotation = type.getField("rotation").getInt(info);
+            return "rotation=\"" + rotation + "\" display-width=\"" + width + "\" display-height=\"" + height + "\"";
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            return "rotation=\"0\"";
+        }
+    }
+
     static void node(StringBuilder sb, AccessibilityNodeInfo n, int index) {
         if (n == null || !n.isVisibleToUser()) return;
-        if (++count > MAX_NODES || System.currentTimeMillis() > deadline) return;
+        if (++count > MAX_NODES || android.os.SystemClock.uptimeMillis() > deadline)
+            throw new IllegalStateException("incomplete accessibility tree");
         Rect r = new Rect();
         n.getBoundsInScreen(r);
         sb.append("<node index=\"").append(index).append('"');

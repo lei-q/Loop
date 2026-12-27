@@ -14,6 +14,8 @@ export function actionOutcome(result: ExecResult, changed: boolean, duration: nu
     screen_changed: changed,
     duration_ms: Math.max(0, duration),
     ...(result.ms !== undefined ? { device_ms: result.ms } : {}),
+    ...(result.dispatchAtMs !== undefined ? { dispatch_at_ms: result.dispatchAtMs } : {}),
+    ...(result.preflightMs !== undefined ? { preflight_ms: result.preflightMs } : {}),
     ...(result.via ? { via: result.via } : {}),
     ...(result.outcomeUnknown ? { outcome_unknown: true } : {}),
     ...(result.errorCode ? { error_code: result.errorCode } : {}),
