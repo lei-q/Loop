@@ -7,6 +7,7 @@
 //! reply that announces it.
 
 use crate::bus::EventBus;
+pub(crate) mod instant;
 use crate::engine::AgentSlot;
 use anyhow::{Result, anyhow, bail};
 use loop_core::Store;

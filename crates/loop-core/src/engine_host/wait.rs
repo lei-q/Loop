@@ -131,6 +131,7 @@ impl<P: Phone> ShadowDevice<P> {
         let condition: Condition = serde_json::from_value(params["condition"].clone())?;
         condition.validate()?;
         let start = Instant::now();
+        self.initial_frame = None;
         let include_frame = params["returnFrame"] == true;
         let generation = self.gateway.takeover().generation();
         let deadline = start + Duration::from_millis(ms);

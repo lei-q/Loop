@@ -21,6 +21,7 @@ import type { PageIndex } from "./knowledge-adapters.ts";
 import { knowledgeBaseline } from "../knowledge/app-profile.ts";
 import { navigateTo, searchLanding, type NavigationKnowledge } from "./navigation.ts";
 import { recordObservation } from "./observation-record.ts";
+import { gestureAction, gestureEvidence, type Gesture } from "./instant.ts";
 import { actionOutcome, RunRecorder, UNKNOWN_OUTCOME, type Mode, type Trigger } from "./run.ts";
 
 // ---------------------------------------------------------------------------
@@ -162,6 +163,7 @@ export interface SubgoalSpec {
   acceptanceRules: string[];
   /** 宿主已负责启动；本子目标只能观察并核对前台，不能操作界面。 */
   launchOnly?: boolean;
+  gesture?: Gesture;
   /** 验收：观察结果是否满足完成标志。 */
   accept(obs: Observation): boolean;
   /** 没有可写成规则的完成标志时，允许规划方声明完成（记为自报，不等于真实完成）。 */
@@ -567,7 +569,14 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         if (closing) feedback = [feedback, "动作次数已用完。只核对当前画面和已有证据，已达标用 done，仍有缺项用 partial 报告进展。"].filter(Boolean).join("；");
         const popup = skipped || closing ? null : popupToClose(obs, dismissAllowed, popupTried);
         let s: Step;
-        if (popup) {
+        if (spec.gesture) {
+          if (trail.length || lastDecision || opts.resume || task.targetApp !== obs.package || !task.executeTask) {
+            return finish(deps, rec, "fail", "当前页面或操作状态已变化，请检查手机。", null, stats);
+          }
+          const action = gestureAction(spec.gesture, obs);
+          if (!action) return finish(deps, rec, "fail", "无法确定操作区域，请先检查手机上的页面或弹窗。", null, stats);
+          s = { kind: "act", action };
+        } else if (popup) {
           dismissAllowed = false;
           rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `识别到${popup.why}，先点「${popup.button}」` } });
           s = { kind: "act", action: popupTap(popup) };
@@ -1040,6 +1049,17 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           // handleLeak 直接向本运行写入了 LeakDetected，聚合需要同步
           rec.catchUp();
           if (deps.strictTrial) return finish(deps, rec, "fail", "只读复验检测到异常", null, stats);
+        }
+
+        if (spec.gesture) {
+          if (stopped()) return finish(deps, rec, "aborted", "cancelled", null, stats);
+          if (!result.ok || leak) return finish(deps, rec, "fail", result.error || "操作未通过核验，请检查手机。", null, stats);
+          const claim = gestureEvidence(spec.gesture, a, obs, after);
+          if (!claim) return finish(deps, rec, "partial", "手势已发出，未确认页面移动。请检查是否已到边界。", null, stats);
+          rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId,
+            payload: { subgoal_id: sgId, rule_results: { gesture: true }, claim } });
+          accepted = true;
+          break;
         }
 
         // 环境关口（如输入法不对）：操作手机解决不了，不交给规划方猜，直接请人处理；

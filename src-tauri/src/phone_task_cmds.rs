@@ -262,8 +262,16 @@ async fn drive_with_engine(
             return;
         }
     };
+    let instant = crate::phone_tools::instant::registered(&engine.store, start);
+    let resolved = if instant {
+        config::local_engine(&settings, &config::default_root()).map(|root| Some(config::EngineConfig {
+            root, routes: loop_core::engine_host::offline_routes(),
+        }))
+    } else {
+        config::resolve(&settings, &config::default_root())
+    };
     let config::EngineConfig { root, routes } =
-        match config::resolve(&settings, &config::default_root()) {
+        match resolved {
             Ok(Some(config)) => config,
             Ok(None) => {
                 let _ = phone_task::fail(
@@ -307,7 +315,7 @@ async fn drive_with_engine(
             }
             Ok(())
         };
-        let steps = if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
+        let steps = if instant { 1 } else if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
         let mut goal = start.goal.clone();
         let mut note = None;
         if app == "com.xingin.xhs" && let Some((target, clean)) = phone_task::xhs_note_goal(&goal) {
@@ -388,6 +396,9 @@ async fn drive_with_engine(
                         "账号已变化或暂停，请核对后继续");
                 }
                 let (done, checkpoint) = session.lock().unwrap().resume_after_takeover()?;
+                if instant {
+                    break Ok(json!({"outcome":"aborted", "result":"已接管手机，请核对画面后重新发出指令。"}));
+                }
                 remaining = steps.saturating_sub(done as u32);
                 anyhow::ensure!(remaining > 0 && !budget.is_zero(), "本次任务已达到执行上限");
                 read_only |= checkpoint["verifyOnly"] == true;

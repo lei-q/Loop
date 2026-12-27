@@ -223,7 +223,8 @@ impl<'a> TaskSession<'a> {
                     .unwrap_or_default()
                     .trim_start_matches("act.");
                 let mut item = json!({"kind":kind, "summary":step, "target":action["target"], "direction":action["args"]["direction"]});
-                for field in ["outcome_unknown", "via", "device_ms", "duration_ms", "error_code", "suggestion"] {
+                for field in ["outcome_unknown", "via", "device_ms", "duration_ms", "error_code", "suggestion",
+                    "dispatch_at_ms", "preflight_ms", "post_reads"] {
                     if let Some(value) = p.get(field) {
                         item[field] = value.clone();
                     }

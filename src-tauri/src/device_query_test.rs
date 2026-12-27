@@ -619,6 +619,64 @@ async fn android_app_page_acceptance() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "LOOP_LATENCY_PHONE selects a test phone for local app launch and a single list gesture"]
+async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::time::{Duration, Instant};
+    let serial = std::env::var("LOOP_LATENCY_PHONE")?;
+    let (state, home, _) = isolated_phones().await?;
+    let engine_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine");
+    std::fs::write(&state.engine.paths.settings, json!({"engine":engine_root}).to_string())?;
+    let phone = loop_core::view::phones(&state.store)?.into_iter()
+        .find(|p| p.serial == serial).context("测试手机未连接")?;
+    let result = async {
+        let send = async |text: &str| -> anyhow::Result<_> {
+            let started = Instant::now();
+            let response = chat_impl(&state, String::new(), None, text.to_owned(),
+                Some(vec![Mention { kind: "phone".into(), id: phone.id.clone() }]),
+                None, None, None, None, None).await.map_err(anyhow::Error::msg)?;
+            let registered = started.elapsed();
+            let action = &response["action"];
+            ensure!(action["instant"] == true && action["phoneId"] == phone.id, "没有命中选中的手机");
+            let id = action["errandId"].as_str().context("没有登记任务")?;
+            let task = tokio::time::timeout(Duration::from_secs(45), async {
+                loop {
+                    let task = loop_core::phone_task::get(&state.store, id)?;
+                    if task.is_over() && !state.engine.orch.is_reserved(&phone.id) {
+                        break Ok::<_, anyhow::Error>(task);
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }).await??;
+            ensure!(crate::phone_tools::instant::registered(&state.store, &task));
+            eprintln!("{text} registered_ms={} finished_ms={} status={} steps={} cost={}",
+                registered.as_millis(), started.elapsed().as_millis(), task.status, task.steps.len(), task.cost_cny);
+            ensure!(task.status == "done" && task.cost_cny == 0. && task.result.is_some(),
+                "任务未通过核验 {:?}", task.error);
+            Ok(task)
+        };
+        let opened = send("只打开小红书").await?;
+        ensure!(opened.app.as_deref() == Some("com.xingin.xhs"));
+        let device = loop_device::device::Device::new(&serial, state.mgr.clone());
+        if device.foreground().await?.is_some_and(|s| s.starts_with("com.xingin.xhs/") && s.ends_with(".MsgCenterActivity")) {
+            let back = send("返回上一页").await?;
+            ensure!(back.steps.len() == 1);
+        }
+        let before = device.observe(loop_device::device::ObserveMode::Tree).await;
+        ensure!(before.is_in_foreground("com.xingin.xhs") && before.foreground.as_deref().is_some_and(|s| s.ends_with(".IndexActivityV2")), "请使用小红书首页测试手势");
+        let swiped = send("向上滑一次").await?;
+        ensure!(swiped.steps.len() == 1 && swiped.result.unwrap().contains("滑动一次"));
+        let home = send("回到手机桌面").await?;
+        ensure!(home.steps.len() == 1);
+        Ok(())
+    }.await;
+    loop_device::reader::stop(&serial).await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 #[ignore = "requires connected Android phones; read-only, isolated chat database"]
 async fn device_query_chat_acceptance() -> anyhow::Result<()> {
     use loop_core::Store;

@@ -212,6 +212,29 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
 }
 
 describe("假宿主 × 引擎：握手与运行", () => {
+  test("单次手势离线执行，必须核对位移，失败也不重复下发", async () => {
+    for (const move of [true, false]) {
+      let sent = false;
+      const phone = new FakeBackend();
+      const conn = await connect({ useModel: true, treeFrames: true, backend: {
+        async observe(id) {
+          const top = sent && move ? 500 : 800;
+          const treeXml = '<hierarchy><node package="com.demo.app" bounds="[0,0][1080,2400]">' +
+            '<node text="列表项" package="com.demo.app" bounds="[100,' + top + '][500,' + (top + 60) + ']"/></node></hierarchy>';
+          return { ...await phone.observe(id), treeXml };
+        },
+        async act() { sent = true; return { ok: true, ms: 70 }; },
+      } });
+      await conn.host.request("run.start", { runId: "swipe-" + move, deviceId: "fake-device",
+        scope: { kind: "account", account_id: "fake" }, taskText: "向上滑一次", targetApp: "com.demo.app",
+        origin: "chat", budget: { maxSteps: 1 } });
+      const fin = await conn.nextFinished();
+      assert.deepEqual(conn.actRequests.map(req => req.action.kind), ["swipe"], String(fin.result));
+      assert.equal(fin.outcome, move ? "success" : "partial", String(fin.result));
+      assert.equal(conn.events.some(e => e.type === "ModelCalled"), false);
+      assert.equal(conn.events.some(e => e.type === "SubgoalAccepted"), move);
+    }
+  });
   test("条件命中随回执复用一次新树，保留动作前后耗时", async () => {
     const backend = new FakeBackend();
     const fallback = scriptedPlanner();

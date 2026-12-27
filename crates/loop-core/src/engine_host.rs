@@ -123,6 +123,7 @@ struct ShadowDevice<P: Phone> {
     gateway: Gateway<P>,
     run_id: String,
     last_frame: Option<Observation>,
+    initial_frame: Option<(Observation, u64)>,
     actions: HashMap<String, (Value, Value)>,
     audit: File,
     halted: bool,
@@ -173,6 +174,7 @@ impl<P: Phone> ShadowDevice<P> {
             gateway,
             run_id,
             last_frame: None,
+            initial_frame: None,
             actions: HashMap::new(),
             audit,
             halted: false,
@@ -203,6 +205,11 @@ impl<P: Phone> ShadowDevice<P> {
             "device.observe" => {
                 self.last_frame = None;
                 let mode: ObserveMode = serde_json::from_value(params["mode"].clone())?;
+                let mut initial = self.initial_frame.take().filter(|(frame, generation)| {
+                    mode == ObserveMode::Tree && params.get("settleMs").is_none() && usable_tree_frame(frame)
+                        && self.gateway.takeover().generation() == *generation && !self.gateway.takeover().is_held()
+                        && (0..=500).contains(&(crate::runlog::now_ms() - frame.at as i64))
+                });
                 if let Some(settle) = params.get("settleMs") {
                     let ms = settle
                         .as_u64()
@@ -220,7 +227,10 @@ impl<P: Phone> ShadowDevice<P> {
                     if attempt > 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(1_000)).await;
                     }
-                    let mut frame = self.gateway.observe(mode).await?;
+                    let mut frame = match initial.take() {
+                        Some((frame, _)) => frame,
+                        None => self.gateway.observe(mode).await?,
+                    };
                     if mode == ObserveMode::Tree && !usable_tree_frame(&frame) {
                         frame = self.gateway.observe(ObserveMode::Both).await?;
                     }
@@ -249,6 +259,7 @@ impl<P: Phone> ShadowDevice<P> {
                 Ok(reply)
             }
             "device.act" => {
+                self.initial_frame = None;
                 let run_id = params["runId"].as_str().unwrap_or_default();
                 anyhow::ensure!(
                     run_id == self.run_id,
@@ -1520,12 +1531,23 @@ async fn run_engine<P: Phone>(
     // 复位后的第一帧往往是读屏的冷启动：换一台新设备要先推 jar、再起 app_process 连 accessibility，
     // 15 秒不够（真机：新设备上九条里前八条全报「复位后读不到可用页面」，最后一条又正常）。
     // 多试几次并放宽单次时限；读屏起来之后是常驻的，后续任务不再付这笔时间。
+    let interactive = matches!(origin, RunOrigin::Chat { .. });
+    let local_command = interactive && routes == offline_routes() && max_steps == 1;
+    let initial_mode = if interactive { ObserveMode::Tree } else { ObserveMode::Both };
+    let mut child = engine_command(engine_root)?
+        .current_dir(engine_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()?;
+    let initial_generation = device.gateway.takeover().generation();
     let mut first: Option<loop_device::device::Observation> = None;
     let mut last_err: Option<anyhow::Error> = None;
     for _ in 0..3 {
         match tokio::time::timeout(
             std::time::Duration::from_secs(30),
-            device.gateway.observe(ObserveMode::Both),
+            device.gateway.observe(initial_mode),
         )
         .await
         {
@@ -1569,6 +1591,7 @@ async fn run_engine<P: Phone>(
             }
         }
         if at_target(foreground.as_deref(), package) != AtTarget::Yes {
+            anyhow::ensure!(!local_command || goal.starts_with("只打开"), "前台应用已经变化，请重新发出手势指令");
             device
                 .gateway
                 .act(&Action::Launch {
@@ -1577,15 +1600,21 @@ async fn run_engine<P: Phone>(
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             let wait = async {
-                for _ in 0..12 {
-                    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-                    if let Ok(frame) = device.gateway.observe(ObserveMode::Both).await {
+                for attempt in 0..24 {
+                    if attempt > 0 {
+                        tokio::time::sleep(Duration::from_millis(if attempt < 5 { 100 } else { 600 })).await;
+                    }
+                    let generation = device.gateway.takeover().generation();
+                    if let Ok(frame) = device.gateway.observe(initial_mode).await {
                         // 系统权限框会盖在 app 上面（前台包是权限控制器）：这已经算到了，
                         // 交给引擎的弹窗规则关掉，不要在这里判定「没启动成功」。
                         if frame
                             .foreground_package()
                             .is_some_and(|p| p == package || crate::popups::is_system_package(p))
                         {
+                            if interactive {
+                                device.initial_frame = Some((frame, generation));
+                            }
                             return true;
                         }
                     }
@@ -1596,17 +1625,10 @@ async fn run_engine<P: Phone>(
                 tokio::time::timeout(std::time::Duration::from_secs(20), wait).await?,
                 "启动 {package} 后仍没有停在前台"
             );
+        } else if interactive && frame.is_in_foreground(package) && device.gateway.check_generation().is_ok() {
+            device.initial_frame = Some((frame, initial_generation));
         }
     }
-    // 两种入口：开发与评测直接跑 TypeScript 源码（需要 Node）；随安装包分发的是 bun 编译出来的
-    // 单二进制（用户机器上不需要 Node）。engine_root 指向引擎目录，两种布局都能认。
-    let mut child = engine_command(engine_root)?
-        .current_dir(engine_root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()?;
     let serial = device.gateway.serial();
     let hello = json!({
         "protocolVersion":"1", "hostVersion":env!("CARGO_PKG_VERSION"), "deviceIds":[serial], "primitiveManifest":primitives,
@@ -1616,7 +1638,7 @@ async fn run_engine<P: Phone>(
     });
     let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"origin":origin_name,"budget":{"maxSteps":max_steps}});
     start["readOnly"] = json!(read_only);
-    if !package.is_empty() && let Ok(Some(env)) = tokio::time::timeout(
+    if !local_command && !package.is_empty() && let Ok(Some(env)) = tokio::time::timeout(
         Duration::from_secs(2), device.gateway.phone_ref().app_environment(package),
     ).await {
         start["appEnvironment"] = json!(env);
@@ -1836,7 +1858,7 @@ fn supports_inventory(hello: &Value) -> bool {
         .is_some_and(|caps| caps.iter().any(|cap| cap == "knowledge.inventory"))
 }
 
-fn offline_routes() -> Value {
+pub fn offline_routes() -> Value {
     json!({"consent":{"screenshots":false,"uiTree":false,"acknowledgedAt":"local"},"endpoints":{},"roles":{}})
 }
 

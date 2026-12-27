@@ -67,6 +67,10 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
             let _ = loop_core::task_intent::summarize(&engine.store, intent_id, &summary, &summary);
         }
     }
+    // The card already carries the result of this complete, single user command.
+    if crate::phone_tools::instant::registered(&engine.store, &x) && !engine.chats.modes(&x.thread_id).goal {
+        return;
+    }
     engine.wake_queue.push(&x.thread_id, Ended::PhoneTask(id));
     settle(engine, x.thread_id).await;
 }

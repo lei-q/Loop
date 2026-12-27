@@ -2034,7 +2034,13 @@ pub(crate) async fn run_turn(
     let user_turn = req["wake"].is_null() && local.is_none();
     let mut observation = None;
     let mut report = None;
-    let chat = if let Some(answer) =
+    let mut instant = None;
+    let chat = if engine.chats.modes(tid).stopped {
+        Ok(json!({}))
+    } else if let Some(answer) = crate::phone_tools::instant::answer(&engine.phone_host(), tid, &req).map_err(e)? {
+        instant = answer["instantTask"].as_str().map(str::to_owned);
+        Ok(answer)
+    } else if let Some(answer) =
         crate::sma::recovery::local_resume(&engine.phone_host(), tid, &req).map_err(e)?
     {
         Ok(answer)
@@ -2147,7 +2153,11 @@ pub(crate) async fn run_turn(
             // and the durable queue will pick it up.
             if let Ok(x) = loop_core::phone_task::get(s, id) { cards.push((id.clone(), task_card(&x))); }
         } else if let Ok(x) = loop_core::phone_task::get(s, id) {
-            cards.push((id.clone(), task_card(&x)));
+            let mut card = task_card(&x);
+            if instant.as_ref() == Some(id) {
+                card["instant"] = json!(true);
+            }
+            cards.push((id.clone(), card));
         }
     }
     crate::sma::routes::constrain_action(&route, &mut action);

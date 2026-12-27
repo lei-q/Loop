@@ -20,6 +20,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Observation, Observer, Planner, TaskSpec } from "../../src/execution/loop.ts";
 import { runTask, type LoopDeps } from "../../src/execution/loop.ts";
 import { criteriaFor, launchOnly } from "../../src/execution/completion-criteria.ts";
+import { gestureOnly } from "../../src/execution/instant.ts";
 import { newPendingActionId } from "../../src/execution/ids.ts";
 import { PlaybookPlanner } from "../../src/execution/playbook-planner.ts";
 import { UNKNOWN_OUTCOME } from "../../src/execution/run.ts";
@@ -680,6 +681,7 @@ export class Engine {
   private async run(req: RunStartRequest, signal: AbortSignal, trial?: SkillTrial): Promise<void> {
     const prep = this.prepare(req.runId, req.deviceId, req.origin);
     const { task, hit } = this.buildTask(req, prep.knowledge);
+    prep.observer.preferTree = !!task.subgoals[0]?.launchOnly || !!task.subgoals[0]?.gesture || !this.models?.consent.screenshots;
     const recall = this.recallFor(req, hit);
     const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(req.targetApp ?? hit?.playbook.app ?? null, task);
     if (skills) task.recommendedSkills = skills.refs;
@@ -808,8 +810,10 @@ export class Engine {
   private buildTask(req: RunStartRequest, knowledge: KnowledgeStore): { task: TaskSpec; hit: PlaybookHit } {
     const { template } = templateOf(req.taskText);
     const onlyOpen = req.origin === "chat" && !!req.targetApp && launchOnly(req.taskText);
+    const gesture = req.origin === "chat" && !req.readOnly && req.targetApp && !req.demonstrationRunId && !req.pendingActionId
+      ? gestureOnly(req.taskText) : undefined;
     const now = Date.now();
-    const candidates = onlyOpen ? [] : knowledge.findPlaybooks(template, now);
+    const candidates = onlyOpen || gesture ? [] : knowledge.findPlaybooks(template, now);
     // 前置核对：页面图里已经没有它引用的页面，就不要硬重放（重放只会一路走偏）
     const usable = candidates.filter((x) => {
       if (req.targetApp && x.playbook.app !== req.targetApp) return false;
@@ -850,6 +854,7 @@ export class Engine {
           id: "task",
           description: req.taskText,
           launchOnly: onlyOpen,
+          ...(gesture ? { gesture, maxAttempts: 1 } : {}),
           acceptanceRules: onlyOpen ? ["目标应用连续两次在前台，不操作页面"] : ["由你判断：任务要的结果已经出现在屏幕上，或已经看到并能说出要找的信息", ...criteria.rules],
           accept: () => false,
           plannerMayAccept: true,
@@ -1078,6 +1083,9 @@ export class Engine {
 
   /** 规划方按需构造：注入了就用注入的；playbook 走不通退给模型，没有模型路由就明确报错。 */
   private buildPlanner(task: TaskSpec, prep: Prepared, req: RunStartRequest, hit: PlaybookHit, memory: { block: string; count: number } | null = null, skills: { block: string; count: number } | null = null): Planner {
+    if (task.subgoals[0]?.gesture || task.subgoals[0]?.launchOnly) {
+      return { async next() { return { kind: "give_up", reason: "单次操作已结束" }; } };
+    }
     const knowledge = prep.knowledge;
     const custom = this.hooks.plannerFactory?.({ task, knowledge, deviceId: req.deviceId }) ?? null;
     const manifest = this.hello!.primitiveManifest;
