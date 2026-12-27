@@ -62,6 +62,6 @@ test("交办流程无需逐个动作的授权参数", async () => {
 test("主对话自动加载手机执行技能，手工选择时只加载一次", () => {
   const req: ChatRequest = {messages: [], accounts: [], skills: [], context: "", phonePolicy: "任务执行规则示例"};
   expect(buildChatSystem(req)).toContain(req.phonePolicy!);
-  const skill = {id: "phone-execution", name: "手机任务执行", instructions: req.phonePolicy!, tools: []};
+  const skill = {id: "conversation.execution.phone-execution", name: "手机任务执行", instructions: req.phonePolicy!, tools: []};
   expect(buildChatSystem({...req, aiSkills: [skill]}).split(req.phonePolicy!)).toHaveLength(2);
 });

@@ -156,7 +156,7 @@ export interface SkillUsage {
   firstSeenAt: number; lastUsedAt: number | null; idleDays: number;
   total: number; calls7d: number; calls30d: number;
 }
-/** A skill for the chat model, picked with「/」(skills/ai/*.md). */
+/** A skill for the chat model, picked with「/」(skills/conversation/<group>/). */
 export interface AiSkill {
   id: string; name: string; description: string; icon: string; tools: string[]; source: "builtin" | "user" | "plugin"; path: string;
   /** Switched on: only enabled ones show in「/」and are used by Loop. */

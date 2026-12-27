@@ -317,7 +317,7 @@ export function demoEvidence(s:Store){
       reviewed:new Date().toISOString(),status:"accepted",reviewer:"示例审核员",version:"模拟",consent:"",previous:"",platform:"xhs",
       reason:wrong?"增减需要前后两个时点。":"总量可直接查看主页。",issue:wrong?"入口选错":"判断正确",
       flow:{v:1,mode:"full",steps:[
-        {kind:"policy",id:"xhs.data.profile"},{kind:"skill",id:"review",status:"loaded"},{kind:"tool",id:"get_account",status:"called"},
+        {kind:"policy",id:"xhs.data.profile"},{kind:"skill",id:"conversation.general.review",status:"loaded"},{kind:"tool",id:"get_account",status:"called"},
       ]}});
   }
 }

@@ -30,6 +30,8 @@
 .loop .account-work .cy-card { margin:0; border:0; padding:16px 20px; }
 .loop .topic-space { position:relative; grid-template-columns:clamp(188px,18vw,260px) minmax(0,1fr) clamp(240px,21vw,320px); }
 .loop .topic-space.files-off { grid-template-columns:clamp(188px,18vw,260px) minmax(0,1fr); }
+.loop .topic-space.threads-collapsed { grid-template-columns:64px minmax(0,1fr) clamp(240px,21vw,320px); }
+.loop .topic-space.threads-collapsed.files-off { grid-template-columns:64px minmax(0,1fr); }
 .loop .topic-space h2,.ws-file b { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .topic-space .cc-h h2 { flex:1; }
 .topic-space .cc-h .sp { flex:0; }
@@ -60,6 +62,7 @@
 }
 @media(max-width:1089px) {
   .loop .main .cv.topic-space { grid-template-columns:190px minmax(0,1fr); }
+  .loop .main .cv.topic-space.threads-collapsed { grid-template-columns:64px minmax(0,1fr); }
   .workspace-panel { position:absolute; right:0; top:0; bottom:0; z-index:5; background:var(--bg); width:min(305px,90%); box-shadow:-10px 0 30px #0002; }
   .workspace-panel .workspace-tabs { position:sticky; top:-18px; z-index:1; }
 }

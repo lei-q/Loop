@@ -7,7 +7,7 @@
 
 1. 更新前记录上游提交、未提交变更和当前 LOOP 插件版本。对比上次引入版本到新版本的完整差异，记录上游提交号或包版本。包括共享基类、运行库、文档、配置、移除及改名的入口。仅有打包文件时，明确比较范围。
 2. 对照源码、注册表、桥接执行和回执逐项核对。先同步已审阅脚本、注册表、bundle、依赖和必要的适配，再运行下方第一条检查。脚本指纹不同、字段定义改变或依赖变化时，即使可选字段名相同也要复查默认值、授权、组合和实际行为。
-3. 核对 `sma-mcp/plugin/skills/` 的说明和 `skills/execution/phone-operation/SKILL.md` 的用法与索引。新增平台要加查阅入口，删除平台要清理失效引用。手写案例与平台表分开维护。确认后才刷新表格和 `sma-mcp/skill-inputs.json`，检查生成差异，普通模式重新测试。只改上游文档等未进入插件的内容时，依靠第 1 步的完整差异检查。
+3. 核对 `sma-mcp/plugin/skills/` 的说明和 `skills/conversation/execution/phone-operation/SKILL.md` 的用法与索引。新增平台要加查阅入口，删除平台要清理失效引用。手写案例与平台表分开维护。确认后才刷新表格和 `sma-mcp/skill-inputs.json`，检查生成差异，普通模式重新测试。只改上游文档等未进入插件的内容时，依靠第 1 步的完整差异检查。
 4. 在更新说明中列出版本差异、哪些技能改了、哪些无需调整及原因、测试结果和未验证范围。设备验证和安装情况单独说明。
 
 在仓库根目录用 PowerShell 执行。第一条只检查，发现差异先按以上步骤核对，确认后再执行后续命令。
@@ -62,7 +62,7 @@ Loop 已有三块知识：**经验**（`appnotes.rs`，按 App 积累的操作�
 4. **与 Loop 抢 UiAutomation**：Loop 自己读界面也用 uiautomator（`loop-device` 的 dump / reader）。同一部手机两边同时用会冲突，**SMA 运行期间 Loop 必须让出这部手机**（类似用户接管）。
 5. **运行模式**：框架默认 `RUNTIME_MODE=platform`，会连 MySQL / Redis / 平台接口。Loop 调用必须注入 `RUNTIME_MODE=local`（studio 桌面端同样如此）。
 6. **Python ≥ 3.12**：`setup.cfg` 中 `python_requires = >=3.12`。macOS 自带 `/usr/bin/python3` 是 3.9，不能用。
-7. **意图描述不全**：只有 `skills/xhs`、`skills/threads` 等少数平台有 `intent/prompt/constraints` 描述，脚本本身只有参数表，命中不能只靠脚本自身信息。
+7. **意图描述不全**：只有 `skills/phone/xhs`、`skills/threads` 等少数平台有 `intent/prompt/constraints` 描述，脚本本身只有参数表，命中不能只靠脚本自身信息。
 8. **框架内置的 LLM 配置**（`sma_autoui/config/core.py`）是写死的，集成时需通过 `SMA_CONFIG_OVERRIDE` 改为走 Loop 的模型网关。
 
 ## 3. 整体架构

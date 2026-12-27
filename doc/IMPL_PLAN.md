@@ -23,7 +23,7 @@
 - 复用：`src-tauri/src/core/{adb,scrcpy,control,h264}.rs`、`src-tauri/src/server.rs`、`src/lib/{stream,h264}.ts`、`src-tauri/resources/scrcpy-server`、`commands.rs` 中 `batch_push/batch_install` 逻辑
 - 降级为调试页：`src/App.tsx`、`src/components/{BatchPanel,DeviceScreen,DeviceEditor}.tsx`
 - 扩展：`src-tauri/src/core/store.rs` → `crates/loop-core/src/store/`（新 schema）
-- 新增：`crates/loop-core/src/{runtime,gateway,runlog,orchestrator,policy,ledger,agent_bridge}/`、`agent/`、`skills/xhs/*.yaml`、`src/pages/*`、`src/styles/tokens.css`
+- 新增：`crates/loop-core/src/{runtime,gateway,runlog,orchestrator,policy,ledger,agent_bridge}/`、`agent/`、`skills/phone/xhs/*.yaml`、`src/pages/*`、`src/styles/tokens.css`
 
 ## 三、验证方式
 - 每周完成标准即验证点（见第一节），均在真机上演示。

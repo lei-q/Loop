@@ -695,13 +695,11 @@ pub fn set_widget(store: &Store, message_id: &str, widget: Option<&str>) -> Resu
     Ok(())
 }
 
-/// A skill for the chat model (not an operations skill): `skills/ai/<id>.md` or
-/// `skills/ai/<id>/SKILL.md`, Markdown with a small front matter (`name`, `description`, `icon`,
+/// A conversation skill under `skills/conversation/<group>/<id>/SKILL.md`, Markdown with a small front matter (`name`, `description`, `icon`,
 /// `tools: web_search, fetch_page`). Its body is added to the model's instructions for the turn it
 /// is picked in.
 /// A chat skill: instructions the 对话 follows when it is picked with「/」or the model loads it
-/// (`use_skill`), maybe with tools. Bundled ones are `skills/ai/*.md` or
-/// `skills/ai/<folder>/SKILL.md`; the user's own live in `~/.loop/skills/` as `*.md` or
+/// (`use_skill`), maybe with tools. Bundled ones are grouped below `skills/conversation`; the user's own live in `~/.loop/skills/` as `*.md` or
 /// `<folder>/SKILL.md` (the Agent Skills layout).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -868,7 +866,7 @@ fn tool_names(t: &str) -> &'static [&'static str] {
     // `Bash(git add:*)` is the tool `Bash`, narrowed; the narrowing is dropped (every call is asked about anyway).
     let t = t.trim().trim_matches(|c| c == '"' || c == '\'');
     match t.split('(').next().unwrap_or("").trim() {
-        "web_search" | "WebSearch" | "web-search" => &["web_search"],
+        "web_search" | "WebSearch" | "conversation.general.web-search" => &["web_search"],
         "fetch_page" | "WebFetch" | "fetch" | "fetch-page" => &["fetch_page"],
         "shell" | "Bash" => &["shell"],
         "files_read" | "Read" => &["files_read", "files_list"],
@@ -1085,12 +1083,21 @@ pub fn ai_skills_from(
     user: Option<&std::path::Path>,
     with_body: bool,
 ) -> Vec<AiSkill> {
-    let mut v = scan_skills(&skills_dir.join("ai"), "", "builtin", with_body);
-    // General skills retain their original IDs for saved picks and disabled lists.
+    let mut v: Vec<AiSkill> = Vec::new();
     let groups = ["general", "operations", "platforms", "execution", "learning"];
-    for group in groups.into_iter().chain(crate::social::platform_ids()) {
-        let prefix = if group == "general" { String::new() } else { format!("{group}.") };
-        for skill in scan_skills(&skills_dir.join(group), &prefix, "builtin", with_body) {
+    for group in groups {
+        let prefix = format!("conversation.{group}.");
+        for skill in scan_skills(&skills_dir.join("conversation").join(group), &prefix, "builtin", with_body) {
+            if !v.iter().any(|old| old.id == skill.id) {
+                v.push(skill);
+            }
+        }
+    }
+    // Phone flows remain discoverable in the shared catalog, while their files live in the
+    // separate phone execution space.
+    for platform in crate::social::platform_ids() {
+        let prefix = format!("{platform}.");
+        for skill in scan_skills(&skills_dir.join("phone").join(platform), &prefix, "builtin", with_body) {
             if !v.iter().any(|old| old.id == skill.id) {
                 v.push(skill);
             }
@@ -1098,7 +1105,7 @@ pub fn ai_skills_from(
     }
     // Fixed order for the bundled ones, then the rest by name.
     let rank = |id: &str| {
-        ["write-doc", "web-search", "xhs-copy", "review"]
+        ["conversation.general.write-doc", "conversation.general.web-search", "conversation.general.xhs-copy", "conversation.general.review"]
             .iter()
             .position(|x| *x == id)
             .unwrap_or(99)
@@ -1826,25 +1833,26 @@ mod tests {
         // Only the bundled ones: the user's folder (~/.loop/skills) is not this test's business.
         let ks = ai_skills_from(&dir, None, true);
         let ids: Vec<_> = ks.iter().map(|k| k.id.as_str()).collect();
-        assert_eq!(&ids[..2], ["web-search", "review"]);
+        assert!(ids.contains(&"conversation.general.web-search"));
+        assert!(ids.contains(&"conversation.general.review"));
         assert!(!ids.contains(&"write-doc") && !ids.contains(&"xhs-copy"));
         for (id, file) in [
-            ("speak-human", "checklist.md"),
-            ("operations.resonance-review", "mechanisms.md"),
-            ("operations.title-cover-intro", "angles.md"),
-            ("operations.title-cover-intro", "production-state.md"),
-            ("operations.title-cover-intro", "surfaces.md"),
-            ("execution.wechat-html", "styles.md"),
-            ("execution.wechat-html", "paste.md"),
-            ("prompt-clarifier", "cases.md"),
-            ("web-search", "evidence.md"),
-            ("execution.session-cleaner", "transcript.md"),
-            ("execution.shouzhuo-sfx", "actions.md"),
-            ("execution.shouzhuo-sfx", "motion-extraction.md"),
-            ("execution.docx", "word.md"),
-            ("execution.pdf", "processing.md"),
-            ("execution.pptx", "slides.md"),
-            ("execution.xlsx", "workbook.md"),
+            ("conversation.general.speak-human", "checklist.md"),
+            ("conversation.operations.resonance-review", "mechanisms.md"),
+            ("conversation.operations.title-cover-intro", "angles.md"),
+            ("conversation.operations.title-cover-intro", "production-state.md"),
+            ("conversation.operations.title-cover-intro", "surfaces.md"),
+            ("conversation.execution.wechat-html", "styles.md"),
+            ("conversation.execution.wechat-html", "paste.md"),
+            ("conversation.general.prompt-clarifier", "cases.md"),
+            ("conversation.general.web-search", "evidence.md"),
+            ("conversation.execution.session-cleaner", "transcript.md"),
+            ("conversation.execution.shouzhuo-sfx", "actions.md"),
+            ("conversation.execution.shouzhuo-sfx", "motion-extraction.md"),
+            ("conversation.execution.docx", "word.md"),
+            ("conversation.execution.pdf", "processing.md"),
+            ("conversation.execution.pptx", "slides.md"),
+            ("conversation.execution.xlsx", "workbook.md"),
         ] {
             let method = ks.iter().find(|k| k.id == id).unwrap();
             let folder = method.dir().unwrap();
@@ -1853,30 +1861,30 @@ mod tests {
             assert!(skill_files(&folder).contains(&path));
             assert!(!read_skill_file(&folder, &path).unwrap().trim().is_empty());
         }
-        for id in ["execution.automation", "execution.docx", "execution.pdf", "execution.pptx", "execution.xlsx", "execution.session-cleaner", "prompt-clarifier", "operations.competitor-research", "operations.directional-browsing", "operations.ongoing-operations", "platforms.xhs", "learning.reflection", "execution.publishing", "execution.video-production"] {
+        for id in ["conversation.execution.automation", "conversation.execution.docx", "conversation.execution.pdf", "conversation.execution.pptx", "conversation.execution.xlsx", "conversation.execution.session-cleaner", "conversation.general.prompt-clarifier", "conversation.operations.competitor-research", "conversation.operations.directional-browsing", "conversation.operations.ongoing-operations", "conversation.platforms.xhs", "conversation.learning.reflection", "conversation.execution.publishing", "conversation.execution.video-production"] {
             let k = ks.iter().find(|k| k.id == id).unwrap_or_else(|| panic!("missing {id}"));
             assert!(!k.instructions.is_empty() && !k.description.is_empty());
         }
         for platform in ["xhs", "douyin", "weibo", "kuaishou", "bilibili"] {
-            let skill = ks.iter().find(|k| k.id == format!("platforms.{platform}")).unwrap();
+            let skill = ks.iter().find(|k| k.id == format!("conversation.platforms.{platform}")).unwrap();
             for topic in ["content-format", "distribution", "metrics", "platform-rules", "publishing"] {
                 let path = format!("references/{topic}.md");
                 assert!(skill.instructions.contains(&format!("{topic}.md")));
                 assert!(!read_skill_file(&skill.dir().unwrap(), &path).unwrap().trim().is_empty());
             }
         }
-        let research = ks.iter().find(|k| k.id == "operations.competitor-research").unwrap();
+        let research = ks.iter().find(|k| k.id == "conversation.operations.competitor-research").unwrap();
         assert!(read_skill_file(&research.dir().unwrap(), "references/comparison.md").unwrap().contains("反例"));
-        let web = ks.iter().find(|k| k.id == "web-search").unwrap();
+        let web = ks.iter().find(|k| k.id == "conversation.general.web-search").unwrap();
         assert_eq!(web.name, "网页搜索");
         assert_eq!(web.tools, ["web_search", "fetch_page"]);
         assert!(web.instructions.contains("web_search") && !web.instructions.starts_with("---"));
-        let phone = ks.iter().find(|k| k.id == "phone-execution").expect("bundled phone policy");
+        let phone = ks.iter().find(|k| k.id == "conversation.execution.phone-execution").expect("bundled phone policy");
         assert_eq!(phone.source, "builtin");
         assert!(!phone.instructions.is_empty());
         let dynamic = ks
             .iter()
-            .find(|k| k.id == "dynamic-ui")
+            .find(|k| k.id == "conversation.general.dynamic-ui")
             .expect("bundled dynamic-ui skill");
         assert_eq!(dynamic.name, "dynamic-ui");
         assert_eq!(dynamic.source, "builtin");

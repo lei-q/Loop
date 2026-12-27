@@ -164,7 +164,7 @@ function checkConstraints(
   }
   if (expected.writing && run.method === "chat" && !run.wake) {
     const extra = call.parts.filter(
-      (p) => p.kind === "系统" && ["phone", "phone-execution", "schedule", "flow"].includes(p.id),
+      (p) => p.kind === "系统" && ["phone", "conversation.execution.phone-execution", "schedule", "flow"].includes(p.id),
     );
     if (extra.length)
       flag(

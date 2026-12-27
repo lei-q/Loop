@@ -590,7 +590,7 @@ pub struct FailStep {
 
 pub fn prompt_files(dir: &std::path::Path) -> impl Iterator<Item = std::path::PathBuf> {
     crate::social::platform_ids()
-        .flat_map(move |platform| std::fs::read_dir(dir.join(platform)).into_iter().flatten())
+        .flat_map(move |platform| std::fs::read_dir(dir.join("phone").join(platform)).into_iter().flatten())
         .flatten()
         .map(|entry| entry.path().join("SKILL.md"))
         .filter(|path| path.is_file())
@@ -1170,7 +1170,7 @@ steps:
 
     #[test]
     fn the_bundled_ops_skills_declare_their_params_and_keep_old_job_params_working() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/xhs");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/phone/xhs");
         let load = |n: &str| Skill::load(&dir.join(n)).unwrap();
         for f in ["profile_sync/SKILL.md", "read_stats/SKILL.md"] {
             let k = load(f);

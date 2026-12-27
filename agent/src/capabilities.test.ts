@@ -12,8 +12,8 @@ import { chatPi, contextLines, type ChatRequest } from "../planner/chat";
 import { skillCoordination } from "../skills/skill-coordination";
 import { assemble } from "../prompts/assemble";
 
-const video = { id:"execution.video-production", name:"视频制作", description:"交付成片" };
-const improve = { id:"learning.skill-improvement", name:"改进", description:"改进方法" };
+const video = { id:"conversation.execution.video-production", name:"视频制作", description:"交付成片" };
+const improve = { id:"conversation.learning.skill-improvement", name:"改进", description:"改进方法" };
 const req = (...lines: string[]): ChatRequest => ({
   threadId: "A", messages: lines.map(text => ({role:"user",text})), context:"", skills:[], accounts:[],
   skillCatalog:[video, improve],

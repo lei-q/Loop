@@ -17,7 +17,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills");
         let dir = video_sfx_dir(&root, None).unwrap();
         assert!(dir.join("scripts/synth/whoosh_sfx_synth.py").is_file());
-        let off = json!({"disabled":["execution.shouzhuo-sfx"]});
+        let off = json!({"disabled":["conversation.execution.shouzhuo-sfx"]});
         assert!(video_sfx_dir(&root, Some(&off)).is_none());
         assert!(video_sfx_dir(&root.join("missing"), None).is_none());
     }
@@ -78,11 +78,11 @@ fn source_receipts(store: &loop_core::Store, thread: &str, files: &Value) -> any
 // working folder must never determine which copy of the skill Codex reads.
 fn video_sfx_dir(skills: &Path, settings: Option<&Value>) -> Option<PathBuf> {
     let disabled = settings.and_then(|s| s["disabled"].as_array())
-        .is_some_and(|ids| ids.iter().any(|id| id == "execution.shouzhuo-sfx"));
+        .is_some_and(|ids| ids.iter().any(|id| id == "conversation.execution.shouzhuo-sfx"));
     if disabled {
         return None;
     }
-    let dir = skills.join("execution/shouzhuo-sfx");
+    let dir = skills.join("conversation/execution/shouzhuo-sfx");
     (dir.join("SKILL.md").is_file() && dir.join("scripts/render_sfx.py").is_file()).then_some(dir)
 }
 

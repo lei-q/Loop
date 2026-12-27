@@ -1877,8 +1877,8 @@ mod tests {
     fn a_task_on_the_phone_can_read_a_流程_through_the_same_tool_as_a_技能() {
         let s = store();
         let dir = skills_dir();
-        std::fs::create_dir_all(dir.join("xhs")).unwrap();
-        std::fs::write(dir.join("xhs/demo.yaml"), "# 演示：打开我的页\nid: xhs.demo\ntitle: 看我的页\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - tap: { sel: { desc: 我 }, intent: 底部「我」, timeout: 3s }\n  - finish: {}\n").unwrap();
+        std::fs::create_dir_all(dir.join("phone").join("xhs")).unwrap();
+        std::fs::write(dir.join("phone/xhs/demo.yaml"), "# 演示：打开我的页\nid: xhs.demo\ntitle: 看我的页\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - tap: { sel: { desc: 我 }, intent: 底部「我」, timeout: 3s }\n  - finish: {}\n").unwrap();
         let v = tool(&s, &dir, "skill", &json!({ "id": "xhs.demo" })).unwrap();
         assert_eq!(
             (v["kind"].as_str(), v["name"].as_str()),
@@ -1905,21 +1905,21 @@ mod tests {
     fn skill_load_counts_by_resolved_id_only() {
         let s = store();
         let dir = skills_dir();
-        std::fs::create_dir_all(dir.join("ai")).unwrap();
+        std::fs::create_dir_all(dir.join("conversation").join("general")).unwrap();
         std::fs::write(
-            dir.join("ai/usage-test.md"),
+            dir.join("conversation/general/usage-test.md"),
             "---\nname: Usage test\ndescription: test\n---\nbody",
         )
         .unwrap();
         let mut skills = crate::chat::ai_skills_from(&dir, None, false);
         tool(&s, &dir, "skills", &json!({})).unwrap();
         tool(&s, &dir, "skill", &json!({"id": "Usage test"})).unwrap();
-        tool(&s, &dir, "skill", &json!({"id": "usage-test"})).unwrap();
+        tool(&s, &dir, "skill", &json!({"id": "conversation.general.usage-test"})).unwrap();
         tool(
             &s,
             &dir,
             "skill",
-            &json!({"id": "usage-test", "replay": true}),
+            &json!({"id": "conversation.general.usage-test", "replay": true}),
         )
         .unwrap();
         crate::chat::usage::populate(&s, &mut skills).unwrap();
@@ -1930,10 +1930,10 @@ mod tests {
     fn the_skills_tool_lists_flows_and_installed_skills_apart_and_says_which_are_off() {
         let s = store();
         let dir = skills_dir();
-        std::fs::create_dir_all(dir.join("xhs")).unwrap();
-        std::fs::write(dir.join("xhs/demo.yaml"), "# 演示\nid: xhs.demo\ntitle: 看我的页\napp: com.xingin.xhs\nversion: 1\ncan:\n  - 看自己的主页\ncannot:\n  - 发私信\nsteps:\n  - finish: {}\n").unwrap();
-        std::fs::create_dir_all(dir.join("ai")).unwrap();
-        std::fs::write(dir.join("ai/weekly.md"), "---\nname: 周计划\ndescription: 排下周要发什么时用\nrequires: [definitely-not-a-program-xyz]\n---\n步骤……").unwrap();
+        std::fs::create_dir_all(dir.join("phone").join("xhs")).unwrap();
+        std::fs::write(dir.join("phone/xhs/demo.yaml"), "# 演示\nid: xhs.demo\ntitle: 看我的页\napp: com.xingin.xhs\nversion: 1\ncan:\n  - 看自己的主页\ncannot:\n  - 发私信\nsteps:\n  - finish: {}\n").unwrap();
+        std::fs::create_dir_all(dir.join("conversation").join("general")).unwrap();
+        std::fs::write(dir.join("conversation/general/weekly.md"), "---\nname: 周计划\ndescription: 排下周要发什么时用\nrequires: [definitely-not-a-program-xyz]\n---\n步骤……").unwrap();
         let v = tool(&s, &dir, "skills", &json!({})).unwrap();
         let demo = v["flows"]
             .as_array()

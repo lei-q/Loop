@@ -7,7 +7,7 @@ const names:Record<string,string>={
   "decision-making":"自主决策与收尾",
   "social-operations":"运营方法","skill-coordination":"技能协作","get_account":"查询账号",
   "phone_task":"登记手机任务","get_phone":"查询设备","phone_screen":"查看屏幕","set_title":"设置标题",
-  "load_capabilities":"补充工具和说明","review":"复盘","xhs-copy":"小红书文案","unknown":"未记录名称",
+  "load_capabilities":"补充工具和说明","review":"复盘","conversation.general.xhs-copy":"小红书文案","unknown":"未记录名称",
   "web_search":"搜索网页",
 };
 export function name(id:string){

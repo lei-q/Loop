@@ -505,7 +505,7 @@ mod tests {
     fn skill_references_match_chat_catalog() {
         use std::fmt::Write;
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let dir = root.join("../skills/execution/phone-operation/references");
+        let dir = root.join("../skills/conversation/execution/phone-operation/references");
         let skill = std::fs::read_to_string(dir.parent().unwrap().join("SKILL.md")).unwrap();
         let update = std::env::var("UPDATE_SMA_REFERENCES").as_deref() == Ok("1");
         let inputs = skill_inputs(root);

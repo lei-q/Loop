@@ -2764,6 +2764,9 @@ where
                     }
                 }
             } else if msg["id"] == 1 && !ready {
+                if let Some(error) = msg.get("error") {
+                    anyhow::bail!("引擎握手被拒绝：{}", error["message"].as_str().unwrap_or("未知错误"));
+                }
                 anyhow::ensure!(msg["result"]["schemaVersion"] == 1, "引擎握手失败或协议版本不匹配");
                 anyhow::ensure!(start.get("manualTrialVersion").is_none() || supports_inventory(&msg), "手机引擎不支持手动复验");
                 ready = true;

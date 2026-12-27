@@ -38,6 +38,35 @@ function start() {
   listen<AccountState>("loop://account", (e) => publish(e.payload)).catch(() => {}).then(refreshAccount);
 }
 
+const userAvatarKey = "loop.user.avatar";
+const userAvatarEvent = "loop-user-avatar";
+export const userAvatarSrc = () => localStorage.getItem(userAvatarKey) || undefined;
+const listenUserAvatar = (fn: () => void) => {
+  window.addEventListener(userAvatarEvent, fn);
+  return () => window.removeEventListener(userAvatarEvent, fn);
+};
+
+export async function changeUserAvatar(file?: File) {
+  if (!file) localStorage.removeItem(userAvatarKey);
+  else {
+    const img = await createImageBitmap(file);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 112;
+    const side = Math.min(img.width, img.height);
+    canvas.getContext("2d")!.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 112, 112);
+    img.close();
+    localStorage.setItem(userAvatarKey, canvas.toDataURL("image/webp", .88));
+  }
+  window.dispatchEvent(new Event(userAvatarEvent));
+}
+
+export function UserAvatar({ size = 24, label = "你" }: { size?: number; label?: string }) {
+  const src = useSyncExternalStore(listenUserAvatar, userAvatarSrc, () => undefined);
+  return <span className="user-face" style={{ width: size, height: size, fontSize: Math.max(10, size * .42) }} aria-label={label}>
+    {src ? <img src={src} alt="" /> : label.trim().slice(0, 1) || "你"}
+  </span>;
+}
+
 export function useAccount(): AccountState | null {
   start();
   return useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f); }, () => acct);
@@ -68,7 +97,7 @@ export function AccountEntry({ ctx }: { ctx: Ctx }) {
   const title = ready && !account.outOfCredits ? name + " · 账单与用量" : label;
   return <button className={`tbb loop-account-entry ${account?.loggedIn && (!ready || account.outOfCredits) ? "warn" : ""}`}
     title={title} aria-label={title} onClick={() => ready ? ctx.go({page:"settings", tab:"billing"}) : ctx.openLoopAccount()}>
-    <Icon name={ready && account.outOfCredits ? "billing" : "account"} size={16}/>
+    <UserAvatar size={19} label={name} />
     <span>{label}</span>
   </button>;
 }

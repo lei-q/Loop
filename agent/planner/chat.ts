@@ -41,7 +41,7 @@ import { accountApp, fits, flowApp, phoneTarget, type App, type Target } from ".
 import { modelKey } from "../models/temperature";
 import { randomUUID } from "node:crypto";
 
-/** A chat skill picked with「/」: extra instructions, maybe tools (see skills/ai/*.md). */
+/** A chat skill picked with「/」: extra instructions, maybe tools (see skills/conversation/<group>/). */
 export interface AiSkill {
   automatic?: boolean;
   source?: string;

@@ -14,7 +14,7 @@ await mkdir(dir, { recursive:true });
 const root = await mkdtemp(join(dir, "video-smoke-"));
 const workdir = join(root,"work");
 await mkdir(workdir);
-const sfxDir = process.argv.includes("--sfx") ? resolve(import.meta.dir,"../../skills/execution/shouzhuo-sfx") : undefined;
+  const sfxDir = process.argv.includes("--sfx") ? resolve(import.meta.dir,"../../skills/conversation/execution/shouzhuo-sfx") : undefined;
 if (sfxDir) {
   await writeFile(join(workdir,"actions.json"), JSON.stringify({duration_sec:3, actions:[
     {action:"soft_click",at_sec:0.5}, {action:"match_cut",at_sec:2,duration_sec:0.45},

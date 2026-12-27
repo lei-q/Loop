@@ -28,8 +28,8 @@ function fixture() {
   git("config", "user.name", "test");
   git("config", "user.email", "test@example.org");
   git("config", "commit.gpgsign", "false");
-  mkdirSync(join(root, "skills/ai"), { recursive: true });
-  writeFileSync(join(root, "skills/ai/base.md"), raw);
+  mkdirSync(join(root, "skills/conversation/general/example"), { recursive: true });
+  writeFileSync(join(root, "skills/conversation/general/example/SKILL.md"), raw);
   git("add", ".");
   git("commit", "-qm", "initial");
   const remote = { snap: snapshot(pack(), source, "v1"), fail: false, calls: 0 };
@@ -118,7 +118,7 @@ test("partial edits preserve LOOP changes and force conflict decisions", () => {
 }, 30000);
 test("link and daily refresh preserve baseline, ignore exact digest, errors and deduplicated notices", async () => {
   const { lib, remote, go } = fixture(),
-    k = "ai/base";
+    k = "general/example";
   await lib.due();
   expect(remote.calls).toBe(0);
   const { ticket } = await go("preview", source);
@@ -156,12 +156,13 @@ test("link and daily refresh preserve baseline, ignore exact digest, errors and 
 }, 30000);
 test("candidate, trial, telemetry, proof, scoped Git commit, reviewed rollback", async () => {
   const { root, git, lib, db, go } = fixture();
+  const candidate = "general/new-example";
   const p = await go("preview", { prompt: "测试", approved: true });
   expect(p.analysis).toContain("保留");
-  const d = await go("add", { ticket: p.ticket });
+  const d = await go("add", { ticket: p.ticket }, candidate);
   expect(scan(root).size).toBe(1);
-  await expect(go("verify", verify)).rejects.toThrow("导出");
-  const v = await go("trial");
+  await expect(go("verify", verify, candidate)).rejects.toThrow("导出");
+  const v = await go("trial", {}, candidate);
   const files = unzipSync(Buffer.from(v.data, "base64"));
   expect(new TextDecoder().decode(files[v.folder + "/" + main])).toBe(raw);
   db.query("insert into spans values(?,?,?,?,?)").run(
@@ -171,31 +172,31 @@ test("candidate, trial, telemetry, proof, scoped Git commit, reviewed rollback",
     JSON.stringify({ rev: d.meta.bodyRev }),
     "user:" + v.folder,
   );
-  expect(lib.detail(key).matches.length).toBe(1);
-  await go("verify", verify);
-  await go("save", { files: pack(raw + "edit") });
-  await expect(go("publish", { approved: true })).rejects.toThrow("验证");
-  expect(lib.detail(key).matches.length).toBe(0);
-  await expect(go("save", { token: d.token, files: pack() })).rejects.toThrow("变化");
-  await go("trial");
-  await go("verify", verify);
+  expect(lib.detail(candidate).matches.length).toBe(1);
+  await go("verify", verify, candidate);
+  await go("save", { files: pack(raw + "edit") }, candidate);
+  await expect(go("publish", { approved: true }, candidate)).rejects.toThrow("验证");
+  expect(lib.detail(candidate).matches.length).toBe(0);
+  await expect(go("save", { token: d.token, files: pack() }, candidate)).rejects.toThrow("变化");
+  await go("trial", {}, candidate);
+  await go("verify", verify, candidate);
   writeFileSync(join(root, "other.txt"), "x");
   git("add", "other.txt");
-  const r = await go("publish", { approved: true });
+  const r = await go("publish", { approved: true }, candidate);
   expect(git("diff", "--cached", "--name-only")).toBe("other.txt");
-  expect(git("show", "--format=", "--name-only", "HEAD")).toBe("skills/general/example/SKILL.md");
+  expect(git("show", "--format=", "--name-only", "HEAD")).toBe("skills/conversation/general/new-example/SKILL.md");
   expect(r.b.revision).toBe(rev(pack(raw + "edit")));
-  const path = join(root, "skills", key, main);
-  await go("rollback", { sha: r.history[0].sha });
+  const path = join(root, "skills", "conversation", "general", "new-example", main);
+  await go("rollback", { sha: r.history[0].sha }, candidate);
   expect(existsSync(path)).toBe(true);
-  await go("verify", verify);
-  await go("publish", { approved: true });
+  await go("verify", verify, candidate);
+  await go("publish", { approved: true }, candidate);
   expect(existsSync(path)).toBe(false);
 }, 30000);
 test("dirty target files survive publish and discarded candidate is not installed", async () => {
   const { root, go } = fixture(),
-    k = "ai/base",
-    path = join(root, "skills/ai/base.md");
+    k = "general/example",
+    path = join(root, "skills/conversation/general/example/SKILL.md");
   writeFileSync(path, raw + "manual");
   await go("save", { files: pack(raw + "candidate") }, k);
   await go("trial", {}, k);
@@ -204,14 +205,14 @@ test("dirty target files survive publish and discarded candidate is not installe
   expect(readFileSync(path, "utf8")).toBe(raw + "manual");
   await go("discard", {}, k);
   const { ticket } = await go("preview", { files: pack() });
-  await go("add", { ticket });
-  await go("discard");
+  await go("add", { ticket }, "general/new-example");
+  await go("discard", {}, "general/new-example");
   expect(scan(root).size).toBe(1);
 }, 30000);
 
 test("示例工作区只读仓库，不能读取本地草稿；讨论须确认且限定已保存文件", async () => {
   const { root, lib, go } = fixture();
-  const dir = join(root, "skills", key);
+  const dir = join(root, "skills", "conversation", "general", "example");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, main), raw);
   writeFileSync(join(dir, "ref.md"), "original");
@@ -233,13 +234,13 @@ test("示例工作区只读仓库，不能读取本地草稿；讨论须确认�
 
 test("停用与归档保护客户端设置，旧开关不能覆盖外部修改", async () => {
   const { root, go, lib } = fixture(),
-    key = "ai/base",
+    key = "general/example",
     path = join(root, "settings.json");
   writeFileSync(path, JSON.stringify({ other: { keep: true }, skills: { disabled: ["xhs.other"], extra: 1 } }));
   await go("disable", { approved: true, expected: true }, key);
   expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
     other: { keep: true },
-    skills: { disabled: ["xhs.other", "base"], extra: 1 },
+    skills: { disabled: ["xhs.other", "conversation.general.example"], extra: 1 },
   });
   await expect(go("archive", { approved: true, expected: true }, key)).rejects.toThrow("开关已变化");
   expect(lib.detail(key).archive).toBeUndefined();
@@ -254,30 +255,30 @@ test("停用与归档保护客户端设置，旧开关不能覆盖外部修改",
 });
 test("删除在提交前复查代码、文档、排程、运行和候选，回滚保留单文件路径", async () => {
   const { root, go, lib } = fixture(),
-    key = "ai/base",
-    opts = { approved: true, confirmation: "base" };
+    key = "general/example",
+    opts = { approved: true, confirmation: "conversation.general.example" };
   await expect(go("remove", { ...opts, confirmation: "wrong" }, key)).rejects.toThrow("核对");
   await go("remove", opts, key);
   await go("verify", verify, key);
   mkdirSync(join(root, "agent/src"), { recursive: true });
-  writeFileSync(join(root, "agent/src/link.ts"), 'use_skill("base")');
-  writeFileSync(join(root, "skills/ai/foo.md"), raw + "引用 skills/ai/base.md");
-  const src = await lib.act({ op: "preview", files: pack(raw + "引用 base") });
+  writeFileSync(join(root, "agent/src/link.ts"), 'use_skill("conversation.general.example")');
+  writeFileSync(join(root, "skills/conversation/general/foo.md"), raw + "引用 skills/conversation/general/example/SKILL.md");
+  const src = await lib.act({ op: "preview", files: pack(raw + "引用 conversation.general.example") });
   await lib.act({ op: "add", key: "general/other", ticket: src.ticket });
   const db = new Database(join(root, "loop.db"));
   db.exec(
-    "CREATE TABLE job(skill_id,enabled);CREATE TABLE run(skill_id,status);INSERT INTO job VALUES('base',1),('base',0);INSERT INTO run VALUES('base','done'),('base','yielded')",
+    "CREATE TABLE job(skill_id,enabled);CREATE TABLE run(skill_id,status);INSERT INTO job VALUES('conversation.general.example',1),('conversation.general.example',0);INSERT INTO run VALUES('conversation.general.example','done'),('conversation.general.example','yielded')",
   );
   expect(await go("impact", {}, key)).toMatchObject({ jobs: 1, paused: 1, running: 1 });
   expect((await go("impact", {}, key)).refs.sort()).toEqual(
-    ["agent/src/link.ts", "ai/foo/SKILL.md", "候选 general/other"].sort(),
+    ["agent/src/link.ts", "general/foo/SKILL.md", "候选 general/other"].sort(),
   );
   await expect(go("publish", { approved: true }, key)).rejects.toThrow("排程");
-  expect(readFileSync(join(root, "skills/ai/base.md"), "utf8")).toBe(raw);
+  expect(readFileSync(join(root, "skills/conversation/general/example/SKILL.md"), "utf8")).toBe(raw);
   db.exec("delete from job;delete from run");
   db.close();
   writeFileSync(join(root, "agent/src/link.ts"), "");
-  writeFileSync(join(root, "skills/ai/foo.md"), raw);
+  writeFileSync(join(root, "skills/conversation/general/foo.md"), raw);
   await go("discard", {}, "general/other");
   const del = await go("publish", { approved: true }, key);
   expect(del.row.deleted).toBeTrue();
@@ -285,7 +286,7 @@ test("删除在提交前复查代码、文档、排程、运行和候选，回�
   await go("trial", {}, key);
   await go("verify", verify, key);
   await go("publish", { approved: true }, key);
-  expect(readFileSync(join(root, "skills/ai/base.md"), "utf8")).toBe(raw);
+  expect(readFileSync(join(root, "skills/conversation/general/example/SKILL.md"), "utf8")).toBe(raw);
 });
 test("录入区分平台知识、手机流程和跨平台方法，合并保留元数据并拒绝过期目标", async () => {
   const { lib, go } = fixture();

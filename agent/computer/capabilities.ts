@@ -70,7 +70,7 @@ export function videoRequest(text: string) {
   // Writing an intro for an existing video does not request an MP4 export.
   if (/(?:视频号?|成片|短片)(?:的)?(?:开头|标题|封面文字|封面文案|冷开场|前[三十\d]+秒口播)/.test(q)
       && !/导出|渲染|剪成|做成视频|生成成片|制作成片|动画|动效|剪辑|mp4/i.test(q)) return false;
-  if (fileMethods["execution.pptx"].test(q) && !/视频|短片|成片|mp4|video/i.test(q)) return false;
+  if (fileMethods["conversation.execution.pptx"].test(q) && !/视频|短片|成片|mp4|video/i.test(q)) return false;
   if (/(?:不(?:要|用|必|需(?:要)?)?|无需|禁止|暂缓)(?:制作|生成|剪辑|导出|产出|输出|交付|做)(?:任何|最终|新)?(?:视频|成片|动画|mp4)/i.test(q)) return false;
   if (/不要.{0,6}(?:制作|生成|剪辑|导出)|(?:只|仅|先)(?:要|写|给|做|讨论|看).{0,8}(?:脚本|文案|分镜|方案|创意|分析)|(?:视频|动画)(?:的)?(?:文案|脚本|创意|方案|分析|教程)|怎么做|如何制作|能否|能不能|可以.{0,20}吗|(?:视频|动画).{0,6}(?:脚本|文案|教程|分镜|方案)$/.test(q)) return false;
   if (/(?:视频|动画|动效|短片|成片|mp4).{0,15}(?:加|配|补|换|去掉|移除).{0,8}音效/i.test(q)

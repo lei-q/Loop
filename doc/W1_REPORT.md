@@ -11,7 +11,7 @@
   - 提交按钮拦截：没有一次性放行令牌时，点到「发送」这类按钮（或按回车）一律拒绝；令牌用一次就作废。
 - **执行器**（`runtime/`）：逐步执行并写步骤日志；找不到元素时看屏幕兜底，成功后把新的定位方式记成待审补丁；commit 按「交给它到什么程度」决定生成草稿还是放行；完成标记保证同一条不会处理两次；读数和判断复用最近一次读取，不重复花 2 秒。
 - **模型进程**（`agent/`）：Bun + Vercel AI SDK v7，JSON-RPC over stdio；按用途选模型；`locate` 优先返回界面结构里的编号，其次才是坐标，越界或不存在的编号会被丢掉；没配 Key 时返回「找不到」而不是报错；按价格表算每次花费。
-- **晨检脚本** `skills/xhs/morning_check.yaml`；`loopd run` / `loopd check`；Tauri 命令 `run_skill`。
+- **晨检脚本** `skills/phone/xhs/morning_check.yaml`；`loopd run` / `loopd check`；Tauri 命令 `run_skill`。
 - 测试：Rust 41 个（loop-core 29、loop-device 12），agent 7 个，全部通过；workspace 无警告。
 
 ## 真机结果

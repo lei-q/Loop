@@ -1278,7 +1278,7 @@ pub fn action_done_impl(state: &AppState, message_id: String) -> R<()> {
     loop_core::chat::action_done(&state.engine.store, &message_id).map_err(e)
 }
 
-/// The chat model's skills (`skills/ai/*.md` and `skills/ai/<folder>/SKILL.md`) for the「/」picker.
+/// The chat model's skills under `skills/conversation/<group>/` for the「/」picker.
 #[tauri::command]
 pub fn loop_chat_skills(state: State<'_, AppState>) -> R<Vec<loop_core::chat::AiSkill>> {
     chat_skills_impl(&state)

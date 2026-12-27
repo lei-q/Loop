@@ -685,13 +685,13 @@ describe("chat skills, mentions, attachments", () => {
 
   test("picked skills extend the system prompt; none leaves it alone", () => {
     expect(buildChatSystem(base)).toBe(CHAT_SYSTEM);
-    const s = buildChatSystem({ ...base, aiSkills: [{ id: "write-doc", name: "写文档", instructions: "用 Markdown。", tools: [] }] });
+    const s = buildChatSystem({ ...base, aiSkills: [{ id: "conversation.general.write-doc", name: "写文档", instructions: "用 Markdown。", tools: [] }] });
     expect(s.startsWith(CHAT_SYSTEM)).toBe(true);
     expect(s).toContain("## 写文档\n用 Markdown。");
   });
 
   test("手选技能和简短的跨轮确认都保留方向、定稿、合规的独立决定", () => {
-    const picked = ["xhs-copy", "user:content-compliance"].map(id => ({ id, name: id, instructions: id, tools: [] }));
+    const picked = ["conversation.general.xhs-copy", "user:content-compliance"].map(id => ({ id, name: id, instructions: id, tools: [] }));
     const s = buildChatSystem({ ...base, messages: [{ role: "user", text: "帮我写一篇" }], aiSkills: picked });
     expect(s).toContain("选择多个技能不代表同意立即执行所有步骤");
     expect(s).toContain("等用户选定方向再写完整文案");
@@ -1512,7 +1512,7 @@ describe("skills the model loads by itself", () => {
       (ctx: any) => {
         toolsSeen.push(declared(ctx));
         system = JSON.stringify(ctx.messages[0]);
-        return fauxAssistantMessage([fauxToolCall("use_skill", { id: "web-search" })], { stopReason: "toolUse" });
+        return fauxAssistantMessage([fauxToolCall("use_skill", { id: "conversation.general.web-search" })], { stopReason: "toolUse" });
       },
       (ctx: any) => {
         toolsSeen.push(declared(ctx));
@@ -1520,10 +1520,10 @@ describe("skills the model loads by itself", () => {
       },
     ]);
     const host = async (name: string, args: any) => {
-      expect([name, args]).toEqual(["skill", { id: "web-search" }]);
+      expect([name, args]).toEqual(["skill", { id: "conversation.general.web-search" }]);
       return { name: "网页搜索", instructions: "用 web_search 搜", tools: ["web_search", "fetch_page"] };
     };
-    const r = await chatPi({} as any, { messages: [{ role: "user", text: "查一下小红书最新的规则" }], context: "", skills: [], accounts: [], skillCatalog: [{ id: "web-search", name: "网页搜索", description: "上网查最新的信息" }] }, "chat", host, undefined, route);
+    const r = await chatPi({} as any, { messages: [{ role: "user", text: "查一下小红书最新的规则" }], context: "", skills: [], accounts: [], skillCatalog: [{ id: "conversation.general.web-search", name: "网页搜索", description: "上网查最新的信息" }] }, "chat", host, undefined, route);
     expect(system).toContain("web-search「网页搜索」：上网查最新的信息");
     expect(toolsSeen[0]).toContain("use_skill");
     expect(toolsSeen[0]).not.toContain("web_search");

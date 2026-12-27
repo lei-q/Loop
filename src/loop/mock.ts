@@ -322,12 +322,12 @@ let mockSkills: any[] = [
     ["read_stats", "读数据", "刷新粉丝和近期作品表现。"],
     ["morning_check", "晨检", "检查登录状态和本人主页。"],
     ["publish", "发布", "核对素材和文案，确认发布范围。"],
-  ].map(([key,name,description]) => ({id: "xhs."+key, name, description, icon: "◇", tools: [], source: "builtin", path: "skills/xhs/"+key+"/SKILL.md", enabled: true, instructions: description})),
-  { id: "write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/general/write-doc/SKILL.md", enabled: true, instructions: "把用户给的想法整理成结构清楚的文档……" },
-  { id: "web-search", name: "网页搜索", description: "上网查最新的信息（热点、平台规则、同类账号、行业数据），回答时附上来源", icon: "⌕", tools: ["web_search", "fetch_page"], source: "builtin", path: "/Applications/Loop.app/skills/general/web-search/SKILL.md", enabled: true, instructions: "先搜再答，附上来源……" },
-  { id: "xhs-copy", name: "小红书文案", description: "按账号人设写笔记标题、正文和话题标签，给几个版本挑", icon: "✦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/xhs-copy.md", enabled: true, instructions: "按人设写……" },
-  { id: "review", name: "数据复盘", description: "用账号的真实数据复盘：哪些笔记好、为什么、接下来怎么调整", icon: "◫", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/review.md", enabled: true, instructions: "用真实数据复盘……" },
-  { id: "dynamic-ui", name: "dynamic-ui", description: "在文字回答旁边内联展示图表、架构图、交互 demo 或对比分析", icon: "▦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/general/dynamic-ui/SKILL.md", enabled: true, instructions: "用紧凑的可视化内容让回答更清晰……" },
+  ].map(([key,name,description]) => ({id: "xhs."+key, name, description, icon: "◇", tools: [], source: "builtin", path: "skills/phone/xhs/"+key+"/SKILL.md", enabled: true, instructions: description})),
+  { id: "conversation.general.write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/conversation/general/write-doc/SKILL.md", enabled: true, instructions: "把用户给的想法整理成结构清楚的文档……" },
+  { id: "conversation.general.web-search", name: "网页搜索", description: "上网查最新的信息（热点、平台规则、同类账号、行业数据），回答时附上来源", icon: "⌕", tools: ["web_search", "fetch_page"], source: "builtin", path: "/Applications/Loop.app/skills/conversation/general/web-search/SKILL.md", enabled: true, instructions: "先搜再答，附上来源……" },
+  { id: "conversation.general.xhs-copy", name: "小红书文案", description: "按账号人设写笔记标题、正文和话题标签，给几个版本挑", icon: "✦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/conversation/general/xhs-copy.md", enabled: true, instructions: "按人设写……" },
+  { id: "conversation.general.review", name: "数据复盘", description: "用账号的真实数据复盘：哪些笔记好、为什么、接下来怎么调整", icon: "◫", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/conversation/general/review.md", enabled: true, instructions: "用真实数据复盘……" },
+  { id: "conversation.general.dynamic-ui", name: "dynamic-ui", description: "在文字回答旁边内联展示图表、架构图、交互 demo 或对比分析", icon: "▦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/conversation/general/dynamic-ui/SKILL.md", enabled: true, instructions: "用紧凑的可视化内容让回答更清晰……" },
   { id: "user:weekly-plan", name: "周计划", description: "用户要排下周发什么、什么时候发时用：按账号最近的数据和人设，排一份下周的发布计划", icon: "◷", tools: [], source: "user", path: "/Users/me/.loop/skills/weekly-plan/SKILL.md", enabled: true, instructions: "这一轮用户要一份下周的发布计划……" },
 ];
 function sampleUsage(calls7d = 0, calls30d = 0, total = 0, idleDays = 0) {
@@ -335,11 +335,11 @@ function sampleUsage(calls7d = 0, calls30d = 0, total = 0, idleDays = 0) {
     lastUsedAt: total ? now - idleDays * 24 * H : null };
 }
 const mockUsage: Record<string, ReturnType<typeof sampleUsage>> = {
-  "write-doc": sampleUsage(2, 7, 28, 2),
-  "web-search": sampleUsage(9, 32, 60, 0),
-  "xhs-copy": sampleUsage(0, 2, 8, 18),
-  review: sampleUsage(0, 0, 0, 32),
-  "dynamic-ui": sampleUsage(),
+  "conversation.general.write-doc": sampleUsage(2, 7, 28, 2),
+  "conversation.general.web-search": sampleUsage(9, 32, 60, 0),
+  "conversation.general.xhs-copy": sampleUsage(0, 2, 8, 18),
+  "conversation.general.review": sampleUsage(0, 0, 0, 32),
+  "conversation.general.dynamic-ui": sampleUsage(),
   "user:weekly-plan": sampleUsage(0, 0, 4, 46),
 };
 let mockMcp: any[] = [

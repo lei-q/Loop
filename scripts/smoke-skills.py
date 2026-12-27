@@ -35,7 +35,7 @@ def run(p, url, root):
     p.set_viewport_size({"width":1440,"height":960})
     p.emulate_media(color_scheme="dark")
     click("查看技能 · review")
-    expect(p.locator(".sr-reading")).to_contain_text("ai/review.md")
+    expect(p.locator(".sr-reading")).to_contain_text("conversation/general/review.md")
     click("← 返回排查问题")
     expect(field("处理记录")).to_have_value("调整了趋势判断条件")
     click("记录措施，待复测")
@@ -47,9 +47,11 @@ def run(p, url, root):
     click("提示词与能力")
     click("技能管理")
     field("工作区").select_option("local")
-    bundled = sum(1 for folder in (root/"skills").iterdir() if folder.is_dir() and folder.name not in {"playbooks", "loop-android"}
-                  for item in folder.iterdir() if (item/"SKILL.md").is_file() or
+    bundled = sum(1 for group in (root/"skills"/"conversation").iterdir() if group.is_dir()
+                  for item in group.rglob("*") if (item/"SKILL.md").is_file() or
                   (item.is_file() and item.suffix==".md" and item.stem!="README"))
+    bundled += sum(1 for platform in (root/"skills"/"phone").iterdir() if platform.is_dir()
+                   for item in platform.rglob("*") if (item/"SKILL.md").is_file())
     expect(p.locator(".sk-scroll .sr-entry")).to_have_count(bundled)
     p.screenshot(path=out/"skills.png")
     click("全部展开")
@@ -87,11 +89,11 @@ def run(p, url, root):
     click("能力目录")
     field("搜索能力").fill("phone-execution")
     click("阅读与维护")
-    expect(p.locator(".sr-reading")).to_contain_text("ai/phone-execution/SKILL.md")
+    expect(p.locator(".sr-reading")).to_contain_text("conversation/execution/phone-execution/SKILL.md")
     click("← 返回能力目录")
     expect(field("搜索能力")).to_have_value("phone-execution")
     click("技能管理")
-    expect(p.locator(".sr-reading")).to_contain_text("ai/phone-execution/SKILL.md")
+    expect(p.locator(".sr-reading")).to_contain_text("conversation/execution/phone-execution/SKILL.md")
     expect(p.locator(".sr-md")).to_be_visible()
     click("编辑")
     original=field("技能正文").input_value()
@@ -126,7 +128,7 @@ def run(p, url, root):
     click("登记验证")
     click("确认发布到本机仓库")
     expect(p.locator(".sk-card")).to_contain_text("1 次本机提交")
-    assert (root/"skills/operations/demo/SKILL.md").read_text(encoding="utf8")==doc
+    assert (root/"skills/conversation/operations/demo/SKILL.md").read_text(encoding="utf8")==doc
     click("检查此项")
     expect(p.locator(".sk-card")).to_contain_text("上游有更新")
     click("上游改动")

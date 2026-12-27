@@ -10,7 +10,7 @@ import { decisionMaking, executionScope } from "../../shared/decision-making";
 import { ERRAND_SYSTEM, ERRAND_SYSTEM_PI } from "../prompts/phone";
 
 const phonePolicy = "仅供手机执行的详细操作策略";
-const method = { id: "operations.ongoing-operations", name: "持续经营", description: "持续经营复查" };
+const method = { id: "conversation.operations.ongoing-operations", name: "持续经营", description: "持续经营复查" };
 const req = (text: string): ChatRequest => ({
   messages: [{role:"user", text}], context:"", skills:[], accounts:[], phonePolicy, skillCatalog:[method],
 });
@@ -37,7 +37,7 @@ test("both transports share one core and load phone instructions at the point of
     const policy = assemble(r, contextMode(r),pi);
     expect(policy.system).toContain(phonePolicy);
     expect(policy.extra()).not.toContain(phonePolicy);
-    const picked = {...r, aiSkills:[{id:"phone-execution", name:"手机操作", instructions:phonePolicy,tools:[]}]};
+    const picked = {...r, aiSkills:[{id:"conversation.execution.phone-execution", name:"手机操作", instructions:phonePolicy,tools:[]}]};
     expect(assemble(picked,"full",pi).system.split(phonePolicy)).toHaveLength(2);
   }
   for (const prompt of [ERRAND_SYSTEM, ERRAND_SYSTEM_PI]) expect(prompt).toContain(executionScope);
@@ -57,8 +57,8 @@ test("one expansion restores missing phone tools once, preserves receipt evidenc
   expect(flow.initialTools).not.toContain("phone_task");
   expect(flow.initialTools).toContain("load_capabilities");
   expect(flow.initialTools?.some(k=>k.startsWith("delegate"))).toBe(false);
-  expect(flow.steps.filter(s=>s.id==="phone-execution")).toHaveLength(1);
-  expect(flow.steps.find(s=>s.id==="phone-execution")).toMatchObject({phase:"expanded",chars:phonePolicy.length});
+  expect(flow.steps.filter(s=>s.id==="conversation.execution.phone-execution")).toHaveLength(1);
+  expect(flow.steps.find(s=>s.id==="conversation.execution.phone-execution")).toMatchObject({phase:"expanded",chars:phonePolicy.length});
   expect(JSON.stringify(flow)).not.toContain(phonePolicy);
   expect("delegations" in result).toBe(false);
 });

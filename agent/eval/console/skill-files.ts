@@ -18,21 +18,18 @@ import { zipSync, strToU8 } from "fflate";
 import platforms from "../../../src/loop/platforms.json";
 
 export type Files = Record<string, string>;
-export const groups = [
-  "ai",
-  "general",
-  "execution",
-  "operations",
-  "learning",
-  "platforms",
-  ...platforms.map((p) => p.id),
-];
+const conversationGroups = ["general", "execution", "operations", "learning", "platforms"] as const;
+const phoneGroups = platforms.map((p) => p.id);
+export const groups = [...conversationGroups, ...phoneGroups];
 export const main = "SKILL.md";
 export const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 export const rev = (files: Files) =>
   hash(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
 export const text = (s: string) => s.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-export const idOf = (key: string) => key.replace(/^(general|ai)\//, "").replace("/", ".");
+export const idOf = (key: string) => {
+  const [group, name] = key.split("/");
+  return phoneGroups.includes(group) ? `${group}.${name}` : `conversation.${group}.${name}`;
+};
 export const folderName = (key: string, digest: string) =>
   "trial-" +
   Array.from(key.replace("/", "-").replace(/\d{8,}/g, "id"))
@@ -59,6 +56,9 @@ export function validKey(k: string) {
   )
     throw Error("技能标识需要有效分类和 1–64 位字母、数字、下划线或短横线");
   return { group, name };
+}
+function skillBase(root: string, group: string) {
+  return join(root, "skills", phoneGroups.includes(group) ? "phone" : "conversation", group);
 }
 export function portable(path: string) {
   return (
@@ -162,7 +162,7 @@ function protect(path: string) {
 }
 export function readBuiltin(root: string, key: string): Builtin {
   const { group, name } = validKey(key),
-    base = join(root, "skills", group),
+    base = skillBase(root, group),
     dir = join(base, name);
   for (const path of [join(root, "skills"), base, dir, dir + ".md"]) protect(path);
   const flat = existsSync(dir + ".md");
@@ -193,7 +193,8 @@ export function readAttachment(root: string, key: string, file: string) {
     !/\.(?:yaml|yml|json|ts|html)$/i.test(file)
   )
     throw Error("仅可预览技能目录内的文本附件");
-  const dest = join(root, "skills", key, file);
+  const { group, name } = validKey(key);
+  const dest = join(skillBase(root, group), name, file);
   protect(dest);
   const st = lstatSync(dest);
   if (!st.isFile() || st.size > 500000) throw Error("附件过大，仅支持 500 KB 以内的文本");
@@ -205,7 +206,7 @@ export function scan(root: string) {
   const out = new Map<string, Builtin>();
   protect(join(root, "skills"));
   for (const g of groups) {
-    const dir = join(root, "skills", g);
+    const dir = skillBase(root, g);
     protect(dir);
     if (!existsSync(dir)) continue;
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -269,7 +270,7 @@ export function writeRelease(root: string, old: Builtin, files: Files) {
   );
   if (!paths.length) throw Error("内容没有变化");
   const target = (p: string) =>
-    join("skills", group, old.flat ? name + ".md" : join(name, p)).replaceAll("\\", "/");
+    join("skills", phoneGroups.includes(group) ? "phone" : "conversation", group, old.flat ? name + ".md" : join(name, p)).replaceAll("\\", "/");
   const relative = paths.map(target);
   const git = (args: string[]) => {
     const r = Bun.spawnSync(["git", ...args], {

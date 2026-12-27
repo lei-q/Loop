@@ -107,7 +107,7 @@
 .chat-mode-line+.direction{margin-top:10px}
 .chat-search input:focus-visible,.reply-mode select:focus-visible,.remove-chat:focus-visible,.citem:focus-visible{outline:2px solid var(--fg2);outline-offset:-1px}
 @media(prefers-reduced-motion:reduce){.history-row .citem,.biz-drawer{transition:none}}
-.pcol{position:relative;background:var(--phone-panel);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:12px 9px 10px}
+.pcol{position:relative;background:var(--bg);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:12px 9px 10px}
 .mirror-content{display:contents}
 .phone-progress{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;width:100%;align-items:center;color:var(--fg2)}
 .phone-progress span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

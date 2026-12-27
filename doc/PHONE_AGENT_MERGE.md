@@ -156,7 +156,7 @@ errand 的工具集同时扩展：
 
 目标：一个技能 = 一个目录或一个文件，格式兼容 Claude Code 的 `SKILL.md`，用户不用分「对话技能」和「手机技能」。
 
-- **加载**：保留 `skills/ai` 内置、`~/.loop/skills` 用户、插件带来的三个来源。YAML 手机技能（`skills/xhs/*.yaml`、`mine.*`）继续按现有 `Skill::load` 加载，但在列表和模型看到的目录里都用同一种条目，加 `kind: "prompt" | "phone"`。
+- **加载**：保留 `skills/conversation` 内置、`~/.loop/skills` 用户、插件带来的三个来源。YAML 手机技能（`skills/phone/xhs/*.yaml`、`mine.*`）继续按现有 `Skill::load` 加载，但在列表和模型看到的目录里都用同一种条目，加 `kind: "prompt" | "phone"`。
 - **关联**：`SKILL.md` 的 frontmatter 可选 `runs: <skill id>`，指向一个 YAML 手机技能，表示「做这类事时用它」；`use_skill` 把它连同参数说明一起返回。
 - **`use_skill` 返回值扩展**：`{ name, instructions, dir, files: [相对路径…], scripts: [相对路径…], tools, runs }`。模型据此知道 `references/xxx.md` 用 `files.read` 读，`scripts/xxx.py` 用 `shell` 跑，不必猜路径。
 - **工具名映射**：`allowed-tools` 里的 Claude Code 名字映射到 Loop 的工具：`Bash`→`shell`，`Read`/`Write`/`Edit`/`Glob`/`Grep`→`files.*`，`WebFetch`/`WebSearch`→`fetch_page`/`web_search`，`mcp__x__y` 原样。映射只决定「这个工具是否对本次对话可见」，不授予权限，权限仍走 §7。

@@ -41,7 +41,7 @@ import { withMetrics } from "../operations/research";
 
 test("后台复盘按需获得方法，离线计划只向模型提供只读工具", async () => {
   const usage = { inputTokens:{total:20,noCache:20,cacheRead:0,cacheWrite:0},outputTokens:{total:10,text:10,reasoning:0} };
-  const id="operations.performance-analysis";
+  const id="conversation.operations.performance-analysis";
   const model = new MockLanguageModelV4({doStream:[
     {stream:convertArrayToReadableStream([
       {type:"tool-call",toolCallId:"skill",toolName:"use_skill",input:JSON.stringify({id})},

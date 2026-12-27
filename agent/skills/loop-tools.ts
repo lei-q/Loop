@@ -670,7 +670,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
   };
 }
 
-/** A short label for a web tool call (they come from skills/ai, see web.ts). */
+/** A short label for a web tool call (they come from skills/conversation, see web.ts). */
 export function webStep(name: string, input: any): string | null {
   if (name === "web_search") return `搜索「${String(input?.query ?? "").slice(0, 30)}」`;
   if (name === "fetch_page") {

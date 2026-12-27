@@ -19,27 +19,29 @@ import { Mobile } from "./settings/Mobile";
 import { Feishu } from "./settings/Feishu";
 import { About } from "./settings/About";
 import { Icon, type IconName } from "../ui/icons";
+import { changeUserAvatar, useAccount, userAvatarSrc, UserAvatar } from "../ui/Account";
 import { SectionHead, Toggle } from "../ui/kit";
 
-/** The sections of 设置, in order. New kinds of things (MCP, 插件, Hook) get their own entry here. */
+/** The sections of 设置, grouped by the decision the user is making. */
 const TABS = [
-  { id: "home", label: "常用设置", icon: "home" },
-  { id: "billing", label: "账单与用量", icon: "billing" },
-  { id: "general", label: "自定义模型", icon: "model" },
-  { id: "skills", label: "技能", icon: "skills" },
-  { id: "mcp", label: "MCP", icon: "mcp" },
-  { id: "plugins", label: "插件", icon: "plugin" },
-  { id: "hooks", label: "Hook", icon: "hook" },
-  { id: "mobile", label: "手机遥控与配对", icon: "mobile" },
-  { id: "feishu", label: "飞书收录", icon: "link" },
-  { id: "env", label: "设备与云机", icon: "devices" },
-  { id: "cleanup", label: "记录清理", icon: "database" },
-  { id: "about", label: "关于", icon: "info" },
+  { id: "home", label: "个人与界面", icon: "home", group: "账户与界面" },
+  { id: "billing", label: "账号与用量", icon: "billing", group: "账户与界面" },
+  { id: "general", label: "模型与连接", icon: "model", group: "AI 工作区" },
+  { id: "skills", label: "技能", icon: "skills", group: "AI 工作区" },
+  { id: "mcp", label: "MCP 服务", icon: "mcp", group: "AI 工作区" },
+  { id: "plugins", label: "插件", icon: "plugin", group: "AI 工作区" },
+  { id: "hooks", label: "Hooks", icon: "hook", group: "AI 工作区" },
+  { id: "mobile", label: "手机遥控与配对", icon: "mobile", group: "手机与服务" },
+  { id: "env", label: "设备与云机", icon: "devices", group: "手机与服务" },
+  { id: "feishu", label: "飞书收录", icon: "link", group: "手机与服务" },
+  { id: "cleanup", label: "记录清理", icon: "database", group: "维护" },
+  { id: "about", label: "关于 LOOP", icon: "info", group: "维护" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 const KEY = "loop-set-tab";
 const visible = (id: TabId) => id !== "cleanup" || getTransport() === tauriTransport;
 const valid = (t?: string | null): t is TabId => TABS.some((x) => x.id === t && visible(x.id));
+const NAV_GROUPS = ["账户与界面", "AI 工作区", "手机与服务", "维护"] as const;
 
 /**
  * 设置: a list of sections on the left, the chosen one filling the rest. Models, cloud-phone keys,
@@ -51,6 +53,8 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
   const [cur, setCur] = useViewState<TabId>("settings",(valid(tab) ? tab : valid(localStorage.getItem(KEY)) ? (localStorage.getItem(KEY) as TabId) : "home"));
   const [reviewSkills, setReviewSkills] = useState(false);
   const [idleCount, setIdleCount] = useState(0);
+  const account = useAccount();
+  const [avatarVersion, setAvatarVersion] = useState(0);
   useEffect(() => {
     if (cur !== "home") return;
     let active = true;
@@ -61,7 +65,6 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
     return () => { active = false; };
   }, [cur]);
   const pick = (t: TabId, review = false) => { setReviewSkills(review); setCur(t); localStorage.setItem(KEY, t); };
-  const advanced = ["general","skills","mcp","plugins","hooks"];
   const entry = (t: typeof TABS[number]) => (
     <button key={t.id} className={cur === t.id ? "on" : ""} aria-current={cur === t.id ? "page" : undefined} onClick={() => pick(t.id)}>
       <span className="set-ni" aria-hidden><Icon name={t.icon as IconName} size={17} /></span>{t.label}
@@ -71,15 +74,38 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
     <div className="set">
       <nav className="set-nav" aria-label="设置分类">
         <h1 className="h1">设置</h1>
-        {TABS.filter(t=>visible(t.id) && !advanced.includes(t.id)).map(entry)}
-        <details key={String(advanced.includes(cur))} open={advanced.includes(cur)} className="set-more">
-          <summary>高级设置</summary>
-          {TABS.filter(t=>advanced.includes(t.id)).map(entry)}
-        </details>
+        {NAV_GROUPS.map(group => {
+          const items = TABS.filter(t => t.group === group && visible(t.id));
+          if (!items.length) return null;
+          const groupId = `settings-group-${group.replace(/\s+/g, "-")}`;
+          return <section className="set-group" key={group} aria-labelledby={groupId}>
+            <h2 id={groupId}>{group}</h2>
+            {items.map(entry)}
+          </section>;
+        })}
       </nav>
       <div className="set-main" key={cur}>
         {cur === "home" && <>
-          <SectionHead title="常用设置" />
+          <SectionHead title="个人与界面" />
+          <section className="card set-card user-profile-card" aria-labelledby="user-profile-title">
+            <h3 className="h4" id="user-profile-title">个人资料</h3>
+            <div className="user-profile-row">
+              <label className="user-avatar-pick" title="更换头像">
+                <UserAvatar key={avatarVersion} size={64} label={account?.displayName || account?.username || "你"} />
+                <span><Icon name="upload" size={14} />更换头像</span>
+                <input hidden type="file" accept="image/png,image/webp,image/jpeg" onChange={e => {
+                  const file = e.target.files?.[0];
+                  if (file) void changeUserAvatar(file).then(() => setAvatarVersion(v => v + 1)).catch(() => ctx.toast("头像保存失败", true));
+                  e.target.value = "";
+                }} />
+              </label>
+              <div className="user-profile-copy">
+                <b>{account?.displayName || account?.username || "本机用户"}</b>
+                <small>这个头像用于对话中的“你”和顶栏入口，只保存在本机。</small>
+                {userAvatarSrc() && <button className="plain" onClick={() => void changeUserAvatar().then(() => setAvatarVersion(v => v + 1))}>恢复默认头像</button>}
+              </div>
+            </div>
+          </section>
           <CodexRuntime />
           <ExperienceCard />
           <DiagnosticCard />

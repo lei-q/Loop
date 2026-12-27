@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { postRates } from "../../skills/platforms/xhs/scripts/metrics";
+import { postRates } from "../../skills/conversation/platforms/xhs/scripts/metrics";
 
 export const findingSchema = z.object({
   question: z.string().trim().min(1).max(180),

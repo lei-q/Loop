@@ -241,7 +241,7 @@ test("备用对话也按需加载工具，并记录真实累计用量", async ()
 test("对标研究按需加载，用当前账号话题取证并保存可复查判断", async () => {
   const core=createFauxCore({});
   const calls: unknown[]=[];
-  const id="operations.competitor-research";
+  const id="conversation.operations.competitor-research";
   core.setResponses([
     call("use_skill", { id }),
     call("skill_file", { id, path:"references/comparison.md" }),
@@ -256,7 +256,7 @@ test("对标研究按需加载，用当前账号话题取证并保存可复查�
 test("技能正文缺失时不开放参考文件，也不记录为已加载", async () => {
   const core = createFauxCore({});
   const calls: unknown[] = [];
-  const id = "operations.competitor-research";
+  const id = "conversation.operations.competitor-research";
   core.setResponses([
     call("use_skill", { id }),
     call("skill_file", { id, path: "references/comparison.md" }),
@@ -288,7 +288,7 @@ test("主对话直接研究并引用实际读过的公开来源",async()=>{
     globalThis.fetch = (async () => ({ok:true,url,headers:new Headers(),text:async()=>"公开摄影案例"})) as unknown as typeof fetch;
     const core=createFauxCore({});
     const calls:unknown[]=[];
-    const id="operations.competitor-research";
+    const id="conversation.operations.competitor-research";
     core.setResponses([
       call("fetch_page",{url}),
       call("save_research",{question:"同城案例",finding:"公开交付说明",scope:"摄影",counter:"只有一例",next:"核对作品",sources:[url],reviewDays:7}),
@@ -300,7 +300,7 @@ test("主对话直接研究并引用实际读过的公开来源",async()=>{
 });
 
 test("首轮预算包含内置手机执行说明和工具定义，技能目录、近期手机操作不会污染独立查询", async () => {
-  const md = await Bun.file(new URL("../../skills/ai/phone-execution/SKILL.md", import.meta.url)).text();
+  const md = await Bun.file(new URL("../../skills/conversation/execution/phone-execution/SKILL.md", import.meta.url)).text();
   const phonePolicy = md.split(/^---\s*$/m)[2].trim();
   expect(phonePolicy).toContain("完成标志");
   expect(phonePolicy.length).toBeLessThan(1000);
@@ -318,7 +318,7 @@ test("首轮预算包含内置手机执行说明和工具定义，技能目录�
     core.setResponses([fauxAssistantMessage("好")]);
     const request: ChatRequest = {
       ...base, phonePolicy, smaEnabled: true,
-      skillCatalog: [{ id: "operations.test", name: "运营方法", description: "测试目录".repeat(100) }],
+      skillCatalog: [{ id: "conversation.operations.test", name: "运营方法", description: "测试目录".repeat(100) }],
       messages: [{ role: "user", text: "去小红书搜早餐" }, { role: "loop", text: "已完成" }, { role: "user", text }],
     };
     const pi = await run(core, request, []);
@@ -332,7 +332,7 @@ test("首轮预算包含内置手机执行说明和工具定义，技能目录�
       expect(flow.initialTools).toContain(required);
       expect(flow.catalog).toEqual([]);
       const ids = flow.steps.map(step => step.id);
-      expect(ids.includes("phone-execution")).toBe(mode === "launch");
+      expect(ids.includes("conversation.execution.phone-execution")).toBe(mode === "launch");
       for (const other of ["flow", "xhs", "memory", "writing", "schedule", "receipt"]) expect(ids).not.toContain(other);
       if (mode !== "launch") expect(flow.initialTools).not.toContain("phone_task");
     }
@@ -369,7 +369,7 @@ test("按组补载向模型逐步提供工具，重叠请求不重复返回说�
   expect(calls).toMatchObject([["phone_screen", {}]]);
   const flow = r.trace.patches.flow;
   expect(flow.catalog).toEqual([]);
-  expect(flow.steps.filter(s => s.phase === "expanded").map(s => s.id)).toEqual(["schedule", "phone", "phone-execution"]);
+  expect(flow.steps.filter(s => s.phase === "expanded").map(s => s.id)).toEqual(["schedule", "phone", "conversation.execution.phone-execution"]);
   expect(JSON.stringify(r)).not.toContain(phonePolicy);
 });
 
@@ -385,7 +385,7 @@ test("复杂请求与正在续办的手机任务保留执行能力，切换话�
     const { flow } = r.trace.patches;
     expect(flow.mode).toBe("full");
     expect(flow.initialTools?.includes("phone_task")).toBe(phone);
-    expect(flow.steps.some(s => s.id === "phone-execution")).toBe(phone);
+    expect(flow.steps.some(s => s.id === "conversation.execution.phone-execution")).toBe(phone);
     if (!phone) {
       for (const id of ["memory", "account", "writing"]) expect(flow.steps.some(s => s.id === id)).toBe(false);
     }
@@ -413,9 +413,9 @@ test("旧版账号数据合计两种发布来源，缺少计数时不猜测，�
 });
 
 test("两条对话链路都读取内置澄清正文，参考按需提供，自动匹配不算用户选择", async () => {
-  const id = "prompt-clarifier";
+  const id = "conversation.general.prompt-clarifier";
   const path = "references/cases.md";
-  const file = await Bun.file(new URL("../../skills/general/prompt-clarifier/SKILL.md", import.meta.url)).text();
+  const file = await Bun.file(new URL("../../skills/conversation/general/prompt-clarifier/SKILL.md", import.meta.url)).text();
   const instructions = file.split(/^---\s*$/m)[2].trim();
   const skill = {id, name:"需求澄清", source:"builtin", tools:[], instructions, files:[path]};
   const req: ChatRequest = {...base, messages:[{role:"user",text:"请帮我把这段需求整理成可直接用的提示词"}],
@@ -443,7 +443,7 @@ test("两条对话链路都读取内置澄清正文，参考按需提供，自�
 });
 
 test("用户技能、普通消息、通知或附件中的提示词请求不会触发预读", async () => {
-  const id = "prompt-clarifier";
+  const id = "conversation.general.prompt-clarifier";
   for (const [text,source] of [
     ["帮我写一个提示词","user"],
     ["谢谢","builtin"],
@@ -459,8 +459,8 @@ test("用户技能、普通消息、通知或附件中的提示词请求不会�
 });
 
 test("共鸣诊断接标题制作时区分目录、实际加载和参考读取",async()=>{
-  const review="operations.resonance-review", titles="operations.title-cover-intro";
-  const ids = [review,titles,"execution.wechat-html"];
+  const review="conversation.operations.resonance-review", titles="conversation.operations.title-cover-intro";
+  const ids = [review,titles,"conversation.execution.wechat-html"];
   const catalog=ids.map(id=>({id,name:id,description:"按需加载",source:"builtin"}));
   const messages:ChatRequest["messages"]=[{role:"user",text:"先看看稿子哪里没共鸣，再按现有原话写标题和冷开场，不能补拍。"}];
   const core = createFauxCore({});
@@ -473,7 +473,7 @@ test("共鸣诊断接标题制作时区分目录、实际加载和参考读取",
   const calls:string[]=[];
   const r=await chatPi({} as never,{...base,messages,skillCatalog:catalog},"chat",async(name,input)=>{
     const {id,path}=input as {id:string;path?:string};
-    const root=new URL("../../skills/"+id.replace(".","/")+"/",import.meta.url);
+    const root=new URL("../../skills/"+id.replace(/^conversation\./, "conversation/").replaceAll(".","/")+"/",import.meta.url);
     calls.push(name+" "+id);
     if(name==="skill"){
       const md=await Bun.file(new URL("SKILL.md",root)).text();
@@ -490,12 +490,12 @@ test("共鸣诊断接标题制作时区分目录、实际加载和参考读取",
   const trace=r.trace!.patches.flow;
   expect(trace.steps.filter(s=>s.kind==="skill"&&s.status==="loaded").map(s=>s.id)).toEqual([review,titles]);
   expect(trace.steps.filter(s=>s.kind==="file").map(s=>s.id)).toEqual([review,titles]);
-  expect(trace.catalog).toContain("execution.wechat-html");
-  expect(trace.steps.some(s=>s.id==="execution.wechat-html")).toBe(false);
+  expect(trace.catalog).toContain("conversation.execution.wechat-html");
+  expect(trace.steps.some(s=>s.id==="conversation.execution.wechat-html")).toBe(false);
 });
 
 test("接续公众号排版的数量与风格选择时保留原方法",async()=>{
-  const id="execution.wechat-html";
+  const id="conversation.execution.wechat-html";
   const method={id,name:"公众号 HTML 排版",source:"builtin",description:"排版",tools:[],instructions:"按选择生成"};
   const req:ChatRequest={...base,skillCatalog:[method],messages:[
     {role:"user",text:"帮这篇公众号文章排版"},

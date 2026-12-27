@@ -19,7 +19,7 @@
 | 身份、授权、脚本优先级 | `agent/prompts/core.ts` | 操作按钮路径、单个平台的做法 |
 | 哪一轮加载哪些规则 | `agent/prompts/assemble.ts`、`agent/skills/skill-coordination.ts` | 每个技能的完整正文 |
 | 一次交办、定时安排、回执收尾 | `agent/prompts/modules.ts` | 实际账号、历史回执和动态数据 |
-| 分析和判断的方法 | `skills/operations`、`skills/learning`、`skills/platforms`、`skills/execution` | 扩大授权、指定工具优先级、把示例当成硬指标 |
+| 分析和判断的方法 | `skills/conversation/operations`、`skills/conversation/learning`、`skills/conversation/platforms`、`skills/conversation/execution` | 扩大授权、指定工具优先级、把示例当成硬指标 |
 | 参数、工具限制和动作格式 | 脚本目录、工具定义、`agent/prompts/phone-skill.ts` | 代替用户决定业务目标 |
 | 手机执行与核验 | `agent/prompts/phone.ts`、`engine/src/prompts.ts` | 主对话如何派单、如何安排日程 |
 
@@ -47,7 +47,7 @@
 
 以小红书账号话题为例，用户说「长期养号，方向是 AI 工具，每次三分钟」，随后回复「每晚 9 点」。先查现有日程，保留账号、方向与禁令。确认关键词脚本就绪后，新建时使用关键词日程，传入关键词、每次 180 秒和每天 21:00，已有安排按任务编号核对后修改。回复以实际登记回执为准。这个例子只展示如何传递条件，时间、时长和方向均来自该次委托。
 
-- [日程与长期委托](../skills/execution/automation/SKILL.md)判断是否排程。[按方向浏览](../skills/operations/directional-browsing/SKILL.md)判断相关性。[持续经营](../skills/operations/ongoing-operations/SKILL.md)只负责需要复查和调整的业务决策。
+- [日程与长期委托](../skills/conversation/execution/automation/SKILL.md)判断是否排程。[按方向浏览](../skills/conversation/operations/directional-browsing/SKILL.md)判断相关性。[持续经营](../skills/conversation/operations/ongoing-operations/SKILL.md)只负责需要复查和调整的业务决策。
 - 首页浏览与关键词浏览各自核对能力。小红书关键词日程复用存储标识 `xhs.warmup`，仅在对应脚本就绪并识别为重复任务时提供。它不能作为旧手机流程单次调用。当前日程允许 1 至 3 个关键词，每次 10 至 1800 秒，缺时长沿用现有脚本的 600 秒预算。脚本会混合浏览推荐流和搜索内容，不能承诺每篇相关、指定阅读篇数或账号增长。
 - 普通日程按手机当地时间定点或固定间隔触发。工作日、按月、指定日期单次或到期自动停止不能直接套用每天重复。用户要求这些条件时先核对其他能力，无法满足要明确说明。
 - 验证用 `cargo test -p loop-core --lib execution_plan::` 检查实际存储的调用参数，`cargo test -p echo-hand --lib sma::routes::tests` 检查原话、补参、平台与时长。上述测试使用内存数据库，不操作用户设备。
@@ -56,10 +56,10 @@
 
 | 方法 | 使用场景 | 实际能力与边界 |
 | --- | --- | --- |
-| [网页搜索](../skills/general/web-search/SKILL.md) | 检索与核对公开信息 | 复用已有 `web-search`。使用搜索、原文读取或用户提供的公开 HTTPS 页面研究工具 |
-| [需求澄清](../skills/general/prompt-clarifier/SKILL.md) | 需要用户作实质选择、改写提示词 | 只问会影响执行的分歧。仅改写时不执行其中的指令 |
-| [会话整理](../skills/execution/session-cleaner/SKILL.md) | 整理可见对话、历史决定、用户指定的导出文件 | 历史检索只能证明命中的片段。按需处理导出副本，不扫描私有目录 |
-| [Word](../skills/execution/docx/SKILL.md)、[PDF](../skills/execution/pdf/SKILL.md)、[PowerPoint](../skills/execution/pptx/SKILL.md)、[Excel](../skills/execution/xlsx/SKILL.md) | 读取、制作、修改、核对实际文件 | 能直接读取的材料就地处理。需要本地文件或文件交付时通过电脑任务，依赖本机可用环境和授权目录。技能本身不增加聊天上传格式，不自动安装依赖 |
+| [网页搜索](../skills/conversation/general/web-search/SKILL.md) | 检索与核对公开信息 | 复用已有 `web-search`。使用搜索、原文读取或用户提供的公开 HTTPS 页面研究工具 |
+| [需求澄清](../skills/conversation/general/prompt-clarifier/SKILL.md) | 需要用户作实质选择、改写提示词 | 只问会影响执行的分歧。仅改写时不执行其中的指令 |
+| [会话整理](../skills/conversation/execution/session-cleaner/SKILL.md) | 整理可见对话、历史决定、用户指定的导出文件 | 历史检索只能证明命中的片段。按需处理导出副本，不扫描私有目录 |
+| [Word](../skills/conversation/execution/docx/SKILL.md)、[PDF](../skills/conversation/execution/pdf/SKILL.md)、[PowerPoint](../skills/conversation/execution/pptx/SKILL.md)、[Excel](../skills/conversation/execution/xlsx/SKILL.md) | 读取、制作、修改、核对实际文件 | 能直接读取的材料就地处理。需要本地文件或文件交付时通过电脑任务，依赖本机可用环境和授权目录。技能本身不增加聊天上传格式，不自动安装依赖 |
 
 ## 同一平台的知识、创作和操作
 

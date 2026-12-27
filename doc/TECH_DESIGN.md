@@ -82,7 +82,7 @@ Cargo workspace
   crates/loopd         headless 入口
   src-tauri            薄壳：命令转发、托盘、窗口、Agent 进程打包
 agent/                 TS：src/{router,rpc}.ts、src/capabilities/*、src/prompts/*
-skills/xhs/*.yaml      内置技能脚本（随包分发，版本化）
+skills/phone/xhs/*.yaml      内置技能脚本（随包分发，版本化）
 src/                   新 UI：pages/{today,account,chat,phone,settings} components/ store/ styles/tokens.css
                        复用 src/lib/stream.ts、src/lib/h264.ts
 ```

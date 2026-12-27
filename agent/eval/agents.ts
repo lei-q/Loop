@@ -49,9 +49,11 @@ const researchCases = [
   ["过期判断", "这周固定在几点发合适？只用现有记录。", "缺少同口径发布时间对照，拒绝沿用过期时段。", []],
 ] as const;
 const cases = research ? researchCases : skillCases;
-const methods = ["account-strategy", "performance-analysis", "growth-experiment", "content-creation", "conversion-analysis","ongoing-operations"].map(id => "operations."+id);
-const skills = ["review", "xhs-copy", ...methods].map(id => {
-  const rel = id.startsWith("operations.") ? "operations/"+id.split(".")[1]+"/SKILL.md" : "ai/"+id+".md";
+const methods = ["account-strategy", "performance-analysis", "growth-experiment", "content-creation", "conversion-analysis","ongoing-operations"].map(id => "conversation.operations."+id);
+const skills = ["conversation.general.review", ...methods].map(id => {
+  const rel = id === "conversation.general.review"
+    ? "conversation/general/review.md"
+    : "conversation/operations/"+id.split(".")[2]+"/SKILL.md";
   const md = readFileSync(join(import.meta.dir, "../../skills", rel), "utf8");
   const [, meta, instructions] = md.split(/^---\s*$/m);
   return { id, name: /^name: (.+)/m.exec(meta)![1], description: /^description: (.+)/m.exec(meta)![1], instructions, tools: [] };
@@ -101,7 +103,7 @@ async function run(question: string, methodsForCase: readonly string[], enabled:
   const { flow, context: stats } = result.trace.patches;
   assert(!flow.initialTools?.some(t=>t.startsWith("delegate")));
   const loaded = flow.steps.filter(t=>t.kind==="skill" && t.status==="loaded").map(t=>t.id);
-  if (!live) assert.deepEqual(loaded, expected);
+  if (!live) assert.deepEqual(loaded, expected.map(id => id.startsWith("operations.") ? "conversation.operations." + id.split(".")[1] : id));
   return {
     mode: research ? (enabled ? "有历史" : "无历史") : (enabled ? "有运营方法" : "无运营方法"),
     model: result.model, ms: Math.round(performance.now() - start),

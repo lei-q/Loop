@@ -95,7 +95,7 @@ test("能力目录区分禁用、已提供未读取和已读取，不返回配�
   try{
     const file=(path:string,body:string)=>{const dir=join(root,...path.split("/").slice(0,-1));mkdirSync(dir,{recursive:true});writeFileSync(join(root,path),body)};
     const skill="---\nname: 样例\n---\nSECRET_TEXT";
-    file("skills/ai/builtin.md",skill);file("local/skills/sample/SKILL.md",skill);
+    file("skills/conversation/builtin.md",skill);file("local/skills/sample/SKILL.md",skill);
     file("local/plugins/plugin1/plugin.json",JSON.stringify({name:"plugin1"}));
     file("local/plugins/plugin1/skills/util.md",skill);
     file("local/settings.json",JSON.stringify({skills:{disabled:["user:sample"]},secret:"SECRET_KEY"}));

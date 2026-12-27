@@ -37,13 +37,13 @@ test("按回答 ID 读轨迹，旧数据只保留有限标识，参数及技能�
   db.exec("CREATE TABLE message(id TEXT,thread_id TEXT,role TEXT,refs TEXT);CREATE TABLE chat_trace(id INTEGER PRIMARY KEY,message_id TEXT,thread_id TEXT,tools TEXT,patches TEXT)");
   const saved:import("../../planner/skill-trace").SkillTrace={v:1,mode:"full",steps:[{kind:"tool",id:"get_account",status:"called"}]};
   for(const id of ["new","old","missing"]){
-    db.query("INSERT INTO message VALUES(?, 'a','loop',?)").run(id,JSON.stringify({tools:id==="old"?[{name:"use_skill",args:{id:"review",path:"secret"},result:"secret"}]:[]}));
+    db.query("INSERT INTO message VALUES(?, 'a','loop',?)").run(id,JSON.stringify({tools:id==="old"?[{name:"use_skill",args:{id:"conversation.general.review",path:"secret"},result:"secret"}]:[]}));
     if(id!=="missing")db.query("INSERT INTO chat_trace(message_id,thread_id,tools,patches) VALUES(?,'a',?,?)")
       .run(id,'[{"name":"use_skill","isError":false}]',id==="new"?JSON.stringify({flow:saved}):"{}");
   }
   const a=evidence(db,[1,2,3]);
   expect(a.get(1)).toEqual(saved);
-  expect(a.get(2)).toMatchObject({partial:true,steps:[{kind:"skill",id:"review",status:"called"}]});
+  expect(a.get(2)).toMatchObject({partial:true,steps:[{kind:"skill",id:"conversation.general.review",status:"called"}]});
   expect(JSON.stringify([...a])).not.toContain("secret");
   expect(a.has(3)).toBeFalse();db.close();
 });

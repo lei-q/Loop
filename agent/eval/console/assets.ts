@@ -20,12 +20,13 @@ export function publicAssets(root=resolve(import.meta.dir,"../../..")) {
       if(e.name.startsWith("."))continue;
       const id=prefix+"/"+e.name;
       const path=join(dir,e.name);
-      if(e.isDirectory()&&depth<2&&(depth===0||e.name==="references"))scan(path,id,depth+1);
-      if(!e.isFile()||!e.name.endsWith(".md")||(depth===1&&e.name!=="SKILL.md")||lstatSync(path).size>120000)continue;
-      add(id.startsWith("platforms/")?"平台知识":"Skill",id,readFileSync(path,"utf8"));
+      if(e.isDirectory()&&depth<5)scan(path,id,depth+1);
+      if(!e.isFile()||!e.name.endsWith(".md")||lstatSync(path).size>120000)continue;
+      add(id.startsWith("conversation/platforms/")?"平台知识":"Skill",id,readFileSync(path,"utf8"));
     }
   }
-  for(const k of ["ai","general","execution","operations","learning","platforms"])scan(join(base,k),k,0);
+  scan(join(base,"conversation"),"conversation",0);
+  scan(join(base,"phone"),"phone",0);
   return entries;
 }
 export const digest=(body:string)=>new Bun.CryptoHasher("sha256").update(body).digest("hex").slice(0,16);

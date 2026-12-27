@@ -143,6 +143,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .frame.chat-mode .cv { height: calc(100vh - 44px); }
 .frame.embedded-phone { grid-template-columns: var(--rail-width,76px) minmax(0,1fr) minmax(330px,390px); }
 .frame.embedded-phone .dock { display: none; }
+.frame.embedded-phone { background: var(--bg); }
 .rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0; border-right: 1px solid var(--line); }
 .rail .it { width: 60px; height: 60px; border-radius: 14px; display: grid; place-items: center; align-content: center; gap: 2px;
   color: var(--fg3); background: none; border: 0; cursor: pointer; position: relative; font-size: var(--text-xs); }
@@ -480,7 +481,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 /* Keep the full cloud picture visible. Unused space belongs to the themed screen. */
 .cloud-screen .webrtc-remote-view { object-fit: contain !important; }
 .pip { display: flex; flex-direction: column; overflow: hidden; height: 100%; background: var(--phone-panel); padding: 12px; }
-.pip.embedded { position: relative; border-left: 1px solid var(--line); padding: 16px; }
+.pip.embedded { position: relative; border-left: 1px solid var(--line); padding: 16px; background: var(--bg); }
 .pip.embedded .hd { margin-bottom: 12px; cursor: default; }
 .pip .pip-close { order: 1; }
 .pip .pip-pin[aria-pressed=true] { color: var(--mint); }
@@ -625,10 +626,16 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 
 /* 对话 (prototype .cv / .cl / .cc / .cr) */
 .cv { display: grid; grid-template-columns: 260px 1fr 300px; height: calc(100vh - 44px); }
+.cv.threads-collapsed { grid-template-columns: 64px 1fr 300px; }
 .cl { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .cl .lead { margin: 16px 14px 6px; padding: 14px; border-radius: 14px; background: var(--panel2); border: 1px solid var(--line2); display: flex; align-items: center; gap: 12px; }
 .cl .lead .ava { width: 36px; height: 36px; border-radius: 10px; background: var(--fg); color: var(--bg); display: grid; place-items: center; }
 .cl .lead .t1 { font-size: 14px; font-weight: 500; } .cl .lead .t2 { font-size: var(--text-xs); color: var(--fg3); }
+.cl .lead-copy { min-width: 0; flex: 1; }
+.thread-sidebar-toggle { flex: none; }
+.cv.threads-collapsed .cl .lead { margin: 12px 8px 6px; padding: 8px 6px; flex-direction: column; gap: 8px; }
+.cv.threads-collapsed .cl .lead-copy, .cv.threads-collapsed .cl-list { display: none; }
+.cv.threads-collapsed .cl .lead .ava { width: 32px; height: 32px; }
 .cl-list { flex: 1; padding: 4px 10px 16px; overflow: auto; }
 .gh2 { padding: 14px 8px 6px; font-size: var(--text-xs); color: var(--fg3); display: flex; align-items: center; }
 .thread-search { width: calc(100% - 20px); margin: 0 10px 7px; padding: 6px 9px; border-radius: 8px; font-size: var(--text-xs); }
@@ -669,6 +676,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .msg { display: flex; gap: 14px; max-width: 720px; }
 .msg .who { width: 30px; height: 30px; border-radius: 9px; flex: none; display: grid; place-items: center; font-size: var(--text-xs); font-weight: 600; }
 .msg.a .who { background: var(--fg); color: var(--bg); }
+.msg.u .who:has(.user-face) { background: transparent; }
 .msg .bb { font-size: 14px; line-height: 1.75; min-width: 0; flex: 1; }
 /* Replies read in the softer colour and what the reply marks with ** comes out in the full one, at weight 700: with the same colour and a font that has no real bold, bold and plain could not be told apart. */
 .msg.a .bb { color: var(--fg2); }
@@ -1141,7 +1149,7 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .pi2 .ids { display: flex; gap: 3px; margin-top: 6px; align-items: center; }
 .pi2 .ids .app-mark { display: block; border-radius: 4px; }
 .pi2 .ids .st { margin-left: 4px; }
-.pc { background: var(--phone-panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; padding: 20px 0; gap: 12px; overflow: auto; }
+.pc { background: var(--bg); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; padding: 20px 0; gap: 12px; overflow: auto; }
 .pc-h { display: flex; align-items: center; gap: 8px; font-size: var(--text-sm); color: var(--fg2); }
 .pc .acts { display: flex; gap: 8px; }
 .pc-ctl { width: 280px; display: grid; gap: 8px; flex: none; }
@@ -1339,6 +1347,8 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .acct-agree input { padding:0; min-height:0; margin:0 6px 0 0; vertical-align:middle; }
 .loop .loop-account-entry { display:inline-flex; gap:6px; align-items:center; padding:5px 10px; background:var(--panel2); border-radius:var(--radius-control); }
 .loop-account-entry span { max-width:9em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.user-face { display: inline-grid; place-items: center; flex: none; overflow: hidden; border-radius: 50%; background: var(--panel3); color: var(--fg); font-weight: 600; line-height: 1; }
+.user-face img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .acct-agree a { color: var(--fg); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .managed-key { display: flex; align-items: center; gap: 8px; font-size: var(--text-sm); color: var(--fg); padding: 7px 10px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--mint) 35%, var(--line)); background: color-mix(in srgb, var(--mint) 7%, transparent); }
 .managed-key .mono { margin-left: auto; font-size: var(--text-xs); }
@@ -1406,6 +1416,9 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .set-nav button.on { background: var(--panel2); color: var(--fg); }
 .set-ni { width: 20px; display: grid; place-items: center; color: var(--fg4); }
 .set-nav button.on .set-ni { color: var(--orange); }
+.set-group { display: grid; gap: 2px; }
+.set-group + .set-group { margin-top: 12px; }
+.set-group h2 { margin: 4px 12px 2px; color: var(--fg4); font-size: var(--text-xs); font-weight: 600; line-height: 1.4; }
 .set-main { min-width: 0; display: flex; flex-direction: column; gap: var(--content-gap); }
 .set-hd { display: flex; align-items: center; gap: var(--column-gap); flex-wrap: wrap; }
 .set-ht { flex: 1 1 280px; min-width: 0; }
@@ -1427,6 +1440,14 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .learning-feedback select.input { width: auto; max-width: 100%; }
 .learning-feedback .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .set-card small, .account-distribute-entry small { display: block; margin-top: 3px; color: var(--fg3); font-size: 12px; }
+.user-profile-row { display: flex; align-items: center; gap: 14px; }
+.user-avatar-pick { display: grid; justify-items: center; gap: 5px; flex: none; cursor: pointer; color: var(--fg2); font-size: var(--text-xs); }
+.user-avatar-pick > span { display: inline-flex; align-items: center; gap: 4px; }
+.user-avatar-pick:hover { color: var(--fg); }
+.user-profile-copy { min-width: 0; display: grid; gap: 3px; }
+.user-profile-copy b { font-size: var(--text-body); }
+.user-profile-copy small { margin-top: 0; }
+.user-profile-copy .plain { justify-self: start; margin-top: 3px; color: var(--fg3); font-size: var(--text-xs); }
 .account-distribute-entry { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .account-distribute-entry small { flex: 1 1 100%; }
 .today-summary-strip { display: grid; grid-template-columns: repeat(4, minmax(100px, 1fr)); gap: 8px; margin: 8px 0 12px; }

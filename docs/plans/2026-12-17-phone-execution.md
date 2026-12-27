@@ -11,8 +11,8 @@
 ---
 
 ### Task 1: 养号选择与执行
-- Test: `crates/loop-core/src/runtime/tests.rs`；载入 `skills/xhs/warmup.yaml`，固定概率，构造长点赞描述，断言 `assert!(matches!(out, Outcome::Done { .. }))` 且没有误点。
-- Run: `cargo test -p loop-core warmup`，先观察拒绝，再修改 `skills/xhs/warmup.yaml`、`crates/loop-core/src/runtime/mod.rs`，只让明确启用的笔记点赞走授权，误命中跳过，搜索按实际能力描述。
+- Test: `crates/loop-core/src/runtime/tests.rs`；载入 `skills/phone/xhs/warmup.yaml`，固定概率，构造长点赞描述，断言 `assert!(matches!(out, Outcome::Done { .. }))` 且没有误点。
+- Run: `cargo test -p loop-core warmup`，先观察拒绝，再修改 `skills/phone/xhs/warmup.yaml`、`crates/loop-core/src/runtime/mod.rs`，只让明确启用的笔记点赞走授权，误命中跳过，搜索按实际能力描述。
 - 重跑，核对无关注或评论，回归既有信任策略。
 
 ### Task 2: 直接派单

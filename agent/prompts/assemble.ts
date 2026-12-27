@@ -40,7 +40,7 @@ function guidance(req: ChatRequest): Part[] {
   const picked = req.aiSkills ?? [];
   const parts: Part[] = skillCoordination(req);
   if (!req.wake) {
-    parts.unshift({ id: "social-operations", text: inlineGuidance(req), source:"agent/operations/social-operations.ts" });
+    parts.unshift({ id: "social-operations", text: inlineGuidance(req), source:"agent/operations/social-conversation.operations.ts" });
   }
   if (picked.length) {
     if (picked.some(k => !k.automatic)) parts.push({ id: "selection", text: selectionNote });
@@ -70,7 +70,7 @@ function matching(req: ChatRequest, reasons: Map<Capability,string>): Set<Capabi
   if (req.wake || matches("writing", /文案|写|稿|笔记|发帖|发布|文章|文档|标题|选题/)) ids.add("writing");
   if (req.wake?.completed?.length || matches("research", /研究|同行|对标|竞品|运营|涨粉|获客|增长|策略|规划|经营|目标|复盘|养号|https:|网页/)) ids.add("research");
   const scheduling = !!req.sma?.repeating || matches("schedule", scheduleIntent) || matches("schedule", /计划|运营/) ||
-    !!req.aiSkills?.some(k => k.id === "execution.automation");
+    !!req.aiSkills?.some(k => k.id === "conversation.execution.automation");
   if (scheduling) ids.add("schedule");
   if (req.plan?.trim() || req.goalMode || req.wake || scheduling ||
       matches("plan", /先.+再|然后|并且|分别|批量|多平台|任务清单|待办清单|分步|逐项|\bto[ -]?do\b/im) ||
@@ -80,7 +80,7 @@ function matching(req: ChatRequest, reasons: Map<Capability,string>): Set<Capabi
       (currentTarget === undefined && matches("xhs", /小红书|运营空间|内容表现|xhs/i))) ids.add("xhs");
   const ongoing = req.latestTask && !["done", "failed", "stopped"].includes(req.latestTask.status);
   const resume = followUp && req.messages.slice(-4).some(m => m.calls?.some(c => /^(phone_|run_skill|run_sma)/.test(c.name)));
-  const phoneSkill = req.aiSkills?.some(k => isAccountSkill(k.id) || k.id === "phone-execution" || k.id === "execution.phone-operation");
+  const phoneSkill = req.aiSkills?.some(k => isAccountSkill(k.id) || k.id === "conversation.execution.phone-execution" || k.id === "conversation.execution.phone-operation");
   if (req.wake || ongoing || resume || phoneSkill || req.plan?.trim() || req.sma || req.mentions?.some(m => m.kind === "phone") ||
       phoneTarget(latest, req.phones?.flatMap(p => p.apps ?? [])) !== undefined ||
       matches("phone", /手机|屏幕|当前页面|app\b|打开|启动|接管|交还|发布|发给|发一|发到|私信|发送|下单|搜索|刷视频|养号|评论|点赞|关注|微信|淘宝|美团|采集|同步|流程|接着做|继续|停下|别发/i)) {
@@ -129,8 +129,8 @@ export function assemble(req: ChatRequest, mode: Mode, pi: boolean, catalog = ""
   if (mode === "full") parts.push(part("reply"));
   if (req.goalMode) parts.push({ id: "goalMode", text: goalMode });
   if (!closing && req.fullAccess) parts.push({ id: "fullAccess", text: fullAccess });
-  if (!closing && req.phonePolicy && !req.aiSkills?.some(k => k.id === "phone-execution")) {
-    stage({ id: "phone-execution", text: req.phonePolicy }, "phone", phone);
+  if (!closing && req.phonePolicy && !req.aiSkills?.some(k => k.id === "conversation.execution.phone-execution")) {
+    stage({ id: "conversation.execution.phone-execution", text: req.phonePolicy }, "phone", phone);
   }
   if (!preview && mode === "full") {
     parts.push({ id: "expand", text: expandNote });
@@ -151,7 +151,7 @@ export function assemble(req: ChatRequest, mode: Mode, pi: boolean, catalog = ""
   }
   // Resolve only our identified templates. User skills can have the same ID.
   for (const item of [...parts, ...pending]) {
-    if (!item.selected && item.id !== "catalog" && item.id !== "phone-execution")
+    if (!item.selected && item.id !== "catalog" && item.id !== "conversation.execution.phone-execution")
       item.text = livePrompt(item.id, item.text);
   }
   return {

@@ -63,9 +63,9 @@ def test(p,url,root):
         click("确认发布到本机仓库")
         expect(button("确认发布到本机仓库")).to_have_count(0,timeout=15000)
     release(True)
-    path=root/"skills/learning/test-lifecycle/SKILL.md"
+    path=root/"skills/conversation/learning/test-lifecycle/SKILL.md"
     original=path.read_bytes()
-    sid="learning.test-lifecycle"
+    sid="conversation.learning.test-lifecycle"
     click("停用本机")
     expect(button("启用本机")).to_be_visible()
     def disabled():

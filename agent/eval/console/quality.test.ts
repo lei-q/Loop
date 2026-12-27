@@ -64,8 +64,8 @@ test("不同样本量下按版本比较比率，无样本不判定为好转",()=
 test("版本候选只来自内置目录，验证依据必填，回滚保留完整历史",()=>{
   const items=publicAssets();
   expect(items.some(x=>x.id==="prompt/identity")).toBeTrue();
-  expect(items.some(x=>x.id==="platforms/douyin/references/platform-rules.md")).toBeTrue();
-  const base=items.find(x=>x.id==="execution/video-production/SKILL.md")!;
+  expect(items.some(x=>x.id==="conversation/platforms/douyin/references/platform-rules.md")).toBeTrue();
+  const base=items.find(x=>x.id==="conversation/execution/video-production/SKILL.md")!;
   const s=fresh("qa");
   const change={type:"asset",id:base.id,parent:base.rev,body:base.body+"\n修改",reason:"观察到重复问题",checks:"拒绝缺少产物",author:"qa"};
   expect(()=>update(s,{...change,id:"../private"},"qa")).toThrow();

@@ -6,7 +6,7 @@ import { setHostWriter } from "./host";
 import { observer, excerpt } from "../planner/live-trace";
 import type { TraceEvent } from "../../shared/live-trace";
 
-const skill = "operations.test";
+const skill = "conversation.operations.test";
 const req = (): ChatRequest => ({
   messages: [{ role: "user", text: "测试内容" }],
   context: "  · [偏好·你说的·今天] 隐私内容（id secret-12）",

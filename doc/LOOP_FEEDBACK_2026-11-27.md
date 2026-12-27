@@ -60,7 +60,7 @@
 ## 验证
 
 - `cargo test -p loop-core`：216 通过（新增：日历整周展开、被挤下线识别、模板 `default:`）。
-- `loopd check skills/xhs/*.yaml`：5 个内置技能全部通过。
+- `loopd check skills/phone/xhs/*.yaml`：5 个内置技能全部通过。
 - `agent`：`bun test` 92 通过（新增 `explainError` 3 个）；`bun run typecheck` 通过。
 - 前端：`tsc --noEmit` 通过；用 `/?mock` 开发模式在浏览器里核对了：「/ 技能」快点（196）、待回复消息对齐（216）、画中画放大 / 拖动（223）、「日程」按钮（199）。
 - **没有验证**：黑屏提示层（195/220，mock 没有视频帧）；203 为什么原先没被拦住；225 在真机上的新卡片；215 的最终观感；221 的网关侧原因；211 模型是否真的会调大参数。

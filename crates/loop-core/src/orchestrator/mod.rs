@@ -1232,13 +1232,17 @@ fn only_echoes(result: &Value, params: &Value) -> bool {
 }
 
 /// Where a skill's file is: 示范的 / 存下来的 (`mine.*`) in the user's folder, the rest in `dir`
-/// (`xhs.read_stats` → `<dir>/xhs/read_stats/SKILL.md`).
+/// (`xhs.read_stats` → `<dir>/phone/xhs/read_stats/SKILL.md`).
 pub fn skill_path(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
     let (app, name) = id.split_once('.').unwrap_or(("", id));
     if let Some(path) = crate::teach::user_skill_path(id) {
         return path;
     }
-    let folder = dir.join(app);
+    let folder = if crate::social::platform_ids().any(|platform| app == platform) {
+        dir.join("phone").join(app)
+    } else {
+        dir.join(app)
+    };
     let prompt = folder.join(name).join("SKILL.md");
     if crate::social::platform_ids().any(|platform| app == platform) && prompt.is_file() {
         return prompt;

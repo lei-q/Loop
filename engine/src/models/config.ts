@@ -2,6 +2,13 @@ import { readFileSync } from "node:fs";
 import type { ModelRole } from "./client.ts";
 
 /**
+ * SMA routes are carried through the same host handshake so the SMA bridge can
+ * use the user's selected models. The phone engine never resolves these roles
+ * itself, but it must accept and ignore them when validating the host payload.
+ */
+export type SmaModelRole = "sma_text" | "sma_vision" | "sma_image";
+
+/**
  * 模型配置（第 10 问：模型与 API Key 由用户自己配置）。
  * 存放在本地配置文件 models.local.json（不进版本库）；API Key 只在内存里使用，不写入轨迹、日志或文档。
  *
@@ -44,12 +51,12 @@ export interface ModelsConfig {
   consent: { screenshots: boolean; uiTree: boolean; acknowledgedAt: string };
   endpoints: Record<string, EndpointConfig>;
   /** 按角色配置；没配的角色使用 default。 */
-  roles: Partial<Record<ModelRole | "default", RoleConfig>>;
+  roles: Partial<Record<ModelRole | SmaModelRole | "default", RoleConfig>>;
 }
 
 export class ModelConfigError extends Error {}
 
-const ROLES: readonly (ModelRole | "default")[] = ["default", "execution_decision", "advisor", "fallback", "page_recognition", "guard_judgment", "learning", "judging", "evolution"];
+const ROLES: readonly (ModelRole | SmaModelRole | "default")[] = ["default", "execution_decision", "advisor", "fallback", "page_recognition", "guard_judgment", "learning", "judging", "evolution", "sma_text", "sma_vision", "sma_image"];
 
 /** 校验配置；任何问题都抛 ModelConfigError，消息里不包含 API Key。 */
 export function parseModelsConfig(raw: unknown): ModelsConfig {
@@ -84,7 +91,7 @@ export function parseModelsConfig(raw: unknown): ModelsConfig {
     const endpoint = str(r["endpoint"], `roles.${name}.endpoint`);
     if (!endpoints[endpoint]) throw new ModelConfigError(`roles.${name}.endpoint 指向不存在的接口 ${endpoint}`);
     const price = r["price"] === undefined ? undefined : obj(r["price"], `roles.${name}.price`);
-    roles[name as ModelRole] = {
+    roles[name as ModelRole | SmaModelRole] = {
       endpoint,
       model: str(r["model"], `roles.${name}.model`),
       vision: r["vision"] === undefined ? false : bool(r["vision"], `roles.${name}.vision`),

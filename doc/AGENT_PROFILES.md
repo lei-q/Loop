@@ -30,7 +30,7 @@ LOOP 在一段对话中只使用一个决策主体。主对话理解用户的决
 ## 状态与持续经营
 
 - 当前用户、账号、项目和手机操作经验分开保存。任务回执留在原话题，包含任务编号、对象、状态、时间和截短的证据。只把有依据的长期偏好和事实写入对应记忆。账号研究记录假设、反例、适用条件与下次复核时间。
-- 首次咨询长期方案只交付方案。明确委托或有效计划到期时，按需使用 [持续经营](../skills/operations/ongoing-operations/SKILL.md)。主对话和后台复盘共用 operatingPlan 投影，读取目标、版本、基线、节奏、上次采集和下次检查。计划暂停、账号变化或目标不符时不沿旧计划继续。
+- 首次咨询长期方案只交付方案。明确委托或有效计划到期时，按需使用 [持续经营](../skills/conversation/operations/ongoing-operations/SKILL.md)。主对话和后台复盘共用 operatingPlan 投影，读取目标、版本、基线、节奏、上次采集和下次检查。计划暂停、账号变化或目标不符时不沿旧计划继续。
 - 复盘由现有的计划和研究队列触发。可用工具限于方法、参考资料和获准的研究能力。到期前检查计划，保存前复核版本和证据。读取经营技能不创建日程，不代表已获发布许可。
 - 多次验证的操作路径沿用引擎候选技能、试用、版本和回滚机制。运营方法的改进先保留在本账号的待验证研究中。单条反馈不改写通用技能。
 - 同一轮同一工具和相同参数的登记复用原回执。其他回合、不同目标或换一种工具时仍要核对原始状态。最后一次自动唤醒不再开放启动工作的工具或安排动作。
@@ -39,15 +39,15 @@ LOOP 在一段对话中只使用一个决策主体。主对话理解用户的决
 
 平台技能只维护平台差异。小红书、抖音、快手、微博和 B 站的 references 统一使用 content-format.md、distribution.md、metrics.md、platform-rules.md 和 publishing.md。涉及当期政策或数值时查官方来源和适用日期，平台文件只列查证项。账号特有的假设留在该账号的研究中。
 
-用户纠正或反馈重复出现时，按需读 [方法改进](../skills/learning/skill-improvement/SKILL.md)。主对话只带入同话题最近一次电脑任务的在途信息或已核验的成片元数据，新任务会取代旧记录。复盘成片时 save_research 可引用本话题的 computer_ 编号和其他独立样本。宿主核对账号、话题、状态、终态视频回执和附加来源，仅生成规格标签。记录不自动升级为公共规则。自动唤醒只凭视频完成通知不能写入研究或启动试验。
+用户纠正或反馈重复出现时，按需读 [方法改进](../skills/conversation/learning/skill-improvement/SKILL.md)。主对话只带入同话题最近一次电脑任务的在途信息或已核验的成片元数据，新任务会取代旧记录。复盘成片时 save_research 可引用本话题的 computer_ 编号和其他独立样本。宿主核对账号、话题、状态、终态视频回执和附加来源，仅生成规格标签。记录不自动升级为公共规则。自动唤醒只凭视频完成通知不能写入研究或启动试验。
 
 ## 电脑能力和交付视频
 
 - about_loop 说明产品能力。inspect_capabilities 核对本机的 Codex 安装、电脑模型配置和媒体工具版本，scope=all 还汇总手机、流程和 MCP 开放范围。设定就绪不证明凭据有效，版本探测不证明任务能完成。扩展媒体工具时维护固定的检测命令、用途和调用入口，不运行技能提交的自定义探测命令。
-- [视频制作](../skills/execution/video-production/SKILL.md) 指导主对话通过 computer_task 提交 video=true。只要脚本或分镜就停在文字交付。电脑任务沿用 LOOP 托管的 Codex 和独立 CODEX_HOME。只读任务、普通任务都不提供渲染工具。
+- [视频制作](../skills/conversation/execution/video-production/SKILL.md) 指导主对话通过 computer_task 提交 video=true。只要脚本或分镜就停在文字交付。电脑任务沿用 LOOP 托管的 Codex 和独立 CODEX_HOME。只读任务、普通任务都不提供渲染工具。
 - 在系统 PATH 提供 MotionHarness CLI、FFmpeg 和 FFprobe。Windows 支持 npm 全局安装的 CLI 和配套媒体程序。检测到这些工具后，可写视频任务可按页用 motion_guide 读取 mh skill。render_motion 在宿主独立临时目录用固定场景模板渲染结构化文字分镜。模型只能传有限的分镜数据，不接受外部脚本、路径或任意命令。导出到任务目录下的新工程，保留 mh.json、src/scene.js、package.json 和 output.mp4。
 - 直接渲染支持横竖或方形无声文字动效，24 帧每秒，至多 16 幕、总计 120 秒。素材剪辑和自定义画面由 Codex 按原沙箱权限另行制作，交付到任务目录根部的 output.mp4。验收检查本轮新文件、尺寸、时长与完整解码。画面内容、素材使用范围和实际业务效果需另外核实。
-- [Shouzhuo SFX](../skills/execution/shouzhuo-sfx/SKILL.md) 随 LOOP 分发，来源为 [上游 ef09345](https://github.com/Shouzhuo03/Shouzhuo-SFX-skill/tree/ef093457066554da4afbbdcc1d3f03b925de54ac/shouzhuo-sfx)，保留 MIT 许可。LOOP 补充了任务说明，合片按视频时长补齐或裁剪音频，避免原声混音时无限补静音。技能启用时，桌面端只向可写视频任务传入内置目录。Codex 在原任务权限下运行 Python 3.9+，合片需 PATH 中的 FFmpeg 和 FFprobe，无需 MotionHarness。静音或只留原声时跳过。
+- [Shouzhuo SFX](../skills/conversation/execution/shouzhuo-sfx/SKILL.md) 随 LOOP 分发，来源为 [上游 ef09345](https://github.com/Shouzhuo03/Shouzhuo-SFX-skill/tree/ef093457066554da4afbbdcc1d3f03b925de54ac/shouzhuo-sfx)，保留 MIT 许可。LOOP 补充了任务说明，合片按视频时长补齐或裁剪音频，避免原声混音时无限补静音。技能启用时，桌面端只向可写视频任务传入内置目录。Codex 在原任务权限下运行 Python 3.9+，合片需 PATH 中的 FFmpeg 和 FFprobe，无需 MotionHarness。静音或只留原声时跳过。
 - 固定时间轴的关键动作按实际切点生成音效，保留 actions.json、sfx.wav 和 sfx.cues.json。默认混入首条原声，多轨需求需另行处理。根目录新导出的 output.mp4 优先于无声底片，回执保留原动效工程。验收解码首条视频流及存在的首条音轨，`hasAudio` 仅表示存在音轨，音效对齐和听感需另查。
 - 在 agent 目录执行 `bun eval/video-smoke.ts <托管的 Codex 可执行文件路径>`。需要本机 127.0.0.1 的 8080 端口空闲。脚本使用隔离的临时 Codex 配置和模拟模型响应，运行真实 app-server、读取指南、渲染和验收，再检查无新文件的失败分支。加 `--sfx` 会在测试中模拟对固定合成命令的单次授权，验证动作时间表、合片音轨与工程路径。样片和工程保存在 agent/dist/video-smoke-* 中。
 

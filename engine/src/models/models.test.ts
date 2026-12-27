@@ -86,6 +86,19 @@ describe("模型配置", () => {
       assert.ok(!e.message.includes(KEY));
     }
   });
+
+  test("接受宿主随握手附带的 SMA 专用路由", () => {
+    const c = parseModelsConfig(rawConfig({
+      roles: {
+        sma_text: { endpoint: "main", model: "text-model" },
+        sma_vision: { endpoint: "main", model: "vision-model", vision: true },
+        sma_image: { endpoint: "main", model: "image-model" },
+      },
+    }));
+    assert.equal(c.roles.sma_text?.model, "text-model");
+    assert.equal(c.roles.sma_vision?.vision, true);
+    assert.equal(c.roles.sma_image?.model, "image-model");
+  });
 });
 
 describe("pi-ai 本地假端点", () => {
