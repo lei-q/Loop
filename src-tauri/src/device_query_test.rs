@@ -692,6 +692,10 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
                 let nodes = after.tree.context("无法独立读取搜索结果")?.nodes;
                 ensure!(nodes.iter().any(|n| n.text == term && n.bounds.top < 360));
                 ensure!(nodes.iter().any(|n| n.text == "综合" && n.selected));
+                if term == "咖啡" {
+                    let same = send(goal).await?;
+                    ensure!(same.steps.is_empty(), "同词已在综合结果页，不能重复输入或搜索");
+                }
                 if matches!(term, "露营" | "狗狗") {
                     ensure!(!task.steps.is_empty(), "不同关键词必须有新动作");
                 }
@@ -710,8 +714,12 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
         }
         let before = device.observe(loop_device::device::ObserveMode::Tree).await;
         ensure!(before.is_in_foreground("com.xingin.xhs") && before.foreground.as_deref().is_some_and(|s| s.ends_with(".IndexActivityV2")), "请使用小红书首页测试手势");
-        let swiped = send("向上滑一次").await?;
-        ensure!(swiped.steps.len() == 1 && swiped.result.unwrap().contains("滑动一次"));
+        let samples = std::env::var("LOOP_SWIPE_SAMPLES").unwrap_or_else(|_| "1".into()).parse::<usize>()?;
+        ensure!((1..=30).contains(&samples));
+        for _ in 0..samples {
+            let swiped = send("向上滑一次").await?;
+            ensure!(swiped.steps.len() == 1 && swiped.result.unwrap().contains("滑动一次"));
+        }
         let home = send("回到手机桌面").await?;
         ensure!(home.steps.len() == 1);
         Ok(())

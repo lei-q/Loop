@@ -32,6 +32,17 @@ test("结果页可保留输入焦点，搜索历史、无卡片和漏输入均�
   const tap = { ...typed, primitive: "act.tap", label: "搜索", args: {} };
   assert.equal(searchComplete(request, frame, [tap]), false);
   assert.equal(searchComplete(request, frame, [typed, tap]), true);
+  const simple = searchStop("在抖音搜狗狗", dy)!;
+  assert.equal(searchComplete(simple, frame, []), true, "同词已在结果页可直接核验");
+  assert.equal(searchComplete(simple, frame, [typed]), false, "输入后仍有旧卡片，尚未搜索");
+  const history = [{ ...typed, primitive: "act.clear_input" }, { ...tap, label: "狗狗" }];
+  assert.equal(searchComplete(simple, frame, history), true);
+  assert.equal(searchComplete(request, frame, history), false);
+  assert.equal(searchComplete(simple, { ...frame, popupDismiss: { x: 50, y: 50, button: "取消", why: "弹窗" } }, []), false);
+  const editor: Observation = { ...frame, rankedScreen: undefined, elements: [...frame.elements!,
+    { ...frame.elements![1]!, text: "搜索", bounds: [580, 40, 680, 100] }] };
+  assert.equal(searchStep(request, editor, [typed], true)?.args.searchSubmit, true);
+  assert.equal(searchStep(request, editor, [typed, tap, { ...tap, primitive: "act.wait" }], true), undefined);
   assert.equal(searchComplete(request, { ...frame, rankedScreen: undefined }, [typed, tap]), false);
   const single: Observation = { ...frame, rankedScreen: undefined, elements: [...frame.elements!,
     { ...frame.elements![1]!, resourceId: "app:id/tv_user_name", text: "作者", bounds: [60, 240, 320, 300] },

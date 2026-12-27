@@ -106,13 +106,14 @@ fn plan(req: &Value) -> Option<Value> {
     let id = phone["id"].as_str()?;
     if let Some(parts) = SEARCH.captures(text) {
         let keyword = parts.iter().skip(2).flatten().next()?.as_str();
+        let lower = keyword.to_ascii_lowercase();
         if keyword.trim().is_empty()
             || keyword.trim() != keyword
             || keyword.chars().count() > 100
             || keyword.chars().any(char::is_control)
             || keyword.contains("://")
-            || keyword.contains("xhslink.com")
-            || keyword.contains("xiaohongshu.com")
+            || lower.contains("xhslink.com")
+            || lower.contains("xiaohongshu.com")
             || (parts.get(5).is_some() && MORE_ACTIONS.is_match(keyword))
         {
             return None;
@@ -194,6 +195,7 @@ mod tests {
         );
         assert!(plan(&input("在抖音搜猫咪再打开第一条")).is_none());
         assert!(plan(&input("在抖音搜猫咪，整理前五个视频")).is_none());
+        assert!(plan(&input("小红书搜「XHSLINK.COM/a」")).is_none());
         for text in [
             "不要上滑一次",
             "向下滑两次",

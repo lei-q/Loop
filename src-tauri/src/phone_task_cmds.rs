@@ -292,6 +292,17 @@ async fn drive_with_engine(
     let ran: anyhow::Result<()> = async {
         let app = match start.app.as_deref().filter(|p| !p.is_empty()) {
             Some(package) => package.to_owned(),
+            None if instant => {
+                // The device is already awake and reserved. Only identify the app
+                // here. The engine checks the foreground again with its first tree.
+                let device = Device::new(gw.serial(), engine.mirrors.clone());
+                let foreground = tokio::select! {
+                    biased;
+                    _ = gw.takeover().interrupted() => anyhow::bail!("手机已接管或连接已变化，请重新发出指令"),
+                    result = device.foreground() => result?,
+                };
+                current_app(foreground.as_deref().and_then(|s| s.split_once('/')).map(|(pkg, _)| pkg))?.to_owned()
+            }
             None => {
                 let obs = gw.observe(ObserveMode::Tree).await.map_err(|e| anyhow::anyhow!("{e}"))?;
                 current_app(obs.foreground_package())?.to_owned()

@@ -52,21 +52,35 @@ export function hasSearchResults(obs: Observation, goal: SearchStop): boolean {
     e.bounds[1] >= author.bounds[3] && e.bounds[2] - e.bounds[0] > obs.screen!.width / 2);
 }
 
-export function searchComplete(goal: SearchStop, obs: Observation, trail: TrailStep[]): boolean {
-  if (!hasSearchResults(obs, goal)) return false;
-  if (!goal.requireInput) return true;
+/** After editing, the previous cards can persist underneath the new keyword. */
+function searchProgress(goal: SearchStop, trail: TrailStep[]) {
+  let edited = false;
   let typed = false;
   let submitted = false;
   for (const step of trail) {
     if (!step.ok) continue;
     if (step.primitive === "act.input" || step.primitive === "act.clear_input") {
+      edited = true;
       typed = step.primitive === "act.input" && step.args.text === goal.keyword;
       submitted = false;
-    } else if (typed && ((step.primitive === "act.tap" && step.label === "搜索") || (step.primitive === "act.key" && step.args.key === "ENTER"))) {
+    } else if (step.primitive === "act.deeplink" && step.args.destination === "search_results") {
+      typed = false;
+      submitted = step.args.keyword === goal.keyword;
+    } else if (step.primitive === "act.tap" && step.label === goal.keyword && !goal.requireInput) {
+      // A history suggestion can submit the exact keyword without typing.
+      submitted = true;
+    } else if (step.args.searchSubmit || (typed && ((step.primitive === "act.tap" && step.label === "搜索") ||
+        (step.primitive === "act.key" && step.args.key === "ENTER")))) {
       submitted = true;
     }
   }
-  return submitted;
+  return { edited, typed, submitted };
+}
+
+export function searchComplete(goal: SearchStop, obs: Observation, trail: TrailStep[]): boolean {
+  if (!hasSearchResults(obs, goal)) return false;
+  const { edited, typed, submitted } = searchProgress(goal, trail);
+  return goal.requireInput ? typed && submitted : !edited || submitted;
 }
 
 /** Derive the next step from live controls. Yield to the normal planner on any mismatch. */
@@ -77,16 +91,14 @@ export function searchStep(goal: SearchStop, obs: Observation, trail: TrailStep[
   const simple = (primitive: string, args: Record<string, unknown>): PlannedAction => ({
     primitive, args, channel: "L0", target: null, targetKey: null, inverse: null,
   });
-  const submitted = trail.some(s => s.ok && (s.primitive === "act.deeplink" && s.args.destination === "search_results" || s.args.searchSubmit));
-  // If a model already submitted a search, do not issue another press during a transition.
-  if (trail.some(s => s.ok && s.primitive === "act.input") && last?.ok && last.primitive === "act.tap" && last.label === "搜索") return;
+  const { submitted, typed } = searchProgress(goal, trail);
   if (submitted || (last && !last.ok && last.primitive !== "act.deeplink")) return;
   if (trail.some(s => s.ok && !["act.launch", "act.wait", "act.deeplink", "act.input", "act.clear_input"].includes(s.primitive)
     && !(s.primitive === "act.tap" && s.label === "搜索"))) return;
   const field = nodes.filter(e => e.editable && e.focused && e.enabled !== false && e.bounds[1] < obs.screen!.height / 5);
   if (searchPage(obs, goal) && obs.inputFocused && field.length === 1 && !obs.rankedScreen) {
     if (obs.composerText === "" && !trail.some(s => s.primitive === "act.input")) return simple("act.input", { text: goal.keyword });
-    if (obs.composerText !== goal.keyword || goal.requireInput && !trail.some(s => s.ok && s.primitive === "act.input" && s.args.text === goal.keyword)) return;
+    if (obs.composerText !== goal.keyword || (goal.requireInput && !typed)) return;
     const button = resolveLocator(nodes, { text: "搜索" });
     if ("reason" in button || button.bounds[0] < field[0]!.bounds[2] || button.bounds[1] >= field[0]!.bounds[3] || button.bounds[3] <= field[0]!.bounds[1]) return;
     return { ...simple("act.tap", { searchSubmit: true }), channel: "L1", target: button };
