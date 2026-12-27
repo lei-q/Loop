@@ -263,7 +263,10 @@ async fn drive_with_engine(
         }
     };
     let instant = crate::phone_tools::instant::registered(&engine.store, start);
-    let resolved = if instant {
+    let search = instant && !start.goal.starts_with("只打开") && start.app.is_some();
+    let resolved = if search && config::enabled(&settings) {
+        config::resolve(&settings, &config::default_root())
+    } else if instant {
         config::local_engine(&settings, &config::default_root()).map(|root| Some(config::EngineConfig {
             root, routes: loop_core::engine_host::offline_routes(),
         }))
@@ -315,7 +318,7 @@ async fn drive_with_engine(
             }
             Ok(())
         };
-        let steps = if instant { 1 } else if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
+        let steps = if search { 8 } else if instant { 1 } else if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
         let mut goal = start.goal.clone();
         let mut note = None;
         if app == "com.xingin.xhs" && let Some((target, clean)) = phone_task::xhs_note_goal(&goal) {

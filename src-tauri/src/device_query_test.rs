@@ -655,6 +655,24 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
                 "任务未通过核验 {:?}", task.error);
             Ok(task)
         };
+        if std::env::var_os("LOOP_SEARCH_LATENCY").is_some() {
+            for (goal, term) in [("在小红书搜咖啡", "咖啡"), ("在抖音搜猫咪", "猫咪"),
+                ("在小红书搜露营", "露营"), ("在抖音搜狗狗", "狗狗")] {
+                let task = send(goal).await?;
+                ensure!(task.result.as_deref().is_some_and(|s| s.contains(term)));
+                let device = loop_device::device::Device::new(&serial, state.mgr.clone());
+                let after = device.observe(loop_device::device::ObserveMode::Tree).await;
+                ensure!(after.foreground_package() == task.app.as_deref());
+                let nodes = after.tree.context("无法独立读取搜索结果")?.nodes;
+                ensure!(nodes.iter().any(|n| n.text == term && n.bounds.top < 360));
+                ensure!(nodes.iter().any(|n| n.text == "综合" && n.selected));
+                if matches!(term, "露营" | "狗狗") {
+                    ensure!(!task.steps.is_empty(), "不同关键词必须有新动作");
+                }
+            }
+            send("回到手机桌面").await?;
+            return Ok(());
+        }
         let opened = send("只打开小红书").await?;
         ensure!(opened.app.as_deref() == Some("com.xingin.xhs"));
         let device = loop_device::device::Device::new(&serial, state.mgr.clone());

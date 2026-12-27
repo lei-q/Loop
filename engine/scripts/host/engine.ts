@@ -21,6 +21,7 @@ import type { Observation, Observer, Planner, TaskSpec } from "../../src/executi
 import { runTask, type LoopDeps } from "../../src/execution/loop.ts";
 import { criteriaFor, launchOnly } from "../../src/execution/completion-criteria.ts";
 import { gestureOnly } from "../../src/execution/instant.ts";
+import { searchStop } from "../../src/execution/search-stop.ts";
 import { newPendingActionId } from "../../src/execution/ids.ts";
 import { PlaybookPlanner } from "../../src/execution/playbook-planner.ts";
 import { UNKNOWN_OUTCOME } from "../../src/execution/run.ts";
@@ -681,7 +682,8 @@ export class Engine {
   private async run(req: RunStartRequest, signal: AbortSignal, trial?: SkillTrial): Promise<void> {
     const prep = this.prepare(req.runId, req.deviceId, req.origin);
     const { task, hit } = this.buildTask(req, prep.knowledge);
-    prep.observer.preferTree = !!task.subgoals[0]?.launchOnly || !!task.subgoals[0]?.gesture || !this.models?.consent.screenshots;
+    const primary = task.subgoals[0];
+    prep.observer.preferTree = !!(primary?.launchOnly || primary?.gesture || primary?.search) || !this.models?.consent.screenshots;
     const recall = this.recallFor(req, hit);
     const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(req.targetApp ?? hit?.playbook.app ?? null, task);
     if (skills) task.recommendedSkills = skills.refs;
@@ -812,6 +814,8 @@ export class Engine {
     const onlyOpen = req.origin === "chat" && !!req.targetApp && launchOnly(req.taskText);
     const gesture = req.origin === "chat" && !req.readOnly && req.targetApp && !req.demonstrationRunId && !req.pendingActionId
       ? gestureOnly(req.taskText) : undefined;
+    const search = ((req.origin === "chat" && !req.readOnly) || req.origin === "shadow") && !req.demonstrationRunId && !req.pendingActionId && !req.playbookId
+      ? searchStop(req.taskText, req.targetApp) : undefined;
     const now = Date.now();
     const candidates = onlyOpen || gesture ? [] : knowledge.findPlaybooks(template, now);
     // 前置核对：页面图里已经没有它引用的页面，就不要硬重放（重放只会一路走偏）
@@ -855,6 +859,7 @@ export class Engine {
           description: req.taskText,
           launchOnly: onlyOpen,
           ...(gesture ? { gesture, maxAttempts: 1 } : {}),
+          ...(search ? { search, directSearch: req.origin === "chat" && !req.readOnly && this.hello!.primitiveManifest.includes("act.deeplink") } : {}),
           acceptanceRules: onlyOpen ? ["目标应用连续两次在前台，不操作页面"] : ["由你判断：任务要的结果已经出现在屏幕上，或已经看到并能说出要找的信息", ...criteria.rules],
           accept: () => false,
           plannerMayAccept: true,
@@ -1086,6 +1091,9 @@ export class Engine {
     if (task.subgoals[0]?.gesture || task.subgoals[0]?.launchOnly) {
       return { async next() { return { kind: "give_up", reason: "单次操作已结束" }; } };
     }
+    if (task.subgoals[0]?.search && !this.models?.roles.default && !this.models?.roles.execution_decision && !this.hooks.plannerFactory) {
+      return { async next() { return { kind: "give_up", reason: "未能核实搜索页面，请检查手机上的搜索框和结果。" }; } };
+    }
     const knowledge = prep.knowledge;
     const custom = this.hooks.plannerFactory?.({ task, knowledge, deviceId: req.deviceId }) ?? null;
     const manifest = this.hello!.primitiveManifest;
@@ -1136,7 +1144,7 @@ export class Engine {
       const firstUse = firstUsePlanner(knowledge, this.hello.dataDir, this.hello.hostVersion, task, model);
       if (firstUse) return firstUse;
     }
-    const route = manifest.includes("act.deeplink") && !custom ? searchDestination(task) : null;
+    const route = manifest.includes("act.deeplink") && !custom && !task.subgoals[0]?.search ? searchDestination(task) : null;
     if (route && model) {
       if (!manifest.includes("device.searchTab")) delete route.category;
       return withSearchRoute(model, route);

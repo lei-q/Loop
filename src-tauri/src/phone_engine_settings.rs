@@ -66,7 +66,7 @@ fn path_value(s: &Settings, key: &str) -> Option<PathBuf> {
     s.extra.get(key).and_then(nonempty).map(PathBuf::from)
 }
 
-fn enabled(s: &Settings) -> bool {
+pub(crate) fn enabled(s: &Settings) -> bool {
     match s.extra.get(SWITCH) {
         Some(value) => value.as_bool() == Some(true),
         None => path_value(s, "engine").is_some() && path_value(s, ROUTES).is_some(),

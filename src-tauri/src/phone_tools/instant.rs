@@ -13,6 +13,14 @@ static OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:请)?(?:帮我)?(?:在手机上)?(?:只)?(?:打开|启动)\s*(?:手机的)?([^，,。！？?!\n；;]{1,48})$").unwrap()
 });
 
+static SEARCH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^(?:请)?(?:帮我)?(?:打开|在|去)?(抖音|小红书)[，, ]*(?:搜索|搜一下|搜|查找)\s*(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|([\p{L}\p{N}]{1,30}))(?:[，,]\s*(?:最后)?(?:让手机)?停在搜索结果页(?:[，,]不要点开任何(?:视频|笔记))?)?$"#).unwrap()
+});
+
+static MORE_ACTIONS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"再|然后|接着|并|不要|别|打开|点|关注|收藏|读|发给|发送|转发|评论|前[一二三四五六七八九十\d]|整理|总结|搜|停在|进去|看|切换|返回|吗|呢|能否|如何|怎么|一下$").unwrap()
+});
+
 pub(crate) fn registered(store: &loop_core::Store, task: &phone_task::PhoneTask) -> bool {
     task.origin == "chat"
         && task.mode == "do"
@@ -96,6 +104,22 @@ fn app(phone: &Value, name: &str) -> Option<String> {
 fn plan(req: &Value) -> Option<Value> {
     let (phone, text) = command(req)?;
     let id = phone["id"].as_str()?;
+    if let Some(parts) = SEARCH.captures(text) {
+        let keyword = parts.iter().skip(2).flatten().next()?.as_str();
+        if keyword.trim().is_empty()
+            || keyword.trim() != keyword
+            || keyword.chars().count() > 100
+            || keyword.chars().any(char::is_control)
+            || keyword.contains("://")
+            || keyword.contains("xhslink.com")
+            || keyword.contains("xiaohongshu.com")
+            || (parts.get(5).is_some() && MORE_ACTIONS.is_match(keyword))
+        {
+            return None;
+        }
+        let package = app(phone, &parts[1])?;
+        return Some(json!({"goal":text, "app":package, "phone":id}));
+    }
     if let Some(captures) = OPEN.captures(text) {
         let name = captures[1].trim();
         let package = app(phone, name)?;
@@ -158,6 +182,18 @@ mod tests {
             plan(&input("请在手机上向上滑一次")).unwrap()["goal"],
             "向上滑一次"
         );
+        assert_eq!(
+            plan(&input("在抖音搜猫咪")).unwrap()["app"],
+            "com.ss.android.ugc.aweme"
+        );
+        assert!(
+            plan(&input(
+                "打开小红书，搜「咖啡」，停在搜索结果页，不要点开任何笔记"
+            ))
+            .is_some()
+        );
+        assert!(plan(&input("在抖音搜猫咪再打开第一条")).is_none());
+        assert!(plan(&input("在抖音搜猫咪，整理前五个视频")).is_none());
         for text in [
             "不要上滑一次",
             "向下滑两次",

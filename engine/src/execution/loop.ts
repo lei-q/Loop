@@ -22,6 +22,7 @@ import { knowledgeBaseline } from "../knowledge/app-profile.ts";
 import { navigateTo, searchLanding, type NavigationKnowledge } from "./navigation.ts";
 import { recordObservation } from "./observation-record.ts";
 import { gestureAction, gestureEvidence, type Gesture } from "./instant.ts";
+import { hasSearchResults, searchComplete, searchStep, type SearchStop } from "./search-stop.ts";
 import { actionOutcome, RunRecorder, UNKNOWN_OUTCOME, type Mode, type Trigger } from "./run.ts";
 
 // ---------------------------------------------------------------------------
@@ -164,6 +165,8 @@ export interface SubgoalSpec {
   /** 宿主已负责启动；本子目标只能观察并核对前台，不能操作界面。 */
   launchOnly?: boolean;
   gesture?: Gesture;
+  search?: SearchStop;
+  directSearch?: boolean;
   /** 验收：观察结果是否满足完成标志。 */
   accept(obs: Observation): boolean;
   /** 没有可写成规则的完成标志时，允许规划方声明完成（记为自报，不等于真实完成）。 */
@@ -555,6 +558,14 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           }
         }
         if (attempt === 1 && step === 0 && obs.fingerprint) anchor = { fingerprint: obs.fingerprint, app: obs.package };
+        if (spec.search && !stats.leaks && !skipped && !opts.resume && !lastDecision?.uncertain &&
+            searchComplete(spec.search, obs, trail) && (!lastDecision || lastDecision.verdict === "allow")) {
+          const claim = "已搜索「" + spec.search.keyword + "」，手机停在综合结果页。";
+          rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId,
+            payload: { subgoal_id: sgId, rule_results: { search_results: true }, claim } });
+          accepted = true;
+          break;
+        }
         if (spec.accept(obs)) {
           rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: Object.fromEntries(spec.acceptanceRules.map((r) => [r, true])) } });
           accepted = true;
@@ -568,6 +579,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         if (swiped) feedback = [feedback, "本次要求的滑动已成功执行一次，即使列表未变化也不要再滑。根据当前可见内容回答；不能确定的如实说明。"].filter(Boolean).join("；");
         if (closing) feedback = [feedback, "动作次数已用完。只核对当前画面和已有证据，已达标用 done，仍有缺项用 partial 报告进展。"].filter(Boolean).join("；");
         const popup = skipped || closing ? null : popupToClose(obs, dismissAllowed, popupTried);
+        const searchAction: PlannedAction | undefined = spec.search && !feedback && !closing && !skipped && !opts.resume && !stats.leaks && !task.playbookId
+          ? searchStep(spec.search, obs, trail, !!spec.directSearch) : undefined;
         let s: Step;
         if (spec.gesture) {
           if (trail.length || lastDecision || opts.resume || task.targetApp !== obs.package || !task.executeTask) {
@@ -576,6 +589,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           const action = gestureAction(spec.gesture, obs);
           if (!action) return finish(deps, rec, "fail", "无法确定操作区域，请先检查手机上的页面或弹窗。", null, stats);
           s = { kind: "act", action };
+        } else if (searchAction) {
+          s = { kind: "act", action: searchAction };
         } else if (popup) {
           dismissAllowed = false;
           rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `识别到${popup.why}，先点「${popup.button}」` } });
@@ -655,7 +670,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
             rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: feedback } });
             continue;
           }
-          const problem = ranked?.needsEvidence
+          const problem: string | null | undefined = ranked?.needsEvidence
             ? ranked.hint
             : spec.plannerMayAccept ? spec.checkClaim?.(s.evidence, { trail, textsNow: obs.texts, topTexts: titleBand(obs) }) : null;
           if (problem && skipped) return finish(deps, rec, "partial", skipped, null, stats);
@@ -720,7 +735,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         }
 
         // 桌面聊天任务只有引擎判断按钮。坐标、回放和模型动作都以当前帧的实际控件为准。
-        const a = task.executeTask && s.action.primitive === "act.tap" ? resolveTaskTap(s.action, obs) : s.action;
+        const a: PlannedAction = task.executeTask && s.action.primitive === "act.tap" ? resolveTaskTap(s.action, obs) : s.action;
         if (!obs.screenOnly && (a.primitive === "act.input" || a.primitive === "act.clear_input")) {
           const value = String(a.args["text"] ?? "");
           const field = obs.elements?.find(e => e.editable && e.focused);
@@ -974,7 +989,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           if (result.ok && deps.observer.waitFor && !deps.signal?.aborted) {
             if (a.primitive === "act.launch" && typeof a.args.package === "string") {
               ready = await deps.observer.waitFor({ kind: "package", value: a.args.package }, 3500).catch(() => undefined);
-            } else if (a.primitive === "act.deeplink" && a.args.destination === "search") {
+            } else if ((a.primitive === "act.deeplink" && a.args.destination === "search") || a.args.searchEntry) {
               ready = await deps.observer.waitFor({ kind: "input_focused" }, 2500).catch(() => undefined);
             }
           }
@@ -995,7 +1010,13 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         if (result.ok && a.primitive === "act.swipe" && screenSignature(rawAfter) === before) {
           await reread(Math.min(500, deps.settleMs ?? 500));
         }
-        if (result.ok && !writing && PAGE_NAV.has(a.primitive)) {
+        const waitingForResults = spec.search && result.ok && (a.args.searchSubmit ||
+          (a.primitive === "act.deeplink" && a.args.destination === "search_results"));
+        if (waitingForResults && spec.search) {
+          for (const delay of [80, 150, 250, 400, 600]) {
+            if (hasSearchResults(rawAfter, spec.search) || rawAfter.package !== spec.search.app || !await reread(delay)) break;
+          }
+        } else if (result.ok && !writing && PAGE_NAV.has(a.primitive)) {
           const settleMs = deps.settleMs ?? 1200;
           // 搜索等延迟切页，首帧仍是旧屏。返回时即使首帧已变，也可能是新 Activity 配上旧树。
           if (screenSignature(rawAfter) === before) await reread(settleMs);
@@ -1015,7 +1036,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
             }
           }
         }
-        if (result.ok && a.primitive === "act.deeplink" && a.args["destination"]) {
+        if (!waitingForResults && result.ok && a.primitive === "act.deeplink" && a.args["destination"]) {
           for (let i = 0; i < 2 && !searchLanding(a.args, rawAfter); i++) {
             if (rawAfter.package !== a.args["package"] || !await reread(350)) break;
           }
