@@ -194,12 +194,14 @@ public final class Reader {
             ua.setServiceInfo(info);
         }
         String display = displayAttributes();
+        long observedUs = System.nanoTime() / 1000;
         AccessibilityNodeInfo root = ua.getRootInActiveWindow();
         if (root == null) return null;
         deadline = android.os.SystemClock.uptimeMillis() + BUDGET_MS;
         count = 0;
         StringBuilder sb = new StringBuilder(32 * 1024);
-        sb.append("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy ").append(display).append('>');
+        sb.append("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy ").append(display)
+          .append(" observed-us=\"").append(observedUs).append("\">");
         node(sb, root, 0);
         if (!display.equals(displayAttributes())) throw new IllegalStateException("display changed during read");
         sb.append("</hierarchy>");

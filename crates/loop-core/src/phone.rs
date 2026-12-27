@@ -188,6 +188,7 @@ mod tests {
 
     fn obs(tree_err: Option<&str>, shot_err: Option<&str>) -> Observation {
         Observation {
+            stream_timing: None,
             serial: "s".into(),
             at: 0,
             screenshot: None,

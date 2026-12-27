@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 pub const SERVER_VERSION: &str = "3.3.1";
@@ -77,6 +77,15 @@ pub struct SessionInfo {
 
 pub type Packet = tokio_tungstenite::tungstenite::Bytes;
 
+enum ControlWrite {
+    Packet(Vec<u8>),
+    Gesture {
+        points: Vec<Vec<u8>>,
+        duration: Duration,
+        done: oneshot::Sender<()>,
+    },
+}
+
 #[derive(Default)]
 struct Gop {
     config: Option<Packet>,
@@ -87,7 +96,7 @@ pub struct Session {
     pub info: SessionInfo,
     video_tx: broadcast::Sender<Packet>,
     gop: Mutex<Gop>,
-    control_tx: mpsc::Sender<Vec<u8>>,
+    control_tx: mpsc::Sender<ControlWrite>,
     /// Current video frame size as reported by a viewer (changes on rotation).
     size: Mutex<(u16, u16)>,
     clipboard_seq: Mutex<u64>,
@@ -172,9 +181,39 @@ impl Session {
 
     async fn send(&self, msg: Vec<u8>) -> Result<()> {
         self.control_tx
-            .send(msg)
+            .send(ControlWrite::Packet(msg))
             .await
             .map_err(|_| anyhow!("control channel closed"))
+    }
+
+    pub fn video_size(&self) -> (u16, u16) {
+        *self.size.lock().unwrap()
+    }
+
+    /// One queue item for the whole gesture. A closed acknowledgement never
+    /// authorizes sending the same action a second time through adb.
+    pub async fn gesture(
+        &self,
+        action: &crate::device::Action,
+        display: (u32, u32),
+    ) -> Result<bool> {
+        let Some((points, duration)) = gesture_packets(action, display, self.video_size()) else {
+            return Ok(false);
+        };
+        let (done, receipt) = oneshot::channel();
+        let write = ControlWrite::Gesture {
+            points,
+            duration,
+            done,
+        };
+        if self.control_tx.try_send(write).is_err() {
+            return Ok(false);
+        }
+        tokio::time::timeout(duration + Duration::from_secs(2), receipt)
+            .await
+            .context("触控写入超时，请核对手机")?
+            .context("投屏连接中断，请核对手机")?;
+        Ok(true)
     }
 
     fn to_px(&self, nx: f32, ny: f32) -> (i32, i32, u16, u16) {
@@ -488,7 +527,7 @@ impl SessionManager {
         let height = u32::from_be_bytes(codec[8..12].try_into().unwrap());
 
         let (video_tx, _) = broadcast::channel(512);
-        let (control_tx, control_rx) = mpsc::channel::<Vec<u8>>(256);
+        let (control_tx, control_rx) = mpsc::channel(256);
         let cancel = CancellationToken::new();
         let session = Arc::new(Session {
             info: SessionInfo {
@@ -643,15 +682,190 @@ async fn video_reader(mut sock: TcpStream, session: Arc<Session>) {
     session.cancel.cancel();
 }
 
+fn gesture_packets(
+    action: &crate::device::Action,
+    display: (u32, u32),
+    video: (u16, u16),
+) -> Option<(Vec<Vec<u8>>, Duration)> {
+    use crate::device::Action;
+    let (width, height) = display;
+    let (w, h) = video;
+    if width == 0 || height == 0 || w == 0 || h == 0 {
+        return None;
+    }
+    // scrcpy encoders round to block boundaries. Never use a rotated or cropped stream.
+    if (f64::from(w) * f64::from(height) / (f64::from(h) * f64::from(width)) - 1.).abs() > 0.015 {
+        return None;
+    }
+    let (from, to, ms) = match *action {
+        Action::Tap { x, y } => ((x, y), (x, y), 0),
+        Action::Swipe { x1, y1, x2, y2, ms } => ((x1, y1), (x2, y2), ms.unwrap_or(300)),
+        Action::Home | Action::Back => {
+            let code = if matches!(action, Action::Home) {
+                control::keycode::HOME
+            } else {
+                control::keycode::BACK
+            };
+            return Some((
+                vec![
+                    control::keycode(control::ACTION_DOWN, code),
+                    control::keycode(control::ACTION_UP, code),
+                ],
+                Duration::ZERO,
+            ));
+        }
+        _ => return None,
+    };
+    if ms > 1000
+        || [from, to]
+            .iter()
+            .any(|&(x, y)| x < 0 || y < 0 || x as u32 >= width || y as u32 >= height)
+    {
+        return None;
+    }
+    let count = ms.div_ceil(16).max(1);
+    let mut points = Vec::with_capacity(count as usize + 1);
+    for step in 0..=count {
+        let map = |a: i32, b: i32, source: u32, target: u16| {
+            let value = f64::from(a) + f64::from(b - a) * f64::from(step) / f64::from(count);
+            ((value * f64::from(target) / f64::from(source)).round() as i32)
+                .min(i32::from(target) - 1)
+        };
+        let kind = if step == 0 {
+            control::ACTION_DOWN
+        } else if step == count {
+            control::ACTION_UP
+        } else {
+            control::ACTION_MOVE
+        };
+        points.push(control::touch(
+            kind,
+            map(from.0, to.0, width, w),
+            map(from.1, to.1, height, h),
+            w,
+            h,
+        ));
+    }
+    Some((points, Duration::from_millis(u64::from(ms))))
+}
+
+async fn write_control(
+    w: &mut (impl AsyncWriteExt + Unpin),
+    message: ControlWrite,
+) -> std::io::Result<()> {
+    match message {
+        ControlWrite::Packet(bytes) => w.write_all(&bytes).await,
+        ControlWrite::Gesture {
+            points,
+            duration,
+            mut done,
+        } => {
+            if done.is_closed() {
+                return Ok(());
+            }
+            let start = tokio::time::Instant::now();
+            let last = points.len() - 1;
+            for (i, packet) in points.iter().enumerate() {
+                if i > 0 && !duration.is_zero() {
+                    tokio::select! {
+                        _ = done.closed() => {
+                            // Release the finger at the last written position on takeover.
+                            let mut up = points[i-1].clone();
+                            up[1] = control::ACTION_UP;
+                            up[22..24].fill(0);
+                            return w.write_all(&up).await;
+                        }
+                        _ = tokio::time::sleep_until(start + duration * i as u32 / last as u32) => {}
+                    }
+                }
+                w.write_all(packet).await?;
+            }
+            w.flush().await?;
+            let _ = done.send(());
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod gesture_tests {
+    use super::*;
+    use crate::device::Action;
+
+    #[test]
+    fn maps_coordinates_and_refuses_a_rotated_mirror() {
+        let tap = Action::Tap { x: 720, y: 1280 };
+        let (packets, duration) = gesture_packets(&tap, (1440, 2560), (576, 1024)).unwrap();
+        assert!(duration.is_zero());
+        assert_eq!(
+            packets,
+            [
+                control::touch(control::ACTION_DOWN, 288, 512, 576, 1024),
+                control::touch(control::ACTION_UP, 288, 512, 576, 1024)
+            ]
+        );
+        assert!(gesture_packets(&tap, (1440, 2560), (1024, 576)).is_none());
+        assert!(gesture_packets(&tap, (720, 1280), (576, 1024)).is_none());
+    }
+
+    #[tokio::test]
+    async fn cancelled_swipe_releases_finger_and_drops_queued_gestures() {
+        let swipe = Action::Swipe {
+            x1: 400,
+            y1: 900,
+            x2: 400,
+            y2: 200,
+            ms: Some(350),
+        };
+        let (points, duration) = gesture_packets(&swipe, (720, 1280), (720, 1280)).unwrap();
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        let (done, receipt) = oneshot::channel();
+        drop(receipt);
+        write_control(
+            &mut writer,
+            ControlWrite::Gesture {
+                points: points.clone(),
+                duration,
+                done,
+            },
+        )
+        .await
+        .unwrap();
+        let (done, receipt) = oneshot::channel();
+        let send = tokio::spawn(async move {
+            write_control(
+                &mut writer,
+                ControlWrite::Gesture {
+                    points,
+                    duration,
+                    done,
+                },
+            )
+            .await
+        });
+        let mut first = [0; 32];
+        reader.read_exact(&mut first).await.unwrap();
+        assert_eq!(first[1], control::ACTION_DOWN);
+        drop(receipt);
+        send.await.unwrap().unwrap();
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(
+            rest,
+            control::touch(control::ACTION_UP, 400, 900, 720, 1280)
+        );
+    }
+}
+
 async fn control_writer(
     mut w: tokio::net::tcp::OwnedWriteHalf,
-    mut rx: mpsc::Receiver<Vec<u8>>,
+    mut rx: mpsc::Receiver<ControlWrite>,
     cancel: CancellationToken,
 ) {
     loop {
         tokio::select! {
             m = rx.recv() => match m {
-                Some(m) => if w.write_all(&m).await.is_err() { break },
+                Some(m) => if write_control(&mut w, m).await.is_err() { break },
                 None => break,
             },
             _ = cancel.cancelled() => break,

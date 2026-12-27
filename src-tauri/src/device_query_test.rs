@@ -627,6 +627,8 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
     let (state, home, _) = isolated_phones().await?;
     let engine_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine");
     std::fs::write(&state.engine.paths.settings, json!({"engine":engine_root}).to_string())?;
+    let mirrored = std::env::var_os("LOOP_TEST_MIRROR").is_some();
+    if mirrored { state.mgr.ensure(&serial).await?; }
     let phone = loop_core::view::phones(&state.store)?.into_iter()
         .find(|p| p.serial == serial).context("测试手机未连接")?;
     let result = async {
@@ -649,6 +651,15 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
                 }
             }).await??;
             ensure!(crate::phone_tools::instant::registered(&state.store, &task));
+            for entry in &task.history {
+                let op = &entry["action"];
+                eprintln!("{} via={} device_ms={} preflight_ms={} dispatched_ms={:?}",
+                    op["kind"], op["via"], op["device_ms"], op["preflight_ms"],
+                    op["dispatch_at_ms"].as_i64().map(|ms| ms-task.created_at));
+                if mirrored && matches!(op["kind"].as_str(),Some("swipe" | "home" | "back" | "tap")) {
+                    ensure!(op["via"] == "scrcpy", "没有走投屏控制");
+                }
+            }
             eprintln!("{text} registered_ms={} finished_ms={} status={} steps={} cost={}",
                 registered.as_millis(), started.elapsed().as_millis(), task.status, task.steps.len(), task.cost_cny);
             ensure!(task.status == "done" && task.cost_cny == 0. && task.result.is_some(),
@@ -676,7 +687,9 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
         let opened = send("只打开小红书").await?;
         ensure!(opened.app.as_deref() == Some("com.xingin.xhs"));
         let device = loop_device::device::Device::new(&serial, state.mgr.clone());
-        if device.foreground().await?.is_some_and(|s| s.starts_with("com.xingin.xhs/") && s.ends_with(".MsgCenterActivity")) {
+        for _ in 0..3 {
+            let activity = device.foreground().await?.unwrap_or_default();
+            if !activity.starts_with("com.xingin.xhs/") || !(activity.ends_with(".MsgCenterActivity") || activity.ends_with(".GlobalSearchActivity")) { break; }
             let back = send("返回上一页").await?;
             ensure!(back.steps.len() == 1);
         }
@@ -689,6 +702,7 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
         Ok(())
     }.await;
     loop_device::reader::stop(&serial).await;
+    state.mgr.stop_all();
     drop(state);
     std::fs::remove_dir_all(home)?;
     result

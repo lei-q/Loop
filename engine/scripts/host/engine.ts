@@ -1630,6 +1630,7 @@ class RpcObserver implements Observer {
     });
     const at = /^\d+$/.test(r.at) ? Number(r.at) : Date.parse(r.at);
     const { screencapMs, dumpMs, foregroundMs, totalMs } = r.timings;
+    if (r.stream && obs.raw?.png) obs.stream = { frameAtMs: r.stream.frameAtMs, skewMs: r.stream.skewMs };
     obs.timings = {
       ...(Number.isSafeInteger(at) && at > 0 ? { startedAtMs: at } : {}),
       screencapMs, dumpMs, foregroundMs, totalMs,

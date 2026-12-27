@@ -22,7 +22,7 @@ export interface ExecResult {
   preflightMs?: number;
   /** Fresh, validated observation returned by the same condition wait. */
   observation?: import("../execution/loop.ts").Observation;
-  via?: "ime" | "input" | "paste" | "scrcpy-text";
+  via?: "ime" | "input" | "paste" | "scrcpy-text" | "scrcpy";
   /** 失败原因是设备环境不满足（如输入法不对），操作手机解决不了，需要人处理；附上关口说明。 */
   gate?: EnvironmentGate;
   /** 执行过程中值得记下的事（如自动切回了输入法），写入 ActionExecuted。 */

@@ -11,6 +11,7 @@ export function recordObservation(rec: RunRecorder, obs: Observation, subgoalId:
   const features = !hidden && raw?.treeXml ? pageFeatures(obs) : undefined;
   const tree: BlobRef | null = raw?.treeXml ? rec.putBlob(new TextEncoder().encode(raw.treeXml), "xml") : null;
   const frame: BlobRef | null = raw?.png ? rec.putBlob(raw.png, "png") : null;
+  const at = obs.stream?.frameAtMs ?? obs.timings?.startedAtMs;
   return rec.record({
     type: "ObservationTaken",
     source: "execution",
@@ -18,12 +19,12 @@ export function recordObservation(rec: RunRecorder, obs: Observation, subgoalId:
     subgoal_id: subgoalId,
     payload: {
       frame,
-      frame_source: "adb",
+      frame_source: obs.stream ? "stream" : "adb",
       // ADB 只能确定读屏开始时刻，作为帧龄上界。未知时保留缺测。
-      frame_age_ms: frame && obs.timings?.startedAtMs ? Math.max(0, Date.now() - obs.timings.startedAtMs) : null,
+      frame_age_ms: frame && at ? Math.max(0, Date.now() - at) : null,
       ...(obs.timings ? { timings: obs.timings } : {}),
       tree,
-      tree_frame_skew_ms: null,
+      tree_frame_skew_ms: obs.stream?.skewMs ?? null,
       package: obs.package,
       activity: obs.activity ?? "",
       fingerprint: obs.fingerprint,

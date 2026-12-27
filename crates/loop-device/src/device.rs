@@ -3,13 +3,10 @@
 //! Everything above this layer (skill runtime, vision fallback, explore) goes through these
 //! functions, so timing, logging and (from W1) the gateway's safety checks live in one place.
 //!
-//! W0 implementation notes:
-//! - Actions use `adb shell input`, which works without a mirror session but costs ~0.3–0.6 s
-//!   per call (JVM start). Routing through the scrcpy control socket is a later optimisation.
+//! The engine can dispatch through an active mirror. Direct actions also work over adb.
 //! - Non-ASCII text cannot go through `input text`; it is pasted via the scrcpy session,
 //!   starting one if needed.
-//! - `uiautomator dump` costs ~2 s per call (its own startup) on the test phones; a resident
-//!   on-device service is the planned fix if that becomes the bottleneck.
+//! - The resident reader falls back to uiautomator when unavailable.
 
 use crate::adb;
 use crate::scrcpy::SessionManager;
@@ -50,6 +47,8 @@ pub struct Timings {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Observation {
+    #[serde(skip)]
+    pub stream_timing: Option<StreamTiming>,
     pub serial: String,
     /// Unix time in milliseconds when the observation started.
     pub at: u64,
@@ -61,6 +60,12 @@ pub struct Observation {
     /// Focused window as `package/activity`.
     pub foreground: Option<String>,
     pub timings: Timings,
+}
+
+#[derive(Debug, Clone)]
+pub struct StreamTiming {
+    pub frame_at_ms: u64,
+    pub skew_ms: u64,
 }
 
 impl Observation {
@@ -172,6 +177,10 @@ fn text_confirmed(tree: &UiTree, expected: &str, package: Option<&str>) -> bool 
 }
 
 impl Device {
+    pub fn mirror(&self) -> Option<Arc<crate::scrcpy::Session>> {
+        self.mirrors.get(&self.serial)
+    }
+
     pub fn new(serial: impl Into<String>, mirrors: Arc<SessionManager>) -> Self {
         Self {
             serial: serial.into(),

@@ -11,6 +11,7 @@ import type { TargetElement } from "../../src/trajectory/events.ts";
 
 /** `device.observe.result` 的形状（契约 §2.1），时间戳都按本机时间给。 */
 export interface RawObservation {
+  stream?: { frameAtMs: number; skewMs: number };
   at: string;
   package: string;
   activity: string;
@@ -29,7 +30,7 @@ export type HostAction = Record<string, unknown> & { kind: string };
 export interface ActResult {
   ok: boolean;
   ms?: number;
-  via?: "ime" | "input" | "paste" | "scrcpy-text";
+  via?: "ime" | "input" | "paste" | "scrcpy-text" | "scrcpy";
   outcomeUnknown?: boolean;
   errorCode?: string;
   suggestion?: string;

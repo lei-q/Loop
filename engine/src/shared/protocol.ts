@@ -270,6 +270,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
 ];
 
 const OBSERVATION_FIELDS: Fields = {
+  stream: { type: obj({ frameAtMs: { type: N }, skewMs: { type: N } }), optional: true },
   at: { type: S() },
   package: { type: S() },
   activity: { type: S() },
@@ -370,7 +371,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
       ms: { type: N, optional: true },
       preflightMs: { type: N, optional: true },
       dispatchAtMs: { type: N, optional: true },
-      via: { type: S(["ime", "input", "paste", "scrcpy-text"]), optional: true },
+      via: { type: S(["ime", "input", "paste", "scrcpy-text", "scrcpy"]), optional: true },
       outcomeUnknown: { type: B, optional: true },
       errorCode: { type: S(), optional: true },
       suggestion: { type: S(), optional: true },

@@ -14,6 +14,7 @@ use std::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 mod target;
+mod stream;
 mod wait;
 mod metrics;
 pub use metrics::RevalidationCost;
@@ -23,26 +24,61 @@ pub mod android;
 
 /// 读屏可以在重连后重试，已派发的动作则无论结果如何都不重发。
 pub fn single_dispatch(device: Device) -> impl Phone {
-    ShadowPhone(device)
+    ShadowPhone { device, stream: stream::Sampler::default(), display: Default::default() }
 }
 
 // 影子运行只恢复只读观察，动作遵循单次派发。
-struct ShadowPhone(Device);
+struct ShadowPhone {
+    device: Device,
+    stream: stream::Sampler,
+    display: std::sync::Mutex<Option<MirrorDisplay>>,
+}
+
+struct MirrorDisplay {
+    size: (u32, u32),
+    session: std::sync::Weak<loop_device::scrcpy::Session>,
+}
 
 impl Phone for ShadowPhone {
     fn app_environment<'a>(&'a self, package: &'a str) -> BoxFut<'a, Option<loop_device::device::AppEnvironment>> {
-        Phone::app_environment(&self.0, package)
+        Phone::app_environment(&self.device, package)
     }
     fn serial(&self) -> &str {
-        &self.0.serial
+        &self.device.serial
     }
 
     fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation> {
-        Phone::observe(&self.0, mode)
+        Box::pin(async move {
+            let session = self.device.mirror();
+            let frame = match &session {
+                Some(s) if mode == ObserveMode::Both => self.stream.observe(&self.device, s.clone()).await,
+                _ => None,
+            };
+            let obs = match frame {
+                Some(frame) => frame,
+                None => Phone::observe(&self.device, mode).await,
+            };
+            *self.display.lock().unwrap() = session.and_then(|s| {
+                let size = obs.tree.as_ref()?.display_size?;
+                usable_tree_frame(&obs).then(|| MirrorDisplay { size, session: std::sync::Arc::downgrade(&s) })
+            });
+            obs
+        })
     }
 
     fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>> {
-        Box::pin(Device::act(&self.0, action))
+        Box::pin(async move {
+            self.stream.burst();
+            let display = self.display.lock().unwrap().take();
+            if let Some(previous) = display && let Some(session) = self.device.mirror()
+                && previous.session.ptr_eq(&std::sync::Arc::downgrade(&session)) {
+                let start = std::time::Instant::now();
+                if session.gesture(action, previous.size).await? {
+                    return Ok(ActResult { ms: start.elapsed().as_millis() as u64, via: Some("scrcpy") });
+                }
+            }
+            self.device.act(action).await
+        })
     }
 }
 
@@ -55,7 +91,7 @@ pub fn observation_reply(obs: &Observation) -> Result<Value> {
         .unwrap_or_default()
         .split_once('/')
         .unwrap_or((obs.foreground_package().unwrap_or_default(), ""));
-    Ok(json!({
+    let mut reply = json!({
         "at": obs.at.to_string(), "package": package, "activity": activity,
         "treeXml": obs.tree.as_ref().and_then(|tree| tree.raw_xml()), "treeError": obs.tree_error,
         "pngB64": obs.screenshot.as_deref().map(|png| STANDARD.encode(png)), "screenError": obs.screenshot_error,
@@ -66,7 +102,11 @@ pub fn observation_reply(obs: &Observation) -> Result<Value> {
             "foregroundMs": obs.timings.foreground_ms.unwrap_or_default(),
             "totalMs": obs.timings.total_ms,
         },
-    }))
+    });
+    if let Some(timing) = &obs.stream_timing {
+        reply["stream"] = json!({"frameAtMs":timing.frame_at_ms,"skewMs":timing.skew_ms});
+    }
+    Ok(reply)
 }
 
 /// 影子评测限定起始应用，正式委托可以跨应用。
@@ -1024,6 +1064,9 @@ fn screen_dims(frame: &Observation) -> Option<(u32, u32)> {
         u32::from_be_bytes(png.get(16..20)?.try_into().ok()?),
         u32::from_be_bytes(png.get(20..24)?.try_into().ok()?),
     );
+    if frame.stream_timing.is_some() {
+        return frame.tree.as_ref()?.display_size;
+    }
     if frame.tree.as_ref().and_then(|t| t.display_size).is_some_and(|live| live != size) {
         return None;
     }
@@ -2330,7 +2373,7 @@ pub async fn run_device_task(
     reset_app: bool,
 ) -> Result<Value> {
     run_task(
-        ShadowPhone(dev),
+        single_dispatch(dev),
         takeover,
         engine_root,
         output,

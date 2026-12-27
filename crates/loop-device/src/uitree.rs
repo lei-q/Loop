@@ -100,6 +100,9 @@ pub struct UiTree {
     /// Logical display from the on-device reader, including in split screen and dialogs.
     #[serde(skip)]
     pub display_size: Option<(u32, u32)>,
+    /// Device monotonic clock, in the same units as Android encoder presentation timestamps.
+    #[serde(skip)]
+    pub observed_us: Option<u64>,
     pub nodes: Vec<Node>,
     // 同一次读屏的原始数据，仅供进程内桥接读取，不改变产品 JSON。
     #[serde(skip)]
@@ -147,6 +150,7 @@ impl UiTree {
                             .filter(|n| (1..=65535).contains(n)))
                     };
                     tree.display_size = dimension("display-width")?.zip(dimension("display-height")?);
+                    tree.observed_us = attr(&e, "observed-us")?.and_then(|s| s.parse().ok());
                 }
                 Event::Eof => break,
                 _ => {}

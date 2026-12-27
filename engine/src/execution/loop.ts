@@ -31,6 +31,7 @@ import { actionOutcome, RunRecorder, UNKNOWN_OUTCOME, type Mode, type Trigger } 
 
 /** 一次观察的结构化结果（设备与感知上下文提供）。 */
 export interface Observation {
+  stream?: { frameAtMs: number; skewMs: number };
   timings?: ObservationTiming;
   /** 感知端已移除取景画面；不可再送往规划器。 */
   captureBlocked?: boolean;
