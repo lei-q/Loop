@@ -1,4 +1,8 @@
 .cleanup-overview, .cleanup-files { font-variant-numeric: tabular-nums; container-type: inline-size; }
+.cleanup-history-head, .cleanup-history-actions, .cleanup-history-summary { display:flex; align-items:center; justify-content:space-between; gap:var(--space-3); flex-wrap:wrap; }
+.cleanup-history-head h3 { margin:0; }.cleanup-history-head p { margin:4px 0 0; color:var(--fg3); max-width:760px; font-size:var(--text-sm); }
+.cleanup-history-summary { justify-content:flex-start; margin:12px 0; color:var(--fg3); }.cleanup-history-summary strong { color:var(--fg); }
+.cleanup-history-list { max-height:320px; overflow:auto; border-top:1px solid var(--line); }.cleanup-history-row { display:flex; gap:10px; align-items:center; padding:10px 4px; border-bottom:1px solid var(--line); cursor:pointer; }.cleanup-history-row span { display:flex; flex-direction:column; min-width:0; }.cleanup-history-row small { color:var(--fg3); margin-top:2px; }
 .cleanup-total, .cleanup-line, .cleanup-actions, .cleanup-disk {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3);
 }

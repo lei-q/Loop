@@ -13,9 +13,12 @@ const SHA: &str = "331a1748926aa3c40c2bdfc3bf07ca58b555145d9030c0fe4ea1a6fcc157c
 const CHECK_VENV: &str = r#"import sys, pathlib, pip
 assert sys.version_info >= (3,12) and sys.prefix != sys.base_prefix
 assert pathlib.Path(sys.prefix).resolve() == pathlib.Path(sys.argv[1]).resolve()"#;
-const CHECK_SMA: &str = r#"import sys,importlib.metadata as m
+const CHECK_SMA: &str = r#"import sys,json,importlib.metadata as m
 assert sys.prefix != sys.base_prefix and sys.version_info >= (3,12)
-assert m.version('sma-autoui') == '1.5.0'
+dist = m.distribution('sma-autoui')
+assert dist.version == '1.5.0'
+archive = json.loads(dist.read_text('direct_url.json'))['archive_info']
+assert archive.get('hashes', {}).get('sha256', archive.get('hash','').removeprefix('sha256=')) == sys.argv[1]
 import sma_autoui, appium
 print('1.5.0')"#;
 
@@ -309,7 +312,7 @@ impl Environment {
         let python = self.venv_python();
         if python.is_file()
             && probe(
-                command(&python, None).args(["-I", "-c", CHECK_SMA]),
+                command(&python, None).args(["-I", "-c", CHECK_SMA, SHA]),
                 &self.cancel,
             )
             .await
@@ -332,7 +335,9 @@ impl Environment {
             self.find(&mut view, "npm", None).await;
             self.find(&mut view, "appium", Some(self.appium())).await;
         }
-        let adb = loop_device::adb::adb_path();
+        // The desktop can finish installing platform-tools after this MCP
+        // process has cached a missing adb. Re-scan on each environment check.
+        let adb = loop_device::adb::reresolve_adb().unwrap_or_else(loop_device::adb::adb_path);
         if let Some(out) = probe(command(&adb, None).arg("version"), &self.cancel).await {
             if let Some(v) = out
                 .lines()
@@ -415,7 +420,8 @@ impl Environment {
         };
         if view.need_sma() {
             let python = self.venv_python();
-            if !self.usable_venv().await {
+            let existing = self.usable_venv().await;
+            if !existing {
                 stage("venv");
                 install(
                     command(view.path("python").unwrap(), None)
@@ -431,6 +437,25 @@ impl Environment {
             stage("sma");
             if wheel_bytes(&self.wheel()).is_none() {
                 return Err("SMA 安装包校验失败".into());
+            }
+            // 同版号的 wheel 也可能更新。先只替换本地包，再按正常流程补缺失依赖。
+            if existing {
+                install(
+                    command(&python, None)
+                        .args([
+                            "-I",
+                            "-m",
+                            "pip",
+                            "install",
+                            "--require-virtualenv",
+                            "--no-index",
+                            "--no-deps",
+                            "--force-reinstall",
+                        ])
+                        .arg(self.wheel()),
+                    &self.cancel,
+                )
+                .await?;
             }
             install(
                 command(&python, None)

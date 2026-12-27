@@ -35,7 +35,7 @@ export function skillCoordination(req: ChatRequest) {
   const recentVideo = userTurns.slice(-4,-1).some(videoRequest) || !!req.latestComputer?.video;
   if (available("execution.video-production") &&
       (picked.some(k => k.id === "execution.video-production") || videoRequest(latest) ||
-        (/^(就按|确认|开始|继续|照这个|按这个|把字幕|改成|再剪|换个|上一版)/.test(latest) && recentVideo))) {
+        (/^(就按|确认|开始|继续|照这个|按这个|把字幕|改成|再剪|换个|上一版|(?:加|配|补|换|去掉|把).{0,8}音效)/.test(latest) && recentVideo))) {
     rules.push("video-production");
   }
   if (!req.wake && available("learning.skill-improvement") && /复盘|经验|总结做法|反复|以后都|下次记住|每次都|又错了|改进方法|学习流程|新流程|新方法|推广流程|替换流程|离线回放|只读试用/.test(latest)) {

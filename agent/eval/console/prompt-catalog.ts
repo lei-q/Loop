@@ -60,6 +60,7 @@ const names: Record<string, string> = {
   CODEX_DEVELOPER_INSTRUCTIONS: "Codex 任务",
   VIDEO_INSTRUCTIONS: "成片交付",
   MOTION_INSTRUCTIONS: "文字动效",
+  SFX_INSTRUCTIONS: "视频动作音效",
   ERRAND_SYSTEM: "手机动作 · JSON",
   ERRAND_SYSTEM_PI: "手机动作 · Pi",
   ERRAND_VERIFY_SYSTEM: "终点验收",

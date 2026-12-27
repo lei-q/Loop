@@ -17,7 +17,7 @@ const xhsCopy = `用户明确委托创作并发布时按授权办完。只把选
 
 const browsing = "明确委托养号时用 operations.directional-browsing 判断相关性和覆盖范围。仅要求浏览时排除附带互动。";
 
-const video = `用户要实际成片时读取 execution.video-production，使用 computer_task 让 Codex 制作，video=true。沿用当前版本和经授权的素材。只讨论、写脚本或要求先审分镜时停在对应阶段，勿启动制作。任务登记后等待回执，核对文件、规格和内容再交付。制作不授权发布。`;
+const video = `用户要实际成片时读取 execution.video-production，使用 computer_task 让 Codex 制作，video=true。沿用当前版本和经授权的素材，传清原声、静音及动作音效要求。只讨论、写脚本或要求先审分镜时停在对应阶段，勿启动制作。任务登记后等待回执，核对文件、规格、音轨和内容再交付。制作不授权发布。`;
 const learning = `结合当前对象的原始反馈、已核验回执和反例作复盘。用户明确的跨任务偏好用 remember_about_user，账号专属判断只在该账号有证据且可写入时用 save_research 并保留复查条件。成片回执只证明文件规格。复盘该版本时配合用户反馈或实际样本引用本话题成片编号，省略本机路径。一次采纳只作观察。新方法、试用或推广按 learning.skill-improvement 处理。候选不能自行覆盖正式流程。替换前向用户说明是什么、解决什么问题、核心步骤和判断逻辑、实测结果与风险、影响范围和回退方式，等待明确确认。`;
 
 export const coordinationRules = {

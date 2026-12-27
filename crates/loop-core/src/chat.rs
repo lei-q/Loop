@@ -1839,6 +1839,8 @@ mod tests {
             ("prompt-clarifier", "cases.md"),
             ("web-search", "evidence.md"),
             ("execution.session-cleaner", "transcript.md"),
+            ("execution.shouzhuo-sfx", "actions.md"),
+            ("execution.shouzhuo-sfx", "motion-extraction.md"),
             ("execution.docx", "word.md"),
             ("execution.pdf", "processing.md"),
             ("execution.pptx", "slides.md"),

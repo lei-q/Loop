@@ -7,6 +7,8 @@ use std::{path::PathBuf, sync::LazyLock, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tokio::process::Command;
+mod bundled;
+pub use bundled::remember_removal;
 pub(crate) mod phones;
 #[cfg(test)]
 mod tests;
@@ -49,6 +51,9 @@ pub fn for_chat() -> bool {
     available(true)
 }
 fn available(chat: bool) -> bool {
+    if VIEW.lock().unwrap()["stage"] == "plugin" {
+        return false;
+    }
     let path = settings::path();
     let Ok(s) = settings::load(&path) else {
         return false;
@@ -61,8 +66,7 @@ fn available(chat: bool) -> bool {
         && state["approvedAt"].is_i64()
         && installed().is_ok_and(|p| p.join(binary()).is_file())
 }
-fn install(app: &AppHandle) -> Result<()> {
-    let path = settings::path();
+fn prepare(app: &AppHandle, explicit: bool) -> Result<bool> {
     let src = app.path().resource_dir()?.join("resources/sma");
     #[cfg(debug_assertions)]
     let src = if src.join(binary()).exists() {
@@ -70,18 +74,11 @@ fn install(app: &AppHandle) -> Result<()> {
     } else {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sma-mcp/plugin")
     };
-    let manifest =
-        ext_plugin::read_plugin(&src).ok_or_else(|| anyhow::anyhow!("SMA 插件清单缺失"))?;
-    ensure!(
-        manifest.id == "sma" && manifest.servers.len() == 1 && manifest.hooks.is_empty(),
-        "SMA 插件清单无效"
-    );
-    ensure!(
-        src.join(binary()).is_file(),
-        "缺少 SMA 插件程序，请运行 sh scripts/build-sma.sh 后重新打包"
-    );
-    ext_plugin::install_dir(&path, &src, false)?;
-    ext_plugin::approve(&path, "sma")
+    if !bundled::prepare(&settings::path(), &src, explicit)? {
+        return Ok(false);
+    }
+    loop_core::sma::load_catalog(&installed()?.join("sma_script_specs.json"))?;
+    Ok(true)
 }
 pub async fn call(name: &str, args: Value) -> Result<Value> {
     if !matches!(name, "sma_cancel" | "sma_progress" | "sma_result") {
@@ -123,10 +120,21 @@ pub async fn call(name: &str, args: Value) -> Result<Value> {
 #[tauri::command]
 pub fn loop_sma_env_state() -> Value {
     let view = VIEW.lock().unwrap().clone();
-    if enabled() {
+    if view["stage"] == "plugin" || enabled() {
         view
     } else {
-        json!({"revision":view["revision"],"phase":"","stage":"check","scripts":[],"tools":{},"ready":false})
+        let stage = if !installed().is_ok_and(|p| p.is_dir()) {
+            "missing"
+        } else if settings::load(&settings::path())
+            .ok()
+            .and_then(|s| s.extra.get("plugins")?.get("sma")?["enabled"].as_bool())
+            == Some(true)
+        {
+            "approval"
+        } else {
+            "disabled"
+        };
+        json!({"revision":view["revision"],"phase":"","stage":stage,"scripts":[],"tools":{},"ready":false})
     }
 }
 fn publish(app: &AppHandle, mut view: Value) {
@@ -168,39 +176,46 @@ fn start(app: AppHandle, args: Value) -> Result<(), String> {
     });
     Ok(())
 }
+fn initialize(app: AppHandle, explicit: bool) -> Result<(), String> {
+    let guard = LIFETIME
+        .try_write()
+        .map_err(|_| "SMA 正在使用中".to_owned())?;
+    match prepare(&app, explicit) {
+        Ok(false) if !explicit => return Ok(()),
+        Ok(false) => return Err("请在插件设置中启用并允许 SMA 运行".into()),
+        Err(e) => {
+            publish(
+                &app,
+                json!({"phase":"error","stage":"plugin","error":e.to_string(),
+                "scripts":[],"tools":{},"ready":false}),
+            );
+            return Err(e.to_string());
+        }
+        Ok(true) => {}
+    }
+    publish(
+        &app,
+        json!({"phase":"checking","stage":"check","scripts":[],"tools":{},"ready":false}),
+    );
+    drop(guard);
+    start(app, json!({}))
+}
 pub fn resume(app: AppHandle) -> Result<(), String> {
-    if enabled() {
-        let catalog = installed()
-            .map_err(|e| e.to_string())?
-            .join("sma_script_specs.json");
-        loop_core::sma::load_catalog(&catalog).map_err(|e| e.to_string())?;
-        return loop_sma_env_check(app);
-    }
-    // Migrate an existing desktop installation once. Removing the plugin is sticky.
-    let marker = settings::path()
-        .with_file_name("sma")
-        .join("plugin-migrated");
-    if marker
-        .parent()
-        .is_some_and(|p| p.join("bundle.json").is_file())
-        && !marker.exists()
-        && !installed().map_err(|e| e.to_string())?.exists()
-    {
-        return loop_sma_env_install(app);
-    }
-    Ok(())
+    initialize(app, false)
 }
 #[tauri::command]
 pub fn loop_sma_env_check(app: AppHandle) -> Result<(), String> {
+    let view = loop_sma_env_state();
+    if view["phase"] == "" || view["stage"] == "plugin" {
+        return initialize(app, false);
+    }
     start(app, json!({}))
 }
 #[tauri::command]
 pub fn loop_sma_env_install(app: AppHandle) -> Result<(), String> {
-    if !installed().map_err(|e| e.to_string())?.exists() {
-        install(&app).map_err(|e| e.to_string())?;
-        let root = settings::path().with_file_name("sma");
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        std::fs::write(root.join("plugin-migrated"), []).map_err(|e| e.to_string())?;
+    let view = loop_sma_env_state();
+    if view["phase"] == "" || view["stage"] == "plugin" {
+        return initialize(app, true);
     }
     start(app, json!({}))
 }

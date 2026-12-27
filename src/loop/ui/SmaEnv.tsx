@@ -5,6 +5,7 @@ import { getTransport, listen, tauriTransport } from "../transport";
 import { Sheet } from "./Sheet";
 
 const steps: Record<string, string> = {
+  plugin: "准备 SMA 插件",
   python: "安装 Python", node: "安装 Node.js 和 npm", java: "安装 JDK",
   check: "检查本机环境", venv: "创建 Python 独立环境", sma: "安装 SMA 和 Python 依赖",
   appium: "安装 Appium", driver: "安装 UiAutomator2 驱动", verify: "验证已安装的组件",
@@ -61,31 +62,36 @@ function preparing(s?: SmaEnvState) {
   return Object.values(s?.phoneSetup ?? {}).some(p => p.status === "checking" || p.status === "installing");
 }
 function summary(s?: SmaEnvState) {
-  if (s && !s.phase) return "尚未启用 SMA 插件";
+  if (s && !s.phase) {
+    if (s.stage === "disabled") return "SMA 已停用";
+    if (s.stage === "approval") return "SMA 等待运行授权";
+    return "SMA 未安装";
+  }
   if (!s || s.phase === "checking") return "正在检查本机环境…";
   if (s.phase === "installing") return `${steps[s.stage]}…`;
-  if (s.phase === "error") return "需要处理";
+  if (s.phase === "error") return `${steps[s.stage] ?? "准备运行环境"}失败`;
   if (s.phase === "cancelled") return "已取消安装";
   if (s.ready && !s.scripts.length) return "脚本校验未通过";
   const phones = Object.values(s.phoneSetup ?? {});
   const errors = phones.filter(p => p.status === "error").length;
   if (errors) return `${errors} 台手机需要处理`;
   if (preparing(s)) return "正在准备手机组件…";
-  if (phones.length) return `${phones.length} 台手机组件已就绪${s.doctor === false ? "，电脑驱动诊断未通过" : ""}`;
-  if (s.ready) return s.doctor === false ? "组件已安装，驱动诊断未通过" : "运行环境已就绪";
+  if (s.ready && phones.length) return `${phones.length} 台手机组件已就绪`;
+  if (s.ready) return "运行环境已就绪";
   return "运行环境尚未就绪";
 }
 
-export function SmaEnvCard({ ctx }: { ctx: Ctx }) {
+export function SmaEnvCard({ ctx, onManage }: { ctx: Ctx; onManage: () => void }) {
   const { desktop, state: s, error } = ctx.sma;
   if (!desktop) return null;
-  const action = <button className="btn sm" onClick={ctx.openSma}>{s?.phase === "installing" ? "查看进度" : "查看环境"}</button>;
-  const healthy = s?.ready && s.doctor !== false && s.phase === "done" && Object.values(s.phoneSetup ?? {}).every(p => p.status === "ready");
+  const inactive = s?.stage === "disabled" || s?.stage === "approval";
+  const action = <button className="btn sm" onClick={inactive ? onManage : ctx.openSma}>{inactive ? "管理插件" : s?.phase === "installing" ? "查看进度" : "查看环境"}</button>;
+  const healthy = !error && s?.ready && s.scripts.length > 0 && s.phase === "done" && Object.values(s.phoneSetup ?? {}).every(p => p.status === "ready");
   const status = <span className={healthy ? "up" : "dim"}>{error || summary(s)}</span>;
   return <div className="card set-card">
     <h4 className="h4">环境检查 · SMA 流程</h4>
     <div className="sma-inline" role="status">{status}{action}</div>
-    <div className="src">启用 SMA 后，启动 LOOP 或连接已添加的手机时会自动检查并补齐手机组件。</div>
+    <div className="src">{s?.phase === "" ? "SMA 用于自动化流程，基础读屏仍可使用。" : "LOOP 自动准备运行环境，已添加的手机连接后会自动检查并补齐组件。"}</div>
   </div>;
 }
 
@@ -114,7 +120,8 @@ export function SmaEnvSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void })
   };
   return <Sheet title="SMA 运行环境" icon="⌁" sub="SMA 用于手机自动化。电脑任务请到「设置 → 常用设置」查看 Codex。" width={680} onClose={onClose}
     foot={<div className="sma-footer">
-      <button className="btn gh" disabled={busy} onClick={() => run(s?.phase ? loop.smaEnvCheck : loop.smaEnvInstall)}>{s?.phase ? "重新检查" : "安装 SMA 插件并准备环境"}</button>
+      {s?.phase === "" && <button className="btn pri" disabled={busy} onClick={() => run(loop.smaEnvInstall)}>安装 SMA 插件并准备环境</button>}
+      {s?.phase !== "" && s?.phase !== "error" && s?.phase !== "cancelled" && <button className="btn gh" disabled={!s || busy} onClick={() => run(loop.smaEnvCheck)}>重新检查</button>}
       <span className="sp" />
       {installing && <button className="btn" disabled={cancelling || waiting} onClick={() => run(async () => { await loop.smaEnvCancel(); setCancelling(true); })}>{cancelling ? "正在取消…" : "取消安装"}</button>}
       {(s?.phase === "error" || s?.phase === "cancelled") && <button className="btn pri" disabled={busy} onClick={() => { setCancelling(false); run(loop.smaEnvInstall); }}>重试自动安装</button>}
@@ -123,15 +130,14 @@ export function SmaEnvSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void })
     <div className="sma-sheet">
       <div className="sma-summary" role="status">{error || summary(s)}</div>
       {installing && <div className="upd-prog"><div className="bar"><div className="ind" /></div></div>}
-      {s?.error && <div className="adb-err" role="alert">{steps[s.stage]}：{s.error}。请检查网络、版本和目录权限后重试。</div>}
+      {s?.error && <div className="adb-err" role="alert">{s.error}</div>}
       {Object.entries(s?.phoneSetup ?? {}).map(([serial, phone]) => <div className="sma-row" key={serial}>
         <span className={phone.status === "ready" ? "up" : "dim"} aria-hidden>{phone.status === "ready" ? "✓" : phone.status === "error" ? "!" : "…"}</span>
         <div><b>{phone.name || serial}</b> · {phoneStatus[phone.status]}
           {phone.error && <div className="adb-err" role="alert">{phone.error}。处理后点「重新检查」。</div>}
         </div>
       </div>)}
-      {s?.doctor === false && !busy && <div className="adb-err">Appium Doctor 未通过。请检查电脑上的 JDK、Android SDK 和命令行工具（如 apkanalyzer）。这不一定影响读屏。</div>}
-      {!!s?.phase && (s.phase !== "checking" || Object.keys(tools).length > 0) && <>
+      {!!s?.phase && s.stage !== "plugin" && (s.phase !== "checking" || Object.keys(tools).length > 0) && <>
         {(["python", "node", "npm", "java", "adb"] as const).map(row)}
         <div className="sma-group">自动化组件</div>
         {!tools.sma && row("wheel")}{row("sma")}{row("appium")}{row("driver")}

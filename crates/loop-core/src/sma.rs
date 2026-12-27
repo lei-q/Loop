@@ -14,7 +14,7 @@ impl<'de> Deserialize<'de> for Script {
         Self::find(&id).ok_or_else(|| serde::de::Error::custom("未登记或仅限人工处理的 SMA 脚本"))
     }
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
     #[serde(skip_serializing)]
@@ -31,7 +31,7 @@ static ROUTES: LazyLock<Vec<(Script, &'static Route)>> = LazyLock::new(|| {
         .filter_map(|script| Some((script, script.spec().phrases.as_ref()?)))
         .collect()
 });
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct ScriptSpec {
     pub id: String,
     pub title: String,
@@ -85,9 +85,11 @@ pub fn load_catalog(path: &std::path::Path) -> anyhow::Result<()> {
             old.id
         );
     }
-    SPECS
-        .set(specs)
-        .map_err(|_| anyhow::anyhow!("脚本目录已载入，更新后请重启 Loop"))
+    // Re-enabling the same plugin can reuse the existing static handles.
+    if let Err(next) = SPECS.set(specs) {
+        anyhow::ensure!(SPECS.get() == Some(&next), "脚本目录已载入，更新后请重启 Loop");
+    }
+    Ok(())
 }
 
 pub fn all_specs() -> &'static [ScriptSpec] {

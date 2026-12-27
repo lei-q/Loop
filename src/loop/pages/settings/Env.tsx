@@ -6,7 +6,7 @@ import { SectionHead } from "../../ui/kit";
 import type { Ctx } from "../../LoopApp";
 
 /** 环境与云机: adb for real phones, and the cloud-phone keys (vmaos). */
-export function Env({ ctx }: { ctx: Ctx }) {
+export function Env({ ctx, onManagePlugins }: { ctx: Ctx; onManagePlugins: () => void }) {
   const [path, setPath] = useState("~/.loop/settings.json");
   useEffect(() => { loop.settings().then((s) => setPath(s.path)).catch(() => {}); }, []);
   const [cloud, setCloud] = useState<{ configured: boolean; accessKey: string } | null>(null);
@@ -18,7 +18,7 @@ export function Env({ ctx }: { ctx: Ctx }) {
       <SectionHead title="环境与云机" sub="手机连接与云机账号" />
       <div className="set-grid">
         <AdbCard onOpen={() => ctx.adb()} />
-        <SmaEnvCard ctx={ctx} />
+        <SmaEnvCard ctx={ctx} onManage={onManagePlugins} />
       <div className="card set-card">
         <h4 className="h4">云机（vmaos）<span className="dim" style={{ fontSize: 12, fontWeight: 400, marginLeft: 8 }}>选填 · 只有用云手机才需要</span></h4>
         <div className="dim" style={{ fontSize: "var(--text-sm)", lineHeight: 1.7, marginBottom: 10 }}>用自己的手机（USB / 无线）可以跳过这一项。云机是放在云端的远程手机：这里填一次账号的 AK / SK，之后在手机页面添加云机时只填云机编号，Loop 就用这组密钥替你连上它。</div>

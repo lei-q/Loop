@@ -49,6 +49,7 @@
 //! ```
 mod android;
 mod eval;
+mod loop_mcp;
 mod shadow_engine;
 
 use anyhow::{Context, Result, bail};
@@ -99,6 +100,9 @@ async fn main() -> Result<()> {
                 .join("../../src-tauri/resources/scrcpy-server")
         });
     let mirrors = SessionManager::new(jar);
+    if args.first().map(String::as_str) == Some("loop-mcp") {
+        return loop_mcp::mcp(mirrors).await;
+    }
     let device = |i: usize| -> Result<Device> {
         Ok(Device::new(
             arg(i).context("missing <serial>")?,

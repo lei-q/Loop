@@ -470,6 +470,9 @@ pub async fn loop_plugin_remove(state: State<'_, AppState>, id: String) -> R<()>
 pub async fn plugin_remove_impl(state: &AppState, id: String) -> R<()> {
     let _guard=if id=="sma" {Some(crate::sma_setup::disconnect().await.map_err(e)?)}else{None};
     drop_plugin_servers(state, &id).await;
+    if id == "sma" {
+        crate::sma_setup::remember_removal(&settings_path(state)).map_err(e)?;
+    }
     plug::remove(&settings_path(state), &id).map_err(e)?;
     Ok(())
 }
