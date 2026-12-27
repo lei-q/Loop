@@ -78,7 +78,8 @@ export class ModelRouter {
         attempts: retryIndex + truncationRetries, incompleteUsage, retried, errorKind:"timeout",
       };
       const decisionSchema = this.unsupportedFormat.has(role) ? undefined : req.decisionSchema;
-      const retryHint = truncationRetries > 0
+      const planning = role === "execution_decision" || role === "advisor" || role === "fallback";
+      const retryHint = planning && truncationRetries > 0
         ? "上一轮输出达到上限。现在只返回一个最短且完整的动作 JSON，省略 observe 和冗长 reason，不要解释，不要输出 Markdown。"
         : "";
       const r = await this.attempt(

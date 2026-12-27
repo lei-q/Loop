@@ -20,6 +20,7 @@ struct Feed {
     session: Arc<Session>,
     latest: watch::Receiver<Option<Arc<Frame>>>,
     burst: watch::Sender<Instant>,
+    color_until: watch::Sender<Instant>,
     worker: tokio::task::JoinHandle<()>,
 }
 
@@ -34,7 +35,8 @@ struct Frame {
     pts: u64,
     width: u32,
     height: u32,
-    rgb: Vec<u8>,
+    luma: Vec<u8>,
+    rgb: Option<Vec<u8>>,
 }
 
 impl Frame {
@@ -46,24 +48,25 @@ impl Frame {
         }
         // Compare the same texture at zero offset and several displacements in
         // the requested direction. An unrelated animation is not a scroll.
-        let mut costs = [[0u64; 6]; 4];
+        let mut costs = [[0u64; 19]; 4];
         let mut samples = 0;
-        for y in (h / 5..h * 4 / 5).step_by(12) {
-            for x in (w / 5..w * 4 / 5).step_by(12) {
-                let at = (y * w + x) * 3 + 1;
-                let value = self.rgb[at];
+        for y in (h / 4..h * 3 / 4).step_by((h / 32).max(1)) {
+            for x in (w / 4..w * 3 / 4).step_by((w / 32).max(1)) {
+                let value = self.luma[y * w + x];
                 let (dx, dy) = direction;
                 for (dir, scores) in [(dx, dy), (-dx, -dy), (-dy, dx), (dy, -dx)]
                     .iter()
                     .zip(&mut costs)
                 {
                     for (i, cost) in scores.iter_mut().enumerate() {
+                        // The first frame after network and encoder delay can
+                        // already be hundreds of video pixels into a fling.
                         let offset = (i * i + i) as i32;
-                        let shift_x = (dir.0 * offset).clamp(-(w as i32) / 6, w as i32 / 6);
-                        let shift_y = (dir.1 * offset).clamp(-(h as i32) / 6, h as i32 / 6);
+                        let shift_x = (dir.0 * offset).clamp(-(w as i32) / 4, w as i32 / 4);
+                        let shift_y = (dir.1 * offset).clamp(-(h as i32) / 4, h as i32 / 4);
                         let next =
                             (y as i32 + shift_y) as usize * w + (x as i32 + shift_x) as usize;
-                        *cost += u64::from(value.abs_diff(other.rgb[next * 3 + 1]));
+                        *cost += u64::from(value.abs_diff(other.luma[next]));
                     }
                 }
                 samples += 1;
@@ -91,7 +94,7 @@ impl Frame {
         };
         let mut data = Vec::new();
         PngEncoder::new_with_quality(&mut data, CompressionType::Fast, FilterType::Sub)
-            .write_image(&self.rgb, self.width, self.height, ExtendedColorType::Rgb8)
+            .write_image(self.rgb.as_deref()?, self.width, self.height, ExtendedColorType::Rgb8)
             .ok()?;
         Some(data)
     }
@@ -101,6 +104,7 @@ impl Feed {
     fn start(session: Arc<Session>) -> Self {
         let (tx, latest) = watch::channel(None);
         let (burst, active_until) = watch::channel(Instant::now() + Duration::from_secs(1));
+        let (color_until, color) = watch::channel(Instant::now());
         let source = session.clone();
         let worker = tokio::spawn(async move {
             let (initial, mut rx) = source.subscribe();
@@ -164,20 +168,30 @@ impl Feed {
                 };
                 let busy = Instant::now() < *active_until.borrow();
                 let interval = Duration::from_millis(if busy { 32 } else { 350 });
-                if last_sample.is_some_and(|t: Instant| t.elapsed() < interval) {
+                if initial.len() != 0 || last_sample.is_some_and(|t: Instant| t.elapsed() < interval) {
                     continue;
                 }
                 let (w, h) = image.dimensions();
                 if w == 0 || h == 0 || w > 4096 || h > 4096 {
                     break;
                 }
-                let mut rgb = vec![0; image.rgb8_len()];
-                image.write_rgb8(&mut rgb);
+                // Tree-only gestures only need luminance. Respect the decoder's
+                // padded row stride, and convert to RGB only for an actual PNG.
+                let mut luma = Vec::with_capacity(w * h);
+                for row in image.y().chunks_exact(image.strides().0).take(h) {
+                    luma.extend_from_slice(&row[..w]);
+                }
+                let rgb = (Instant::now() < *color.borrow()).then(|| {
+                    let mut pixels = vec![0; image.rgb8_len()];
+                    image.write_rgb8(&mut pixels);
+                    pixels
+                });
                 tx.send_replace(Some(Arc::new(Frame {
                     received_ms: crate::runlog::now_ms(),
                     pts,
                     width: w as u32,
                     height: h as u32,
+                    luma,
                     rgb,
                 })));
                 last_sample = Some(Instant::now());
@@ -188,6 +202,7 @@ impl Feed {
             session,
             latest,
             burst,
+            color_until,
             worker,
         }
     }
@@ -195,7 +210,16 @@ impl Feed {
 
 impl Sampler {
     pub(super) fn watch(&self, session: &Arc<Session>) {
+        let starting = self.active.lock().unwrap().is_none();
         self.subscribe(session);
+        // A static display may have no recent frame in its GOP. Refresh it
+        // during the first read, before the user command is dispatched.
+        if starting && session.idle_ms() > 350 {
+            let source = session.clone();
+            tokio::spawn(async move {
+                let _ = source.request_keyframe().await;
+            });
+        }
     }
 
     // Measure the first substantial pixel change independently from the tree
@@ -270,6 +294,9 @@ impl Sampler {
         session: Arc<Session>,
     ) -> Option<Observation> {
         let mut latest = self.subscribe(&session);
+        if let Some(feed) = self.active.lock().unwrap().as_ref() {
+            feed.color_until.send_replace(Instant::now() + Duration::from_millis(750));
+        }
         let mut obs = Phone::observe(device, ObserveMode::Tree).await;
         if !super::usable_tree_frame(&obs) {
             return None;
@@ -281,6 +308,7 @@ impl Sampler {
         let candidate = tokio::time::timeout(Duration::from_millis(115), async {
             loop {
                 if let Some(frame) = latest.borrow_and_update().clone()
+                    && frame.rgb.is_some()
                     && let Some(skew) = frame.validate(display, observed)
                 {
                     return Some((frame, skew));
@@ -321,12 +349,14 @@ mod tests {
             pts: 0,
             width: 240,
             height: 240,
-            rgb: (0..240 * 240 * 3)
-                .map(|i| (((i / 720 + offset) * 37 + i % 720) % 251) as u8)
+            rgb: None,
+            luma: (0..240 * 240)
+                .map(|i| (((i / 240 + offset) * 37 + i % 240) % 251) as u8)
                 .collect(),
         };
         let before = sample(0);
         assert!(before.translated(&sample(6), (0, -1)));
+        assert!(before.translated(&sample(56), (0, -1)));
         assert!(!before.translated(&before, (0, -1)));
         assert!(!before.translated(&sample(6), (1, 0)));
     }
@@ -380,7 +410,8 @@ mod tests {
             pts: 1_000_000,
             width: 576,
             height: 1024,
-            rgb: vec![],
+            luma: vec![],
+            rgb: None,
         };
         assert_eq!(frame.validate((1440, 2560), 1_000_001), None);
         assert_eq!(frame.validate((1440, 2560), 920_000), Some(80));

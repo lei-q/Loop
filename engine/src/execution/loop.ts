@@ -1020,8 +1020,13 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           return true;
         };
         // 滑动结束时控件树可能仍是旧帧。仅补读一次，不重放手势。
-        if (result.ok && a.primitive === "act.swipe" && screenSignature(rawAfter) === before) {
-          await reread(Math.min(500, deps.settleMs ?? 500));
+        if (result.ok && a.primitive === "act.swipe") {
+          if (spec.gesture) {
+            if (rawAfter.package === obs.package && rawAfter.activity === obs.activity &&
+                !gestureEvidence(spec.gesture, a, obs, rawAfter)) await reread(120);
+          } else if (screenSignature(rawAfter) === before) {
+            await reread(Math.min(500, deps.settleMs ?? 500));
+          }
         }
         const waitingForResults = spec.search && result.ok && (a.args.searchSubmit ||
           (a.primitive === "act.deeplink" && a.args.destination === "search_results"));
@@ -1059,7 +1064,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
             result.error = "搜索直达未核实目标应用、关键词或分类，请从当前界面继续";
           }
         }
-        const changed = screenSignature(rawAfter) !== before;
+        const changed = spec.gesture ? !!gestureEvidence(spec.gesture, a, obs, rawAfter) : screenSignature(rawAfter) !== before;
         // 画面是否变化也要让规划方知道：真机上滑到底后它不知道“没变化”，一直滑到被判卡死
         lastExecution = { primitive: a.primitive, ok: result.ok, error: result.error, screenChanged: changed };
         // 这一步没做成：下一屏要是盖着广告 / 更新提示，可以顺手关掉一次

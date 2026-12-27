@@ -1533,6 +1533,7 @@ describe("输出截断重试（P1-8）", () => {
     const r = await router(client, cfg).call("judging", { system: "", parts: [] });
     assert.equal(r.ok, true);
     assert.deepEqual(client.requests.map((x) => x.maxTokens), [1024, 2048, 4096, 8192]);
+    assert.ok(client.requests.every(request => request.system === ""), "裁判重试保持原裁判协议");
     assert.equal(r.retried, true);
   });
 

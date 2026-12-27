@@ -25,7 +25,9 @@ export function gestureAction(gesture: Gesture, obs: Observation): PlannedAction
   const panels = obs.elements?.filter(e => e.scrollable && e.enabled !== false &&
     e.bounds[0] <= width / 2 && e.bounds[2] > width / 2 && e.bounds[1] <= height / 2 && e.bounds[3] > height / 2) ?? [];
   if (panels.length > 1) return null;
-  const args = panels.length ? containerSwipe(obs, panels[0]!, gesture, 0.75) : swipePixels({ direction: gesture, ratio: 0.75 }, obs.screen);
+  // Keep part of the previous viewport visible for the independent anchor check.
+  const ratio = 0.55;
+  const args = panels.length ? containerSwipe(obs, panels[0]!, gesture, ratio) : swipePixels({ direction: gesture, ratio }, obs.screen);
   return args ? { ...base, primitive: "act.swipe", args: { ...args, durationMs: 240 } } : null;
 }
 
