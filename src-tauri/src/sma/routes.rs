@@ -5,26 +5,53 @@ use anyhow::{Result, ensure};
 use loop_core::{Store, sma};
 use serde_json::{Value, json};
 
-pub(crate) fn hint(script: Script) -> Value {
-    let state = sma_setup::loop_sma_env_state();
-    let ready = sma_setup::enabled()
-        && state["ready"] == true
+fn ready(state: &Value, script: Script) -> bool {
+    state["ready"] == true
         && state["scripts"]
             .as_array()
-            .is_some_and(|ids| ids.iter().any(|s| s == script.id()));
+            .is_some_and(|ids| ids.iter().any(|s| s == script.id()))
+}
+
+pub(crate) fn hint(script: Script) -> Value {
+    let state = sma_setup::loop_sma_env_state();
     let spec = script.spec();
-    let fields = if script.is_publish()
-        || script.is_browse()
-        || spec.kind == "comment"
-        || spec.kind == "send"
-    {
-        json!({})
-    } else {
-        spec.fields.clone()
-    };
+    let chat = super::catalog::chat_spec(script);
     json!({"id":script,"app":spec.app,"title":spec.title,"intent":spec.intent,
-        "needs":spec.needs,"gates":spec.gates,"ready":ready,
-        "media":spec.media,"fields":fields})
+        "needs":spec.needs,"gates":spec.gates,"ready":ready(&state,script),
+        "media":spec.media,"fields":chat["fields"],"notes":chat["notes"]})
+}
+
+/// Older plugins search by substring. Intersect their actual inventory with
+/// the approved catalog, using the same package matching as newer plugins.
+pub(crate) async fn discover(name: &str, args: &Value) -> Result<Value> {
+    if name == "sma_search" {
+        let inventory = sma_setup::call(name, json!({})).await?;
+        let ids = inventory["scripts"].as_array()
+            .ok_or_else(|| anyhow::anyhow!("SMA 未返回脚本目录"))?
+            .iter().filter_map(|s| s["id"].as_str()).collect::<std::collections::HashSet<_>>();
+        let state = sma_setup::loop_sma_env_state();
+        let mut scripts = super::catalog::search(
+            args["platform"].as_str().unwrap_or(""),
+            args["intent"].as_str().unwrap_or(""),
+        );
+        scripts.retain_mut(|row| {
+            let Some(id) = row["id"].as_str().filter(|id| ids.contains(id)) else { return false };
+            let Some(script) = Script::find(id) else { return false };
+            row["ready"] = json!(ready(&state,script));
+            true
+        });
+        return Ok(json!({"scripts":scripts}));
+    }
+    let script = args["script"].as_str().and_then(Script::find)
+        .ok_or_else(|| anyhow::anyhow!("脚本未登记或仅限人工处理"))?;
+    let current = sma_setup::call(name, args.clone()).await?;
+    let expected = json!(script.spec());
+    for key in ["id","app","kind","platform","media","needs","gates","fields","sha256","flow","browse"] {
+        ensure!(current[key] == expected[key], "本机 SMA 脚本与已加载目录不一致，请刷新插件后核对 {key}");
+    }
+    let mut result = super::catalog::chat_spec(script);
+    result["ready"] = json!(ready(&sma_setup::loop_sma_env_state(),script));
+    Ok(result)
 }
 
 /// 查询持久化的用户原话，而非模型提供的引用。用来核对目标与内容。
@@ -54,6 +81,24 @@ pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, Strin
     if let Some(script) = sma::goal(text, None) {
         return Ok(Some((script, text.clone())));
     }
+    // A short answer can supply the missing daily time, never a new target or consent.
+    static DAILY_TIME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:每天|每日|每晚|每早)?(?:上午|下午|早上|晚上|中午)?\s*(?:\d{1,2}[:：]\d\d|[零一二两三四五六七八九十\d]{1,3}点(?:半|\d{1,2}分?)?)[。！!]?$").unwrap()
+    });
+    let daily = DAILY_TIME.is_match(text.trim());
+    if let Some(prev) = input.get(1).filter(|s| repeating(s) && s.contains("养号"))
+        && (daily || (sma::duration_only(text) && sma::duration(prev).is_none()))
+    {
+        let combined = format!("{prev}，{text}");
+        if let Some(script) = warmup_route(store, tid, &combined)? {
+            return Ok(Some((script, combined)));
+        }
+    }
+    if repeating(text) && text.contains("养号")
+        && let Some(script) = warmup_route(store, tid, text)?
+    {
+        return Ok(Some((script, text.clone())));
+    }
     if sma::duration_only(text)
         && let Some(prev) = input.get(1)
         && let Some(script) = sma::goal(prev, None).filter(|s| s.is_browse())
@@ -62,6 +107,21 @@ pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, Strin
         return Ok(Some((script, format!("{prev}，{text}"))));
     }
     Ok(None)
+}
+
+// Bind an unnamed platform only inside the account topic itself.
+fn warmup_route(store: &Store, tid: &str, text: &str) -> Result<Option<Script>> {
+    let script = if let Some(owner) = loop_core::chat::memory_account(store, tid)? {
+        let platform: String = store.conn().query_row(
+            "SELECT platform FROM account WHERE id=?1", [&owner], |r| r.get(0))?;
+        if platform != "xhs" {
+            return Ok(None);
+        }
+        sma::goal(text, Some(Script::Keyword.app()))
+    } else {
+        sma::goal(text, None)
+    };
+    Ok(script.filter(|s| matches!(*s, Script::Browse | Script::Keyword)))
 }
 
 pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Option<Value>> {
@@ -126,24 +186,29 @@ pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Opt
     Ok(Some(super::propose(host, args)?))
 }
 
-/// 只有纯浏览的重复计划可变成定时动作；单次请求不接受模型额外附带的日程。
+pub(crate) fn plan_ready(plan: &loop_core::execution_plan::Confirmation) -> bool {
+    hint(Script::Browse)["ready"] == true
+        && (!plan.needs_keyword_script() || hint(Script::Keyword)["ready"] == true)
+}
+
+/// 保留已识别的浏览方式、日程和时长，不允许把定向浏览降级成首页纯浏览。
 pub(crate) fn constrain_action(route: &Value, action: &mut Value) {
-    if route["intent"] != "browse" || !matches!(action["kind"].as_str(), Some("assign" | "plan")) {
+    let keyword = route["id"] == Script::Keyword.id();
+    if (!keyword && route["intent"] != "browse") || !matches!(action["kind"].as_str(), Some("assign" | "plan")) {
         return;
     }
-    let is_warmup = |step: &Value| step["skillId"] == "xhs.warmup";
+    let is_warmup = |step: &Value| step["skillId"] == "xhs.warmup" || step["skillId"] == sma::BROWSE_JOB;
     let targets_browse = if action["kind"] == "plan" {
         action["steps"]
             .as_array()
-            .is_some_and(|steps| steps.iter().all(is_warmup))
+            .is_some_and(|steps| steps.iter().any(is_warmup))
     } else {
         is_warmup(action)
     };
     if !targets_browse {
         return;
     }
-    // 只有小红书纯浏览有对应的日程技能；抖音浏览不能借用它。
-    if route["repeating"] != true || route["ready"] != true || route["id"] != Script::Browse.id() {
+    if route["repeating"] != true || route["ready"] != true || (!keyword && route["id"] != Script::Browse.id()) {
         *action = Value::Null;
         return;
     }
@@ -151,10 +216,18 @@ pub(crate) fn constrain_action(route: &Value, action: &mut Value) {
         .as_u64()
         .unwrap_or(sma::DEFAULT_SECONDS.into());
     let bind = |step: &mut Value| {
-        if step["skillId"] != "xhs.warmup" || !(10..=1800).contains(&seconds) {
+        if !is_warmup(step) {
+            return true;
+        }
+        let detail = step["guidedDetail"].as_str().unwrap_or("").trim();
+        if !(10..=1800).contains(&seconds) || step["schedule"] == "manual"
+            || keyword == detail.is_empty() || (keyword && step["skillId"] != "xhs.warmup")
+        {
             return false;
         }
-        step["skillId"] = json!(sma::BROWSE_JOB);
+        if !keyword {
+            step["skillId"] = json!(sma::BROWSE_JOB);
+        }
         step["runSeconds"] = json!(seconds);
         true
     };
@@ -166,7 +239,10 @@ pub(crate) fn constrain_action(route: &Value, action: &mut Value) {
         bind(action)
     };
     if valid {
-        action["label"] = json!(format!("安排 SMA 纯浏览 · 每次 {seconds} 秒"));
+        if action["kind"] == "assign" || action["steps"].as_array().is_some_and(|s| s.iter().all(is_warmup)) {
+            let mode = if keyword { "关键词浏览" } else { "纯浏览" };
+            action["label"] = json!(format!("安排 SMA {mode} · 每次 {seconds} 秒"));
+        }
     } else {
         *action = Value::Null;
     }
@@ -175,6 +251,48 @@ pub(crate) fn constrain_action(route: &Value, action: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_topic_keeps_the_direction_when_the_user_supplies_a_time() -> Result<()> {
+        let store = Store::memory()?;
+        let account = store.add_platform_account("P1", "cn", "甲", "xhs")?;
+        let tid = loop_core::chat::select_topic(&store, "", "日常", Some(&account), None)?;
+        for text in ["我要建立长期养号，方向是 AI 工具，每次三分钟", "每晚9点"] {
+            loop_core::chat::add_message(&store, &tid, "user", text, &Value::Null)?;
+            let (script, request) = original(&store, &tid)?.unwrap();
+            assert_eq!(script, Script::Keyword);
+            assert_eq!(sma::duration(&request), Some(180));
+            assert!(request.contains("AI 工具"));
+        }
+        loop_core::chat::add_message(&store, &tid, "user", "不用了", &Value::Null)?;
+        assert!(original(&store, &tid)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn recurring_directional_browsing_preserves_scope() {
+        for text in ["长期养号", "每晚养号", "持续养号", "每月复盘"] {
+            assert!(repeating(text));
+        }
+        for text in ["不用长期养号，只跑一次", "立即养号", "持续浏览三分钟"] {
+            assert!(!repeating(text));
+        }
+        let text = "小红书长期养号，方向是 AI 工具，每晚九点浏览 90 秒";
+        assert!(repeating(text));
+        assert_eq!(sma::goal(text, None), Some(Script::Keyword));
+        let route = json!({"id":Script::Keyword,"ready":true,"repeating":true,"runSeconds":90});
+        let mut action = json!({"kind":"assign","skillId":"xhs.warmup","guidedDetail":"AI 工具","schedule":"at 21:00"});
+        constrain_action(&route, &mut action);
+        assert_eq!(action["runSeconds"], 90);
+        assert_eq!(action["guidedDetail"], "AI 工具");
+        assert_eq!(action["skillId"], "xhs.warmup");
+        let mut wrong = json!({"kind":"assign","skillId":sma::BROWSE_JOB,"schedule":"at 21:00"});
+        constrain_action(&route, &mut wrong);
+        assert!(wrong.is_null());
+        action["schedule"] = json!("manual");
+        constrain_action(&route, &mut action);
+        assert!(action.is_null());
+    }
+
     #[test]
     fn recurring_actions_keep_duration_and_leave_other_skills_alone() {
         let mut route = hint(Script::Browse);
@@ -300,21 +418,13 @@ mod tests {
 }
 
 pub(crate) fn repeating(text: &str) -> bool {
-    [
-        "每天",
-        "每日",
-        "每周",
-        "每隔",
-        "定时",
-        "定期",
-        "每个",
-        "每小时",
-        "每分钟",
-    ]
-    .iter()
-    .any(|s| text.contains(s))
-        || text
-            .split('每')
-            .skip(1)
-            .any(|s| s.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+    use std::sync::LazyLock;
+    static NEGATED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?:不用|不要|无需|取消|别)\s*(?:长期|持续|定期|定时|自动养号)").unwrap()
+    });
+    static REPEAT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"每(?:早|晚|月|天|日|周|隔|个|小时|分钟|\s*\d)|定时|定期|自动养号|持续养号|持续运营|长期.{0,12}(?:养号|浏览|运营|养护)|(?:养号|浏览|运营|养护).{0,6}长期").unwrap()
+    });
+    let text = NEGATED.replace_all(text, "");
+    REPEAT.is_match(&text)
 }

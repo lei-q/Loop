@@ -98,7 +98,9 @@ test("AI SDK 并发请求分别记录响应、温度回退与实际发送参数"
       });
       const h = handlers(router);
       await Promise.all(
-        ["甲", "乙"].map((prompt) => handleLine(JSON.stringify({ id: prompt, method: "sma_text", params: { prompt } }), h)),
+        ["甲", "乙"].map((prompt) =>
+          handleLine(JSON.stringify({ id: prompt, method: "sma_text", params: { prompt } }), h),
+        ),
       );
       expect(
         readLens()
@@ -552,7 +554,9 @@ test("AI SDK 多步流保持每轮用量、工具结果与最终正文对应", (
       port: 0,
       fetch() {
         const first = ++turn === 1;
-        const tool_calls = [{ index: 0, id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } }];
+        const tool_calls = [
+          { index: 0, id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } },
+        ];
         const frame = {
           id: "test",
           model: "mock",
@@ -609,7 +613,10 @@ test("工具结果中嵌套的凭证、附件、推理块在落盘前移除，�
             { type: "text", text: "分析结果" },
           ],
         },
-        { role: "tool", content: JSON.stringify({ apiKey: privateValue, screenshot: privateValue, text: "有用的证据" }) },
+        {
+          role: "tool",
+          content: JSON.stringify({ apiKey: privateValue, screenshot: privateValue, text: "有用的证据" }),
+        },
         { role: "user", content: [{ type: "image_url", image_url: { url: privateValue } }] },
       ],
     };
@@ -650,3 +657,49 @@ test("同一 RPC 内并发工具结果按调用编号回填，过期深度文件
     expect(existsSync(old)).toBeFalse();
     expect(existsSync(valid)).toBeTrue();
   }));
+
+test("Lens separates tool results, changing screens, matched retries and unfinished requests", async () => {
+  const { inspectRun } = await import("./lens-analysis");
+  const part = { kind: "工具结果", id: "tool 1", chars: 801, rev: "x" };
+  const call = {
+    at: Date.now(),
+    id: "a",
+    model: "model",
+    role: "execution_decision",
+    protocol: "openai",
+    stop: "length",
+    body: { max_completion_tokens: 1024 },
+    output: 1024,
+    chars: 3699,
+    parts: [part, { ...part, id: "tool 2" }],
+    tools: [],
+    decisions: [],
+  };
+  const next = { ...call, id: "b", stop: "stop", body: { max_completion_tokens: 2048 } };
+  const run = {
+    at: call.at,
+    id: "r",
+    method: "engine",
+    mode: "deep" as const,
+    links: [],
+    events: [],
+    calls: [call, next],
+  };
+  const findings = inspectRun(run).findings;
+  expect(findings.some((f) => f.code === "truncated-recovered" && f.evidence.includes("2048"))).toBeTrue();
+  expect(findings.some((f) => f.code === "duplicate-results" && f.evidence.includes("tool 1"))).toBeTrue();
+  const screen = {
+    ...next,
+    chars: 5485,
+    parts: [{ ...part, kind: "屏幕元素", id: "屏幕元素", rev: "y", chars: 1830 }],
+  };
+  const changed = inspectRun({ ...run, calls: [call, screen] }).findings;
+  expect(changed.some((f) => f.code === "truncated")).toBeTrue();
+  expect(changed.some((f) => f.code === "screen-growth" && f.evidence.includes("48%"))).toBeTrue();
+  const pending = { ...run, calls: [{ ...call, stop: "pending" }] };
+  expect(inspectRun(pending).findings.some((f) => f.code === "incomplete")).toBeFalse();
+  expect(inspectRun({ ...pending, outcome: "结束" }).findings.some((f) => f.code === "incomplete")).toBeTrue();
+  expect(
+    inspectRun({ ...run, calls: [{ ...call, stop: "network" }] }).findings.some((f) => f.code === "incomplete"),
+  ).toBeTrue();
+});

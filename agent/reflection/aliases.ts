@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { ALIASES_SYSTEM } from "../prompts/reflection";
 export { ALIASES_SYSTEM };
 /**
@@ -45,7 +46,7 @@ export async function aliases(router: Router, req: AliasesRequest) {
   const { model, route } = router.model(cap);
   const res = await streamJson({
     model,
-    system: ALIASES_SYSTEM,
+    system: livePrompt("ALIASES_SYSTEM", ALIASES_SYSTEM),
     prompt: buildAliasesPrompt(req),
     ...(route.json === "none" ? {} : { output: Output.json() }),
     temperature: 0.2,

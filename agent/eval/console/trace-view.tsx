@@ -102,11 +102,13 @@ function reason(e: Ev) {
   }
 }
 function Trail({
+  manage,
   v,
   busy,
   act,
   answer,
 }: {
+  manage: (id: string, context: string, device: string) => void;
   v: Data;
   busy: string;
   act: (op: string, extra?: object) => void;
@@ -325,6 +327,18 @@ function Trail({
               <small>{clock(chosen.at)}</small>
             </div>
             <p>{reason(chosen)}</p>
+            {["skill", "selected", "file"].includes(chosen.kind) &&
+              !chosen.name.includes(":") &&
+              chosen.name !== "unknown" && (
+                <button
+                  onClick={() => {
+                    sessionStorage.setItem("lt." + v.id, v.run);
+                    manage(chosen.name, "实时追踪 · " + chosen.name + " · " + phases[chosen.state], v.id);
+                  }}
+                >
+                  阅读与维护技能
+                </button>
+              )}
             <small>
               节点 {chosen.span} {chosen.parent && " ← " + chosen.parent} ·{" "}
               {chosen.state === "start" ? "开始" : phases[chosen.state]}
@@ -435,11 +449,13 @@ function Trail({
   );
 }
 export function LivePanel({
+  manage,
   initial,
   demo,
   open,
   pair,
 }: {
+  manage: (id: string, context: string, device: string) => void;
   initial: string;
   demo: boolean;
   open: () => void;
@@ -637,7 +653,7 @@ export function LivePanel({
             ))}
           </div>
           {v.run && v.events.length ? (
-            <Trail key={v.id + v.run} v={v} busy={busy} act={act} answer={answer} />
+            <Trail manage={manage} key={v.id + v.run} v={v} busy={busy} act={act} answer={answer} />
           ) : (
             <div className="rd-card">
               <b>{d.capture ? "等待新任务" : "尚未选中任务"}</b>

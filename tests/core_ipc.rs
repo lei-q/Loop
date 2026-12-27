@@ -75,9 +75,9 @@ async fn scenario(path: &Path) -> Result<()> {
     let store = Store::open(path)?;
     store.ensure_dev_phone("usb")?;
     store.ensure_dev_account("usb", "garden")?;
-    let thread = chat::new_thread(&store, "晨检", &["garden".into()])?;
-    let message = chat::add_message(&store, &thread, "loop", "请核对晨检安排", &json!({
-        "kind":"assign", "accountId":"garden", "skillId":"xhs.morning_check", "schedule":"manual"
+    let thread = chat::new_thread(&store, "读数据", &["garden".into()])?;
+    let message = chat::add_message(&store, &thread, "loop", "请核对读数据安排", &json!({
+        "kind":"assign", "accountId":"garden", "skillId":"xhs.read_stats", "schedule":"manual"
     }))?;
     let mut worker = Worker::start(path).await?;
     assert_eq!(
@@ -123,7 +123,7 @@ async fn scenario(path: &Path) -> Result<()> {
     worker.request(set).await?;
     let mut plan = json!({"type":"confirm_plan","browse_ready":false,"plan":{
         "threadId":thread,"messageId":message,"extra":false,"cancel":false,
-        "steps":[{"id":"garden/xhs.morning_check","phoneId":"wrong","handle":"garden","trust":"auto","version":2,"schedule":"manual"}]
+        "steps":[{"id":"garden/xhs.read_stats","phoneId":"wrong","handle":"garden","trust":"auto","version":4,"schedule":"manual"}]
     }});
     assert!(worker.request(plan.clone()).await.is_err());
     assert!(

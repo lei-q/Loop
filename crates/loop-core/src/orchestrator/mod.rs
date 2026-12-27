@@ -1120,7 +1120,7 @@ pub fn schedule_due(store: &Store, skills: &std::path::Path, now: i64) -> Result
         log::warn!("??????????????{e}");
     }
     loop_scheduler::schedule_due(store, now, |id| {
-        Skill::load(&skill_path(skills, id)).ok().filter(|skill| skill.id == id)
+        flow(skills, id).ok().filter(|skill| skill.id == id)
             .map(|skill| skill.version).unwrap_or(0)
     })
 }
@@ -1246,6 +1246,21 @@ pub fn skill_path(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
     folder.join(format!("{name}.yaml"))
 }
 
+/// 调度与计划校验共用的流程元数据。SMA 仅由插件执行，不装载旧的手机操作正文。
+pub fn flow(dir: &std::path::Path, id: &str) -> Result<Skill> {
+    if id == crate::sma::BROWSE_JOB {
+        let script = crate::sma::Script::Browse;
+        return Ok(serde_json::from_value(json!({
+            "id": id, "app": script.app(), "version": 1,
+            "title": format!("SMA · {}", script.title()),
+            "description": "在小红书首页限时浏览 10 到 1800 秒",
+            "can": ["限时浏览首页推荐"], "cannot": ["搜索、点赞、关注、评论或收藏"],
+            "steps": []
+        }))?);
+    }
+    Skill::load(&skill_path(dir, id))
+}
+
 /// 跑一次 from 对话: a run of `skill` on a phone now, with values for its params, telling
 /// `thread_id` how it went. Missing or unknown params are refused here, before anything runs.
 pub fn queue_once(
@@ -1264,7 +1279,10 @@ pub(crate) fn queue_once_conn(c: &rusqlite::Connection, skill: &Skill, phone_id:
         crate::social::check_skill_conn(c, account, &skill.id)?;
     }
     // 单次纯浏览保留用户确认的时长，不为它覆盖已有的重复日程。
-    let bound = if skill.id == "xhs.warmup" && params.get("run_seconds").is_some() {
+    let browse = skill.id == crate::sma::BROWSE_JOB
+        || (skill.id == "xhs.warmup" && params.get("run_seconds").is_some());
+    let bound = if browse {
+        anyhow::ensure!(account_id.is_some(), "SMA 纯浏览需要绑定账号");
         let seconds =
             crate::sma::queued(&skill.id, params).context("纯浏览不支持搜索或互动参数")??;
         std::collections::BTreeMap::from([("run_seconds".to_owned(), json!(seconds))])
@@ -1273,7 +1291,7 @@ pub(crate) fn queue_once_conn(c: &rusqlite::Connection, skill: &Skill, phone_id:
     };
     let id = new_id("run");
     // A one-shot native skill remains native even when an optional provider is installed later.
-    let call=if skill.id=="xhs.warmup" && params.get("run_seconds").is_some(){
+    let call = if browse {
         crate::sma::schedule::planned(&skill.id,params)?
     }else{None};
     c.execute(

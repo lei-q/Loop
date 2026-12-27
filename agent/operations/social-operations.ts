@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 // Condensed operating rules from social-media-ops and social-media-operating-system.
 // Only static instructions go into the system message. Account evidence stays in user/tool messages.
 const base = `运营协作（按当前问题选用，不向用户展示流程）
@@ -9,10 +10,12 @@ export const editorial = `创作时从具体受众的使用场景出发，聚焦
 const directions = {
   strategy: "定位与规划：明确优先人群、可信优势、关系网络和进入相邻社群的路径。用少数可持续系列验证，分阶段给出资源可行的节奏、负责人和停止条件。计划只作建议。",
   diagnose: "诊断：先核对时间、分母、可比样本，再逐层看触达、留存、关注、行动、复访。按证据列出至多两个可能瓶颈，区分包装与内容。只有播放和关注时不能推断主页转化率。用一个低成本试验区分假设。",
-  create: editorial+" 同一选题比较两个有实质差异的切入点，优先给出最可行的一个和所需素材。只要改稿时直接交稿。正文用单独的 Markdown 标题开头，便于工作区收录。不要将创作请求当作手机任务。",
-  distribute: "全球分发：保持事实和核心承诺，按目标市场调整语言、例子、单位、文化语境、开头、格式和行动提示。缺少素材明确标出。需要多平台分发时引导用对话定稿进入「发帖」核对账号，不能借此直接调用手机发布。",
+  create: editorial+" 同一选题比较两个有实质差异的切入点，优先给出最可行的一个和所需素材。只要改稿时直接交稿。沿用本轮交付格式。单纯创作无需操作手机。",
+  distribute: "全球分发：保持事实和核心承诺，按目标市场调整语言、例子、单位、文化语境、开头、格式和行动提示。缺少素材明确标出。拟稿不授予发布权限。明确委托分发时核对各平台账号、素材和审核要求。",
   review: "复盘：对照原目标、预期、实际和可比基线。计算各步损失与比率，写明分母。定性反馈只代表样本。区分保留、调整、停止和待验证项，给下一次决策留下可复用的依据。"
 };
+const ending = "提出重要建议时说清要验证的假设、只改变什么、主指标、观察窗口及什么结果会改变决定。没有可比基线时说明缺口，按用户授权补采。仅在用户需要时展开。";
+export const socialPrompts = {base, ...directions, ending};
 export function operatingContext(messages: readonly {role:string;text:string}[]){
   const recent=messages.filter(m=>m.role==="user").slice(-3).map(m=>m.text.split("【关联资料")[0]).join("\n");
   const modes=new Set<string>();
@@ -22,7 +25,9 @@ export function operatingContext(messages: readonly {role:string;text:string}[])
   if(/海外|本地化|多平台|全球|出海|分发|跨平台|中美|中国和美国/.test(recent))modes.add(directions.distribute);
   if(/复盘|测试|实验|漏斗|对比|效果|试用|迭代|下轮/.test(recent))modes.add(directions.review);
   if(!modes.size)return "";
-  return [base,...modes,"提出重要建议时说清要验证的假设、只改变什么、主指标、观察窗口及什么结果会改变决定。没有可比基线时说明缺口，按用户授权补采。仅在用户需要时展开。"].join("\n");
+  return Object.entries(socialPrompts)
+    .filter(([id, text]) => id === "base" || id === "ending" || modes.has(text))
+    .map(([id, text]) => livePrompt("social-operations." + id, text)).join("\n");
 }
 
 /** Older hosts have no method catalog. Keep their inline guidance as a fallback. */

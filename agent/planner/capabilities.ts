@@ -22,7 +22,7 @@ const names = Object.keys(groups) as Capability[];
 export const loadSchema = z.strictObject({
   groups: z.array(z.enum(names)).min(1).optional(),
 });
-export const LOAD_HELP = "按需指定 groups 补载工具和说明，可多次调用。account 实时账号读取与选端，plan 多步骤任务清单，phone 手机操作，flow 流程脚本，schedule 定时，research 运营研究，xhs 小红书规则，skills 技能，extensions 扩展。仅需全部时省略。加载不执行操作，不扩大授权。";
+export const LOAD_HELP = "按需指定 groups 补载工具和说明，可多次调用。account 实时账号读取与选端，plan 多步骤任务清单，phone 手机操作，flow 流程脚本，schedule 定时，research 网页与运营研究，computer 电脑与文件，memory 记忆，writing 写作，xhs 小红书规则，skills 技能，extensions 扩展。仅需全部时省略。加载不执行操作，不扩大授权。";
 
 const groupedTools = new Set<string>(Object.values(groups).flat());
 const focused: Record<Exclude<Mode, "full">, string[]> = {
@@ -63,6 +63,11 @@ export function capabilityLoader(policy: Policy, initial: string[], available: s
   let expanded = false;
   function load({ groups: requested }: z.infer<typeof loadSchema>) {
     const selected = new Set(requested ?? names);
+    // Late phone/schedule discovery must see the same script options as a full turn.
+    // Only expose tools already admitted by the host (including wake/consent filters).
+    if (available.includes("run_sma") && (selected.has("phone") || selected.has("schedule"))) {
+      selected.add("flow");
+    }
     const matches = toolsFor(selected);
     const added = available.filter(name => !active.has(name) && (!requested || matches(name)));
     const parts = [...remaining].filter(part => !requested || selected.has(part.group));

@@ -1,0 +1,14 @@
+{
+  "account": "你的账号名",
+  "rootPath": "E:/Claude_workspace/Social-media/projects",
+  "platforms": ["bilibili", "xiaohongshu", "douyin", "channels", "youtube", "x", "instagram", "threads"],
+  "utmCampaignPrefix": "",
+  "bannedWordsDomestic": ["Claude", "ChatGPT", "GPT", "Gemini", "OpenAI", "Anthropic", "Copilot", "Midjourney", "Cursor"],
+  "delivery": {
+    "mode": "folder",
+    "http": {
+      "endpoint": "",
+      "tokenEnv": "PUBLISH_API_TOKEN"
+    }
+  }
+}

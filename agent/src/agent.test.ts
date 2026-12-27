@@ -126,7 +126,7 @@ describe("router", () => {
       const phone = { provider: "gw", model: "m", json: "object" };
       const consent = { providerId: "gw", model: "m", confirmedBaseUrl: baseUrl, screenshots: false, acknowledgedAt: "2026-12-14" };
       const current = { phoneEngineConsent: { ...consent, protocol: "openai" } };
-      const input = { ...req, skill: "xhs.morning_check", instructions: "检查登录", goal: "读页面", history: [], app: "test", result: "已读", screenshotB64: "QUJDRA==" };
+      const input = { ...req, skill: "xhs.read_stats", instructions: "读取作品数据", goal: "读页面", history: [], app: "test", result: "已读", screenshotB64: "QUJDRA==" };
       for (const record of [current, { phoneEngineManagedModel: consent }]) {
         const h = handlers(new Router({ providers, models: { phone }, ...record }));
         for (const method of ["errand_verify", "errand_progress", "explore_step", "skill_step", "locate"]) {
@@ -183,7 +183,7 @@ describe("router", () => {
       const route = { provider: "gw", model: "m" };
       const h = handlers(new Router({ providers: { gw: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k" } },
         models: { phone: route, triage: route, reply: route, caption: route, summary: route } }));
-      const input = { ...req, skill: "xhs.morning_check", instructions: "检查登录", goal: "读首页", app: "demo", apps: [], history: [], result: "读完了", known: [], map: {},
+      const input = { ...req, skill: "xhs.read_stats", instructions: "读取作品数据", goal: "读首页", app: "demo", apps: [], history: [], result: "读完了", known: [], map: {},
         messages: [], conversations: [], memories: [], persona: { name: "店主", rules: [] }, account: { handle: "店主" },
         examples: [], rules: [], comment: { user: "访客", text: "你好" } };
       for (const [method, answer] of Object.entries(answers)) {
@@ -1306,6 +1306,10 @@ describe("schedules the model writes", () => {
     expect(normalizeSchedule("每 2 小时")).toBe("every 2h");
     expect(normalizeSchedule("每30分钟")).toBe("every 30m");
     expect(normalizeSchedule("每天下午")).toBe("at 14:00 jitter 40m");
+    expect(normalizeSchedule("每隔30分钟")).toBe("every 30m");
+    expect(normalizeSchedule("每晚9点半")).toBe("at 21:30");
+    expect(normalizeSchedule("明天早上9点")).toBeNull();
+    expect(normalizeSchedule("每周五晚上8点")).toBeNull();
     expect(normalizeSchedule("看情况")).toBeNull();
     expect(normalizeSchedule(null)).toBeNull();
   });
@@ -1834,9 +1838,10 @@ describe("进度核对", () => {
     expect(p).not.toContain("第10步");
   });
   test("the step rules tell the model when to stop reading and how to say what could not be read", () => {
-    expect(ERRAND_SYSTEM_PI).toContain("一个页面最多往下滑 2 次");
+    expect(ERRAND_SYSTEM_PI).toContain("达到要求就 done");
     expect(ERRAND_SYSTEM_PI).toContain("读不到");
-    expect(ERRAND_SYSTEM_PI).toContain("同一个笔记、作品只点进去一次");
+    expect(ERRAND_SYSTEM_PI).toContain("重复项不计数");
+    expect(ERRAND_SYSTEM_PI).not.toContain("没有给数字就读 3 篇");
   });
 });
 

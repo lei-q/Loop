@@ -59,7 +59,16 @@ fn propose_inner(
     standalone: bool,
 ) -> Result<Value> {
     ensure!(sma_setup::for_chat(), "请先启用 SMA 插件的对话权限");
-    let (mut r, files) = business::proposal(host, args)?;
+    let (mut r, files) = match business::proposal(host, args) {
+        Ok(proposal) => proposal,
+        // No task has been persisted yet. Only this preflight failure permits
+        // correcting the parameters without checking for a previous receipt.
+        Err(error) if previous.is_none() => {
+            return Ok(json!({"error":format!("{error:#}"), "code":"INVALID_PARAMS",
+                "executed":false, "recoverable":true}));
+        }
+        Err(error) => return Err(error),
+    };
     let hashes = business::fingerprints(&files)?;
     let a = account(&host.store, &r)?;
     ensure!(

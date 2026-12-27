@@ -93,7 +93,6 @@ pub(crate) fn planned(skill: &str, params: &Value) -> Result<Option<McpCall>> {
         .transpose()
 }
 
-#[cfg(test)]
 pub(crate) fn confirmed_post(post: &crate::publish::Content) -> Option<McpCall> {
     let script = Script::publisher("com.xingin.xhs", &post.kind)?;
     let params = super::publication(

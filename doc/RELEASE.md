@@ -2,8 +2,11 @@
 
 ## 怎么发一个新版本
 
+调试台「保存并生效」写入 `shared/loop-prompts.json`。发版前核对文件差异，将它与对应的模板源码放进同一提交。Agent、手机引擎和桌面端构建会内嵌该文件。模板原文发生变化时旧覆盖会暂停，请在调试台核对「需核对」条目。本机请求和恢复记录不进入安装包。
+
 ```bash
 sh scripts/bump-version.sh 0.2.0     # 把版本号写进 Cargo.toml、package.json、agent/package.json、两个 tauri.conf.json 和 Cargo.lock
+git add shared/loop-prompts.json      # 带上本次验证的提示词
 git commit -am "chore: 0.2.0"        # 版本号和这次发版的改动在 tag 指向的提交里，检出 tag 看到的版本号就是它的名字
 git tag -a v0.2.0 -m "修复手机画面黑屏；新增空间与可用技能"
 git push origin main v0.2.0

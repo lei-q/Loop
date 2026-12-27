@@ -29,7 +29,6 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
   const [accts, setAccts] = useState<string[]>([]);
   const [freq, setFreq] = useState("");
   const [trust, setTrust] = useState<string | null>(null);
-  const [topics, setTopics] = useState("");
   const [seconds, setSeconds] = useState<string>();
   const [drafts,save]=useSessionDraft<Record<string,{want:string;files:string[]}>>("post-composer",{});
   const owner=accts[0] ?? "";
@@ -51,13 +50,10 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
     const eligible = allAccounts.filter(a => a.platform === platform);
     setAccts(eligible.length === 1 ? [eligible[0].id] : []);
   }, [allAccounts, platform]);
-  const isWarmup = cur?.id.endsWith(".warmup");
-  const [useSma, setUseSma] = useState(false);
-  const canTime = !!ctx.sma.state?.phase && kind === "rep" && cur?.id === "xhs.warmup" && !topics.trim();
-  const pure = canTime && useSma;
   const browseSeconds = seconds ?? "600";
   const validTime = /^\d+$/.test(browseSeconds) && Number(browseSeconds) >= 10 && Number(browseSeconds) <= 1800;
   const pureSpec = ctx.sma.specs.find((spec) => spec.platform === "xhs" && spec.intent === "browse" && spec.browse);
+  const pure = !!pureSpec && cur?.id === "sma." + pureSpec.id;
   const needsSetup = pure && (!pureSpec || !ctx.sma.state?.ready || !ctx.sma.state.scripts.includes(pureSpec.id));
 
   const toggle = (id: string) => setAccts(kind === "pub" ? [id] : accts.includes(id) ? accts.filter((x) => x !== id) : [...accts, id]);
@@ -77,10 +73,10 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
         ctx.go({ page: "acct", id: a, tab: "content" });
       } else {
         if (!cur) return;
-        const params = pure ? { run_seconds: Number(browseSeconds) } : isWarmup && topics.trim() ? { topics: topics.split(/[、,，;；\s]+/).filter(Boolean) } : null;
+        const params = pure ? { run_seconds: Number(browseSeconds) } : null;
         const schedule = freq || cur.schedule;
         for (const a of accts) {
-          if(schedule==="manual") await loop.runSkillNow(cur.id,accounts.find(x=>x.id===a)!.phoneId,a,pure ? {run_seconds:browseSeconds} : params ? {topics} : {});
+          if(schedule==="manual") await loop.runSkillNow(cur.id,accounts.find(x=>x.id===a)!.phoneId,a,pure ? {run_seconds:browseSeconds} : {});
           else if (pure) await loop.assign(a,`sma.${pureSpec!.id}`,schedule,null,params,extra && schedule.startsWith("at "));
           else await loop.assign(a,cur.id,schedule,trust ?? cur.trust,params,extra && schedule.startsWith("at "));
         }
@@ -180,17 +176,12 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
               </div>
             </div>
           )}
-          {isWarmup && (
+          {pure && (
             <div className="step">
-              <div className="lab">刷什么<small>多个话题用顿号分开</small></div>
-              <input className="tin" value={topics} onChange={(e) => setTopics(e.target.value)} placeholder="留空只刷推荐流；填关键词按话题浏览" />
-              {canTime && <label><input type="checkbox" checked={useSma} onChange={e => setUseSma(e.target.checked)}/> 用 SMA 限时浏览</label>}
-              {pure && <>
                 <div className="lab" style={{ marginTop: 12 }}>SMA 纯浏览<small>每次 10–1800 秒，不点赞、不关注、不收藏</small></div>
                 <input className="tin" aria-label="每次纯浏览秒数" type="number" min={10} max={1800} value={browseSeconds} onChange={e => setSeconds(e.target.value)} />
                 {!validTime && <p className="down">请填写 10 到 1800 之间的整数秒数。</p>}
                 {needsSetup && <div className="sma-inline" style={{ marginTop: 8 }}>请在插件设置中检查 SMA 环境。<button className="btn sm" onClick={ctx.openSma}>查看环境</button></div>}
-              </>}
             </div>
           )}
         </>

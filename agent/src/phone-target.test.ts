@@ -96,7 +96,7 @@ test("浏览不是养号；同应用的明确流程仍可执行", async () => {
   expect(ensureAction(parseChat("好"), req).action).toBeNull();
   const { tools, calls } = chat("用小红书养号");
   await tools.run_skill.execute({ skill: "xhs.warmup", account: "a" });
-  expect(calls[0].skill).toBe("xhs.warmup");
+  expect(calls).toHaveLength(0); // 旧对话里出现过的养号流程已下线。
   const other = chat("在抖音搜索猫咪");
   await other.tools.prepare_task.execute({ goal: "搜索猫咪" });
   expect(other.calls[0].app).toBe(dy);

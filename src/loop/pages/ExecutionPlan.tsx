@@ -72,7 +72,7 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
     const a=ctx.today?.accounts.find(x=>x.id===step.accountId);
     const p=ctx.phones.find(x=>x.id===a?.phoneId);
     const browse=ctx.sma.specs.find(x=>x.platform==="xhs" && x.browse && x.intent==="browse" && "sma."+x.id===step.skillId);
-    const skill=catalog?.skills.find(x=>x.id===(browse?"xhs.warmup":step.skillId));
+    const skill=catalog?.skills.find(x=>x.id===step.skillId);
     const job=catalog?.jobs.find(x=>x.skillId===step.skillId && x.accountId===a?.id);
     const schedule=step.schedule || job?.schedule || skill?.schedule || "";
     const trust=job?.trust ?? skill?.trust ?? "confirm";

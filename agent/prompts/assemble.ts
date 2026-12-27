@@ -1,3 +1,5 @@
+import { fileMethodIds, scheduleIntent } from "../skills/task-methods";
+import { livePrompt } from "../../shared/live-prompts";
 import { decisionMaking } from "../../shared/decision-making";
 import { inlineGuidance } from "../operations/social-operations";
 import { xhsDataAdvice } from "../operations/xhs-data";
@@ -8,11 +10,13 @@ import type { Mode } from "../planner/chat-context";
 import { focusedSystem } from "./modes";
 import { coordinationRules } from "./coordination";
 import { skillCoordination } from "../skills/skill-coordination";
-import { access, fullAccess, goalMode, identity } from "./core";
+import { access, fullAccess, goalMode, identity, smaPriority } from "./core";
 import { modules } from "./modules";
 
+export const expandNote = "缺少工具或说明时，用 load_capabilities 按组补载后继续。";
+export const selectionNote = "用户选择了以下技能。按当前阶段选用，回答格式和授权范围不变。";
 export const promptInventory = {
-  identity, "decision-making": decisionMaking, access, goalMode, fullAccess, ...modules, ...coordinationRules,
+  identity, "decision-making": decisionMaking, access, smaPriority, goalMode, fullAccess, ...modules, ...coordinationRules,
 };
 type Module = keyof typeof modules;
 type Part = { id: string; text: string; selected?: boolean; source?: string; reason?: string };
@@ -24,21 +28,22 @@ const base: Part[] = [
 const part = (id: Module): Part => ({ id, text: modules[id], source: "agent/prompts/modules.ts" });
 const render = (parts: Part[]) => parts.map(p => p.text).join("\n\n");
 
+export const catalogHeader = `# 对话技能
+根据需要用 use_skill 读取相关方法，参考文件用 skill_file 按需取用。研究同行、对标账号时选同行研究。诊断先检查本号数据，外部对照能改变判断时再研究同行。`;
 export function skillCatalogText(cat: NonNullable<ChatRequest["skillCatalog"]>): string {
   if (!cat.length) return "";
-  return `# 对话技能
-根据需要用 use_skill 读取相关方法，参考文件用 skill_file 按需取用。研究同行、对标账号时选同行研究。诊断先检查本号数据，外部对照能改变判断时再研究同行。
+  return `${livePrompt("catalog",catalogHeader)}
 ${cat.map(k => `- ${k.id}「${k.name}」：${k.description || "（没有描述）"}`).join("\n")}`;
 }
 
 function guidance(req: ChatRequest): Part[] {
   const picked = req.aiSkills ?? [];
-  const parts: Part[] = [
-    { id: "social-operations", text: inlineGuidance(req), source:"agent/operations/social-operations.ts" },
-    ...skillCoordination(req),
-  ];
+  const parts: Part[] = skillCoordination(req);
+  if (!req.wake) {
+    parts.unshift({ id: "social-operations", text: inlineGuidance(req), source:"agent/operations/social-operations.ts" });
+  }
   if (picked.length) {
-    parts.push({ id: "selection", text: "用户选择了以下技能。按当前阶段选用，回答格式和授权范围不变。" });
+    if (picked.some(k => !k.automatic)) parts.push({ id: "selection", text: selectionNote });
     for (const k of picked) parts.push({ id: k.id, text: `## ${k.name}\n${k.instructions.trim()}`, selected: true });
   }
   return parts.filter(p => p.text);
@@ -59,17 +64,20 @@ function matching(req: ChatRequest, reasons: Map<Capability,string>): Set<Capabi
   if (Object.keys(req.mcp?.servers ?? {}).length || /安装|插件|扩展|帮我装|MCP/i.test(latest)) ids.add("extensions");
   // A selected skill must always reach the model. The catalog remains discoverable for open-ended work.
   if (req.aiSkills?.length || req.skillCatalog?.length || /技能|流程/.test(recent)) ids.add("skills");
-  if (req.latestComputer || req.goalMode || /电脑|本机|视频|成片|文件|脚本|环境/.test(recent)) ids.add("computer");
+  if (req.latestComputer || req.goalMode || fileMethodIds(recent, req.aiSkills).length || /电脑|本机|视频|成片|文件|脚本|环境/.test(recent)) ids.add("computer");
   if (req.wake || req.mentions?.some(m => m.kind === "account") || matches("account", /账号|人设|数据|发布|发了|粉丝|运营|作品|复盘|研究|创作者|后台|浏览器|播放量|观看量|曝光量/)) ids.add("account");
   if (req.wake || matches("memory", /记住|记下|记忆|偏好|喜欢|以后|人设|底线|人物背景|忘掉|忘记/)) ids.add("memory");
   if (req.wake || matches("writing", /文案|写|稿|笔记|发帖|发布|文章|文档|标题|选题/)) ids.add("writing");
-  if (req.wake?.completed?.length || matches("research", /研究|同行|对标|竞品|运营|涨粉|获客|增长|策略|规划|经营|目标|复盘|https:|网页/)) ids.add("research");
-  const scheduling = matches("schedule", /定时|每天|每周|每月|每隔|每.{0,5}(小时|分钟|天|周)|周期|日常|安排|排期|重复|停掉|停用|暂停|恢复|取消|计划|长期|持续|运营/);
+  if (req.wake?.completed?.length || matches("research", /研究|同行|对标|竞品|运营|涨粉|获客|增长|策略|规划|经营|目标|复盘|养号|https:|网页/)) ids.add("research");
+  const scheduling = !!req.sma?.repeating || matches("schedule", scheduleIntent) || matches("schedule", /计划|运营/) ||
+    !!req.aiSkills?.some(k => k.id === "execution.automation");
   if (scheduling) ids.add("schedule");
   if (req.plan?.trim() || req.goalMode || req.wake || scheduling ||
       matches("plan", /先.+再|然后|并且|分别|批量|多平台|任务清单|待办清单|分步|逐项|\bto[ -]?do\b/im) ||
       matches("plan", /(?:^|\n)\s*1[.、）)]\s*\S[\s\S]*\n\s*2[.、）)]\s*\S/)) ids.add("plan");
-  if (matches("xhs", /小红书|养号|运营空间|内容表现|xhs/i) || req.sma?.app === xhsApp) ids.add("xhs");
+  const currentTarget = phoneTarget(latest);
+  if (req.sma?.app === xhsApp || currentTarget === xhsApp ||
+      (currentTarget === undefined && matches("xhs", /小红书|运营空间|内容表现|xhs/i))) ids.add("xhs");
   const ongoing = req.latestTask && !["done", "failed", "stopped"].includes(req.latestTask.status);
   const resume = followUp && req.messages.slice(-4).some(m => m.calls?.some(c => /^(phone_|run_skill|run_sma)/.test(c.name)));
   const phoneSkill = req.aiSkills?.some(k => isAccountSkill(k.id) || k.id === "phone-execution" || k.id === "execution.phone-operation");
@@ -87,7 +95,7 @@ function matching(req: ChatRequest, reasons: Map<Capability,string>): Set<Capabi
 /** One builder for both transports. Metadata comes from the same ordered parts as the rendered prompt.
  * Only missing static guidance goes through load_capabilities, never private per-turn advice. */
 export function assemble(req: ChatRequest, mode: Mode, pi: boolean, catalog = "", preview = false) {
-  const parts = [...base];
+  const parts = base.map(part => ({ ...part }));
   const pending: (Part & { group: Capability })[] = [];
   const reasons = new Map<Capability,string>();
   const groups = mode === "full" ? matching(req, reasons) : new Set<Capability>();
@@ -98,24 +106,34 @@ export function assemble(req: ChatRequest, mode: Mode, pi: boolean, catalog = ""
     else pending.push({ ...item, group });
   }
   if (mode !== "full") parts.push({ id: "mode." + mode, text: focusedSystem(mode), source:"agent/prompts/modes.ts" });
-  stage(part("account"), "account");
+  // Scoped metrics already have a fixed script. Other routes get the selection rule
+  // with the matching capabilities, including late expansion on focused turns.
+  if (preview || ((req.smaEnabled || req.sma) && !req.wake?.last && mode !== "metrics")) {
+    stage({ id: "smaPriority", text: smaPriority, source: "agent/prompts/core.ts" },
+      "flow", groups.has("flow") || mode === "launch");
+  }
+  // A final receipt can still inspect evidence, but has no dispatch tools.
+  const closing = req.wake?.last && !preview;
+  if (!closing) stage(part("account"), "account");
   stage(part("memory"), "memory");
-  stage(part("flow"), "flow");
-  stage(part("phone"), "phone", phone);
+  if (!closing) {
+    stage(part("flow"), "flow");
+    stage(part("phone"), "phone", phone);
+    stage(part("xhs"), "xhs");
+    stage(part("schedule"), "schedule");
+    stage(part("plan"), "plan");
+    stage(part("strategy"), "research");
+  }
   if (req.wake || preview) parts.push(part("receipt"));
-  stage(part("xhs"), "xhs");
-  stage(part("schedule"), "schedule");
-  stage(part("plan"), "plan");
-  stage(part("strategy"), "research");
   stage(part("writing"), "writing", mode === "writing" || groups.has("writing"));
   if (mode === "full") parts.push(part("reply"));
   if (req.goalMode) parts.push({ id: "goalMode", text: goalMode });
-  if (req.fullAccess) parts.push({ id: "fullAccess", text: fullAccess });
-  if (req.phonePolicy && !req.aiSkills?.some(k => k.id === "phone-execution")) {
+  if (!closing && req.fullAccess) parts.push({ id: "fullAccess", text: fullAccess });
+  if (!closing && req.phonePolicy && !req.aiSkills?.some(k => k.id === "phone-execution")) {
     stage({ id: "phone-execution", text: req.phonePolicy }, "phone", phone);
   }
   if (!preview && mode === "full") {
-    parts.push({ id: "expand", text: "缺少工具或说明时，用 load_capabilities 按组补载后继续。" });
+    parts.push({ id: "expand", text: expandNote });
   }
   parts.push(part(pi ? "pi" : "json"));
   if (catalog) stage({ id: "catalog", text: catalog }, "skills");
@@ -130,6 +148,11 @@ export function assemble(req: ChatRequest, mode: Mode, pi: boolean, catalog = ""
       console.error("[xhs-data]", JSON.stringify({mode, route:advice.route, reason:advice.reason, chars:advice.hint.length}));
     }
     if (advice.hint) parts.push({id:"xhs.data." + advice.route, text:advice.hint, reason:advice.reason, source:"agent/operations/xhs-data.ts"});
+  }
+  // Resolve only our identified templates. User skills can have the same ID.
+  for (const item of [...parts, ...pending]) {
+    if (!item.selected && item.id !== "catalog" && item.id !== "phone-execution")
+      item.text = livePrompt(item.id, item.text);
   }
   return {
     system: render(parts), parts, pending, groups,

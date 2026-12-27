@@ -84,15 +84,12 @@ export function recommend(r: Row, request = ""): { reason: string; patch: Patch 
     add("profile");
     return { reason: "该平台目前支持定时同步头像和简介。", patch };
   }
-  add("check");
   add("stats");
   if (goal && !watch) add("review");
   const reply = !watch && /引流|获客|评论|咨询|互动|转化|私域/.test(intent);
-  if (reply) add("reply");
   const fresh = !watch && r.status==="new" && !r.jobs.length && !r.review;
   if (fresh && !reply) patch.browse=presets[0].rules.browse;
-  const reason = watch ? "先检查账号和作品数据，本次建议不增加互动。" :
-    patch.reply ? "建议定期检查评论，及时发现咨询。新回复先交给你确认。" :
+  const reason = watch ? "先检查作品数据，本次建议不增加互动。" :
     fresh ? "新账号还缺少数据，建议先浏览相关内容并记录作品表现。" :
     patch.review ? "建议每周结合作品数据复盘，检查运营目标的进展。" :
     patch.stats ? "建议每天记录作品表现，方便对比内容效果。" :
@@ -195,6 +192,8 @@ export function intent(
   }
   const key = taskNames.find(([re]) => re.test(text))?.[1];
   if (key) {
+    if ((key === "reply" || key === "check") && !/不要|关闭|暂停|取消/.test(text))
+      return {...d, note:"旧流程已下线，请在对话中说明目标，让 LOOP 先核对 SMA 能力。"};
     const perRow: Record<string, Patch> = {};
     for (const r of rows) {
       if (/减半|勤一?点|频繁/.test(text) && !active(r, key)) continue;
@@ -237,7 +236,7 @@ export function suggest(board: Board, offset: (phone: string) => number, now = D
   const proposals: Suggestion[] = [];
   const eligible = board.rows.filter((r) => capabilities(r.platform).length && !blocked(r) && !paused(r));
   const unplanned = eligible.filter((r) => !r.jobs.some((j) => j.schedule !== "manual") && !r.review);
-  for (const t of [presets[0], presets[3]]) {
+  for (const t of [presets[0], presets[2]]) {
     const ids = unplanned
       .filter((r) => (r.platform === "xhs" && r.status === "new") === (t === presets[0]))
       .map((r) => r.id);
@@ -250,7 +249,7 @@ export function suggest(board: Board, offset: (phone: string) => number, now = D
       });
   }
   for (const r of eligible) {
-    if (!active(r, "reply")) continue;
+    if (!capabilities(r.platform).includes("reply") || !active(r, "reply")) continue;
     const samples = board.activity.filter(([id, at]) => id === r.id && now - at <= 7 * 86400000 && at <= now);
     const bins = Array.from({ length: 12 }, () => new Set<number>());
     for (const [, at] of samples) {

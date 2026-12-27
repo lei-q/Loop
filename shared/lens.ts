@@ -96,6 +96,8 @@ const day = 86400_000;
 const root = () => resolve(process.env.LOOP_LENS_DIR || join(homedir(), ".loop", "lens"));
 const off: Settings = { mode: "off", until: 0, generation: "" };
 export function lensSettings(): Settings {
+  // Test runners must explicitly use a fixture directory to capture requests.
+  if (!process.env.LOOP_LENS_DIR && (process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === "test")) return off;
   try {
     const file = join(root(), "mode.json");
     if (!existsSync(file)) return off;

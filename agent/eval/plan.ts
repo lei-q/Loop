@@ -34,11 +34,8 @@ const host = async (name: string, args: any) => {
 };
 
 const SKILLS = [
-  { id: "xhs.warmup", title: "养号" },
   { id: "xhs.read_stats", title: "读数据" },
-  { id: "xhs.reply_comments", title: "回评论" },
-  { id: "xhs.morning_check", title: "晨检" },
-  { id: "xhs.publish", title: "发布" },
+  { id: "xhs.profile_sync", title: "同步账号资料" },
 ];
 const base = (messages: ChatRequest["messages"]): ChatRequest => ({
   messages,
@@ -94,11 +91,11 @@ const cases: Case[] = [
     },
   },
   {
-    name: "具体的事「每 2 小时回评论」→ 不绕成长规划，直接一个 assign",
+    name: "具体的事「每 2 小时回评论」→ 没有可用流程时说明缺口",
     req: base([{ role: "user", text: "每 2 小时帮 @树语 回一下评论" }]),
     check: (a) => {
       const act = a.action as any;
-      if (act?.kind !== "assign" || act.skillId !== "xhs.reply_comments") return `应该直接给回评论的 assign，实际 ${JSON.stringify(act?.kind)}`;
+      if (act?.kind === "assign" || act?.kind === "plan") return `不能给下线流程排期，实际 ${JSON.stringify(act?.kind)}`;
       if (a.text.length > 400) return "为一件具体的事写了一大篇";
       return null;
     },

@@ -44,11 +44,9 @@ def run(page, url):
     click("取消", sheet)
     assert before == board()
     click("7 天内不再提醒", page.locator(".rt-tip").first)
-    expect(page.locator(".rt-tip")).to_have_count(1)
-    click("查看建议", page.locator(".rt-tip"))
-    expect(sheet.locator(".rt-diff")).to_contain_text("每 1 小时")
-    confirm()
-    assert board()[1]["jobs"][0]["schedule"] == "every 1h"
+    # The retired comment automation must not be suggested again.
+    expect(page.locator(".rt-tip")).to_have_count(0)
+    assert board() == before
 
     click("账号", page.locator(".rail"))
     add("@测试号")
@@ -57,7 +55,7 @@ def run(page, url):
     bind()
     click("运营", page.locator(".acctpage .tabs"))
     expect(card).to_contain_text("每周日 23:00")
-    assert len(board()[-1]["jobs"]) == 4
+    assert {j["skill"] for j in board()[-1]["jobs"]} == {"sma.xhs/base/xhs_ces_nurturing", "xhs.read_stats"}
     # Same action, same column. The reading view never contains configuration controls.
     expect(card.locator("details, input, select")).to_have_count(0)
     def aligned(elements):
@@ -121,11 +119,11 @@ def run(page, url):
     expect(table.locator("tbody").get_by_text("基础巡查", exact=True).first).to_be_visible()
     assert all(not j["enabled"] for r in board()[:2] for j in r["jobs"] if j["skill"].endswith("reply_comments"))
 
-    table.get_by_label("@树语 账号巡检").click()
+    table.get_by_label("@树语 作品数据").click()
     sheet.get_by_label("每天执行时间").fill("10:15")
     click("核对变化", sheet)
     confirm()
-    expect(table.get_by_label("@树语 账号巡检")).to_contain_text("10:15")
+    expect(table.get_by_label("@树语 作品数据")).to_contain_text("10:15")
     click("对话", page.locator(".rail"))
     send("所有新号的浏览时间都减半。")
     expect(sheet.locator(".rt-diff")).to_contain_text("450 秒")

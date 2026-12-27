@@ -131,7 +131,7 @@ pub(super) fn business_goal(text: &str, app: Option<&str>) -> Option<Script> {
         if has(&["点赞", "点个赞"]) {
             return Some(Script::Like);
         }
-        if has(&["关键词", "话题", "搜索", "搜"]) {
+        if has(&["关键词", "话题", "搜索", "搜", "方向是", "方向为", "方向：", "方向:"]) {
             return Some(Script::Keyword);
         }
     }

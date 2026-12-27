@@ -82,8 +82,16 @@
 .phone-help { flex:none; max-height:30vh; overflow:auto; }
 .phone-help .help-content { flex:1 1 220px; line-height:1.6; overflow-wrap:anywhere; }
 .chat-position { position:relative; flex:none; display:flex; justify-content:center; }
-.chat-position .typing { padding:9px 0 12px; }
-.chat-position .typing i { width:5px; height:5px; background:var(--orange); }
+.chat-activity { display:flex; align-items:center; gap:12px; width:min(750px,100%); min-width:0; padding:10px 6px; color:var(--fg2); font-size:13px; }
+.chat-activity [role=status] { flex:1; display:flex; align-items:baseline; min-width:0; gap:10px; }
+.chat-activity b { font-weight:600; color:var(--fg); flex:none; }
+.chat-activity span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.chat-activity small,.chat-activity time { font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.ncard.task h4.task-goal,.think-s { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
+@media(max-width:760px) {
+  .chat-activity { gap:7px; }
+  .chat-activity [role=status] { display:grid; gap:3px; grid-template-columns:minmax(0,1fr); }
+}
 .chat-position .chat-bottom {
   position:absolute; bottom:calc(100% + 10px); z-index:2; width:34px; height:34px;
   border-radius:50%; border:1px solid var(--line2); background:var(--panel); color:var(--fg);
@@ -95,7 +103,7 @@
   color:var(--orange); background:color-mix(in srgb,var(--orange) 12%,transparent);
 }
 .comp .bt .chat-stop { margin-left:auto; border-radius:var(--radius-pill); gap:4px; }
-@media (prefers-reduced-motion:reduce) { .chat-position .typing i { animation:none; } }
+
 
 .apv.computer-approval {
   z-index:200; animation:none; width:min(490px,calc(100vw - 36px)); max-height:calc(100vh - 116px); overflow:auto;

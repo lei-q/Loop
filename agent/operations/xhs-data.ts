@@ -38,6 +38,7 @@ function classify(q: string): XhsRoute {
 
 // A hint never selects a tool or grants access. Use the same explicit account
 // mention for @accounts and account-owned threads. Never infer from inventory.
+export const xhsPreamble = "小红书数据判断，仅供本轮参考，不复述内部规则。遵守用户指定的来源和范围。先核对账号、时间和已有数据，足够就停。查询不授权采集，缺失不当零。";
 export function xhsDataAdvice(r: Input, guide: XhsGuide = xhsGuide) {
   const skip = (reason: string) => ({ route: null, reason, hint: "" } as const);
   const last = r.messages.at(-1);
@@ -70,7 +71,7 @@ export function xhsDataAdvice(r: Input, guide: XhsGuide = xhsGuide) {
   // Account-level keywords must not override a specific post or a requested report.
   const protectedScope = base === "public" || base === "refresh" || base === "note" || base === "review";
   const route = !protectedScope && refinements.length === 1 ? refinements[0] : base;
-  const hint = "小红书数据判断，仅供本轮参考，不复述内部规则。遵守用户指定的来源和范围。先核对账号、时间和已有数据，足够就停。查询不授权采集，缺失不当零。"
+  const hint = xhsPreamble
     + guide[route].hint;
   return { route, reason, hint };
 }

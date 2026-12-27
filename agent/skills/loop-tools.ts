@@ -6,6 +6,7 @@
  * A turn collects what it did: `steps` (short labels, shown under the answer) and `changes`
  * (what was written, each undoable from the chat).
  */
+import platforms from "../../src/loop/platforms.json";
 import { inventory, videoRequest } from "../computer/capabilities";
 import { deliverySchema } from "../computer/codex/delivery";
 import { operationKey } from "../planner/tool-outcome";
@@ -14,7 +15,7 @@ import { findingSchema, withMetrics } from "../operations/research";
 import { z } from "zod";
 import { callHost } from "../src/host";
 import { Decision, decisionGuide } from "../reflection/preference";
-import { asksWarmup, fits, flowApp, phoneTarget, ungroundedPlatform, xhsApp, type App, type Flow, type Target } from "../phone/phone-target";
+import { fits, flowApp, launchOnly, phoneTarget, ungroundedPlatform, xhsApp, type App, type Flow, type Target } from "../phone/phone-target";
 
 
 export interface Change {
@@ -71,6 +72,7 @@ export interface SmaMatch {
 
 interface ScriptDescription {
   id: string;
+  ready?: boolean;
   app: string;
   label: string;
   kind: string;
@@ -110,7 +112,6 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     ? "请先用 get_phone 核实用户指定的应用，不能默认选运营平台。按用户原意用 phone_task。"
     : `不能用其他应用的流程或目标代替本轮指令。请改用 phone_task，${target === null ? "从当前界面继续，省略 app" : `目标应用是 ${target}`}，保留用户原意。` };
   const wrongApp = (app?: string) => !fits(target, app) || (target === undefined && ungroundedPlatform(latest, app));
-  // 仅在选择插件后核对脚本参数。
   const sma = ctx.sma;
   const scope = sma?.metricsScope;
   const evidence = { _thread: ctx.threadId ?? null, _quote: ctx.quote ?? null };
@@ -198,6 +199,38 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     registrations.set(key, receipt);
     return receipt;
   };
+  // 查询只读目录，不把原话、账号、文案或附件传给搜索工具。同一轮同一查询共享结果。
+  const searches = new Map<string, Promise<any>>();
+  function search(args: { platform?: string; intent?: string }) {
+    const key = JSON.stringify([args.platform, args.intent]);
+    if (!searches.has(key)) searches.set(key, run("sma_search", args, "查询 SMA 脚本能力"));
+    return searches.get(key)!;
+  }
+  const skipSma = channelInQuote === "browser" || /(?:不用|不要|禁止|别|不走|不使用)\s*(?:再|用|使用|走)?\s*SMA/i.test(latest);
+  const unavailable = new Set<string>();
+  const pending = new Set<string>();
+  let uncertain = false;
+  async function beforeNative(app?: string | null, gap?: string) {
+    if (skipSma || (!ctx.smaEnabled && !sma)) return;
+    if (turn.smaRegistered || pending.size || uncertain)
+      return {error:"请先核对 SMA 登记状态与原任务回执，不能重复执行。"};
+    if (app === null) return;
+    if (sma && (!app || app === sma.app)) {
+      if (sma.repeating) return {error:"用户要求重复执行，不能改成单次任务。"};
+      if (!sma.ready || unavailable.has(sma.id)) return;
+      if (scope || !gap?.trim()) return {error:"宿主已匹配可用脚本，请先用 run_sma。若脚本缺少必要能力，请说明具体缺口 smaGap。",script:sma.id};
+      return;
+    }
+    const platform = platforms.find(p=>p.package === app)?.id ?? (app ? "app:" + app : undefined);
+    const query = { ...(platform ? {platform} : {}), ...(launchOnly(latest, ctx.apps) ? {intent:"launch"} : {}) };
+    const result = await search(query);
+    if (!Array.isArray(result?.scripts) || gap?.trim()) return;
+    const candidates = result.scripts.filter((s:{id:string;app?:string;ready?:boolean}) =>
+      s.ready !== false && (!app || !s.app || s.app === app) && !unavailable.has(s.id));
+    if (!candidates.length) return;
+    return {error:"请先核对候选脚本，匹配用 run_sma。均不适用时用 smaGap 说明缺口再继续。",scripts:candidates};
+  }
+  const smaGap = z.string().trim().min(1).max(240).optional().describe("SMA 无法满足的具体要求，仅改用其他方式时填。不得绕过授权或重复提交。");
   return {
     list_accounts: tool({
       description: "列出所有账号：平台、在哪部手机、人设名、状态、粉丝、在做的事。",
@@ -247,7 +280,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         "enabled 开关、trust 信任级别（confirm 每条先给我看 / sample 抽查 20% / auto 放心交给它）、params 参数（只写要改的那几个，例如 {\"topics\": [\"Zsiga\"]}，会按流程的参数表检查）。",
       inputSchema: z.object({
         account: who.optional(),
-        skill: z.string().optional().describe("流程 id 或名字，例如 xhs.warmup 或 养号"),
+        skill: z.string().optional().describe("流程 id 或名字，例如 xhs.read_stats 或 读数据"),
         job_id: z.string().optional().describe("list_jobs 里的 jobId；给了它就不用 account + skill"),
         schedule: z.string().optional().describe("新节奏，例如 at 12:00,18:30 jitter 40m"),
         enabled: z.boolean().optional(),
@@ -266,17 +299,17 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: (args) => run("stop_job", args, args.skill ? `停掉 ${args.account ? name(args.account) + " 的" : ""}${args.skill}` : "停掉定时任务"),
     }),
     sma_search: tool({
-      description: "搜索 SMA 插件的可用脚本。按平台或业务关键词筛选，例如 platform=xhs、intent=browse。",
+      description: "按平台代码或 app:包名查本机 SMA，比较目标、素材、附带动作和 ready。intent 无结果时去掉该条件复查同平台。",
       inputSchema: z.object({ platform: z.string().optional(), intent: z.string().optional() }).strict(),
-      execute: args => run("sma_search", args, "查询插件脚本"),
+      execute: args => search(args),
     }),
     sma_describe: tool({
-      description: "查看脚本需要的参数、素材和操作说明。",
+      description: "核对本机入口的 ready、必填 needs、可传 fields、说明 notes、动作 gates 和素材 media。",
       inputSchema: z.object({ script: z.string().min(1) }).strict(),
       execute: args => run("sma_describe", args, "查询脚本参数"),
     }),
     run_sma: tool({
-      description: "按本轮 SMA 的 needs、fields 和 gates 登记任务。发布传 title、body，图文或视频用 files 指定用户附件名数组。评论传 target_url_list、comment_list，限时纯浏览仅传 run_seconds（整数秒），省略所有互动字段。其余按登记字段填写。",
+      description: "按本轮 sma_describe 的 needs、fields 和 notes 组合参数。核对 gates 及参数引入的额外动作，用户未授权的互动不得开启。发布用 files 指定附件名数组。已排队等结果，再决定下一步。",
       inputSchema: z.object({
         script: scope && sma ? z.literal(sma.id) : z.string().min(1),
         account: who, phone: z.string().optional(),
@@ -287,6 +320,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
           turn.blockedProposal = error;
           return {error,code,source:turn.externalSource,operation:"run_sma",executed:false,recoverable:code !== "SYSTEM_NOTICE"};
         };
+        if (uncertain) return {error:"上次登记没有明确回执，请核对原任务，勿重复登记。"};
         if (scope && turn.smaRegistered) return {error:"任务已登记，请勿重复提交。"};
         if (!ctx.threadId) return reject("MISSING_THREAD","未找到当前话题，无法登记任务。");
         if (turn.externalSource === "wake") return reject("SYSTEM_NOTICE","任务通知不能发起新任务。");
@@ -303,45 +337,74 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (!ctx.smaEnabled && !sma && !/sma/i.test(ctx.said ?? latest) && !(ctx.said ?? latest).includes(args.script)) {
           return { error: "请先用 prepare_task 核对目标应用和用户原话，命中后再执行。" };
         }
+        if (skipSma) return {error:"按用户指定的方式执行，不使用 SMA。"};
         if (sma?.repeating) return { error: "用户要安排重复任务，不要直接执行一次。" };
         if (sma && sma.id !== args.script) return { error: `本次只能使用 ${sma.id}` };
         if (sma?.runSeconds != null && sma.runSeconds !== args.params.run_seconds) return { error: `请保留用户指定的 ${sma.runSeconds} 秒` };
         const spec: ScriptDescription = await run("sma_describe", { script: args.script }, "核对脚本参数");
-        if (spec?.id !== args.script || !Array.isArray(spec.gates)) return { error: "请先查看已安装插件的脚本目录。" };
+        if (spec?.id !== args.script || !Array.isArray(spec.gates)) {
+          if (!scope) unavailable.add(args.script);
+          return { error: "脚本说明不可用，未登记。请核对其他可用方式。" };
+        }
+        if (spec.ready === false) {
+          if (!scope) unavailable.add(args.script);
+          return reject("SMA_UNAVAILABLE","本机脚本未就绪，未登记。核对其他可用方式。");
+        }
         if (scope && (spec.kind !== "collect" || spec.app !== sma?.app || spec.gates.length))
           return reject("SCOPE_MISMATCH", "插件脚本与本次采集范围不符，请重新核对。");
         if (sma?.app !== spec.app && wrongApp(spec.app)) return mismatch;
+        if (pending.has(args.account)) return {error:"这个账号正在登记 SMA 任务，请等待回执。"};
+        pending.add(args.account);
         const result = await run("run_sma", {
           ...args, _thread: ctx.threadId,
         }, spec.label);
+        pending.delete(args.account);
+        // Older hosts returned this exact rejection before creating a task.
+        const deterministicError = result?.error === "养号参数有误" && result?.executed === undefined;
+        if (deterministicError) {
+          result.executed = false;
+          result.recoverable = true;
+          result.code = "INVALID_PARAMS";
+        }
+        if ((result?.needs_setup || (result?.executed === false && result?.recoverable === true && result?.code !== "INVALID_PARAMS")) && !scope) unavailable.add(args.script);
+        else if (!result?.ok && result?.executed !== false && !result?.sma) uncertain = true;
         if (result?.ok) {
           turn.reports = turn.smaRegistered = true;
           turn.blockedProposal = undefined;
         }
         if (result?.ok && result.status === "queued") {
-          return { ...result, status: "queued", note: "已登记，本轮回复后自动执行。请等待结果，不要重复提交。" };
+          const seconds = Number(args.params?.run_seconds);
+          const duration = Number.isFinite(seconds) && seconds > 0
+            ? `本次运行时长为 ${seconds} 秒，不是延迟时间。`
+            : "";
+          return { ...result, status: "queued", note: `已登记，本轮回复后尽快开始。${duration}请等待明确回执，不要重复提交。` };
         }
         return result;
       },
     }),
     run_skill: tool({
       description:
-        "仅当目标应用和要求都匹配时，才在手机上跑一次流程；不匹配就改用 phone_task。带上它的参数（「可用流程」里写着每条流程要哪些参数）。只是排上：跑完会在这个话题里自己说结果，你不用等，也别编结果。" +
-        "参数要按用户的意图填，默认值只是没说时的兜底、不是上限（用户要「全部」就把数量类参数调大）。" +
+        "登记一次可用流程，按流程定义填写参数。排队后等待本话题回执。" +
+        "保留用户约束，默认值不代表用户要求的数量。" +
         "账号的流程填 account；用户存下来的流程（手机上跑，不用账号）填 phone（只有一部手机可不填）。结合上下文和委托补齐参数，仅询问无法推断的必要决定。",
       inputSchema: z.object({
+        smaGap,
         skill: z.string().describe("流程 id（「可用流程」里 = 后面的）"),
         params: z.record(z.string(), z.string()).optional().describe("参数名 → 值，例如 { keyword: \"猫咪\" }"),
         account: who.optional(),
         phone: z.string().optional().describe("手机名或 id"),
       }),
       execute: async (args) => {
+        if (args.skill === "xhs.warmup" && ctx.sma?.repeating)
+          return {error:"关键词日程用 assign 或 plan，已有日程先查 list_jobs。不能改成执行一次。"};
+        if (/^xhs\.(morning_check|publish|reply_comments|warmup)$/.test(args.skill))
+          return {error:"此旧流程已移除。请按用户原意核对 SMA 脚本，缺少匹配能力时用 phone_task。"};
         const flow = ctx.flows?.find(k => k.id === args.skill) ?? { id: args.skill };
         if (wrongApp(flowApp(flow))) return mismatch;
-        if (args.skill === "xhs.warmup" && latest && !asksWarmup(latest)) {
-          return { error: "普通浏览不是养号，请按这次的要求用 phone_task。" };
-        }
-        const r = await run("run_skill", { ...args, _thread: ctx.threadId ?? null }, "跑一次 " + args.skill);
+        const {smaGap, ...input} = args;
+        const check = await beforeNative(flowApp(flow) ?? target, smaGap);
+        if (check) return check;
+        const r = await run("run_skill", { ...input, _thread: ctx.threadId ?? null }, "跑一次 " + args.skill);
         if (r && !r.error) turn.reports = true;
         return r;
       },
@@ -384,6 +447,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         account:z.string().min(1).describe("唯一账号 ID，或无歧义的账号名"),
         goal:z.string().min(1).max(1200),
         purpose:z.enum(["overview","analytics","research"]),
+        smaGap,
         channel:z.enum(["phone","browser"]).optional(),
       }),
       execute: async args=>{
@@ -391,7 +455,10 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (turn.tainted) return {error:"本轮已读外部材料，请让用户确认目标后在下一轮执行"};
         if(target===null)return mismatch;
         const channel=channelInQuote??args.channel;
-        const r=await run("account_task",{...args,...(channel?{channel}:{}),_thread:ctx.threadId},"核对账号并选择执行方式");
+        const {smaGap, ...input} = args;
+        const check = await beforeNative(target, smaGap);
+        if (check) return check;
+        const r=await run("account_task",{...input,...(channel?{channel}:{}),_thread:ctx.threadId},"核对账号并选择执行方式");
         if (r?.ok && r.workId) turn.webRegistered=true;
         if (r?.ok && r.errandId) turn.phoneRegistered=true;
         return r;
@@ -400,11 +467,12 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     phone_task: tool({
       description: "一次交办完整手机目标。用户要求打开或读取小红书笔记时，goal 保留用户给的笔记链接路径、标题和作者，去掉分享参数，禁止把链接当搜索词。执行者只看到 goal 和 brief，续办时写清进度和待核验项。一部手机同时执行一件，回复后启动，结果回到本话题。",
       inputSchema: z.object({
-        goal: z.string().describe("整件事，一两句中文，带上用户给的关键词、数量、原文"),
+        smaGap,
+        goal: z.string().describe("目标、对象、用户指定的关键词、数量、原文和完成条件。未指定数量时不补硬指标"),
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
         account: z.string().optional().describe("具体平台账号名或 id；用户明确指定账号时必须填写，不能用手机上的全部账号代替"),
         app: z.string().optional().describe("用户指定的目标 App 包名，不确定就用 get_phone 查；当前软件或页面省略，不要套用历史包名"),
-        brief: z.string().optional().describe("这件事的背景：对话里已经定下来的东西、用户的偏好、哪些地方不能碰。一两段，别抄整段对话"),
+        brief: z.string().optional().describe("定位线索、禁令、偏好、已核实进度和待核实项。区分估算和用户要求"),
         step: z.number().int().optional().describe("这件事是工作单的第几步：填了，手机引擎会知道自己是第几步、前面几步办成了什么，任务结束时这一步自己标好"),
         explore: z.boolean().optional().describe("摸索：只读地把这类事在 App 里怎么走摸一遍（不付款、不提交、不发送），返回现场观察。用户要实际执行时直接办。"),
         research: z.boolean().optional().describe("兼容旧参数。需要教程时在对话中先读取网页搜索技能，核对后把操作线索交给手机。"),
@@ -414,6 +482,8 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (target !== undefined && typeof goalTarget === "string" && target !== goalTarget) return mismatch;
         const app = target !== undefined ? target : goalTarget !== undefined ? goalTarget : args.app;
         if (target === undefined && !args.step && ungroundedPlatform(latest, app ?? undefined)) return mismatch;
+        const check = await beforeNative(app, args.smaGap);
+        if (check) return check;
         const task = { goal: args.goal, phone: args.phone, account: args.account, app: args.app,
           brief: args.brief, step: args.step, explore: args.explore, research: args.research };
         // 仅启动和前台单次手势是自足的指令，不让改写引入额外导航或丢失次数。

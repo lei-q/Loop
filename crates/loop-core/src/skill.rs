@@ -1172,30 +1172,7 @@ steps:
     fn the_bundled_ops_skills_declare_their_params_and_keep_old_job_params_working() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/xhs");
         let load = |n: &str| Skill::load(&dir.join(n)).unwrap();
-        let warm = load("warmup/SKILL.md");
-        assert_eq!(
-            warm.params
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect::<Vec<_>>(),
-            ["topics", "like", "follow"]
-        );
-        // What a job of today holds still binds: topics as a list, like as a real bool.
-        let v = warm
-            .bind(&json!({ "topics": ["美食", "旅行"], "like": true }))
-            .unwrap();
-        assert_eq!(
-            (v["topics"].clone(), v["like"].clone(), v["follow"].clone()),
-            (json!(["美食", "旅行"]), json!(true), json!(false))
-        );
-        // None of the bundled skills needs a value to start: a job with no params must still run.
-        for f in [
-            "warmup/SKILL.md",
-            "read_stats/SKILL.md",
-            "reply_comments/SKILL.md",
-            "morning_check/SKILL.md",
-            "publish/SKILL.md",
-        ] {
+        for f in ["profile_sync/SKILL.md", "read_stats/SKILL.md"] {
             let k = load(f);
             assert!(
                 k.bind(&json!({})).is_ok(),
@@ -1207,9 +1184,9 @@ steps:
             json!(10)
         );
         assert_eq!(
-            load("reply_comments/SKILL.md")
-                .bind(&json!({ "limit": "5" }))
-                .unwrap()["limit"],
+            load("read_stats/SKILL.md")
+                .bind(&json!({ "notes": "5" }))
+                .unwrap()["notes"],
             json!(5)
         );
     }
@@ -1246,7 +1223,7 @@ mod emit_tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
         let files = super::prompt_files(&dir).collect::<Vec<_>>();
         let catalog = crate::chat::ai_skills_from(&dir, None, false);
-        assert_eq!(files.len(), 10);
+        assert_eq!(files.len(), 6);
         for file in files {
             let skill = Skill::load(&file).unwrap();
             assert!(skill.steps.is_empty() && skill.prompt.is_some());

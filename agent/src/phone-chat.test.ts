@@ -230,7 +230,7 @@ test("用户在读过手机结果的历史话题里明确确认后，run_sma 不
   expect(result.toolLog[0]?.isError).not.toBe(true);
 });
 
-describe("SMA 可选执行器", () => {
+describe("SMA 优先执行", () => {
   test("跨设备工作单将已核对的手机清单绑定到表格，电脑回执到达后才允许完成", async () => {
     const {core,route} = faux();
     const instruction = "在抖音搜索猫咪，读取前两条视频的标题、作者、点赞数，导出 CSV";
@@ -286,15 +286,17 @@ describe("SMA 可选执行器", () => {
   });
   const browse = { id: "xhs/base/xhs_ces_nurturing", app: "com.xingin.xhs", title: "小红书限时浏览", needs: ["run_seconds"], gates: [], ready: true, runSeconds: 60 } as const;
   const request = (): ChatRequest => ({ ...base,smaEnabled:true, sma: { ...browse, needs: [...browse.needs], gates: [] }, skills: [{id:"xhs.warmup",title:"养号"}], messages: [{ role: "user", text: "在小红书纯浏览60秒" }] });
-  test("脚本可用时仍可选择原生手机操作", async () => {
+  test("脚本已匹配时纠正跳过 SMA 的调用，只登记一次", async () => {
     const { core, route } = faux();
     core.setResponses([
       fauxAssistantMessage([fauxToolCall("phone_task", {goal:"打开小红书后下滑",research:true})], {stopReason:"toolUse"}),
+      fauxAssistantMessage([fauxToolCall("run_sma", {script:browse.id,account:"a1",params:{run_seconds:60}})], {stopReason:"toolUse"}),
+      fauxAssistantMessage([fauxToolCall("phone_task", {goal:"小红书继续浏览",smaGap:"继续浏览"})], {stopReason:"toolUse"}),
       fauxAssistantMessage("已登记。"),
     ]);
     const calls: string[] = [];
-    await chatPi({} as never,request(),"chat",async n => { calls.push(n); return {ok:true,status:"queued"}; },undefined,route);
-    expect(calls).toEqual(["phone_task"]);
+    await chatPi({} as never,request(),"chat",async (n,a) => { calls.push(n); if(n==="sma_describe")return describeScript(a); return {ok:true,status:"queued"}; },undefined,route);
+    expect(calls).toEqual(["sma_describe","run_sma"]);
   });
   test("prepare_task 返回未就绪的脚本也能选择其他流程", async () => {
     const {core,route}=faux();
@@ -305,7 +307,7 @@ describe("SMA 可选执行器", () => {
     ]);
     const calls:string[]=[];
     await chatPi({} as never,{...request(),sma:null},"chat",async n=>{calls.push(n);return {sma:{...browse,required:true,ready:false}};},undefined,route);
-    expect(calls).toEqual(["prepare_task", "run_skill"]);
+    expect(calls).toEqual(["prepare_task", "sma_search", "run_skill"]);
   });
   test("SMA 接受委托拟写和跨轮确定的内容", async () => {
     const link="https://v.douyin.com/Test_0123/";

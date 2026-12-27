@@ -222,7 +222,9 @@ fn write_job(
         );
         args["topics"] = json!(topics);
     }
-    if let Some(seconds) = sma::queued(skill, &args) {
+    if skill == "xhs.warmup" && sma::warmup(&args).is_some() {
+        ensure!(sma_ready, "关键词浏览需要先准备 SMA");
+    } else if let Some(seconds) = sma::queued(skill, &args) {
         seconds?;
         if skill == sma::BROWSE_JOB || args.get("run_seconds").is_some() {
             ensure!(sma_ready, "纯浏览环境尚未就绪，请先准备 SMA 或取消纯浏览");
@@ -242,7 +244,7 @@ fn write_job(
             "UPDATE job SET schedule=?2,enabled=1,next_at=NULL WHERE id=?1",
             params![job.id, edit.schedule],
         )?;
-        if args != job.params {
+        if args != job.params || skill == "xhs.warmup" {
             spaces::set_job_params(c, &job.id, skill, &args, sma_ready)?;
         }
         c.execute("UPDATE run SET status='cancelled', ended_at=?2, error='日常已调整' WHERE job_id=?1 AND status='queued' AND manual=0 AND checkpoint IS NULL AND held=0",params![job.id,now])?;
@@ -432,7 +434,7 @@ mod tests {
             change(
                 before(&s, &a),
                 json!([
-                    {"skill":"xhs.reply_comments","schedule":"every 2h","count":12,"enabled":true},
+                    {"skill":"xhs.read_stats","schedule":"every 2h","count":12,"enabled":true},
                     {"skill":"review","schedule":"168","enabled":true}
                 ]),
             )
@@ -462,8 +464,8 @@ mod tests {
         let board = board(&s)?;
         assert_eq!(board["rows"].as_array().unwrap().len(), 2);
         let j = &before(&s, &a).jobs[0];
-        assert_eq!(j.trust, "confirm");
-        assert_eq!(j.params["limit"], 12);
+        assert_eq!(j.trust, "auto");
+        assert_eq!(j.params["notes"], 12);
         Ok(())
     }
     #[test]
@@ -473,17 +475,17 @@ mod tests {
         let job = spaces::assign(
             &s,
             &a,
-            "xhs.reply_comments",
+            "xhs.warmup",
             "every 1h",
             Some(Trust::Sample),
-            json!({"limit":7}),
+            json!({"run_seconds":70}),
         )?;
         for n in [0, 1] {
-            s.conn().execute("INSERT INTO run(id,job_id,account_id,phone_id,skill_id,skill_version,priority,status,manual) VALUES(?1,?2,?3,'P1','xhs.reply_comments',1,1,'queued',?4)",params![format!("r{n}"),job,a,n])?;
+            s.conn().execute("INSERT INTO run(id,job_id,account_id,phone_id,skill_id,skill_version,priority,status,manual) VALUES(?1,?2,?3,'P1','xhs.warmup',1,1,'queued',?4)",params![format!("r{n}"),job,a,n])?;
         }
         let mut c = change(
             before(&s, &a),
-            json!([{"skill":"xhs.reply_comments","schedule":"every 1h","enabled":false}]),
+            json!([{"skill":"xhs.warmup","schedule":"every 1h","enabled":false}]),
         );
         c.mode = "week".into();
         let due = now_ms() + 10000;
@@ -503,12 +505,12 @@ mod tests {
         assert!(r.jobs[0].enabled && r.hold.jobs.is_empty());
         let c = change(
             r,
-            json!([{"skill":"xhs.reply_comments","schedule":"every 3h","enabled":true}]),
+            json!([{"skill":"xhs.warmup","schedule":"every 3h","enabled":true}]),
         );
         apply(&s, &dir(), true, vec![c])?;
         let j = &before(&s, &a).jobs[0];
         assert_eq!(j.trust, "sample");
-        assert_eq!(j.params["limit"], 7);
+        assert_eq!(j.params["run_seconds"], 70);
         Ok(())
     }
     #[test]
@@ -519,9 +521,7 @@ mod tests {
             before(&s, &a),
             json!([
                 {"skill":"xhs.warmup","schedule":"at 12:00,18:00","enabled":true,"seconds":900,"topics":["早餐"]},
-                {"skill":"xhs.read_stats","schedule":"at 22:00","enabled":true,"count":10},
-                {"skill":"xhs.morning_check","schedule":"at 09:00","enabled":true},
-                {"skill":"xhs.reply_comments","schedule":"every 2h","enabled":true},
+                {"skill":"xhs.read_stats","schedule":"every 2h","enabled":true,"count":10},
                 {"skill":"review","schedule":"168","enabled":true}
             ]),
         );
@@ -530,7 +530,7 @@ mod tests {
         crate::orchestrator::schedule_due(&s, &dir(), now)?;
         crate::orchestrator::schedule_due(&s, &dir(), now + 1)?;
         let assigned = crate::tasks::assigned(&s, Some(&a), None)?;
-        assert_eq!(assigned.jobs.len(), 4);
+        assert_eq!(assigned.jobs.len(), 2);
         assert!(assigned.jobs.iter().all(|j| j.next_at.is_some()));
         let warm = assigned
             .jobs
@@ -545,7 +545,7 @@ mod tests {
             assigned
                 .upcoming
                 .iter()
-                .any(|r| r.skill_id == "xhs.reply_comments")
+                .any(|r| r.skill_id == "xhs.read_stats")
         );
         crate::manage::remove_account(&s, &a, false)?;
         assert_eq!(s.add_phone_account("P1", "cn", "厨房")?, a);

@@ -63,6 +63,9 @@ export function inventory(local:boolean,root=resolve(import.meta.dir,"../../..")
       if(!raw.startsWith("---")||end<0){warnings.add("部分说明缺少元数据");continue}
       const header=raw.slice(3,end);
       const title=header.match(book?/^title:\s*(.+)$/m:/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g,"");
+      const runs=header.match(/^runs:\s*(.+)$/m)?.[1]?.trim();
+      if(origin==="内置" && runs===id && prefix && !book)
+        rows.push({kind:"手机流程",id,name:clean(title)||id,origin:prefix.slice(0,-1),rev:digest(raw),status:"仓库定义"});
       rows.push({kind:book?"操作手册":"技能",id,name:clean(title)||id,origin,rev:digest(raw.slice(end+4).trim()),
         status:book||!local?"仓库定义":!on?"插件已关闭":disabled.has(id)?"已关闭":warnings.has("部分配置无法解析")?"待核对":"已启用"});
     }

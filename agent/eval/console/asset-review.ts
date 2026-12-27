@@ -11,7 +11,9 @@ export function checkChange(original:string,body:string) {
   const header=original.match(/^---\r?\n[\s\S]*?\r?\n---/);
   if(header&&!body.startsWith(header[0]))fail.push("本地候选需保留技能元数据");
   if(missing(/references\/[\w./-]+\.md/g).length)fail.push("缺少原有参考文件");
-  if(missing(/\{\{[\w.-]+\}\}|\$\{[\w.-]+\}/g).length)fail.push("缺少原有变量");
+  const variables=/\{\{[^{}\r\n]+\}\}|\$\{[\w.-]+\}/g;
+  if(missing(variables).length)fail.push("缺少原有变量");
+  if((body.match(variables)??[]).some(x=>!original.includes(x)))fail.push("不能添加未定义的变量");
   if(/^(?:<<<<<<<|=======|>>>>>>>)|BEGIN .*PRIVATE KEY|Bearer\s+[\w.-]{16,}/mi.test(body))fail.push("包含未解决的冲突或疑似凭据");
   return fail;
 }

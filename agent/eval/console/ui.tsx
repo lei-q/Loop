@@ -1,3 +1,4 @@
+import {Changes} from "./live-editor";
 import {useEffect,useState,useRef,type ReactNode} from "react";
 import {createRoot} from "react-dom/client";
 import {current,issues,keys,parseInput,replay,score,split,stats,titles,trainable,xhsGuide,priority,signal,
@@ -6,12 +7,13 @@ import platforms from "../../../src/loop/platforms.json";
 import {Diagnostics,Path} from "./paths";
 import {recorded} from "./diagnose";
 import {Performance,Findings,useReports} from "./quality-view";
-import {Assets} from "./asset-view";
+import {Assets,RequestPrompts,useAssets} from "./asset-view";
 import {LivePanel} from "./trace-view";
 import {DiagnosticPanel} from "./diagnostic-view";
 import {Lens} from "./lens-view";
 import { CloudWorkspace } from "./cloud-view";
-import {Skills} from "./skill-view";
+import {Issues} from "./issue-view";
+import {Skills,type SkillFocus} from "./skill-view";
 import {Atlas} from "./atlas";
 import {KnowledgeView} from "./knowledge-view";
 import {Strategies} from "./strategies";
@@ -25,8 +27,8 @@ const paths={
   check:"M4 12l5 5L20 6",close:"M6 6l12 12M18 6 6 18",next:"M5 12h14m-6-6 6 6-6 6",clock:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
 };
 function Icon({n}:{n:keyof typeof paths}){return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={paths[n]}/></svg>}
-const tabs=["案例抽查","版本与回滚","训练数据","问题诊断","能力全景","策略管理","智能表现","自主进化","Loop Lens","实时追踪"];
-const subtitles=["按需查看本机问答和纠正记录。","查看每轮修改的依据、回放结果和生效范围。","仅可导出单独授权并审核通过的样本。","先查看重复问题，再沿调用记录定位环节。","查看能力来源、启用情况和参与过的回答。","仅在经验冲突或适用范围变化时介入。","按版本观察执行质量与用户反馈。","自动提取改进建议并回放验证。公共改动仍需审核。","从用户原话追踪每次请求，核对提示词、工具决策与执行结果。","按任务核对技能选择、工具调用和委派结果。"];
+const tabs=["案例抽查","小红书规则历史","样本导出","排查问题","提示词与能力","策略管理","团队统计","纠正建议","排查问题","排查问题","提示词与能力","修改与复测"];
+const subtitles=["收集并标注本机回答，查看用户纠正。","这里只记录小红书入口判断规则的离线回放，不会改变运行中的 LOOP。","仅可导出已授权样本。","从已收集的案例查原因、记录处理结果。","查看能力来源和参与记录。","核对重叠的标注范围。","团队汇总数据与本机请求分开统计。","基于已收集的纠正记录自动生成小红书判断建议，仅做离线回放。","本机模型请求 · 按问题定位到具体步骤，再修改和复测。","按任务核对技能选择、工具调用和委派结果。","修改提示词、查看技能或核对工具的调用情况。","查看本机保存的提示词版本，核对下一次请求是否使用了改动。"];
 const statusNames={pending:"待审核",accepted:"已审核",excluded:"已跳过"};
 const platformName=(id:string)=>platforms.find(p=>p.id===id)?.name||id||"未指定";
 const date=(s:string)=>new Date(s).toLocaleString("zh-CN",{hour12:false});
@@ -41,15 +43,40 @@ function Diff({from,to}:{from:string;to:string}){
 function App(){
   const [space,setSpace]=useState(() => {
     const saved=localStorage.getItem("loop-console-space");
-    if (saved === "cloud" && ["#skills", "#updates", "#devices", "#trace", "#lens"].includes(location.hash)) return "local";
-    return saved==="local" || saved==="cloud" ? saved : "demo";
+    if (saved === "cloud" && ["#skills", "#updates", "#devices", "#trace", "#lens", "#prompts", "#changes", "#work", "#issues", "#atlas", "#phone"].includes(location.hash)) return "local";
+    return saved==="demo" || saved==="cloud" ? saved : "local";
   });
   const [feedError,setFeedError]=useState("");
   const busy=useRef(false);
   const [data,setData]=useState<Payload>(),[error,setError]=useState(""),[notice,setNotice]=useState("");
-  const [library,setLibrary]=useState(false);
   const [phoneTrace,setPhoneTrace]=useState("");
   const [release,setRelease]=useState<{id:string;bundle:string}>();
+  const [source,locate]=useState<{run:string;call:number}>(),[asset,openAsset]=useState("");
+  const [saved,showSaved]=useState("");
+  const [editNumber,setEditNumber]=useState<number>();
+  const [fromChange,returnChange]=useState(false);
+  const [fromAtlas,returnAtlas]=useState(false);
+  useEffect(()=>{
+    const notice=(e:Event)=>{showSaved((e as CustomEvent).detail.id);setNotice("已保存 · 下一次匹配请求生效")};
+    window.addEventListener("loop-prompt",notice);
+    return ()=>window.removeEventListener("loop-prompt",notice);
+  },[]);
+  const [focus,setFocus]=useState<SkillFocus>()
+  const [issue,selectIssue]=useState(0)
+  const [notes,setNotes]=useState<Record<number,string>>({})
+  const [returnTab,origin]=useState(0)
+  const [fromIssue,remember]=useState(false)
+  function manage(id:string,context?:string){
+    if(!leaveSkill())return
+    setNotice("");origin(tab);setFocus({id,context,origin:tab===4?"能力目录":tabs[tab]})
+    sessionStorage.removeItem("lib.file")
+    showSkills(true);setTab(4);history.replaceState(null,"","#skills")
+  }
+  function back(){
+    if(!leaveSkill())return
+    setFocus(undefined);if(returnTab===4)showSkills(false)
+    setTab(returnTab);history.replaceState(null,"",returnTab===11?"#changes":returnTab===9?"#trace":returnTab===3?"#issues":returnTab===8?"#lens":"#atlas")
+  }
   const skillDirty=useRef(false)
   function leaveSkill(){
     if(skillDirty.current&&!confirm("技能改动尚未保存，确认离开？"))return false
@@ -64,9 +91,16 @@ function App(){
     void count();const t=setInterval(count,60000);
     return ()=>{active=false;clearInterval(t)}
   },[space,skills]);
+  const [phone,setPhone]=useState<string|undefined>(location.hash==="#phone"?"":undefined);
+  function phones(id?:string){
+    if(!leaveSkill())return;
+    if(tab!==8)go(8);
+    setPhone(id);
+    history.replaceState(null,"",id===undefined?"#lens":"#phone")
+  }
   const [device,setDevice]=useState("");
   const [remote,setRemote]=useState(location.hash==="#devices");
-  const [tab,setTab]=useState(skills?4:location.hash==="#trace"?9:location.hash==="#lens"?8:location.hash==="#devices"?3:6),[modal,setModal]=useState(false),[target,setTarget]=useState(0);
+  const [tab,setTab]=useState(location.hash==="#prompts"?10:skills||location.hash==="#atlas"?4:location.hash==="#trace"?9:location.hash==="#changes"||location.hash==="#work"?11:["#devices","#issues"].includes(location.hash)?3:8),[modal,setModal]=useState(false),[target,setTarget]=useState(0);
   useEffect(()=>{
     if(space==="cloud")return;
     let live=true;
@@ -117,14 +151,40 @@ function App(){
     if (!leaveSkill()) return;
     setAtlasViews(views => ({ ...views, [atlasKey]: phone }));
     sessionStorage.setItem(atlasKey, phone ? "phone" : "catalog");
-    showSkills(false);
-    history.replaceState(null, "", "/");
+    setFocus(undefined);showSkills(false);go(4);
+    history.replaceState(null, "", "#atlas");
   }
-  function switchSpace(value:string, nextTab=[3,4,8,9].includes(tab)?tab:6){
+  function switchSpace(value:string, nextTab=[3,4,8,9,10,11].includes(tab)?tab:8){
     if(busy.current||value===space||!leaveSkill())return;
-    setData(undefined);setSpace(value);localStorage.setItem("loop-console-space",value);go(nextTab);if(value==="cloud")history.replaceState(null,"","/");setRelease(undefined);setError("");setFeedError("");
+    setData(undefined);showSaved("");locate(undefined);setEditNumber(undefined);openAsset("");returnChange(false);setFocus(undefined);setNotice("");selectIssue(0);setNotes({});remember(false);setSpace(value);localStorage.setItem("loop-console-space",value);go(nextTab);if(value==="cloud")history.replaceState(null,"","/");setRelease(undefined);setError("");setFeedError("");
   }
-  function go(i:number,id=0){if(i!==4&&!leaveSkill())return;history.replaceState(null,"",i===4&&skills?(location.hash==="#updates"?"#updates":"#skills"):i===9?"#trace":i===8?"#lens":i===3&&remote?"#devices":"/");if(i===1)setLibrary(false);setTarget(id);setTab(i);setPhoneTrace("")}
+  function go(i:number,id=0){
+    if(!leaveSkill())return;
+    setPhone(undefined);setPhoneTrace("");
+    returnAtlas(tab===4&&!skills&&!phoneKnowledge&&(i===8||i===10));
+    if(i!==4)setFocus(undefined);
+    if(i!==8)locate(undefined);
+    if(i!==10 && i!==11 && i!==8)openAsset("");
+    if(i!==8 && i!==10)returnChange(false);
+    if(i!==tab)setNotice("");
+    if(tab===3&&!remote&&(i===0||i===9))remember(true);else if(i!==9)remember(false);
+    history.replaceState(null,"",i===11?"#changes":i===10?"#prompts":i===4?(skills?"#skills":"#atlas"):i===9?"#trace":i===8?"#lens":i===3?(remote?"#devices":"#issues"):"/");
+    setTarget(id);setTab(i);
+  }
+  function browseSkills(show:boolean){
+    if(!leaveSkill())return;
+    setFocus(undefined);showSkills(show);go(4);history.replaceState(null,"",show?"#skills":"#atlas")
+  }
+  function diagnose(device:boolean){
+    if(!leaveSkill())return;
+    setRemote(device);go(3);history.replaceState(null,"",device?"#devices":"#issues")
+  }
+  function editPrompt(id:string){
+    if(!leaveSkill())return;
+    returnChange(tab===11);openAsset(id);go(10)
+  }
+  function verify(id:string){if(!leaveSkill())return;setEditNumber(undefined);openAsset(id);go(11)}
+  function inspect(run:string,call:number){returnChange(true);locate({run,call});go(8)}
   function openCloud(id:string,bundle:string){
     if(busy.current)return;
     switchSpace("cloud", 4);
@@ -136,13 +196,18 @@ function App(){
   const s=data?.state;
   const view=s&&assessments(s);
   const reports=useReports(space!=="local");
-  const props=s && {s,save,demo,download};
+  const props=s && {s,save,demo,download,verify,local:(id?:string)=>{switchSpace("local");if(id){openAsset(id);go(10)}}};
+  const primary=tab===10||tab===4?10:tab===11||tab===1?11:8;
+  const {list:assets}=useAssets(space!=="local");
+  const extra=[0,...(s?.samples.length?[7]:[]),...(s?.rounds.length?[1]:[]),...(view?.accepted.length?[5]:[]),...(s?.samples.some(x=>x.status==="accepted")?[2]:[]),...(reports.report?.rows.length?[6]:[])];
   return <>
     <header><div className="brand"><svg width="33" height="24" viewBox="0 0 34 24"><path d="M17 12C10-2 2 2 2 12s8 14 15 0S32-1 32 12 24 26 17 12Z" stroke="currentColor" fill="none" strokeWidth="3.5"/></svg>LOOP <span>调试台</span></div>
-      {space!=="cloud" && <><nav>{[6,8,4,9,3,7,1].map(i=><button key={i} aria-current={i===tab} onClick={()=>go(i)}>{tabs[i]}{i===4&&updates>0?" · "+updates:""}</button>)}</nav>
-      <select aria-label="高级功能" value={[0,5,2].includes(tab)?tab:""} onChange={e=>go(e.target.value===""?6:Number(e.target.value))}>
-        <option value="">高级功能</option>{[0,5,2].map(i=><option key={i} value={i}>{tabs[i]}</option>)}
-      </select></>}
+      {space!=="cloud" && <>
+      <nav>{[8,10,11].map(i=><button key={i} aria-current={i===primary} onClick={()=>i===10?editPrompt(""):go(i)}>{tabs[i]}</button>)}</nav>
+      <select aria-label="更多工具" value={extra.includes(tab)?tab:""} onChange={e=>go(e.target.value===""?8:Number(e.target.value))}>
+        <option value="">更多工具</option>{extra.map(i=><option key={i} value={i}>{tabs[i]}</option>)}
+      </select>
+      </>}
       <select aria-label="工作区" value={space} onChange={e=>switchSpace(e.target.value)}>
         <option value="demo">示例工作区</option><option value="local">本地工作区</option>
         <option value="cloud">Loop Cloud 工作区</option>
@@ -152,29 +217,46 @@ function App(){
     {notice&&<div role="status" className="toast"><Icon n="check"/>{notice}</div>}
     {s && props && <main>
       <div className="heading"><div><h1>{tabs[tab]}</h1>
-        <small>{tab===4&&skills?"管理内置技能和作者更新。个人技能在 LOOP 客户端安装。":subtitles[tab]}</small></div>
+        <small>{tab===8&&phone!==undefined&&!demo?"核对手机任务的指令、权限判断和实际回执。":tab===3?(remote?"按设备调取日志，筛选失败步骤后分析和复测。":"选择案例，核对证据，记录措施并复测。") :tab===4&&skills?"测试时先用「停用本机」。永久移除请选「检查依赖与删除」，个人技能在 LOOP 客户端管理。":subtitles[tab]}</small></div>
         <div className="actions">
+        {fromAtlas&&(tab===8||tab===10)&&<button onClick={()=>browseSkills(false)}>← 返回能力目录</button>}
+        {fromChange&&(tab===8||tab===10)&&<button onClick={()=>go(11)}>← 返回修改记录</button>}
+        {!demo&&saved && tab!==11&&!fromChange&&<button onClick={()=>verify(saved)}>查看刚保存的修改 →</button>}
         {tab===0 && <button onClick={()=>setModal(true)}><Icon n="add"/>手动补充</button>}
-        {tab===1&&!library && <button onClick={()=>download("guide")}><Icon n="down"/>导出当前 Skill</button>}
+        {tab===1 && <button onClick={()=>download("guide")}><Icon n="down"/>导出当前 Skill</button>}
         </div></div>
-      {tab===4&&<div className="filters">
-        <button aria-pressed={!skills && !phoneKnowledge} onClick={()=>openAtlas(false)}>能力目录</button>
-        <button aria-pressed={!skills && phoneKnowledge} onClick={()=>openAtlas(true)}>应用知识</button>
-        <button aria-pressed={skills} onClick={()=>{showSkills(true);history.replaceState(null,"","#skills")}}>技能管理{updates>0?" · "+updates+" 待看":""}</button>
+      {primary===10&&<div className="filters lp-tabs">
+        <button aria-pressed={tab===10} onClick={()=>editPrompt("")}>提示词</button>
+        <button aria-pressed={tab===4&&skills} onClick={()=>browseSkills(true)}>技能管理{updates>0?" · "+updates+" 待看":""}</button>
+        <button aria-pressed={tab===4 && !skills && !phoneKnowledge} onClick={()=>openAtlas(false)}>能力目录</button>
+        <button aria-pressed={tab===4 && !skills && phoneKnowledge} onClick={()=>openAtlas(true)}>应用知识</button>
       </div>}
+      {primary===8&&<div className="filters lp-tabs">
+        <button aria-pressed={tab===8&&phone===undefined} onClick={()=>{if(tab===8)phones();else{locate(undefined);go(8)}}}>本机诊断 · Lens</button>
+        {!demo&&<button aria-pressed={tab===8&&phone!==undefined} onClick={()=>phones("")}>手机命令</button>}
+        <button aria-pressed={tab===9} onClick={()=>go(9)}>实时追踪</button>
+        <button aria-pressed={tab===3&&remote} onClick={()=>diagnose(true)}>测试设备</button>
+        {(!!s.samples.length||tab===3&&!remote)&&<button aria-pressed={tab===3&&!remote} onClick={()=>diagnose(false)}>案例问题</button>}
+      </div>}
+      {tab===7&&<section><p>仅回放小红书入口判断规则，无需单独开启。案例收集{demo?"使用示例":s.feed?.enabled?"已开启":"已暂停"} · 已收集 {s.samples.length} 条。审核纠正后这里会自动回放，采纳结果记录在小红书规则历史中。</p>
+        <button onClick={()=>go(0)}>查看案例与采集开关</button></section>}
+      {tab===3&&!remote&&<div className="row"><button onClick={()=>go(0)}>查看案例与采集开关</button><button onClick={()=>go(8)}>查看本机请求</button></div>}
+      {fromIssue&&(tab===0||tab===9)&&<div className="filters"><button onClick={()=>{setRemote(false);go(3);history.replaceState(null,"","#issues")}}>← 返回问题诊断</button></div>}
       {tab===0&&<Source {...props} available={data.available} open={()=>switchSpace("local")} problem={feedError}/>}
       {[0,1,2,7].includes(tab)&&!!view?.conflicts.size&&<button className="link warn" onClick={()=>go(5)}>{view.conflicts.size} 条策略待裁决，查看冲突 →</button>}
-      {tab===1&&<div className="filters"><button aria-pressed={!library} onClick={()=>setLibrary(false)}>小红书入口规则</button><button aria-pressed={library} onClick={()=>setLibrary(true)}>提示词与技能版本</button></div>}
       {tab===8 && phoneTrace && <button className="link" onClick={()=>go(4)}>← 返回应用知识</button>}
-      {tab===3&&<div className="filters">
-        <button aria-pressed={!remote} onClick={()=>{setRemote(false);history.replaceState(null,"","/")}}>全局问题</button>
-        <button aria-pressed={remote} onClick={()=>{setRemote(true);history.replaceState(null,"","#devices")}}>测试设备</button>
-      </div>}
       {tab===3&&remote&&<DiagnosticPanel key={space} device={device} track={id=>{setDevice(id);go(9)}} demo={demo} open={()=>switchSpace("local")}/>}
-      {tab===3&&!remote&&<Findings {...props} go={go} {...reports}/>}
-      {tab===9?<LivePanel key={space} initial={device} demo={demo} open={()=>switchSpace("local")} pair={id=>{setDevice(id);setRemote(true);go(3);history.replaceState(null,"","#devices")}}/>:tab===8?<Lens key={space+phoneTrace} demo={demo} trace={phoneTrace}/>:tab===6?<Performance {...props} go={go} {...reports} key={space}/>:tab===7?<><Diagnostics {...props} go={go} evolve/><Findings {...props} go={go} {...reports} review/></>:tab===4&&skills?<Skills dirty={skillDirty} key={space} demo={demo} open={()=>switchSpace("local")} count={setUpdates} track={(id,run)=>{if(run)sessionStorage.setItem("lt."+id,run);setDevice(id);go(9)}} legacy={s.assets??[]}/>:tab===4&&phoneKnowledge?<KnowledgeView demo={demo} openCloud={openCloud} openLens={openLens}/>:tab===4?<Atlas s={s} demo={demo} go={go}/>:tab===5?<Strategies {...props} target={target} go={go}/>:tab===0?<Queue {...props} target={target} go={go} key={space+target}/>:tab===1&&library?<Assets {...props} manage={(key)=>{sessionStorage.setItem("lib.key",key);showSkills(true);go(4);history.replaceState(null,"","#skills")}}/>:tab===1?<Versions {...props} target={target} go={go} key={space+target}/>:tab===3?remote?null:<Diagnostics {...props} go={go}/>:<Training {...props}/>}
-      <footer><span>案例与候选版本仅保存在本机 · {demo?"示例":"内部"}工作区</span><span>生效改动　{view?.effective.map(i=>"R"+i).join("、")||"R0"}　·　引擎 {data.engine}</span></footer>
-      {JSON.stringify(s.base)!==JSON.stringify(xhsGuide)&&<p className="warn">仓库 Skill 已变化。本工作区保留原来的基线，导出前请核对差异。</p>}
+      {tab===3&&!remote&&<>
+        <Issues key={space} {...props} go={go} selection={issue} select={selectIssue} notes={notes} change={(id,note)=>setNotes(old=>({...old,[id]:note}))} manage={manage} device={()=>{setRemote(true);history.replaceState(null,"","#devices")}}/>
+        <Findings {...props} go={go} {...reports} teamOnly/>
+      </>}
+      {tab===11?<>{demo?<section><h2>示例不保存修改</h2><button onClick={()=>switchSpace("local")}>查看本机修改</button></section>:
+        <Changes no={editNumber} choose={setEditNumber} assets={assets} initial={asset} inspect={inspect} edit={editPrompt}/>}
+        {!!s.assets?.length&&<details><summary>以前保存的候选 · 未自动生效</summary>{s.assets.map(r=><p key={r.no}><button onClick={()=>r.id.startsWith("prompt/")?editPrompt(r.id):browseSkills(true)}>{r.id} · {r.reason}</button></p>)}</details>}
+        {!!s.work?.length&&<details><summary>以前的处理记录 · {s.work.length}</summary>{s.work.map(r=><article key={r.id}><b>{r.title}</b><p>{r.fix}</p>{r.events.map((e,i)=><p key={i}>{e.note} {e.test}</p>)}{r.run&&<button onClick={()=>inspect(r.run,r.call)}>查看原请求</button>}</article>)}</details>}
+      </>:tab===9?<LivePanel manage={(id,context,deviceId)=>{setDevice(deviceId);manage(id,context)}} key={space} initial={device} demo={demo} open={()=>switchSpace("local")} pair={id=>{setDevice(id);setRemote(true);go(3);history.replaceState(null,"","#devices")}}/>:tab===8?<Lens trace={phoneTrace} phone={demo?undefined:phone} phones={phones} work={{initial:source,manage}} key={space+phoneTrace+(source?.run??"")+"-"+source?.call} demo={demo} prompts={(call,method,point)=><RequestPrompts source={point} method={method} key={call.id} {...props} call={call}/>}/>:tab===10?<Assets initial={asset} key={space+asset} {...props} promptsOnly/>:tab===6?<Performance {...props} go={go} {...reports} key={space}/>:tab===7?<><Diagnostics {...props} go={go} evolve/><Findings {...props} go={go} {...reports} review/></>:tab===4&&skills?<Skills focus={focus} back={back} dirty={skillDirty} key={space+(focus?.id||"")} demo={demo} open={()=>switchSpace("local")} count={setUpdates} track={(id,run)=>{if(run)sessionStorage.setItem("lt."+id,run);setDevice(id);go(9)}} legacy={s.assets??[]}/>:tab===4&&phoneKnowledge?<KnowledgeView demo={demo} openCloud={openCloud} openLens={openLens}/>:tab===4?<Atlas inspect={(run,call)=>{locate({run,call});go(8)}} prompt={editPrompt} ids={assets.map(a=>a.id)} manage={manage} s={s} demo={demo} go={go}/>:tab===5?<Strategies {...props} target={target} go={go}/>:tab===0?<Queue {...props} target={target} go={go} key={space+target}/>:tab===1?<Versions {...props} target={target} go={go} key={space+target}/>:tab===3?remote?null:<details className="iq-more"><summary>按环节排查 · 技能、工具和规则</summary><Diagnostics {...props} go={go} manage={manage}/></details>:<Training {...props}/>}
+      <footer><span>{demo?"示例数据 · 不会写入 LOOP":"本机调试 · 请求记录保存在本机"}</span>
+        <span>{tab===10||tab===11?"随版配置 · shared/loop-prompts.json":"LOOP 调试台"}</span></footer>
       {modal&&<ImportBox {...props} close={()=>setModal(false)} done={()=>{setModal(false);go(0,-Date.now())}}/>}
     </main>}
   </>;

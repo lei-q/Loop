@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { TRIAGE_SYSTEM as SYSTEM } from "../prompts/phone";
 export { SYSTEM };
 /**
@@ -105,7 +106,7 @@ export async function triage(router: Router, req: TriageRequest): Promise<Triage
   const jsonMode = route.json;
   const res = await streamJson({
     model,
-    system: SYSTEM,
+    system: livePrompt("TRIAGE_SYSTEM", SYSTEM),
     messages: [{ role: "user", content }],
     ...(jsonMode === "none" ? {} : { output: Output.object({ schema: Answer }) }),
     temperature: 0,

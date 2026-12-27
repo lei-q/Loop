@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { LOCATE_SYSTEM as SYSTEM } from "../prompts/phone";
 export { SYSTEM };
 /**
@@ -126,7 +127,7 @@ export async function locate(router: Router, req: LocateRequest): Promise<Locate
   const jsonMode = route.json;
   const res = await streamJson({
     model,
-    system: SYSTEM,
+    system: livePrompt("LOCATE_SYSTEM", SYSTEM),
     messages: [{ role: "user", content }],
     ...(jsonMode === "none" ? {} : { output: Output.object({ schema: Answer }) }),
     temperature: 0,

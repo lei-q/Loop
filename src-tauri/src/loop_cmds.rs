@@ -1264,7 +1264,8 @@ pub async fn loop_confirm_plan(state: State<'_, AppState>, plan: loop_core::exec
 }
 
 pub async fn confirm_plan_impl(state: &AppState, plan: loop_core::execution_plan::Confirmation) -> R<Value> {
-    state.engine.request(loop_core::ipc::Command::ConfirmPlan { plan, browse_ready: crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] == true }).await
+    let browse_ready = crate::sma::routes::plan_ready(&plan);
+    state.engine.request(loop_core::ipc::Command::ConfirmPlan { plan, browse_ready }).await
 }
 
 #[tauri::command]
@@ -1870,7 +1871,7 @@ pub(crate) fn chat_request(
         }
     }
     let mentioned = mentioned.as_slice();
-    let skills: Vec<Value> = loop_core::spaces::skills(s, &engine.paths.skills, "")?
+    let mut skills: Vec<Value> = loop_core::spaces::skills(s, &engine.paths.skills, "")?
         .iter()
         .filter(|k| !k.id.ends_with(".publish"))
         .map(loop_core::spaces::ledger)
@@ -1920,9 +1921,19 @@ pub(crate) fn chat_request(
             script
         };
         let mut hint = crate::sma::routes::hint(script);
-        if script.is_browse() {
+        hint["repeating"] = json!(crate::sma::routes::repeating(&text));
+        if script.is_browse() || script == loop_core::sma::Script::Keyword {
             hint["runSeconds"] = json!(loop_core::sma::duration(&text));
-            hint["repeating"] = json!(crate::sma::routes::repeating(&text));
+        }
+        if script == loop_core::sma::Script::Keyword && hint["repeating"] == true {
+            skills.retain(|s| s["id"] != loop_core::sma::BROWSE_JOB);
+            if hint["ready"] == true {
+                skills.push(json!({
+                    "id":"xhs.warmup","title":"SMA · 小红书定时关键词浏览","app":script.app(),
+                    "can":["仅限日程，用 guidedDetail 填 1 至 3 个关键词，顿号分隔"],
+                    "cannot":["单次调用、指定篇数、保证每篇相关、点赞、收藏或关注"]
+                }));
+            }
         }
         sma = Some(hint);
     }
@@ -2114,7 +2125,7 @@ pub(crate) async fn run_turn(
         .ok()
         .and_then(|r| r["goalStatus"].as_str())
         .map(str::to_owned);
-    let (reply, mut action, changes, steps, thought, widget) = match chat {
+    let (mut reply, mut action, changes, steps, thought, widget) = match chat {
         Ok(r) => {
             tool_log = r["toolLog"].clone();
             output_files = r["outputFiles"].clone();
@@ -2201,7 +2212,11 @@ pub(crate) async fn run_turn(
             cards.push((id.clone(), card));
         }
     }
+    let proposed_schedule = matches!(action["kind"].as_str(), Some("assign" | "plan"));
     crate::sma::routes::constrain_action(&route, &mut action);
+    if proposed_schedule && action.is_null() {
+        reply = "未登记日程。当前浏览脚本或参数无法满足原委托，请核对浏览方式、时长和重复条件。".into();
+    }
     if modes.goal
         && !modes.stopped
         && !failed
@@ -2288,8 +2303,7 @@ pub(crate) async fn run_turn(
         if matches!(action["kind"].as_str(), Some("assign" | "plan")) {
             let plan = loop_core::execution_plan::automatic(s, &engine.paths.skills, tid, &mid)
                 .map_err(e)?;
-            let browse_ready =
-                crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] == true;
+            let browse_ready = crate::sma::routes::plan_ready(&plan);
             let receipts: Value = engine
                 .request(loop_core::ipc::Command::ConfirmPlan { plan, browse_ready })
                 .await?;
@@ -3569,10 +3583,11 @@ pub fn run_skill_now_impl(
     params: Option<Value>,
 ) -> R<String> {
     let engine = &state.engine;
-    let skill = loop_core::skill::Skill::load(&loop_core::orchestrator::skill_path(
-        &engine.paths.skills,
-        &skill_id,
-    ))
+    if skill_id == loop_core::sma::BROWSE_JOB
+        && crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] != true {
+        return Err("SMA 纯浏览环境尚未就绪".into());
+    }
+    let skill = loop_core::orchestrator::flow(&engine.paths.skills, &skill_id)
     .map_err(|x| format!("没有这个流程：{skill_id}（{x:#}）"))?;
     let run = loop_core::orchestrator::queue_once(
         &engine.store,

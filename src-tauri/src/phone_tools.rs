@@ -110,15 +110,7 @@ pub async fn call(h: &PhoneHost, name: &str, args: &Value) -> Result<Value> {
         "sma_search" | "sma_describe" => {
             let _plugin = crate::sma_setup::lease().await;
             anyhow::ensure!(crate::sma_setup::for_chat(), "SMA 插件未启用对话权限");
-            let mut result = crate::sma_setup::call(name, args.clone()).await?;
-            // The upstream script exposes interaction flags that Loop's browse card rejects.
-            if name == "sma_describe" && result["browse"] == true {
-                result["fields"] = json!({
-                    "run_seconds": {"type":"integer", "minimum":10, "maximum":1800, "description":"纯浏览时长（秒），唯一允许的参数"}
-                });
-                result["needs"] = json!(["run_seconds"]);
-            }
-            Ok(result)
+            crate::sma::routes::discover(name, args).await
         }
         "run_sma" => crate::sma::routes::dispatch(h,name,args)?.ok_or_else(||anyhow!("未登记 SMA 任务")),
         "phone_task" => task(h, args),

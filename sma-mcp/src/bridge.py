@@ -183,10 +183,20 @@ def business_params(spec, supplied):
     elif kind == 'article':
         p['action'] = 0
     elif spec['flow'] == 'XHSNurturing':
-        p.update(like_action_prob=15 if '点赞' in spec['gates'] else 0,
-                 collect_action_prob=0, follow_action_prob=0, only_follow_page=0,
-                 search_action_prob=50 if p.get('search_keywords') else 0,
-                 enable_ai_agent=0, collect_hot_post=0)
+        # The reviewed XHSNurturing source supports several nurturing modes.
+        # Fill safe defaults only when the caller omitted a field. Preserve
+        # explicit script parameters so the catalog and the runtime agree.
+        defaults = {
+            'like_action_prob': 15 if '点赞' in spec['gates'] else 0,
+            'collect_action_prob': 0,
+            'follow_action_prob': 0,
+            'only_follow_page': 0,
+            'search_action_prob': 50 if p.get('search_keywords') else 0,
+            'enable_ai_agent': 0,
+            'collect_hot_post': 0,
+        }
+        for key, value in defaults.items():
+            p.setdefault(key, value)
     elif kind == 'reply':
         p['max_reply_count'] = 1
     elif kind == 'profile':

@@ -185,6 +185,22 @@ export function readBuiltin(root: string, key: string): Builtin {
   }
   return { key, flat, files, excluded, revision: rev(files) };
 }
+export function readAttachment(root: string, key: string, file: string) {
+  const skill = readBuiltin(root, key);
+  if (
+    !skill.excluded.includes(file) ||
+    !file.split("/").every(safe) ||
+    !/\.(?:yaml|yml|json|ts|html)$/i.test(file)
+  )
+    throw Error("仅可预览技能目录内的文本附件");
+  const dest = join(root, "skills", key, file);
+  protect(dest);
+  const st = lstatSync(dest);
+  if (!st.isFile() || st.size > 500000) throw Error("附件过大，仅支持 500 KB 以内的文本");
+  const body = readFileSync(dest, "utf8");
+  if (body.includes("\0")) throw Error("仅可预览文本附件");
+  return body;
+}
 export function scan(root: string) {
   const out = new Map<string, Builtin>();
   protect(join(root, "skills"));

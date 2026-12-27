@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LOOP 调试台 · 操作指南</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f3;--panel:#fff;--ink:#182720;--dim:#506258;--edge:#d9e1da;--accent:#006447;--tint:#e2f3eb;--warn:#854a12;--attention:#fff1dc;font:15px/1.7 "Microsoft YaHei",system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{--bg:#111512;--panel:#181f1b;--ink:#edf3ef;--dim:#b1bfb6;--edge:#35423a;--accent:#8ce6bc;--tint:#1c382e;--warn:#ffd49b;--attention:#392c19}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--bg);overflow-wrap:anywhere}
+header,main,footer{max-width:1150px;width:94%;margin:auto}
+header{padding:28px 0 18px;display:flex;justify-content:space-between;gap:15px;align-items:center;flex-wrap:wrap}
+h1,h2,h3,p,ul,ol{margin:0}
+h1{font-size:23px;letter-spacing:-.025em}h1 span{color:var(--dim);font-size:16px;font-weight:500}
+h2{font-size:22px;line-height:1.45;margin:0 0 6px}h3{font-size:16px;margin:20px 0 7px}
+a{color:var(--accent);text-underline-offset:4px}
+small,footer,.dim{color:var(--dim);font-size:14px}
+nav{display:flex;flex-direction:column;gap:5px;position:sticky;top:18px}
+nav a,.jump{display:block;color:var(--ink);text-decoration:none;padding:10px 13px;border-radius:8px;font-weight:600}
+nav a[aria-current],.jump,.tip{background:var(--tint);color:var(--accent)}
+nav small{padding:6px 12px}nav span{font:13px monospace;color:var(--dim);margin-right:11px}
+.jump{display:inline-block;padding:7px 12px;font-size:14px;margin:7px 6px 4px 0}
+nav a:hover,.jump:hover{outline:1px solid var(--accent)}
+main{display:grid;grid-template-columns:228px minmax(0,1fr);align-items:start;gap:26px}
+article,details{background:var(--panel);border:1px solid var(--edge);border-radius:12px}
+article{padding:24px 28px}section{margin-top:26px}
+section:first-child{margin-top:0}
+strong,b{font-weight:650}
+details{margin:10px 0;padding:0 15px;border-radius:8px}
+summary{cursor:pointer;padding:12px 0;font-weight:650}
+details[open]{padding-bottom:13px}
+details p+p,li+li{margin-top:7px}
+ul,ol{padding-left:1.6em}li::marker{color:var(--accent);font-weight:650}
+.tip,.warn{padding:12px 15px;border-radius:8px;margin:14px 0}
+.warn{color:var(--warn);background:var(--attention)}
+table{width:100%;border-collapse:collapse;font-size:14px;margin:12px 0}
+td,th{text-align:left;vertical-align:top;padding:10px;border-bottom:1px solid var(--edge)}
+th{color:var(--dim);background:var(--bg)}td:first-child{width:25%;font-weight:600}
+code{font: .92em/1.5 Consolas,monospace;color:var(--accent);overflow-wrap:anywhere}
+footer{padding:22px 0 40px}
+select{max-width:100%;border:1px solid var(--edge);border-radius:7px;padding:9px;background:var(--panel);color:var(--ink);font:inherit}
+label{display:block;margin:16px 0 6px;font-weight:650}
+:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+@media(max-width:790px){main{display:block}nav{position:static;display:grid;grid-template-columns:1fr 1fr;margin-bottom:12px}nav a{font-size:14px;padding:8px}nav small{display:none}article{padding:16px}header{padding:15px 0}h2{font-size:19px}td,th{padding:8px 4px}nav span{margin-right:5px}}
+@media print{section[hidden]{display:block}nav,.jump,select,label{display:none}article,details{border:none;padding:0}main{display:block}details>*{display:block}section{break-before:page}section:first-child{break-before:auto}}
+</style>
+<header>
+  <h1>LOOP <span>　调试台操作指南</span></h1>
+  <small>按任务找入口 · 只读指南，不改动数据</small>
+</header>
+<main>
+<nav aria-label="按任务查找">
+<small>日常验证</small>
+<a href="#first"><span>01</span>跑一次本机验证</a>
+<a href="#advice"><span>02</span>处理优化建议</a>
+<a href="#remove"><span>03</span>停用或删除技能</a>
+<a href="#add"><span>04</span>录入与选择分类</a>
+<a href="#trial"><span>05</span>试用、提交与回滚</a>
+<a href="#map"><span>06</span>全部功能与数据</a>
+</nav>
+<article>
+<section id="first">
+<h2>跑一次本机验证</h2>
+<p>先选本地工作区。在「排查问题 → 本机诊断 · Lens」打开深度采集，再去同机运行的 LOOP 发送一条便于重复测试的指令。回到这里点「刷新」。本机记录无需配对。</p>
+<p>点一类高频问题后，左侧可以切换受影响的任务，右侧显示触发诊断的请求。先查原话、输出与执行结果，再决定改什么。</p>
+<a class="jump" href="http://127.0.0.1:17324/#lens">打开本机诊断 ↗</a>
+</section>
+<section id="advice">
+<h2>从原请求直接修改和复测</h2>
+<ol>
+<li>点「核对并修改本轮提示词」，展开具体片段查看来源。指令误导了模型时再编辑。输出上限、工具报错、界面控件变化仍需核对配置或执行记录。</li>
+<li>点「保存并生效」。本仓库开发版下一次组装对应请求时就会使用新内容。之前的候选不会自动应用。</li>
+<li>在 LOOP 用同一模型重问，打开「修改与复测」点「刷新复测」，看前后回复、诊断、耗时和用量。没有匹配的请求时保留待验证状态。</li>
+<li>需要撤销时，点「编辑或恢复」，展开「修改记录」，恢复到该次修改前。保存结果随 shared/loop-prompts.json 提交并构建后进入下一版。</li>
+</ol>
+<a class="jump" href="http://127.0.0.1:17324/#prompts">打开提示词与能力 ↗</a>
+<a class="jump" href="http://127.0.0.1:17324/#changes">打开修改与复测 ↗</a>
+</section>
+<section id="remove">
+<h2>技能不对，先确认你想去掉哪一份</h2>
+<p>调试台管理随产品交付的技能和候选。你个人安装的技能在 LOOP 客户端管理。</p>
+<a class="jump" href="http://127.0.0.1:17324/#skills">打开技能管理 ↗</a>
+<details open><summary>只想让这台电脑以后别选它</summary>
+<p>进入调试台本地工作区，点「管理与录入技能」，选中技能，点「停用本机」。在「已停用」可以重新启用。点「归档」会同时停用本机、暂停监控并移出常用目录。在「已归档」点「恢复归档」回到原有开关状态。</p>
+<p>也可以打开 <b>LOOP 客户端 → 设置 → 高级设置 → 技能</b>，搜索技能，关闭开关，确认显示「已关闭」。新开话题复测。若还看到同类动作，请检查是否是另一项技能、独立手机流程或已登记任务。</p></details>
+<details open><summary>刚录入或改错了，还没有提交到仓库</summary>
+<p>仅编辑未保存时点「撤销编辑」。已保存后，在同一调试台的「本地工作区 → 提示词与能力 → 技能管理 → 候选」选这项技能，向下找到「试用与发布」，点 <b>放弃候选</b> 并核对确认框。</p>
+<p>从未入库且无历史的新增项会从列表消失。原有技能只丢弃这次候选和相关试用记录，仓库原文仍保留。在设备上已安装的试用副本需要另行移除。</p></details>
+<details><summary>我安装的个人技能，或 trial- 开头的试用包</summary>
+<p>打开 LOOP 客户端 → 设置 → 高级设置 → 技能 → 打开该项详情 →「删除」。核对来源和名称。文件、附件和调用记录都会被删除，无法撤销。只想暂停时可以关闭开关。</p></details>
+<details><summary>我通过调试台新增，已经提交到本机仓库</summary>
+<p>同一工作区打开该技能底部「发布与回滚」。先处理现有候选，找到与当前仓库相符的提交，点「生成回滚候选」。仅当回滚的是首次新增，页面明确显示「删除候选」时，才会删除受管文档。</p>
+<p>回滚普通修改会恢复旧内容。生成候选本身不会删除文件。记录复测、登记验证并确认提交后才更改本机仓库。不会推送或发版。</p></details>
+<details><summary>仓库原本就有，想对所有用户下架</summary>
+<p>点「检查依赖与删除」，查看引用、排程、运行和受管文件。先解决阻塞并人工核对外部依赖。输入完整技能标识，点「生成删除候选」。此时仍可放弃。登记验证并确认提交本机 Git 后才会删除受管文档。要恢复，到「已删除」展开「发布与回滚」，生成回滚候选，再试用、审核、提交。已安装副本要另行处理，全员更新需要发版。</p></details>
+<p class="warn">「暂停监控」只停查作者更新。「忽略」只跳过一次更新。二者都不会让 LOOP 停止调用技能。</p>
+</section>
+<section id="add">
+<h2>新技能放在哪里？按它要完成的工作选</h2>
+<p>预览会按名称、描述、正文和手机流程推荐分类与标识，列出理由和相似技能。核对路径后可以改分类和标识。若已有同职责技能，点「合并到此技能」，确认后会保留原配置与来源，追加正文和无冲突附件。先检查候选差异和许可，再试用、审核。</p>
+<label for="purpose">这项技能主要做什么？</label>
+<select id="purpose">
+<option value="operations">跨平台选题、账号诊断或增长分析</option>
+<option value="platforms">解释某个平台的指标、规则和内容格式</option>
+<option value="xhs">在指定平台的手机 App 中实际操作</option>
+<option value="execution">跨平台操作方法、浏览器或视频制作</option>
+<option value="learning">复盘、总结经验或整理知识</option>
+<option value="general">与平台无关的通用任务</option>
+<option value="ai">维护历史基础技能</option>
+</select>
+<div class="tip" role="status" id="recommend"></div>
+<small>这个选择只在指南里显示建议，不会替你填写或保存调试台表单。</small>
+<h3>录入步骤</h3>
+<ol>
+<li>先到「技能管理」搜名称、标识和同义词。已经有相同职责就打开它编辑。只想追踪原作者时选「关联来源」。</li>
+<li>确定要新增后点「＋ 录入技能」，选 GitHub / 网页、本机文件、粘贴原文或请 Codex 编写。粘贴时点「预览技能」。</li>
+<li>核对「分类」「目录标识」、用途、许可、依赖和权限。标识用 1–64 位字母、数字、下划线或短横线，避免与现有项重名。</li>
+<li>点「保存为候选」，在「候选」确认能找到。分类选错且尚未入库时，保留好原文，再按正确分类重新录入并处理旧候选。</li>
+</ol>
+<a class="jump" href="http://127.0.0.1:17324/#skills">打开技能管理 ↗</a>
+<a class="jump" href="#trial">下一步 · 如何试用 →</a>
+<details open><summary>为什么有两处小红书？</summary>
+<p><code>platforms/xhs</code> 解释小红书的规则和指标。<code>xhs/read_stats</code> 负责手机端读数。<code>ai/xhs-copy.md</code> 是已有的写稿方法。三者可以配合，也可分别使用。只改收藏率的解释，优先查平台知识下的 <code>references/metrics.md</code>。</p>
+<p>手选技能会带入正文。自动选择时模型先看目录，按需用 <code>use_skill</code> 读说明、<code>skill_file</code> 查资料。需要执行手机流程时才涉及 <code>run_skill</code> 等工具。<code>xhs.publish</code> 另走内容审核和排程。</p></details>
+</section>
+
+<section id="trial">
+<h2>技能如何试用与回滚？</h2>
+<p class="tip">候选是准备验证的改稿。试用包是测试设备上独立安装的副本。提交到本机仓库会写入 Git。让已安装用户收到改动，还需要正式发版。</p>
+<h3>以一个内置技能为例</h3>
+<ol>
+<li><b>确定改动。</b> 在技能详情阅读原文和参考文件。可选中文字点「和 Codex 讨论」，说清原问题、实际结果、期望和限制。确认允许发送材料后再分析。点「采用到编辑区」后仍要「保存候选」。</li>
+<li><b>试用。</b> 在「试用与发布」点「下载试用包」。在测试设备的 LOOP 设置 → 高级设置 → 技能 → 安装 → 本机文件，导入 ZIP。记录 <code>trial-</code> 标识，手选对应试用技能，避免测到原版。</li>
+<li><b>确认加载。</b> 如需追踪，先在已配对且获授权的调试台点「实时追踪」，选择设备、开始追踪，看到就绪后再发新任务。返回检查试用 ID、版本及返回结果。单看「已加载」无法证明完成。</li>
+<li><b>两次复测。</b> 重跑原来失败的问题，再跑一条原本正常的任务。核对结果、限制及真实回执。手选通过后还需验证自动选择是否正确。失败就修改候选，重新导出和验证。</li>
+<li><b>登记。</b> 填「审核人」「试用场景和结果」「回归用例和结果」，实际通过后勾选并点「登记验证」。修改正文会令先前验证失效。</li>
+<li><b>决定是否提交。</b> 只有准备改仓库且已核对范围时，才点「确认发布到本机仓库」。检查「发布与回滚」里的提交记录。撤回时先生成回滚候选，再验证和提交。</li>
+</ol>
+<details><summary>按钮变灰了</summary><p>确认在本地工作区、没有未保存改动、文件格式有效、合并冲突已解决。普通候选需要先导出当前版本的试用包，登记验证后才会出现提交按钮。若仓库版本已变，重新核对基线。</p></details>
+<details><summary>原作者更新了</summary><p>「上游更新」里比较作者原版、LOOP 当前版、上游新版。需要时用「三方合并到候选」，逐个文件处理冲突，重新试用。只想跳过当前版本可以忽略。检查更新不会自动覆盖仓库。</p></details>
+<details><summary>如果改的是系统提示词</summary><p>走「提示词」或本轮片段里的仓库原文入口。填写审核人、改动依据、独立验证记录，保存本地候选后可导出。没有安装 ZIP 的步骤。还需开发人员将修改纳入对应模块并更新运行版本，再用新请求核对实际正文。</p></details>
+<a class="jump" href="http://127.0.0.1:17324/#updates">查看上游更新 ↗</a>
+<a class="jump" href="#remove">查看撤回范围 →</a>
+</section>
+
+<section id="map">
+<h2>其他功能什么时候用</h2>
+<p>排查另一台设备时，在「排查问题 → 测试设备」配对授权后查看实时追踪。核对技能和工具来源时，在「提示词与能力 → 能力目录」查看最近请求。</p>
+<p>要持续记录用户纠正，在「更多工具 → 案例抽查」开启收集。「纠正建议」只回放小红书入口判断，采纳后可查规则历史。团队统计只在有汇总数据时出现。</p>
+<p>本指南链接指向 17324 调试实例。使用其他端口时，请在该实例选择对应菜单。</p>
+</section>
+</article></main></html>

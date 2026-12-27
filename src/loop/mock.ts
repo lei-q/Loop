@@ -744,11 +744,8 @@ const handlers: Record<string, (a: any) => any> = {
   loop_spaces: () => ({ installed: mockInstalled(), catalog: mockCatalog }),
   ...mockCreative,
   loop_skills: () => [
-    { id: "xhs.morning_check", title: "晨检", app: "com.xingin.xhs", version: 2, about: "检查小红书登录状态", schedule: "at 07:00", trust: "auto", commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [] },
-    { id: "xhs.read_stats", title: "读数据", app: "com.xingin.xhs", version: 1, about: "采集互动数据", schedule: "at 07:30,19:30", trust: "auto", commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [] },
-    { id: "xhs.reply_comments", title: "回评论", app: "com.xingin.xhs", version: 2, about: "回评论：「消息 → 评论和@」里逐条处理。", schedule: "every 2h jitter 15m", trust: "confirm", commits: ["reply"], accounts: ["@树语"], runs30d: 41, ok30d: 40, params: [] },
-    { id: "xhs.publish", title: "发布", app: "com.xingin.xhs", version: 1, about: "发布图文笔记。", schedule: "manual", trust: "confirm", commits: ["publish"], accounts: [], runs30d: 1, ok30d: 1, params: [] },
-    { id: "xhs.warmup", title: "养号", app: "com.xingin.xhs", version: 1, about: "养号：像真人一样刷同类内容。", schedule: "at 12:00,18:00 jitter 40m", trust: "confirm", commits: ["like", "follow"], accounts: [], runs30d: 0, ok30d: 0, params: [] } ,
+    { id: "xhs.read_stats", title: "读数据", app: "com.xingin.xhs", version: 4, about: "采集互动数据", schedule: "at 07:30,19:30", trust: "auto", commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [] },
+    { id: "sma.xhs/base/xhs_ces_nurturing", title: "SMA · 小红书限时浏览", app: "com.xingin.xhs", version: 1, about: "限时浏览首页", schedule: "at 12:00,18:00 jitter 40m", trust: "confirm", commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [], can: ["浏览首页"], cannot: ["互动"] },
     ...profileSkills,
     { id: "mine.t1", title: "抖音搜视频", app: "com.ss.android.ugc.aweme", version: 1, about: "打开抖音搜一下", schedule: "manual", trust: "confirm", commits: [], accounts: [], runs30d: 3, ok30d: 3,
       params: [{ name: "keyword", title: "搜什么", example: "猫咪", default: null, required: true, type: "text" }] } ],
@@ -978,9 +975,9 @@ const handlers: Record<string, (a: any) => any> = {
     const list = mockExtraMsgs[threadId] ??= [];
     list.push({id:"m"+ ++mockMsgId,role:"user",text:a.text,action:null,meta:{files:(a.files||[]).map((p:string)=>p.split(/[\\/]/).pop()),localFiles:a.files},at:Date.now()});
     const account=accounts.find(x=>question.includes(x.handle)) ?? accounts.find(x=>a.mentions?.some((m:any)=>m.kind==="account"&&m.id===x.id)) ?? accounts[1];
-    const morning = a.skills?.includes("xhs.morning_check") && question.match(/每天\s*(\d{2}:\d{2})/);
-    const action=morning ? {kind:"assign",skillId:"xhs.morning_check",accountId:account.id,
-      schedule:"at "+morning[1],label:"演示晨检安排"} : /回(复)?评论/.test(question) ? {kind:"assign",skillId:"xhs.reply_comments",accountId:account.id,
+    const dailyStats = a.skills?.includes("xhs.read_stats") && question.match(/每天\s*(\d{2}:\d{2})/);
+    const action=dailyStats ? {kind:"assign",skillId:"xhs.read_stats",accountId:account.id,
+      schedule:"at "+dailyStats[1],label:"演示读数据安排"} : /回(复)?评论/.test(question) ? {kind:"assign",skillId:"xhs.reply_comments",accountId:account.id,
       schedule:question.includes("一次性")?"manual":"every 2h",label:"演示回复安排"} : null;
     const text=action ? "演示计划，请核对后再确认。" : "演示模式，未调用模型或操作手机。";
     const messageId="m"+ ++mockMsgId;

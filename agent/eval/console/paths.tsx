@@ -32,7 +32,7 @@ function action(step:Step,cases:Sample[]){
   if(step.kind==="skill"||step.kind==="selected"||step.kind==="policy")return "固定同一批输入和可用数据，只替换这一项说明，对比新旧回答。未做对照前不能确定它是原因。";
   return "对照同类正确样本，核对缺失的数据、执行结果和最终答复。";
 }
-export function Diagnostics({s,demo,go,save,evolve=false}:Props&{evolve?:boolean}){
+export function Diagnostics({s,demo,go,save,evolve=false,manage}:Props&{evolve?:boolean;manage?:(id:string,context:string)=>void}){
   const [choice,select]=useState("");
   const [scope,setScope]=useState("all");
   const groups=components(s);
@@ -74,6 +74,7 @@ export function Diagnostics({s,demo,go,save,evolve=false}:Props&{evolve?:boolean
     <section><small>{kindNames[active.step.kind]}　·　{active.step.id} {active.step.rev}</small>
       <h2>{name(active.step.id)}</h2>
       <p>{action(active.step,active.cases)}</p>
+      {manage&&["skill","selected","file"].includes(active.step.kind)&&!active.step.id.includes(":")&&<button onClick={()=>manage(active.step.id,"排查环节 · "+active.step.id+" · "+active.failed+" 次报错")}>阅读与维护技能</button>}
       <h3>关联回答</h3>
       <small>同一回答可经过多个环节。关联次数不能证明错误来源。</small>
       {active.cases.map(x=><button key={x.id} className="ref" onClick={()=>go(0,x.id)}>

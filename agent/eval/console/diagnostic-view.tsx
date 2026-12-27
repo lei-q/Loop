@@ -249,6 +249,7 @@ export function DiagnosticPanel({
         {v.invite && (
           <div className="rd-invite">
             <strong>一次性配对码 · {time(v.until!)} 到期</strong>
+            <p>配套接收地址　<code>{v.listening}</code>　{v.listening.startsWith("127.") ? "在同一台电脑手动填写此地址，无需查找中心。" : "请使用这个局域网地址，其他调试台生成的配对码无法通用。"}</p>
             <p>
               {v.listening.startsWith("127.") ? "仅供本机 LOOP 使用。" : "私下发给同事。"}打开「设置 → 常用设置 →
               内部测试与诊断」，核对接收地址和授权范围。
@@ -526,6 +527,17 @@ export function DiagnosticPanel({
                 </b>
                 <p>{reasons[first.cause][1] || "请结合前后步骤复核。"}</p>
                 <small>依据为错误类别和时间，原因仍需验证。</small>
+                <div className="iq-step">
+                  <b>下一步</b>
+                  <p>
+                    点下方失败模块，核对报错前后的步骤。
+                    {d.source === "local" || (d.ai && !dead)
+                      ? "需要协助时点「交给 Codex 分析」，确认后发送所选范围的脱敏记录。"
+                      : "当前仅可在本机排查，请核对参数和授权。"}
+                    修正后用相同任务复测，再比对新记录。
+                  </p>
+                  {lane && <button onClick={() => track(d.id)}>去实时追踪复测</button>}
+                </div>
                 {modules
                   .filter((k) => failures.some((e) => e.area === k))
                   .map((k) => {

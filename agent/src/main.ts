@@ -1,3 +1,4 @@
+import { livePrompt } from "../../shared/live-prompts";
 import { businessTranscript } from "../prompts/operations";
 import { withLens } from "../../shared/lens";
 /**
@@ -86,7 +87,7 @@ export function handlers(router: Router): Record<string, Handler> {
       const { model, route } = router.model("chat");
       const res = await streamJson({
         model,
-        system: businessTranscript,
+        system: livePrompt("businessTranscript", businessTranscript),
         messages: [{ role: "user", content: [
           { type: "text", text: "提取这份资料供本人核对。" },
           mediaType === "application/pdf" ? { type:"file", data, mediaType } : { type:"image", image:data, mediaType },

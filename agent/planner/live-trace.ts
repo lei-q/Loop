@@ -68,11 +68,11 @@ export function observer(req: ChatRequest, send = notifyHost) {
           ? "route"
           : undefined;
     emit({
-      kind: step.kind === "selected" ? "selected" : "policy",
+      kind: step.kind === "skill" ? "skill" : step.kind === "selected" ? "selected" : "policy",
       name: id(step.id),
       target,
       state: "loaded",
-      source: step.kind === "selected" ? source(step.id) : step.phase,
+      source: step.kind === "selected" || step.kind === "skill" ? source(step.id) : step.phase,
       ...(step.kind === "selected" ? list(req.aiSkills?.find((s) => s.id === step.id)?.tools) : {}),
       rev: step.rev,
       chars: step.chars,

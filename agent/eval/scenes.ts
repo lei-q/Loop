@@ -23,8 +23,8 @@ const ACCOUNT = {
 
 type Call = { name: string; args: any };
 const FLOWS = [
-  { id: "xhs.warmup", title: "养号" }, { id: "xhs.read_stats", title: "读数据" }, { id: "xhs.reply_comments", title: "回评论" },
-  { id: "xhs.morning_check", title: "晨检" },
+  { id: "xhs.read_stats", title: "读数据" },
+  { id: "xhs.profile_sync", title: "同步账号资料" },
 ];
 
 /** A fake Loop that answers what the tools ask and writes each call down. */

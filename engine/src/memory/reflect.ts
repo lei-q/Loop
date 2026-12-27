@@ -1,3 +1,4 @@
+import { livePrompt } from "../../../shared/live-prompts.ts";
 import { REFLECT_SYSTEM_PROMPT, MAX_REFLECT_OPS } from "../prompts.ts";
 export { REFLECT_SYSTEM_PROMPT, MAX_REFLECT_OPS };
 import type { ModelRequest, ModelResponse } from "../models/client.ts";
@@ -190,7 +191,7 @@ export async function reflectOnRun(input: ReflectionInput): Promise<ReflectionRe
   const digest = buildReflectionDigest(input.events, input.memory, input.app ?? null);
   let res: ModelResponse;
   try {
-    res = await input.model.call("learning", { system: REFLECT_SYSTEM_PROMPT, parts: [{ type: "text", text: digest }] });
+    res = await input.model.call("learning", { system: livePrompt("engine.REFLECT_SYSTEM_PROMPT", REFLECT_SYSTEM_PROMPT), parts: [{ type: "text", text: digest }] });
   } catch (e) {
     return { ok: false, applied: 0, error: e instanceof Error ? e.message : String(e), cost: 0 };
   }
