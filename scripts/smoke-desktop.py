@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
 
 
-def run(p, base):
+def run(p, base, theme="dark"):
     errors = []
     p.on("pageerror", lambda e: errors.append(str(e)))
     p.set_default_timeout(5500)
@@ -12,6 +12,10 @@ def run(p, base):
     p.goto(base.rstrip("/") + "/?mock")
     l(".canvas-trigger").wait_for(timeout=15000)
     assert p.evaluate("!!window.__mockEmit")
+    if not l(f".loop.{theme}").count():
+        l(".theme-trigger").click()
+    expect(l(f".loop.{theme}")).to_be_visible()
+    print(f"PASS 桌面主题 {theme}")
 
     def menu(title):
         l(".canvas-trigger").click()
@@ -188,5 +192,8 @@ if __name__ == "__main__":
     assert urlparse(url).hostname in ("localhost", "127.0.0.1")
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge")
-        run(browser.new_page(viewport={"width": 1500, "height": 960}), url)
+        for theme in ("light", "dark"):
+            page = browser.new_page(viewport={"width": 1500, "height": 960}, color_scheme=theme)
+            run(page, url, theme)
+            page.close()
         browser.close()
