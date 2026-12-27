@@ -55,7 +55,7 @@ describe("模型配置", () => {
     assert.equal(c.endpoints["main"]!.protocol, "openai");
     assert.equal(c.endpoints["main"]!.auth, "bearer");
     assert.equal(c.roles.default!.vision, false);
-    assert.equal(c.roles.default!.maxTokens, 1024);
+    assert.equal(c.roles.default!.maxTokens, 4096);
   });
 
   test("接口地址误填完整路径或重复斜杠时规范化", async () => {
@@ -1511,15 +1511,16 @@ describe("输出截断重试（P1-8）", () => {
     const client = new FakeClient([truncated, "好的"]);
     const r = await router(client).call("execution_decision", { system: "", parts: [{ type: "text", text: "t" }] });
     assert.equal(client.requests.length, 2);
-    assert.equal(client.requests[0]!.maxTokens, 1024);
-    assert.equal(client.requests[1]!.maxTokens, 2048, "重试时把上限翻倍");
+    assert.equal(client.requests[0]!.maxTokens, 4096);
+    assert.equal(client.requests[1]!.maxTokens, 8192, "重试时把上限翻倍");
+    assert.match(client.requests[1]!.system, /只返回一个最短且完整的动作 JSON/);
     assert.deepEqual([r.ok, r.retried], [true, true]);
   });
 
   test("连续三次截断：按有界预算扩展，不会无限重试", async () => {
     const client = new FakeClient([truncated, truncated, truncated, truncated]);
     const r = await router(client).call("execution_decision", { system: "", parts: [] });
-    assert.equal(client.requests.length, 4, "不会无限重试");
+    assert.equal(client.requests.length, 3, "不会无限重试");
     assert.equal(r.ok, false);
     assert.match(r.error ?? "", /截断/);
   });
@@ -1527,7 +1528,7 @@ describe("输出截断重试（P1-8）", () => {
   test("裁判连续截断时逐步扩大上限", async () => {
     const client = new FakeClient([truncated, truncated, truncated, "通过"]);
     const cfg = parseModelsConfig(rawConfig({
-      roles: { default: { endpoint: "main", model: "cheap" }, guard_judgment: { endpoint: "main", model: "judge" } },
+      roles: { default: { endpoint: "main", model: "cheap" }, judging: { endpoint: "main", model: "judge", maxTokens: 1024 } },
     }));
     const r = await router(client, cfg).call("judging", { system: "", parts: [] });
     assert.equal(r.ok, true);

@@ -88,7 +88,9 @@ export function parseModelsConfig(raw: unknown): ModelsConfig {
       endpoint,
       model: str(r["model"], `roles.${name}.model`),
       vision: r["vision"] === undefined ? false : bool(r["vision"], `roles.${name}.vision`),
-      maxTokens: r["maxTokens"] === undefined ? 1024 : posInt(r["maxTokens"], `roles.${name}.maxTokens`),
+      // 手机决策需要同时容纳模型思考和完整动作 JSON。1024 经常在正文开始前耗尽，
+      // 让默认值覆盖常见视觉决策，仍允许用户按模型能力显式调小或调大。
+      maxTokens: r["maxTokens"] === undefined ? 4096 : posInt(r["maxTokens"], `roles.${name}.maxTokens`),
       thinkingBudget: r["thinkingBudget"] === undefined ? 0 : nonNegInt(r["thinkingBudget"], `roles.${name}.thinkingBudget`),
       timeoutMs: r["timeoutMs"] === undefined ? 60_000 : posInt(r["timeoutMs"], `roles.${name}.timeoutMs`),
       ...(price ? { price: { input: num(price["input"], "price.input"), output: num(price["output"], "price.output") } } : {}),

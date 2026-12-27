@@ -12,7 +12,7 @@ const models = (name: string) =>
     consent: { screenshots: false, uiTree: true, acknowledgedAt: "fixture" },
     endpoints: { fixture: { baseUrl: endpoint, apiKey: "fixture" } },
     roles: {
-      default: { endpoint: "fixture", model: name, ...(name === "new" ? { price: { input: 1, output: 0 } } : {}) },
+      default: { endpoint: "fixture", model: name, maxTokens: 1024, ...(name === "new" ? { price: { input: 1, output: 0 } } : {}) },
     },
   });
 function examples() {

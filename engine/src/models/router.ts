@@ -78,7 +78,17 @@ export class ModelRouter {
         attempts: retryIndex + truncationRetries, incompleteUsage, retried, errorKind:"timeout",
       };
       const decisionSchema = this.unsupportedFormat.has(role) ? undefined : req.decisionSchema;
-      const r = await this.attempt({...rc,timeoutMs}, endpoint, client, { ...req, role, decisionSchema }, parts, attemptMaxTokens);
+      const retryHint = truncationRetries > 0
+        ? "上一轮输出达到上限。现在只返回一个最短且完整的动作 JSON，省略 observe 和冗长 reason，不要解释，不要输出 Markdown。"
+        : "";
+      const r = await this.attempt(
+        {...rc,timeoutMs},
+        endpoint,
+        client,
+        { ...req, role, decisionSchema, ...(retryHint ? { system: `${req.system}\n${retryHint}` } : {}) },
+        parts,
+        attemptMaxTokens,
+      );
       totalCost += r.cost;
       totalLatency += r.latencyMs;
       tokens.input += r.tokens.input;
@@ -109,7 +119,7 @@ export class ModelRouter {
       // 避免思考过程耗尽 1024/2048 后直接让复核失败。
       if (!r.timedOut && TRUNCATED.test(r.error ?? "")) {
         // Vision planners often spend the first output budget on reasoning.
-        const maxTruncationRetries = role === "guard_judgment" ? 0 : 3;
+        const maxTruncationRetries = 3;
         if (truncationRetries < maxTruncationRetries) {
           const bigger = Math.min(attemptMaxTokens * 2, MAX_TOKENS);
           if (bigger <= attemptMaxTokens) return merged({ ...r, errorKind: "truncated" });

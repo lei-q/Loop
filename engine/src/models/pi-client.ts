@@ -123,12 +123,13 @@ export function piClient(endpoint: EndpointConfig, role: RoleConfig): ModelClien
     // stopReason=length 就是被截断：可能是思考把额度用完（正文为空），也可能是正文太长写了半截 JSON
     // （真机 xhs.list_notes：半截 JSON 被当成正常输出，解析失败后反复重问、31 次调用空耗）。两种都要交给路由翻倍重试。
     const truncated = msg.stopReason === "length";
+    const effectiveMaxTokens = req.maxTokens ?? role.maxTokens;
     return {
       text,
       error: failed
         ? redact(msg.errorMessage ?? msg.stopReason, endpoint.apiKey)
         : truncated
-          ? `输出被截断（maxTokens=${role.maxTokens} 不够：思考或正文过长），请调大该角色的 maxTokens`
+          ? `输出被截断（maxTokens=${effectiveMaxTokens} 不够：思考或正文过长），请调大该角色的 maxTokens`
           : null,
       tokens: { input: msg.usage.input, output: msg.usage.output },
       cost: msg.usage.cost.total,
