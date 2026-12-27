@@ -123,17 +123,18 @@ export default function ({root}) {
 }`;
 }
 
-export type VerifiedVideo = { path: string; width: number; height: number; seconds: number; bytes: number; project?: string };
+export type VerifiedVideo = { path: string; width: number; height: number; seconds: number; bytes: number; hasAudio: boolean; project?: string };
 
 // Decode the video stream, including the tail. Metadata or a nonempty file alone
 // cannot prove that the export finished. Only probe private renderer output here.
 async function verify(tools: MediaTools, dir: string, signal: AbortSignal) {
-  const meta = JSON.parse(await command(tools.ffprobe!, ["-v","error","-f","mov","-select_streams","v:0",
-    "-show_entries","stream=width,height,duration","-of","json","output.mp4"], dir, signal));
-  const stream = meta.streams?.[0];
+  const meta = JSON.parse(await command(tools.ffprobe!, ["-v","error","-f","mov",
+    "-show_entries","stream=codec_type,width,height,duration","-of","json","output.mp4"], dir, signal));
+  const stream = meta.streams?.find((s: {codec_type:string}) => s.codec_type === "video");
+  const hasAudio = meta.streams?.some((s: {codec_type:string}) => s.codec_type === "audio") ?? false;
   if (!stream?.width || !stream?.height || !(Number(stream.duration) > 0)) throw Error("没有可核实的视频流");
-  await command(tools.ffmpeg!, ["-v","error","-xerror","-nostdin","-f","mov","-i","output.mp4","-map","0:v:0","-f","null","-"], dir, signal, 180000);
-  return { width: stream.width, height: stream.height, seconds: Number(stream.duration), bytes: (await stat(join(dir,"output.mp4"))).size };
+  await command(tools.ffmpeg!, ["-v","error","-xerror","-nostdin","-f","mov","-i","output.mp4","-map","0:v:0","-map","0:a:0?","-f","null","-"], dir, signal, 180000);
+  return { width: stream.width, height: stream.height, seconds: Number(stream.duration), hasAudio, bytes: (await stat(join(dir,"output.mp4"))).size };
 }
 
 export async function renderMotion(raw: unknown, tools: MediaTools, workdir: string, signal: AbortSignal): Promise<VerifiedVideo> {

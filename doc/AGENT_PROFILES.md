@@ -47,7 +47,9 @@ LOOP 在一段对话中只使用一个决策主体。主对话理解用户的决
 - [视频制作](../skills/execution/video-production/SKILL.md) 指导主对话通过 computer_task 提交 video=true。只要脚本或分镜就停在文字交付。电脑任务沿用 LOOP 托管的 Codex 和独立 CODEX_HOME。只读任务、普通任务都不提供渲染工具。
 - 在系统 PATH 提供 MotionHarness CLI、FFmpeg 和 FFprobe。Windows 支持 npm 全局安装的 CLI 和配套媒体程序。检测到这些工具后，可写视频任务可按页用 motion_guide 读取 mh skill。render_motion 在宿主独立临时目录用固定场景模板渲染结构化文字分镜。模型只能传有限的分镜数据，不接受外部脚本、路径或任意命令。导出到任务目录下的新工程，保留 mh.json、src/scene.js、package.json 和 output.mp4。
 - 直接渲染支持横竖或方形无声文字动效，24 帧每秒，至多 16 幕、总计 120 秒。素材剪辑和自定义画面由 Codex 按原沙箱权限另行制作，交付到任务目录根部的 output.mp4。验收检查本轮新文件、尺寸、时长与完整解码。画面内容、素材使用范围和实际业务效果需另外核实。
-- 在 agent 目录执行 `bun eval/video-smoke.ts <托管的 Codex 可执行文件路径>`。需要本机 127.0.0.1 的 8080 端口空闲。脚本使用隔离的临时 Codex 配置和模拟模型响应，运行真实 app-server、读取指南、渲染和验收，再检查无新文件的失败分支。样片和工程保存在 agent/dist/video-smoke-* 中。
+- [Shouzhuo SFX](../skills/execution/shouzhuo-sfx/SKILL.md) 随 LOOP 分发，来源为 [上游 ef09345](https://github.com/Shouzhuo03/Shouzhuo-SFX-skill/tree/ef093457066554da4afbbdcc1d3f03b925de54ac/shouzhuo-sfx)，保留 MIT 许可。LOOP 补充了任务说明，合片按视频时长补齐或裁剪音频，避免原声混音时无限补静音。技能启用时，桌面端只向可写视频任务传入内置目录。Codex 在原任务权限下运行 Python 3.9+，合片需 PATH 中的 FFmpeg 和 FFprobe，无需 MotionHarness。静音或只留原声时跳过。
+- 固定时间轴的关键动作按实际切点生成音效，保留 actions.json、sfx.wav 和 sfx.cues.json。默认混入首条原声，多轨需求需另行处理。根目录新导出的 output.mp4 优先于无声底片，回执保留原动效工程。验收解码首条视频流及存在的首条音轨，`hasAudio` 仅表示存在音轨，音效对齐和听感需另查。
+- 在 agent 目录执行 `bun eval/video-smoke.ts <托管的 Codex 可执行文件路径>`。需要本机 127.0.0.1 的 8080 端口空闲。脚本使用隔离的临时 Codex 配置和模拟模型响应，运行真实 app-server、读取指南、渲染和验收，再检查无新文件的失败分支。加 `--sfx` 会在测试中模拟对固定合成命令的单次授权，验证动作时间表、合片音轨与工程路径。样片和工程保存在 agent/dist/video-smoke-* 中。
 
 ## 旧版兼容
 

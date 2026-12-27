@@ -13,6 +13,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn video_sfx_uses_only_the_enabled_bundled_skill() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills");
+        let dir = video_sfx_dir(&root, None).unwrap();
+        assert!(dir.join("scripts/synth/whoosh_sfx_synth.py").is_file());
+        let off = json!({"disabled":["execution.shouzhuo-sfx"]});
+        assert!(video_sfx_dir(&root, Some(&off)).is_none());
+        assert!(video_sfx_dir(&root.join("missing"), None).is_none());
+    }
+
+    #[test]
     fn only_verified_phone_rows_from_this_topic_can_be_exported() -> anyhow::Result<()> {
         let store = loop_core::Store::memory()?;
         store.ensure_dev_phone("usb")?;
@@ -64,10 +74,23 @@ fn source_receipts(store: &loop_core::Store, thread: &str, files: &Value) -> any
     Ok(sources)
 }
 
+// Only the host selects the bundled script directory. A task's goal and
+// working folder must never determine which copy of the skill Codex reads.
+fn video_sfx_dir(skills: &Path, settings: Option<&Value>) -> Option<PathBuf> {
+    let disabled = settings.and_then(|s| s["disabled"].as_array())
+        .is_some_and(|ids| ids.iter().any(|id| id == "execution.shouzhuo-sfx"));
+    if disabled {
+        return None;
+    }
+    let dir = skills.join("execution/shouzhuo-sfx");
+    (dir.join("SKILL.md").is_file() && dir.join("scripts/render_sfx.py").is_file()).then_some(dir)
+}
+
 pub fn create_and_start(
     agent: Arc<AgentSlot>,
     store: Arc<loop_core::Store>,
     settings_path: PathBuf,
+    skills: &Path,
     thread: &str,
     goal: &str,
     workdir: Option<&str>,
@@ -134,6 +157,11 @@ pub fn create_and_start(
     let model = route.model.clone();
     let ctx = route.context_window;
     let web_research = st.web_research();
+    let sfx_dir = if video && !read_only {
+        video_sfx_dir(skills, st.extra.get("skills"))
+    } else {
+        None
+    };
     let dir = if workdir.unwrap_or("").trim().is_empty() {
         settings_path
             .parent()
@@ -150,7 +178,7 @@ pub fn create_and_start(
     let task_store = store.clone();
     let task_bus = bus.clone();
     tauri::async_runtime::spawn(async move {
-        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"localLlama":local,"contextWindow":ctx,"video":video && !read_only,"readOnly":read_only,"network":network,"webResearch":web_research,"deliverables":deliverables,"sources":sources});
+        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"localLlama":local,"contextWindow":ctx,"video":video && !read_only,"sfxDir":sfx_dir,"readOnly":read_only,"network":network,"webResearch":web_research,"deliverables":deliverables,"sources":sources});
         if let Err(err) = agent.call("computer_task_start", params).await {
             let _ = computer_task::set_status(
                 &task_store,

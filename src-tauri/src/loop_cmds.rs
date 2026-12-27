@@ -1921,6 +1921,7 @@ pub(crate) fn chat_request(
             script
         };
         let mut hint = crate::sma::routes::hint(script);
+        hint["resumeCurrent"] = json!(crate::sma::routes::resume_current(&text));
         hint["repeating"] = json!(crate::sma::routes::repeating(&text));
         if script.is_browse() || script == loop_core::sma::Script::Keyword {
             hint["runSeconds"] = json!(loop_core::sma::duration(&text));

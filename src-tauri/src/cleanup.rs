@@ -1,5 +1,7 @@
 //! Desktop-only cleanup. The webview chooses a known folder and opaque file
 //! IDs. Never interpret a path from the webview or delete a directory.
+pub mod history;
+
 use crate::{AppState, Store, engine::Paths};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

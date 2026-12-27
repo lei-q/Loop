@@ -523,6 +523,7 @@ const cleanupFolders = [
 
 const handlers: Record<string, (a: any) => any> = {
   loop_cleanup_scan: () => structuredClone(cleanupFolders),
+  loop_cleanup_history: () => ({ entries: [{key:"old-1",label:"示例手机任务",status:"done",at:now-H}], protected: 1, undo: null }),
   loop_cleanup_open: () => undefined,
   loop_cleanup_delete: ({folder, ids}) => {
     const group = cleanupFolders.find(g => g.folder === folder)!;

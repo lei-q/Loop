@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useViewState } from "../../../../spaces/sdk";
-import { loop, type CleanupFolder, type CleanupFile, type CleanupListing } from "../../api";
+import { loop, type CleanupFolder, type CleanupFile, type CleanupListing, type TaskHistory } from "../../api";
 import { SectionHead } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import "./Cleanup.css";
@@ -9,6 +9,36 @@ const names = { workspace: "任务产出", runs: "运行记录", logs: "应用�
 const pageSize = 50;
 const sum = (files: CleanupFile[]) => files.reduce((n, f) => n + f.bytes, 0);
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", hour12: false });
+const taskStatus: Record<string,string> = { done: "已完成", failed: "失败", cancelled: "已取消", stopped: "已停止" };
+
+function HistoryCleanup({ busy, onBusy }: { busy: boolean; onBusy: (value: boolean) => void }) {
+  const [data,setData] = useState<TaskHistory>();
+  const [selected,setSelected] = useState<Set<string>>(new Set());
+  const [error,setError] = useState("");
+  const [notice,setNotice] = useState("");
+  const load = async () => { try { setError(""); setData(await loop.cleanupHistory({op:"preview"})); } catch(e) { setError("历史任务读取失败，请刷新重试。"+String(e)); } };
+  useEffect(() => { void load(); }, []);
+  const toggle = (key:string) => setSelected(old => { const next=new Set(old); next.has(key)?next.delete(key):next.add(key); return next; });
+  const clear = async () => {
+    if (!data || !selected.size || !confirm(`确认清除 ${selected.size} 条已结束任务？账号、设备、对话、定时安排和发布记录会保留。`)) return;
+    onBusy(true); setError("");
+    try { const next=await loop.cleanupHistory({op:"clear",keys:[...selected],previous:data.undo?.token??null}); setData(next);setSelected(new Set());setNotice("历史任务已清除，可在本次页面内撤销"); }
+    catch(e){setError("清除失败，任务状态可能已变化，请刷新后重试。"+String(e));}
+    finally{onBusy(false)}
+  };
+  const undo = async () => { if(!data?.undo)return; onBusy(true); try{setData(await loop.cleanupHistory({op:"undo",token:data.undo.token}));setNotice("已恢复最近一次清理的任务");}catch(e){setError("撤销失败，请刷新后重试。"+String(e));}finally{onBusy(false)} };
+  const all = data?.entries??[];
+  return <section className="card set-card cleanup-history" aria-label="历史任务">
+    <div className="cleanup-history-head"><div><h3>历史任务</h3><p>这里清除的是任务记录，不会删除账号、设备、对话或定时安排。正在执行、待确认和仍被发布记录引用的任务会自动保留。</p></div>
+      <div className="cleanup-actions"><button className="btn sm" disabled={busy} onClick={()=>void load()}><Icon name="refresh" size={14}/>刷新</button>{data?.undo&&<button className="btn sm" disabled={busy} onClick={()=>void undo()}>撤销上次清理</button>}</div></div>
+    {error&&<div role="alert" className="cleanup-error">{error}</div>}{notice&&<div role="status">{notice}</div>}
+    {!data?<p>正在统计历史任务…</p>:<>
+      <div className="cleanup-history-summary"><strong>{all.length}</strong> 条可清除 · <strong>{data.protected}</strong> 条已保护 {selected.size>0&&<>· 已选 {selected.size} 条 <button className="plain" onClick={()=>setSelected(new Set())}>取消选择</button></>}</div>
+      {all.length>0&&<div className="cleanup-history-actions"><button className="btn sm" disabled={busy} onClick={()=>setSelected(new Set(all.map(x=>x.key)))}>全选可清除</button><button className="btn sm cleanup-delete" disabled={busy||!selected.size} onClick={()=>void clear()}>清除所选历史任务</button></div>}
+      <div className="cleanup-history-list">{all.length===0?<p className="dim">没有可清除的历史任务。</p>:all.map(item=><label className="cleanup-history-row" key={item.key}><input type="checkbox" checked={selected.has(item.key)} disabled={busy} onChange={()=>toggle(item.key)}/><span><b>{item.label||"未命名任务"}</b><small>{taskStatus[item.status]||item.status}{item.at?" · "+date.format(item.at):""}</small></span></label>)}</div>
+    </>}
+  </section>;
+}
 
 function size(bytes: number) {
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -75,6 +105,7 @@ function Files({ group, busy, onDelete }: {
   const selected = files.filter(f => !f.locked && ids.has(f.id));
   const selectedBytes = size(sum(selected));
   const title = names[group.folder];
+  const removable = files.filter(f => !f.locked);
   function changePage(next: number) {
     setPage(next);
     if (panel.current && panel.current.getBoundingClientRect().top < 0) {
@@ -88,6 +119,11 @@ function Files({ group, busy, onDelete }: {
       else next.delete(item.id);
     }
     setIds(next);
+  }
+  function confirmDelete(items: CleanupFile[]) {
+    if (!items.length) return;
+    setIds(new Set(items.map(item => item.id)));
+    requestAnimationFrame(() => dialog.current?.showModal());
   }
   async function open(id?: string) {
     setOpenError("");
@@ -117,12 +153,13 @@ function Files({ group, busy, onDelete }: {
       <input type="search" aria-label="搜索文件名或路径" placeholder="搜索文件名或路径" value={query}
         onChange={e => {setQuery(e.target.value); changePage(0);}}/>
       <div className="cleanup-actions">
+        {removable.length > 0 && <button className="btn sm" disabled={busy} onClick={() => confirmDelete(removable)}>清理此类可删除文件</button>}
         {selected.length > 0 && <>
           <span aria-live="polite">已选 {selected.length} 个 · {selectedBytes}
             {selected.length > checked && "（含其他页或筛选外 " + (selected.length - checked) + " 个）"}</span>
           <button className="btn sm gh" disabled={busy} onClick={() => setIds(new Set())}>取消选择</button>
         </>}
-        <button className="btn cleanup-delete" disabled={busy || !selected.length} onClick={() => dialog.current?.showModal()}>
+        <button className="btn cleanup-delete" disabled={busy || !selected.length} onClick={() => confirmDelete(selected)}>
           <Icon name="trash" size={15}/>清理所选
         </button>
       </div>
@@ -163,7 +200,8 @@ function Files({ group, busy, onDelete }: {
     <dialog className="card cleanup-confirm" ref={dialog} aria-labelledby="cleanup-confirm-title">
       <h3 id="cleanup-confirm-title">永久删除 {selected.length} 个文件？</h3>
       <p>{title} · {selectedBytes}。文件不会进入回收站，历史记录中的关联文件将无法打开。</p>
-      <ul>{selected.map(f => <li key={f.id}>{f.path}</li>)}</ul>
+      {selected.length <= 20 ? <ul>{selected.map(f => <li key={f.id}>{f.path}</li>)}</ul> : <p>将删除 {selected.length} 个文件，共 {selectedBytes}。详细文件清单可展开查看。</p>}
+      {selected.length > 20 && <details><summary>查看文件清单</summary><ul>{selected.map(f => <li key={f.id}>{f.path}</li>)}</ul></details>}
       <div className="cleanup-actions">
         <button className="btn" onClick={() => dialog.current?.close()}>取消</button>
         <button className="btn cleanup-delete" disabled={busy} onClick={() => {
@@ -182,6 +220,7 @@ export function Cleanup() {
   const [busy, setBusy] = useState("正在统计…");
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
+  const [historyBusy,setHistoryBusy]=useState(false);
   const seq = useRef(0);
   async function refresh() {
     const request = ++seq.current;
@@ -213,12 +252,13 @@ export function Cleanup() {
   }
   const active = groups.find(g => g.folder === folder);
   return <>
-    <SectionHead title="记录清理" sub="仅统计本机默认目录中的文件，保留对话、账号和设置。">
+    <SectionHead title="记录清理" sub="按用途整理本机历史信息，不需要逐个打开文件。">
       <button className="btn" disabled={!!busy} onClick={() => {setResult(""); void refresh();}}>
         <Icon name="refresh" size={15}/>{busy || "刷新"}
       </button>
     </SectionHead>
     {error && <div role="alert" className="cleanup-error">{error}</div>}
+    <HistoryCleanup busy={!!busy||historyBusy} onBusy={setHistoryBusy}/>
     {active && <>
       <Overview groups={groups} folder={folder} busy={!!busy} onChange={f => { setFolder(f); setResult(""); }} />
       {result && <div role="status">{result}</div>}

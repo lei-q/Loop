@@ -32,6 +32,8 @@ class XHSPublicOpinionParams(BaseScriptArgs):
     title_match_threshold: int = field(default=30, metadata={"help": "标题相似度阈值（百分比，默认 30）"})
     sentiment_requirement: str = field(default="", metadata={
         "help": "自定义舆情分析要求（如：重点关注负面口碑/价格讨论），为空则用默认分析框架"})
+    resume_current: bool = field(default=False, metadata={
+        "help": "已在小红书目标笔记页时从当前页面继续，跳过打开链接和搜索"})
 
 
 class XHSPublicOpinion:
@@ -54,6 +56,7 @@ class XHSPublicOpinion:
         self.article_title = (self.params.article_title or "").strip()
         self.title_match_threshold = max(1, min(100, self.params.title_match_threshold)) / 100.0
         self.sentiment_requirement = (self.params.sentiment_requirement or "").strip()
+        self.resume_current = bool(self.params.resume_current)
 
         # 舆情分析 Agent（模型不可用时 available=False，分析自动跳过）
         self.content_agent = ContentAgent(requirement=self.sentiment_requirement)
@@ -443,11 +446,23 @@ class XHSPublicOpinion:
     # ----------------------------------------------------------------
     #  主流程
     # ----------------------------------------------------------------
+    def _resume_current_page(self) -> bool:
+        """核验当前页面后续跑，不替用户重新搜索或打开其他帖子。"""
+        package = getattr(self.driver.driver, "current_package", "") or ""
+        activity = getattr(self.driver.driver, "current_activity", "") or ""
+        if package != Platform.XHS.package:
+            raise RuntimeError(f"当前前台不是小红书：{package or '未知'}")
+        if "NoteDetail" not in activity and "note" not in activity.lower():
+            raise RuntimeError(f"当前页面不是小红书笔记详情页：{activity or '未知'}")
+        self.driver.record(("复用当前笔记页面", "resume current note page"),
+                           result=("已核验，跳过打开文章", "Verified, skipped opening the article"))
+        return True
+
     def run_flow(self):
         """主业务流：打开指定文章 → 采集 → 舆情分析 → 输出关键结果。"""
         self.login_checker.ensure_logged_in()
 
-        if not self.target_url and not (self.author_user_id and self.article_title):
+        if not self.resume_current and not self.target_url and not (self.author_user_id and self.article_title):
             logger.error("未配置目标文章", "No target article configured")
             self.driver.record(("舆情分析", "opinion analysis"),
                                result=("未配置目标文章（需要文章链接，或小红书号 + 标题）",
@@ -455,11 +470,23 @@ class XHSPublicOpinion:
             return
 
         self.driver.record(("开始文章舆情分析", "start article opinion analysis"),
-                           subject=self.target_url or f"{self.author_user_id}/{self.article_title}",
-                           result=("准备打开文章", "Ready to open article"))
+                           subject=self.target_url or (f"{self.author_user_id}/{self.article_title}" if self.article_title else "当前笔记"),
+                           result=(("准备复用当前笔记页面", "Ready to resume the current note")
+                                   if self.resume_current else
+                                   ("准备打开文章", "Ready to open article")))
 
         opened = False
-        if self.target_url:
+        if self.resume_current:
+            try:
+                opened = self._resume_current_page()
+            except Exception as e:
+                logger.error("复用当前页面失败: {}", "Could not resume current page: {}", e)
+                self.driver.record(
+                    ("复用当前页面失败", "Could not resume current page"),
+                    result=(str(e), str(e)),
+                )
+                raise
+        elif self.target_url:
             self.current_url = self.target_url
             for attempt in range(3):
                 try:

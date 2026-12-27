@@ -68,6 +68,7 @@ export interface SmaMatch {
   metricsScope?: {account:string; phone:string; count:number};
   app: string; title: string; needs: string[]; gates: string[]; ready: boolean;
   runSeconds?: number | null; repeating?: boolean; media?: string; intent?: string;
+  resumeCurrent?: boolean;
 }
 
 interface ScriptDescription {
@@ -341,6 +342,9 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (sma?.repeating) return { error: "用户要安排重复任务，不要直接执行一次。" };
         if (sma && sma.id !== args.script) return { error: `本次只能使用 ${sma.id}` };
         if (sma?.runSeconds != null && sma.runSeconds !== args.params.run_seconds) return { error: `请保留用户指定的 ${sma.runSeconds} 秒` };
+        if (sma?.resumeCurrent && args.script === sma.id) {
+          args = { ...args, params: { ...args.params, resume_current: true } };
+        }
         const spec: ScriptDescription = await run("sma_describe", { script: args.script }, "核对脚本参数");
         if (spec?.id !== args.script || !Array.isArray(spec.gates)) {
           if (!scope) unavailable.add(args.script);

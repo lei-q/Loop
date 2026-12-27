@@ -15,3 +15,5 @@ serde_norway.workspace = true
 regex.workspace = true
 base64.workspace = true
 tokio.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "cookies", "form", "query"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }

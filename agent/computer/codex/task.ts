@@ -1,7 +1,7 @@
 import { livePrompt } from "../../../shared/live-prompts";
 import { prepareDelivery } from "./delivery";
 export { deliveredFiles } from "./delivery";
-import { CODEX_DEVELOPER_INSTRUCTIONS, VIDEO_INSTRUCTIONS, MOTION_INSTRUCTIONS } from "../../prompts/computer";
+import { CODEX_DEVELOPER_INSTRUCTIONS, VIDEO_INSTRUCTIONS, MOTION_INSTRUCTIONS, SFX_INSTRUCTIONS } from "../../prompts/computer";
 export { CODEX_DEVELOPER_INSTRUCTIONS } from "../../prompts/computer";
 import { exportStamp, checkExport, renderMotion, motionTool, motionGuide, motionGuideTool, type VerifiedVideo } from "./motion";
 import { mediaTools } from "../capabilities";
@@ -13,7 +13,7 @@ export type ComputerTaskRequest = {
   deliverables?: unknown;
   sources?: Record<string,string>;
   taskId: string; goal: string; workdir: string; executable: string; model: string; baseUrl: string; apiKey: string;
-  localLlama?: boolean; video?: boolean;
+  localLlama?: boolean; video?: boolean; sfxDir?: string | null;
   contextWindow?: number; readOnly?: boolean; network?: boolean; resumeThreadId?: string; webResearch?: boolean;
 };
 
@@ -121,9 +121,18 @@ export function codexThreadConfig(cfg: ReturnType<typeof codexProviderConfig>, n
   };
 }
 
-export function codexThreadStartParams(req: Pick<ComputerTaskRequest, "model" | "workdir" | "readOnly" | "network" | "webResearch" | "video">, cfg: ReturnType<typeof codexProviderConfig>, motion = false) {
+export function codexThreadStartParams(req: Pick<ComputerTaskRequest, "model" | "workdir" | "readOnly" | "network" | "webResearch" | "video" | "sfxDir">, cfg: ReturnType<typeof codexProviderConfig>, motion = false) {
   const web = req.webResearch !== false;
   const video = req.video && !req.readOnly;
+  let developerInstructions = livePrompt("CODEX_DEVELOPER_INSTRUCTIONS", CODEX_DEVELOPER_INSTRUCTIONS);
+  if (video) {
+    developerInstructions += livePrompt("VIDEO_INSTRUCTIONS", VIDEO_INSTRUCTIONS);
+    if (motion) developerInstructions += livePrompt("MOTION_INSTRUCTIONS", MOTION_INSTRUCTIONS);
+    if (req.sfxDir) {
+      developerInstructions += livePrompt("SFX_INSTRUCTIONS", SFX_INSTRUCTIONS);
+      developerInstructions += "\nShouzhuo SFX 技能目录为 " + JSON.stringify(req.sfxDir);
+    }
+  }
   const dynamicTools = [...(web ? CODEX_WEB_TOOLS : []), ...(video && motion ? [motionTool, motionGuideTool] : [])].map(t => ({...t, description:livePrompt("tool.codex."+t.name, t.description)}));
   return {
     model: req.model,
@@ -131,7 +140,7 @@ export function codexThreadStartParams(req: Pick<ComputerTaskRequest, "model" | 
     sandbox: req.readOnly ? "read-only" : "workspace-write",
     approvalPolicy: "on-request",
     config: codexThreadConfig(cfg, !!req.network),
-    developerInstructions: livePrompt("CODEX_DEVELOPER_INSTRUCTIONS", CODEX_DEVELOPER_INSTRUCTIONS) + (video ? livePrompt("VIDEO_INSTRUCTIONS", VIDEO_INSTRUCTIONS) + (motion ? livePrompt("MOTION_INSTRUCTIONS", MOTION_INSTRUCTIONS) : "") : ""),
+    developerInstructions,
     ...(dynamicTools.length ? { dynamicTools } : {}),
   };
 }
@@ -275,12 +284,15 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
     let summary = await runTurn(`${req.goal}\n\n只在工作目录内工作：${req.workdir}。${files}最终回复用中文先说明实际结果或阻碍，保留用户要求的内容和必要的下一步，省略过程和命令。`);
     if (video) {
       const custom = await exportStamp(req.workdir);
-      const receipt = custom !== before || !rendered
+      // A post-produced root export supersedes the silent render, but keep
+      // its editable source project available for the next revision.
+      const receipt = custom !== before || !rendered?.project
         ? await checkExport(req.workdir, before, media, abort.signal)
-        : { ...await checkExport(rendered.project!, "", media, abort.signal), project: rendered.project };
+        : await checkExport(rendered.project, "", media, abort.signal);
+      if (rendered?.project) receipt.project = rendered.project;
       if (wasStopped()) throw Error("用户停止了任务");
       event(req.taskId, "finished", {status:"done", video:receipt,
-        summary: "已核验本次 MP4 文件和视频流，内容是否达标需另核对。" + JSON.stringify(receipt) +
+        summary: "已核验本次 MP4 视频流，" + (receipt.hasAudio ? "首条音轨可解码" : "无音轨") + "，内容和音效是否达标需另核对。" + JSON.stringify(receipt) +
           (typeof summary === "string" ? "\n制作说明：" + summary : "")}, emit);
     } else {
       let outputFiles: string[];

@@ -43,13 +43,14 @@ test("电脑任务只收集交付目录中的普通文件",async()=>{
 });
 
 test("视频制作仅在需要成片时提示，手选、补充要求和禁用状态互不污染", () => {
-  for (const text of ["制作视频", "做一条抖音视频\n要竖屏","把它做成动画","导出成片","剪个短片"]) {
+  for (const text of ["制作视频", "做一条抖音视频\n要竖屏","把它做成动画","导出成片","剪个短片","给这段视频加转场音效","给 demo.mp4 配点击音效"]) {
     expect(names(req(text))).toContain("video-production");
   }
-  for (const text of ["先写个视频脚本","给我视频制作教程","先讨论分镜","能不能制作视频？","如何制作视频","看看这个【关联资料，制作视频"]) {
+  for (const text of ["先写个视频脚本","给我视频制作教程","先讨论分镜","能不能制作视频？","如何制作视频","看看这个【关联资料，制作视频","视频怎么配音效","只分析视频适合配什么音效","视频不加音效","加点转场音效"]) {
     expect(names(req(text))).not.toContain("video-production");
   }
   expect(names(req("做个视频","按这个继续"))).toContain("video-production");
+  expect(names(req("做个视频","加点转场音效"))).toContain("video-production");
   expect(names({...req("制作视频"),skillCatalog:[]})).not.toContain("video-production");
   expect(names({...req("继续"),aiSkills:[{...video,instructions:"制作步骤",tools:[]}]})).toContain("video-production");
   expect(videoRequest("先做素材摸底，不产出成片，生成带时间戳的转写稿")).toBe(false);
@@ -97,6 +98,21 @@ test("只有明确的可写视频任务注册分镜工具，保留原沙箱和�
   expect(start.sandbox).toBe("workspace-write");
   expect(start.config.network_access).toBe(false);
   expect(start.approvalPolicy).toBe("on-request");
+});
+
+test("内置音效只用于启用技能的可写视频任务，不依赖 MotionHarness", () => {
+  const cfg=codexProviderConfig({id:"loop",model:"m",apiKey:"unused",baseUrl:"https://example.org"});
+  const task={model:"m",workdir:"example",webResearch:false,sfxDir:join(tmpdir(),"技能 目录","shouzhuo-sfx")};
+  for (const motion of [false,true]) {
+    for (const request of [task,{...task,video:true,readOnly:true},{...task,video:true,sfxDir:null}]) {
+      expect(codexThreadStartParams(request,cfg,motion).developerInstructions).not.toContain("Shouzhuo SFX");
+    }
+    const start=codexThreadStartParams({...task,video:true},cfg,motion);
+    expect(start.developerInstructions).toContain(JSON.stringify(task.sfxDir));
+    expect(start.developerInstructions).toContain("render_sfx.py");
+    expect(start.developerInstructions).toContain("无声");
+    expect(start.config.network_access).toBeFalse();
+  }
 });
 
 test("分镜限制数据类型、总时长、配色和可写范围，取消时不渲染", async () => {

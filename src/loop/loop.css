@@ -1381,6 +1381,9 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .ncard.task .task-st { margin-left: auto; color: var(--fg3); font-weight: 400; }
 .ncard.task .task-err { color: var(--red); font-size: 12px; }
 .ncard.task { flex: none; max-width: 720px; }
+.task-brief { margin-top:10px; padding:10px 12px; border-radius:10px; background:var(--panel2); border:1px solid var(--line); }
+.task-brief strong { font-size:12px; color:var(--fg); }
+.task-brief p { margin:4px 0 0; white-space:pre-wrap; }
 .phone-trace { margin-top:8px; color:var(--fg2); font-size:13px; }
 .phone-trace ol { margin:6px 0; padding-left:22px; }
 .errand-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }

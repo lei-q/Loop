@@ -144,6 +144,9 @@ pub(super) fn business_goal(text: &str, app: Option<&str>) -> Option<Script> {
     ]) {
         return find("metrics_tsdb_scraper");
     }
+    if pkg == "com.xingin.xhs" && has(&["评论"]) && has(&["分析"]) {
+        return find("public_opinion");
+    }
     let rules: &[(&[&str], &str)] = &[
         (&["搜索联想词", "采集联想词", "搜索建议词"], "search_suggest_collect"),
         (&["采集热榜"], "hot_rank_leads"),
@@ -264,4 +267,16 @@ fn publish_routes_match_confirmed_media_and_exclude_drafts() {
             .id()
             .ends_with("author_notes_collect")
     );
+}
+
+#[test]
+fn xhs_comment_analysis_routes_to_public_opinion() {
+    let script = super::goal("收集当前已经打开的小红书帖子评论，并进行分析", None);
+    assert_eq!(script.map(|s| s.id()), Some("xhs/base/xhs_public_opinion"));
+    let script = super::goal(
+        "收集当前已经打开的小红书帖子中的评论，并进行分析",
+        Some("com.xingin.xhs"),
+    );
+    assert_eq!(script.map(|s| s.id()), Some("xhs/base/xhs_public_opinion"));
+    assert_eq!(super::goal("看看小红书评论", None), None);
 }

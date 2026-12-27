@@ -198,6 +198,7 @@ struct ShadowDevice<P: Phone> {
     initial_frame: Option<(Observation, u64)>,
     tap_sample: Option<(Value, crate::gateway::TapSample)>,
     actions: HashMap<String, (Value, Value)>,
+    accepted_run_ids: HashSet<String>,
     audit: File,
     halted: bool,
     policy: Option<ShadowPolicy>,
@@ -243,6 +244,7 @@ impl<P: Phone> ShadowDevice<P> {
         } else {
             Gateway::new(phone, takeover, vec![], vec![])
         };
+        let accepted_run_id = run_id.clone();
         Ok(Self {
             gateway,
             run_id,
@@ -250,12 +252,17 @@ impl<P: Phone> ShadowDevice<P> {
             initial_frame: None,
             tap_sample: None,
             actions: HashMap::new(),
+            accepted_run_ids: HashSet::from([accepted_run_id]),
             audit,
             halted: false,
             policy: None,
             search_app: None,
             revalidation_cost: None,
         })
+    }
+
+    fn allow_run_id(&mut self, run_id: String) {
+        self.accepted_run_ids.insert(run_id);
     }
 
     fn record(&mut self, sequence: usize, phase: &str, reason: Option<&str>) -> Result<()> {
@@ -353,7 +360,7 @@ impl<P: Phone> ShadowDevice<P> {
                 self.initial_frame = None;
                 let run_id = params["runId"].as_str().unwrap_or_default();
                 anyhow::ensure!(
-                    run_id == self.run_id,
+                    self.accepted_run_ids.contains(run_id),
                     "动作不属于当前影子运行"
                 );
                 let id = params["actionId"]
@@ -2550,6 +2557,11 @@ where
         let mut claims = Vec::new();
         let mut action_steps: Vec<String> = Vec::new();
         let mut assistance = Assistance::default();
+        let mut pending_action_id: Option<String> = None;
+        let mut pending_request_id: Option<u64> = None;
+        let mut pending_rejected = false;
+        let mut submission_run_id: Option<String> = None;
+        let mut pending_initial: Option<Value> = None;
         // 引擎对命中流程的复用回写（ReuseRecorded）：宿主据此判断流程是否真的走通了，
         // 不能只看 run.finished 的 outcome（复验时模型接手把任务做成，运行成功但流程记失败）。
         let mut reuse_feedback: Option<Value> = None;
@@ -2592,6 +2604,40 @@ where
                             send(&mut writer, json!({"jsonrpc":"2.0", "id":id, "method":"assistance.answer",
                                 "params":params})).await?;
                         }
+                        continue;
+                    }
+                }
+            } else if let (Some(chat), Some(pending)) = (&mut desktop, pending_action_id.as_deref())
+                && pending_request_id.is_none()
+            {
+                tokio::select! {
+                    biased;
+                    line = lines.next_line() => line?,
+                    command = chat.control.recv() => {
+                        let Some(command) = command else {
+                            anyhow::bail!("确认通道已关闭，待确认动作没有处理");
+                        };
+                        let command = serde_json::from_str::<Value>(&command).ok();
+                        let kind = command.as_ref().and_then(|v| v["kind"].as_str());
+                        anyhow::ensure!(matches!(kind, Some("confirm" | "reject")), "当前运行等待确认或拒绝待确认动作");
+                        anyhow::ensure!(command.as_ref().and_then(|v| v["pendingActionId"].as_str()) == Some(pending),
+                            "待确认动作编号不匹配");
+                        let request_id = 1000_u64;
+                        let method = if kind == Some("confirm") { "pending.confirm" } else { "pending.reject" };
+                        let mut params = json!({"pendingActionId":pending});
+                        if let Some(edited) = command.as_ref().and_then(|v| v["editedText"].as_str()) {
+                            params["editedText"] = json!(edited);
+                        }
+                        if method == "pending.confirm" {
+                            let submit = format!("{}-submit", device.run_id);
+                            device.allow_run_id(submit.clone());
+                            submission_run_id = Some(submit);
+                        } else {
+                            pending_rejected = true;
+                        }
+                        pending_request_id = Some(request_id);
+                        stage = if pending_rejected { "处理已拒绝的待确认动作" } else { "处理已确认的待确认动作" };
+                        send(&mut writer, json!({"jsonrpc":"2.0", "id":request_id, "method":method, "params":params})).await?;
                         continue;
                     }
                 }
@@ -2649,7 +2695,9 @@ where
                     send(&mut writer, response).await?;
                 } else if method == "run.finished" {
                     let rid = params["runId"].as_str().unwrap_or_default();
-                    anyhow::ensure!(accepted && (rid == device.run_id.as_str()), "收到不匹配的结束通知");
+                    let initial_run = rid == device.run_id.as_str();
+                    let submission_run = submission_run_id.as_deref() == Some(rid);
+                    anyhow::ensure!(accepted && (initial_run || submission_run), "收到不匹配的结束通知");
                     let mut result = params.clone();
                     if start["origin"] == "shadow" {
                         result["metrics"] = metrics.report();
@@ -2661,6 +2709,22 @@ where
                             "result":"手机动作结果未知，请先核对手机上的实际结果，避免重复操作",
                             "actionSteps":action_steps,"acceptedClaims":[]}));
                     }
+                    if submission_run {
+                        result["confirmedPendingActionId"] = json!(pending_action_id);
+                        if let Some(initial) = pending_initial.take() {
+                            result["initialRun"] = initial;
+                        }
+                        return Ok(result);
+                    }
+                    if let Some(pending) = params["pendingActionId"].as_str()
+                        && desktop.is_some()
+                        && pending_request_id.is_none()
+                    {
+                        pending_action_id = Some(pending.to_owned());
+                        pending_initial = Some(result);
+                        stage = "等待 IDE 确认";
+                        continue;
+                    }
                     result["acceptedClaims"] = json!(claims);
                     result["actionSteps"] = json!(action_steps);
                     if let Some(reuse) = &reuse_feedback {
@@ -2669,7 +2733,7 @@ where
                     return Ok(result);
                 } else if method == "run.event" && {
                     let rid = params["runId"].as_str().unwrap_or_default();
-                    rid == device.run_id.as_str()
+                    rid == device.run_id.as_str() || submission_run_id.as_deref() == Some(rid)
                 } {
                     let event = &params["event"];
                     if event.get("run_id").is_some_and(|id| id != &params["runId"]) { continue; }
@@ -2717,6 +2781,26 @@ where
                 anyhow::ensure!(msg["result"]["runId"].as_str() == Some(device.run_id.as_str()), "手机引擎返回的任务编号不匹配");
                 accepted = true;
                 stage = "等待引擎下一步";
+            } else if pending_request_id.is_some_and(|id| msg["id"] == id) {
+                if msg.get("error").is_some() {
+                    anyhow::bail!("引擎未处理待确认动作：{}", msg["error"]["message"].as_str().unwrap_or("未知错误"));
+                }
+                if pending_rejected {
+                    let mut result = pending_initial.take().unwrap_or_else(|| json!({"runId":device.run_id}));
+                    result["outcome"] = json!("rejected");
+                    result["pendingActionId"] = json!(pending_action_id);
+                    result["rejected"] = json!(true);
+                    return Ok(result);
+                }
+                if msg["result"]["replay"].is_object() {
+                    let mut result = pending_initial.take().unwrap_or_else(|| json!({"runId":device.run_id}));
+                    result["outcome"] = json!("confirmed_requires_host_replay");
+                    result["pendingActionId"] = json!(pending_action_id);
+                    result["replay"] = msg["result"]["replay"].clone();
+                    return Ok(result);
+                }
+                pending_request_id = None;
+                stage = "等待确认后的提交结果";
             } else if assistance.answer_id.is_some_and(|id| msg["id"] == id) {
                 anyhow::ensure!(msg.get("error").is_none() && msg["result"]["received"] == true
                     && msg["result"].get("runId").is_none_or(|id| id == &device.run_id), "引擎未接受当前协助答复");

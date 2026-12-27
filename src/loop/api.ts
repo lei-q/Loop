@@ -5,6 +5,12 @@ export type { SkillParam, SkillCard, LiveComment, LiveView, PostRow, CalItem } f
 import type { ScheduledCopy, ScheduledPost, Post, PostCheck, PostReceipt } from "../../spaces/sdk";
 import { getTransport, invoke, listen, tauriTransport } from "./transport";
 
+export type HistoryAction = { op: "preview" } | { op: "clear"; keys: string[]; previous: string | null } | { op: "undo"; token: string };
+export type TaskHistory = {
+  entries: { key: string; label: string; status: "done" | "failed" | "cancelled" | "stopped"; at: number | null }[];
+  protected: number;
+  undo: { token: string; count: number } | null;
+};
 export type CleanupFolder = "workspace" | "runs" | "logs";
 export interface CleanupFile {
   id: string; path: string; bytes: number; modified: number; locked: boolean;
@@ -519,6 +525,7 @@ export const loop = {
   saveDocx: (path: string, markdown: string) => invoke<string>("loop_save_docx", { path, markdown }),
   phonePower: (serial: string, long = false) => invoke("loop_phone_power", { serial, long }),
   openLogs: () => invoke<string>("loop_open_logs"),
+  cleanupHistory: (action: HistoryAction) => invoke<TaskHistory>("loop_cleanup_history", { action }),
   cleanupScan: () => invoke<CleanupListing[]>("loop_cleanup_scan"),
   cleanupOpen: (folder: CleanupFolder, id?: string) => invoke<void>("loop_cleanup_open", { folder, id }),
   cleanupDelete: (folder: CleanupFolder, ids: string[]) =>

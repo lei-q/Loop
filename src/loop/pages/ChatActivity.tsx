@@ -55,6 +55,9 @@ function activity({ pending, phone, computer, reviewing, stopping, running }: Pr
 
 export function ChatActivity(props: Props) {
   const { label, detail, since, count } = activity(props);
+  const steps = props.phone?.steps ?? props.computer?.steps ??
+    (props.pending?.timeline ?? []).filter((x): x is { t: "step"; label: string } => x.t === "step").map(x => x.label);
+  const recent = steps.slice(-4);
   const [now, tick] = useState(Date.now);
   useEffect(() => {
     if (!since) return;
@@ -63,15 +66,20 @@ export function ChatActivity(props: Props) {
     return () => clearInterval(timer);
   }, [since]);
   return (
-    <div className="chat-activity">
-      <div role="status" aria-live="polite">
+    <div className="chat-activity" data-testid="chat-activity">
+      <div className="activity-head" role="status" aria-live="polite">
         <b>{label}</b>
         {detail && <span title={detail}>{detail}</span>}
+        <div className="activity-meta">
+          {!!count && <small>已记录 {count} 步</small>}
+          {since != null && <time title="自本次请求或任务开始计时">已用 {Math.max(0, Math.floor((now - since) / 1000))} 秒</time>}
+        </div>
       </div>
-      {!!count && <small>已记录 {count} 步</small>}
-      {since != null && (
-        <time title="自本次请求或任务开始计时">已用 {Math.max(0, Math.floor((now - since) / 1000))} 秒</time>
-      )}
+      {recent.length > 0 && <ol className="activity-steps" aria-label="最近执行步骤">
+        {recent.map((step, i) => <li key={`${step}-${i}`} className={i === recent.length - 1 ? "current" : ""}>
+          <i aria-hidden /> <span title={step}>{step}</span>
+        </li>)}
+      </ol>}
     </div>
   );
 }

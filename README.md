@@ -77,6 +77,33 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   cargo run -p loopd -- health 7                                                     # 对照 MVP 验收线的稳定性报告
   ```
   模型配置用环境变量：`LOOP_MODEL_<用途>=provider:model`、`LOOP_KEY_<PROVIDER>`、`LOOP_PROVIDER_<PROVIDER>=<OpenAI 兼容地址>`；Anthropic 用 `ANTHROPIC_API_KEY`。`LOOP_MODEL_LOCATE=stub:text` 是离线的文字匹配替身，只用于联调。
+
+  IDE Agent 也可以通过 MCP 直接调用 Loop。启动高层桥接后，Codex、Claude Code 或其他支持 MCP 的 IDE 可以发现设备、观察页面、启动手机任务、轮询结果、读取轨迹并取消任务：
+  ```bash
+  cargo run -p loopd -- loop-mcp
+  ```
+
+  `loop_run` 每次接单时读取 Loop「设置 → 用哪个模型 → 手机操作」中的模型、供应商和数据共享选项。模型或密钥更新后，下次任务自动生效。无需在 IDE 中复制密钥或另建路由文件。未配置模型时仍可查看设备、观察页面和诊断。
+
+  设置文件默认是 `~/.loop/settings.json`，也可通过 `LOOP_SETTINGS` 指定。旧的调试变量仍可覆盖桌面配置，`LOOP_MODEL_ROUTES_JSON` 优先于 `LOOP_MODEL_ROUTES`。要跟随桌面端，请勿设置这两个变量。
+
+  在支持 stdio MCP 的 IDE 中，配置可以采用下面的通用形态，`cwd` 改成 Loop 仓库路径：
+  ```json
+  {
+    "mcpServers": {
+      "loop": {
+        "command": "cargo",
+        "args": ["run", "-p", "loopd", "--", "loop-mcp"],
+        "cwd": "/absolute/path/to/Loop",
+        "env": {
+          "LOOP_ENGINE_DIR": "/absolute/path/to/Loop/engine"
+        }
+      }
+    }
+  }
+  ```
+
+  任务执行统一经过 `loop_core::engine_host` 和安全网关，MCP 不提供原始 adb 或坐标点击接口。每次运行都会返回 `runId`，`loop_get_run` 返回状态与最近事件，`loop_get_trace` 返回宿主审计和引擎轨迹，方便 IDE Agent 在失败后诊断并决定下一步。需要人工协助时，使用 `loop_answer` 回复当前运行。遇到提交类动作时，使用 `loop_confirm` 或 `loop_reject`，确认后的提交由引擎重新核对并只执行一次。
 - `src-tauri/`：桌面端薄壳（命令转发、窗口）
 - `src/lib/stream.ts`：通过 WebCodecs 解码 Annex-B 视频，优先使用硬件加速。同一手机的多个视图共享解码器，只有缩略图可见时由 Rust 服务筛选关键帧。
 - 设备列表里的 👁 打开 Observe 调试页：截图、模型看到的 UI 树文本、各环节耗时，点截图或节点即在手机上点按

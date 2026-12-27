@@ -527,6 +527,7 @@ pub fn run() {
             idle_feedback::loop_erase_feedback,
             idle_feedback::task_reports::loop_task_diagnostic,
             support::loop_diagnostic,
+            cleanup::history::loop_cleanup_history,
             cleanup::loop_cleanup_scan,
             cleanup::loop_cleanup_open,
             cleanup::loop_cleanup_delete,

@@ -918,6 +918,7 @@ impl Engine {
                             computer_agent.clone(),
                             computer_store.clone(),
                             computer_settings.clone(),
+                            &phone_host.skills,
                             args["_thread"].as_str().unwrap_or_default(),
                             args["goal"].as_str().unwrap_or_default(),
                             args["folder"].as_str(),

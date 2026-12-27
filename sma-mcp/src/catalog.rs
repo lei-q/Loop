@@ -134,6 +134,9 @@ pub fn chat_spec(script: Script) -> Value {
         if s.flow == "XHSContentCollect" {
             notes.push("非 feed 模式必须提供 search_keywords。");
         }
+        if s.flow == "XHSPublicOpinion" {
+            notes.push("如果用户已经进入目标小红书笔记页，传 resume_current=true，脚本会核验当前页面后直接采集正文和评论，不重新搜索或打开其他笔记。");
+        }
         if script == Script::Comment {
             notes.push("先点赞再评论，需同时授权。提供单条规范抖音链接和不超过 200 字的单行评论。");
         }

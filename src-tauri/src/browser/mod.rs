@@ -200,7 +200,7 @@ fn lookup(platform: &str) -> Result<&'static Site> {
         .find(|s| s.id == platform)
         .ok_or_else(|| anyhow!("该平台未开放浏览器功能"))
 }
-fn owner(state: &AppState) -> String {
+pub(crate) fn owner(state: &AppState) -> String {
     let account = state.account.state();
     let key = if account.logged_in {
         format!("user:{}:{}", account.client_id, account.username)

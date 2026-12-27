@@ -124,7 +124,7 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
         {cur === "plugins" && <Plugins ctx={ctx} />}
         {cur === "hooks" && <Hooks ctx={ctx} />}
         {cur === "mobile" && <Mobile ctx={ctx} />}
-        {cur === "env" && <Env ctx={ctx} />}
+        {cur === "env" && <Env ctx={ctx} onManagePlugins={() => pick("plugins")} />}
         {cur === "cleanup" && <Cleanup />}
         {cur === "about" && <About ctx={ctx} />}
       </div>
