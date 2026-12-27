@@ -159,6 +159,8 @@ export interface Payloads {
   };
   TempPageRegistered: { temp_page_id: string; fingerprint: string; proposed_name: string };
   ModelCalled: {
+    format_error?: string;
+    candidate_ms?: number;
     attempts?: number;
     incomplete_usage?: boolean;
     role: ModelRole;

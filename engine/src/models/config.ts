@@ -8,6 +8,7 @@ import type { ModelRole } from "./client.ts";
  * 示例见 models.example.json。
  */
 export interface EndpointConfig {
+  json?: "schema" | "object" | "none";
   baseUrl: string;
   apiKey: string;
   /** 老配置默认使用 OpenAI Chat Completions。 */
@@ -68,7 +69,12 @@ export function parseModelsConfig(raw: unknown): ModelsConfig {
     if (auth !== "bearer" && auth !== "x-api-key") throw new ModelConfigError(`endpoints.${name}.auth 必须是 bearer 或 x-api-key`);
     const appId = e["appId"] === undefined ? undefined : str(e["appId"], `endpoints.${name}.appId`);
     if (appId && /[^\x20-\x7e]/.test(appId)) throw new ModelConfigError(`endpoints.${name}.appId 必须是可打印的 ASCII 字符串`);
-    endpoints[name] = { baseUrl: normalizeBaseUrl(baseUrl, protocol), apiKey, protocol, auth, ...(appId ? { appId } : {}) };
+    const format = e.json;
+    if (format !== undefined && format !== "schema" && format !== "object" && format !== "none") {
+      throw new ModelConfigError("手机决策输出格式应为 schema、object 或 none");
+    }
+    endpoints[name] = { baseUrl: normalizeBaseUrl(baseUrl, protocol), apiKey, protocol, auth,
+      ...(format ? { json: format } : {}), ...(appId ? { appId } : {}) };
   }
 
   const roles: ModelsConfig["roles"] = {};

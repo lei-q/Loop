@@ -111,6 +111,7 @@ impl ShadowPolicy {
                 "act.key",
                 "device.waitUntil",
                 "device.treeFrame",
+                "device.prepareTap",
             ]
         } else {
             &["act.tap", "act.back"]
@@ -124,6 +125,7 @@ struct ShadowDevice<P: Phone> {
     run_id: String,
     last_frame: Option<Observation>,
     initial_frame: Option<(Observation, u64)>,
+    tap_sample: Option<(Value, crate::gateway::TapSample)>,
     actions: HashMap<String, (Value, Value)>,
     audit: File,
     halted: bool,
@@ -175,6 +177,7 @@ impl<P: Phone> ShadowDevice<P> {
             run_id,
             last_frame: None,
             initial_frame: None,
+            tap_sample: None,
             actions: HashMap::new(),
             audit,
             halted: false,
@@ -200,7 +203,19 @@ impl<P: Phone> ShadowDevice<P> {
             params["deviceId"].as_str() == Some(self.gateway.serial()),
             "设备不属于当前影子运行"
         );
+        let sample = self.tap_sample.take();
         match method {
+            "device.prepareTap" => {
+                anyhow::ensure!(!self.halted && params["runId"] == self.run_id, "候选点按不属于当前运行");
+                let raw = &params["action"];
+                let eligible = raw["kind"] == "tap" && raw.get("x").is_none() && raw.get("y").is_none()
+                    && (raw["target"]["text"].is_string() || raw["target"]["desc"].is_string())
+                    && matches!(shadow_action(raw, self.last_frame.as_ref(), self.policy.as_ref()), Some(Action::Tap { .. }));
+                if eligible {
+                    self.tap_sample = Some((raw.clone(), self.gateway.sample_tap().await?));
+                }
+                Ok(json!({"prepared":eligible}))
+            }
             "device.waitUntil" => self.wait_until(params).await,
             "device.observe" => {
                 self.last_frame = None;
@@ -367,7 +382,8 @@ impl<P: Phone> ShadowDevice<P> {
                     Some(tap @ (Action::Tap { .. } | Action::LongPress { .. })) => {
                         let before = frame.as_ref().unwrap();
                         let (x, y) = tap_target(raw).unwrap();
-                        let pending = match self.gateway.prepare_tap(tap).await {
+                        let sampled = sample.filter(|(candidate, _)| candidate == raw).map(|(_, frame)| frame);
+                        let pending = match self.gateway.prepare_tap(tap, sampled).await {
                             Ok(pending) => pending,
                             Err(GateError::TakenOver) => return self.complete(id, raw, sequence,
                                 blocked("takeover"), "blocked", Some("takeover")),
@@ -2483,7 +2499,7 @@ where
                 }
                 if let Some(id) = msg.get("id") {
                     anyhow::ensure!(ready, "握手前收到引擎请求");
-                    anyhow::ensure!(accepted || !matches!(method, "device.act" | "device.waitUntil"), "引擎接受运行前不得请求设备动作");
+                    anyhow::ensure!(accepted || !matches!(method, "device.act" | "device.waitUntil" | "device.prepareTap"), "引擎接受运行前不得请求设备动作");
                     if method == "assistance.request" && let Some(chat) = &mut desktop {
                         anyhow::ensure!(accepted, "引擎接受运行前不得请求协助");
                         let result = assistance.request(chat, id, params, &device.run_id)?;
@@ -2494,7 +2510,7 @@ where
                     }
                     let prior = stage;
                     stage = match method {
-                        "device.observe" => "读取手机画面",
+                        "device.observe" | "device.prepareTap" => "读取手机画面",
                         "device.waitUntil" => "等待手机页面就绪",
                         _ => "执行手机动作（结果未知，请先核对手机）",
                     };
@@ -3009,6 +3025,29 @@ mod tests {
         assert_eq!(bridge.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 2);
         assert!(result["preflightMs"].is_u64());
         assert!(result["dispatchAtMs"].is_u64());
+    }
+
+    #[tokio::test]
+    async fn streamed_candidate_only_reads_and_is_consumed_by_a_matching_dispatch() -> Result<()> {
+        let dir = TestDir::new();
+        let mut device = ShadowDevice::new(FakePhone::default(), Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let read = json!({"deviceId":"fixture","mode":"both"});
+        let mut tap = json!({"deviceId":"fixture", "runId":"r1", "actionId":"a",
+            "action":{"kind":"tap", "target":{"text":"设置", "bounds":[110,10,200,100]}}});
+        device.request("device.observe", &read).await?;
+        assert_eq!(device.request("device.prepareTap", &tap).await?["prepared"], true);
+        assert!(device.actions.is_empty());
+        assert_eq!(device.gateway.phone_ref().calls.load(Ordering::Relaxed), 0);
+        assert_eq!(device.request("device.act", &tap).await?["ok"], true);
+        assert_eq!(device.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 1);
+        device.request("device.observe", &read).await?;
+        device.request("device.prepareTap", &tap).await?;
+        tap["actionId"] = json!("b");
+        tap["action"]["target"] = json!({"text":"发送", "bounds":[10,10,100,100]});
+        assert_eq!(device.request("device.act", &tap).await?["blocked"]["reason"], "commit_denied");
+        assert_eq!(device.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 3);
+        assert_eq!(device.gateway.phone_ref().calls.load(Ordering::Relaxed), 1);
+        Ok(())
     }
 
     #[tokio::test]

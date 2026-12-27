@@ -12,6 +12,7 @@ export type ClientFactory = (endpoint: EndpointConfig, role: RoleConfig) => Mode
  * - 按角色超时；超时与服务商报错都返回 ok=false，不抛异常（守卫判定据此走“拿不准”分支）。
  */
 export class ModelRouter {
+  private readonly unsupportedFormat = new Set<ModelRole>();
   private readonly clients = new Map<string, ModelClient>();
   private readonly cfg: ModelsConfig;
   private readonly factory: ClientFactory;
@@ -76,7 +77,8 @@ export class ModelRouter {
         ...fail(rc.model, "模型请求总时限已到", totalLatency, true), cost: totalCost, tokens,
         attempts: retryIndex + truncationRetries, incompleteUsage, retried, errorKind:"timeout",
       };
-      const r = await this.attempt({...rc,timeoutMs}, endpoint, client, { ...req, role }, parts, attemptMaxTokens);
+      const decisionSchema = this.unsupportedFormat.has(role) ? undefined : req.decisionSchema;
+      const r = await this.attempt({...rc,timeoutMs}, endpoint, client, { ...req, role, decisionSchema }, parts, attemptMaxTokens);
       totalCost += r.cost;
       totalLatency += r.latencyMs;
       tokens.input += r.tokens.input;
@@ -92,6 +94,15 @@ export class ModelRouter {
         ...(retried ? { retried: true } : {}),
       });
       if (r.ok) return merged(r);
+      // Some OpenAI-compatible gateways reject response_format before generation.
+      if (decisionSchema && endpoint.json && endpoint.json !== "none" && endpoint.protocol !== "anthropic" &&
+          /response_format|json_schema|json_object/i.test(r.error ?? "") &&
+          /unsupported|not supported|unknown parameter|unrecognized|不支持/i.test(r.error ?? "")) {
+        this.unsupportedFormat.add(role);
+        retryIndex++;
+        retried = true;
+        continue;
+      }
       // 额度用尽：重试只是空耗，直接如实返回并标出来
       if (!r.timedOut && QUOTA_EXHAUSTED.test(r.error ?? "")) return merged({ ...r, quotaExhausted: true, errorKind: "quota" });
       // 输出被截断：翻倍重试。裁判模型的提示包含轨迹和多张截图，允许多次翻倍，

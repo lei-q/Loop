@@ -118,6 +118,12 @@ pub(crate) struct PendingTap<'a, P: Phone> {
     frame: Observation,
 }
 
+pub(crate) struct TapSample {
+    frame: Observation,
+    generation: u64,
+    sampled: std::time::Instant,
+}
+
 impl<P: Phone> PendingTap<'_, P> {
     pub(crate) fn frame(&self) -> &Observation {
         &self.frame
@@ -280,12 +286,25 @@ impl<P: Phone> Gateway<P> {
         self.act_checked(action, false, None).await
     }
 
+    pub(crate) async fn sample_tap(&self) -> Result<TapSample, GateError> {
+        self.check_generation()?;
+        let generation = self.takeover.generation();
+        let frame = self.observe(ObserveMode::Tree).await?;
+        Ok(TapSample { frame, generation, sampled: std::time::Instant::now() })
+    }
+
     pub(crate) async fn prepare_tap<'a>(
         &'a mut self,
         action: &'a Action,
+        sample: Option<TapSample>,
     ) -> Result<PendingTap<'a, P>, GateError> {
+        self.check_open()?;
         self.check_generation()?;
-        let frame = self.observe(ObserveMode::Tree).await?;
+        let frame = match sample {
+            Some(s) if s.generation == self.takeover.generation() && s.sampled.elapsed() <= Duration::from_millis(120)
+                && s.frame.timings.total_ms <= 350 => s.frame,
+            _ => self.observe(ObserveMode::Tree).await?,
+        };
         Ok(PendingTap { gateway: self, action, frame })
     }
 

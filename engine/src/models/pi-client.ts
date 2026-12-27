@@ -74,16 +74,33 @@ export function piClient(endpoint: EndpointConfig, role: RoleConfig): ModelClien
     };
     // 各角色都发流式请求；规划和裁判只消费最终消息，不能在分片上执行动作。
     const requests = new Attempts();
-    const send = () =>
-      stream(model, context, {
+    const send = async () => {
+      const events = stream(model, context, {
         onPayload(payload) {
+          if (!anthropic && req.decisionSchema && (endpoint.json === "object" || endpoint.json === "schema")) {
+            const format = endpoint.json === "schema"
+              ? { type: "json_schema", json_schema: { name: "phone_action", schema: req.decisionSchema } }
+              : { type: "json_object" };
+            payload = { ...payload as object, response_format: format };
+          }
           if (!installed) requests.current = lensRequest(payload, model.api, req.role);
+          return payload;
         },
         apiKey: endpoint.apiKey,
         headers: headers as Record<string, string>,
         signal,
         ...(req.maxTokens ? { maxTokens: req.maxTokens } : {}),
-      }).result();
+      });
+      if (req.onDecisionText) {
+        let text = "";
+        for await (const event of events) {
+          if (event.type !== "text_delta" || text.length >= 8192 || signal.aborted) continue;
+          text += event.delta;
+          if (event.delta.includes("}")) req.onDecisionText(text);
+        }
+      }
+      return events.result();
+    };
     const msg = await (
       installed && lensActive() ? active.run({ role: req.role, protocol: model.api, requests }, send) : send()
     ).catch((error) => {

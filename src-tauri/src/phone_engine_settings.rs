@@ -173,6 +173,9 @@ fn managed_routes(s: &Settings, consent: ManagedModel) -> Result<Value> {
         );
     }
     let mut role = serde_json::json!({ "endpoint": "main", "model": route.model.trim(), "vision": consent.screenshots });
+    if !anthropic && matches!(route.json.as_str(), "schema" | "object") {
+        endpoint["json"] = serde_json::json!(route.json);
+    }
     if route.price.input > 0.0 || route.price.output > 0.0 {
         role["price"] = serde_json::json!({ "input": route.price.input / s.usd_cny, "output": route.price.output / s.usd_cny });
     }
@@ -414,6 +417,7 @@ mod tests {
         }).to_string()).unwrap();
         let mut s = load(&path).unwrap();
         let config = resolve(&s, dir).unwrap().unwrap();
+        assert_eq!(config.routes["endpoints"]["main"]["json"], "object");
         assert_eq!(
             config.routes["roles"],
             json!({
@@ -582,6 +586,7 @@ mod tests {
         let mut saved = load(&path).unwrap();
         let routes = resolve(&saved, dir).unwrap().unwrap().routes;
         assert_eq!(routes["endpoints"]["main"]["protocol"], "anthropic");
+        assert!(routes["endpoints"]["main"].get("json").is_none());
         assert_eq!(routes["endpoints"]["main"]["auth"], "bearer");
         assert_eq!(
             routes["roles"]["execution_decision"]["price"],

@@ -273,7 +273,7 @@ export class Engine {
       this.models = models;
       this.hello = cfg;
       const capabilities = ["shadow", "resume", "sandbox", "knowledge.inventory", "android.plan", "android.category", "knowledge.demonstrateSearch", "android.exploreSearch", "memory.reflectPending"];
-      for (const feature of ["device.waitUntil", "device.treeFrame", "act.longPress", "act.deeplink", "device.searchTab"]) {
+      for (const feature of ["device.waitUntil", "device.treeFrame", "device.prepareTap", "act.longPress", "act.deeplink", "device.searchTab"]) {
         if (cfg.primitiveManifest.includes(feature)) capabilities.push(feature);
       }
       const reply = { kernelVersion: "0.1.0", capabilities, schemaVersion: 1 };
@@ -1575,12 +1575,24 @@ class RpcObserver implements Observer {
   private readonly treeFrames: boolean;
   private readonly runId: string;
   readonly waitFor?: Observer["waitFor"];
+  readonly prepareTap?: Observer["prepareTap"];
 
   constructor(endpoint: RpcEndpoint, deviceId: string, runId: string, manifest: readonly string[], timeoutMs?: number) {
     this.endpoint = endpoint;
     this.deviceId = deviceId;
     this.runId = runId;
     this.treeFrames = manifest.includes("device.treeFrame");
+    if (manifest.includes("device.prepareTap")) {
+      this.prepareTap = candidate => {
+        if (!candidate.target?.bounds || candidate.args.x !== undefined || candidate.args.longPress) return;
+        const action = toHostAction(candidate.primitive, candidate.args, candidate.target);
+        if (action?.kind !== "tap") return;
+        const payload = { deviceId, runId, action };
+        assertMessage("device.prepareTap", payload);
+        void endpoint.request("device.prepareTap", payload, 2000)
+          .then(reply => assertMessage("device.prepareTap.result", reply)).catch(() => {});
+      };
+    }
     if (this.treeFrames && manifest.includes("device.waitUntil")) {
       this.waitFor = async (condition, timeout) => (await this.wait(condition, timeout)).observation;
     }

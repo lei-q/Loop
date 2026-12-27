@@ -325,6 +325,19 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     },
   },
   {
+    name: "device.prepareTap",
+    direction: "engine->host",
+    fields: {
+      deviceId: { type: S() }, runId: { type: S() },
+      action: { type: obj({ kind: { type: S(["tap"]) }, target: { type: obj({ bounds: { type: arr(N) } }) } }) },
+    },
+  },
+  {
+    name: "device.prepareTap.result",
+    direction: "host->engine",
+    fields: { prepared: { type: B } },
+  },
+  {
     name: "device.act",
     direction: "engine->host",
     check(value) {

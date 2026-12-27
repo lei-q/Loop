@@ -89,6 +89,30 @@ describe("模型配置", () => {
 });
 
 describe("pi-ai 本地假端点", () => {
+  test("决策流解析完整候选，服务拒绝 schema 后按原协议重试并记账", async t => {
+    const requests: Record<string, unknown>[] = [];
+    const seen: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(await new Request(input, init).json() as Record<string, unknown>);
+      if (requests.length === 1) return Response.json({ error: { message: "response_format json_schema not supported" } }, { status: 400 });
+      const parts = ['{"action":"tap",', '"element":1}', ' '];
+      const body = parts.map((content, i) => "data: " + JSON.stringify({ choices: [{ delta: { content }, finish_reason: i === 2 ? "stop" : null }] }) + "\n\n").join("");
+      return new Response(body + "data: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } });
+    });
+    const cfg = parseModelsConfig(rawConfig({ endpoints: { main: { baseUrl: "http://127.0.0.1:9/v1", apiKey: KEY, json: "schema" } },
+      roles: { default: { endpoint: "main", model: "demo" } } }));
+    const router = new ModelRouter(cfg, piClient);
+    const req: ModelRequest = { system: "JSON", parts: [{ type: "text", text: "read" }], decisionSchema: { type: "object" }, onDecisionText: text => seen.push(text) };
+    const result = await router.call("execution_decision", req);
+    assert.equal(result.ok, true, String(result.error));
+    assert.equal(result.attempts, 2);
+    assert.deepEqual(seen, ['{"action":"tap","element":1}']);
+    await router.call("execution_decision", req);
+    assert.equal(requests.length, 3);
+    assert.ok(requests[0]!.response_format);
+    assert.equal(requests[1]!.response_format, undefined);
+    assert.equal(requests[2]!.response_format, undefined);
+  });
   const anthropic = [
     { type: "message_start", message: { id: "test", usage: { input_tokens: 1000, output_tokens: 0 } } },
     { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },

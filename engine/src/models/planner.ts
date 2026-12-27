@@ -33,6 +33,33 @@ export { describeElements };
 export const ACTIONS = ["tap", "long_press", "input", "clear", "enter", "back", "home", "launch", "swipe", "scroll", "scroll_until", "wait", "wait_until", "done", "fail", "need_human", "ask_user", "partial"] as const;
 export type ModelAction = (typeof ACTIONS)[number];
 
+/** Restrict the response to one decision and the controls available in this observation. */
+export function decisionSchema(view: PlannerView, elements: readonly ScreenElement[], longPress: boolean) {
+  const actions = ACTIONS.filter(action => {
+    if (view.closing) return action === "done" || action === "partial";
+    if (action === "long_press") return longPress && elements.some(e => e.longClickable);
+    if (action === "input" || action === "clear" || action === "enter") return view.observation.inputFocused;
+    if (action === "scroll" || action === "scroll_until") return elements.some(e => e.scrollable);
+    if (action === "tap") return !view.observation.screenOnly;
+    return true;
+  });
+  const ids = elements.flatMap((e, i) => e.enabled === false ? [] : [i]);
+  const string = { type: "string" };
+  return {
+    type: "object", additionalProperties: false, required: ["action", "reason"],
+    properties: {
+      action: { type: "string", enum: actions }, observe: string, reason: string,
+      ...(ids.length ? { element: { type: "integer", enum: ids } } : {}),
+      locator: { type: "object", additionalProperties: false, properties: { text: string, content_desc: string, resource_id: string } },
+      point: { type: "array", items: { type: "integer", minimum: 0, maximum: 1000 }, minItems: 2, maxItems: 2 },
+      label: string, package: string, text: string, direction: { type: "string", enum: ["up", "down", "left", "right"] },
+      ratio: { type: "number" }, maxSwipes: { type: "integer" }, timeoutMs: { type: "integer" },
+      condition: { type: "object", additionalProperties: false, properties: { kind: string, value: string, gone: { type: "boolean" } } },
+      rows: { type: "array", items: { type: "object", properties: { index: { type: "integer" }, title: string, author: string, likes: string } } },
+    },
+  };
+}
+
 export interface Decision {
   observe: string;
   action: ModelAction;
@@ -144,8 +171,24 @@ export class ModelPlanner implements Planner {
       if (png) parts.push({ type: "image", data: png, mimeType: "image/png" });
       const system = this.allowLongPress ? SYSTEM_PROMPT + "\n需要长按时用 long_press，用 element 或 locator 选择可长按控件。" : SYSTEM_PROMPT;
       const advice = role === "advisor" ? "\n请独立核对最近失败的路径和缺失证据，选择不同且仍在原任务范围内的下一步。" : "";
-      const res = await this.router.call(role, { system: system + advice, parts });
+      const started = performance.now();
+      let candidateMs: number | undefined;
+      const res = await this.router.call(role, {
+        system: system + advice, parts, decisionSchema: decisionSchema(view, elements, this.allowLongPress),
+        onDecisionText: text => {
+          if (candidateMs !== undefined || view.closing || view.canPlan?.() === false) return;
+          const decision = parseDecision(text);
+          if (typeof decision === "string" || decision.action !== "tap") return;
+          const candidate = toStep(decision, obs, elements, view);
+          if (typeof candidate === "string" || candidate.kind !== "act" || !candidate.action.target?.bounds) return;
+          candidateMs = Math.round(performance.now() - started);
+          view.prepareTap?.(candidate.action);
+        },
+      });
+      const parsed = res.ok ? parseDecision(res.text) : null;
       view.recordModelCall({
+        ...(typeof parsed === "string" ? { format_error: parsed } : {}),
+        ...(candidateMs !== undefined ? { candidate_ms: candidateMs } : {}),
         role,
         model: res.model,
         input_summary: `子目标 ${key}；截图：${png ? "有" : "无"}；元素 ${elements.length} 个${this.memory ? `；长期记忆 ${this.memory.count} 条` : ""}${this.skills ? `；可用技能 ${this.skills.count} 条` : ""}${compacted ? "；上下文压缩后重试" : ""}${note ? `；重问：${note}` : ""}`,
@@ -173,7 +216,7 @@ export class ModelPlanner implements Planner {
         }
         return modelError(res);
       }
-      const parsed = parseDecision(res.text);
+      if (!parsed) return modelError(res);
       if (typeof parsed === "string") {
         note = parsed;
         continue;
@@ -313,6 +356,7 @@ function describe(
 
 /** 从模型输出里取出 JSON 决策；失败时返回问题描述。 */
 export function parseDecision(text: string): Decision | string {
+  if (/^\s*<[^>]*DSML[^>]*>/i.test(text)) return "收到工具调用标记，请直接返回单步 JSON 对象";
   const obj = firstJsonObject(text);
   if (obj === null) return "没有找到 JSON 对象";
   let raw: unknown;

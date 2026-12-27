@@ -70,6 +70,8 @@ const VALID: Record<string, unknown> = {
     screen: { width: 1440, height: 2560 },
     timings: { screencapMs: 10, dumpMs: 20, foregroundMs: 5, totalMs: 35 },
   },
+  "device.prepareTap": { deviceId: "fixture", runId: "task-1", action: { kind: "tap", target: { bounds: [1,2,3,4] } } },
+  "device.prepareTap.result": { prepared: false },
   "device.act": { deviceId: "172.25.58.1:5555", runId: "task-1", actionId: "e12", action: { kind: "tap", x: 100, y: 200 } },
   "device.waitUntil": { deviceId: "fake", runId: "r1", timeoutMs: 3000, condition: { kind: "text", value: "加载中", gone: true } },
   "device.waitUntil.result": { status: "matched", ms: 120, polls: 2 },

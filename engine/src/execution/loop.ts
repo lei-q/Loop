@@ -124,6 +124,7 @@ export interface DemoRecorder {
 
 /** 观察端口（设备与感知上下文提供）。执行不在这里：一切动作只能经原语网关执行。 */
 export interface Observer {
+  prepareTap?(action: PlannedAction): void;
   observe(): Promise<Observation>;
   waitFor?(condition: import("../shared/protocol.ts").WaitCondition, timeoutMs: number): Promise<Observation | undefined>;
 }
@@ -183,6 +184,7 @@ export interface SubgoalSpec {
 }
 
 export interface PlannerView {
+  prepareTap?(action: PlannedAction): void;
   task: TaskSpec;
   subgoal: SubgoalSpec;
   attempt: number;
@@ -623,6 +625,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
                 payload: { step: "replan", replay, reason, ...(landingMismatch ? { landing_mismatch: true } : {}) } });
             },
             canPlan: () => !deps.signal?.aborted && !budgetHit(!closing),
+            prepareTap: deps.observer.prepareTap,
             recordModelCall: (p) => {
               stats.cost += p.cost;
               rec.record({ type: "ModelCalled", source: "execution", causation_id: null, subgoal_id: sgId, payload: { ...p, input_refs: lastObsRefs } });
