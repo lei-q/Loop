@@ -415,11 +415,11 @@ export const loop = {
   /** Undo change `index` of a Loop answer; returns its label. */
   resolveGoal:(messageId:string,index:number,accept:boolean)=>invoke<void>("loop_resolve_goal",{messageId,index,accept}),
   chatUndo: (messageId: string, index: number) => invoke<string>("loop_chat_undo", { messageId, index }),
-  chat: (threadId: string, text: string, opts: { modes?: ChatModes; projectId?: string; mentions?: Mention[]; skills?: string[]; files?: string[]; uploads?: ChatUpload[]; streamKey?: string; thinking?: ThinkLevel | null } = {}) =>
+  chat: (threadId: string, text: string, opts: { speech?: import("./desktop/voice").SpeechTiming; modes?: ChatModes; projectId?: string; mentions?: Mention[]; skills?: string[]; files?: string[]; uploads?: ChatUpload[]; streamKey?: string; thinking?: ThinkLevel | null } = {}) =>
     invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null; widget?: string | null }>(opts.uploads?.length ? "loop_chat_upload" : "loop_chat", {
       threadId, projectId: opts.projectId ?? null, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
       uploads: opts.uploads ?? [],
-      modes: opts.modes, streamKey: opts.streamKey ?? null, thinking: opts.thinking ?? null,
+      ...(opts.speech ? { speech: opts.speech } : {}), modes: opts.modes, streamKey: opts.streamKey ?? null, thinking: opts.thinking ?? null,
     }),
   chatSkills: () => invoke<AiSkill[]>("loop_chat_skills"),
   /** What the 对话's model can do about 思考 (for the switch). */

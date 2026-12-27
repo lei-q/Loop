@@ -314,6 +314,7 @@ pub fn run() {
             #[cfg(windows)]
             desktop_drop::desktop_drop_target,
             desktop_voice::desktop_listen,
+            desktop_voice::desktop_prepare_phone,
             desktop_voice::desktop_stop_listening,
             dispatch::loop_rpc,
             creative::creative_items,

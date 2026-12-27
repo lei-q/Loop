@@ -33,7 +33,7 @@ export function setThinkPref(p: ThinkPref) {
   localStorage.setItem("loop.think", JSON.stringify(p));
 }
 /** What goes with a message besides its text. */
-export type AskOpts = { askId?: string; projectId?: string; discussion?:Discussion; mentions?: Mention[]; skills?: { id: string; name: string }[]; files?: string[]; uploads?: ChatUpload[]; thinking?: ThinkLevel | null };
+export type AskOpts = { speech?: import("../desktop/voice").SpeechTiming; askId?: string; projectId?: string; discussion?:Discussion; mentions?: Mention[]; skills?: { id: string; name: string }[]; files?: string[]; uploads?: ChatUpload[]; thinking?: ThinkLevel | null };
 type State = {
   sel: string;
   draft: string;
@@ -257,7 +257,7 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
     if (askId && (opts.files?.length || opts.uploads?.length || opts.mentions?.length || opts.skills?.length)) {
       throw Error("请单独回答当前问题，带附件或指定账号的请求请另开话题");
     }
-    const r = askId ? await loop.decide(askId, from, q) : await loop.chat(from, message, { modes: state.modes[origin], projectId: opts.projectId, mentions: opts.mentions, skills: opts.skills?.map((k) => k.id), files: opts.files, uploads: opts.uploads, streamKey: key, thinking: think });
+    const r = askId ? await loop.decide(askId, from, q) : await loop.chat(from, message, { speech: opts.speech, modes: state.modes[origin], projectId: opts.projectId, mentions: opts.mentions, skills: opts.skills?.map((k) => k.id), files: opts.files, uploads: opts.uploads, streamKey: key, thinking: think });
     if (context) sessionStorage.setItem("loop.topic." + context.key, r.threadId);
     if(context?.key.startsWith("cycle:")){
       const id=context.key.slice(6);

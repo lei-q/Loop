@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Ctx } from "../LoopApp";
@@ -111,16 +111,20 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
   const wasWorking = useRef(false);
   const working = !!running.length || chat.pending;
   const voiceDraft = useRef("");
+  const voicePhone = useRef<string | null>(null);
   const voice = useDictation(
-    (text, send) => {
+    (text, send, timing) => {
       if (voiceDraft.current !== chat.view.draftId) {
         notify("话题已切换，本次听写已停止");
         voice.stop();
         return;
       }
       const draft = chat.view.draft;
+      const selected = voicePhone.current;
+      const target = selected && ctx.phones.find(p => p.id === selected);
       const safe =
         send &&
+        selected === phone && (!selected || !!target) &&
         !draft.trim() &&
         !chat.view.files.length &&
         !chat.view.sending &&
@@ -129,7 +133,7 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
         !chat.view.importing;
       if (safe) {
         const source = voiceDraft.current;
-        void chat.send(text).then((id) => {
+        void chat.send(text, { timing, phone: target || undefined }).then((id) => {
           if (id && voiceDraft.current === source) voiceDraft.current = "thread." + id;
         });
       } else {
@@ -143,6 +147,12 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
     (text) => {
       notify(text);
       if (mode === "orb") changeMode("capsule");
+    },
+    () => {
+      const id = voicePhone.current;
+      if (id && id === phone && isTauri() && !ctx.taken.includes(id) && voiceDraft.current === chat.view.draftId) {
+        void invoke("desktop_prepare_phone", { phoneId: id }).catch(() => {});
+      }
     },
   );
   const urgent = todos.find((t) => t.approval || t.key === attention);
@@ -316,6 +326,7 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
       case "handsFree":
         setSleep(false);
         voiceDraft.current = chat.view.draftId;
+        voicePhone.current = phone;
         void voice.toggle(a.type === "handsFree");
         return;
       case "edit":

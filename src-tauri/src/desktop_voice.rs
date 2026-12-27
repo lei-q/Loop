@@ -20,6 +20,49 @@ impl Dictation {
 }
 
 #[tauri::command]
+pub async fn desktop_prepare_phone(
+    window: WebviewWindow,
+    state: State<'_, crate::commands::AppState>,
+    phone_id: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("请从工作台发起语音输入".into());
+    }
+    prepare_phone(&state, &phone_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) async fn prepare_phone(
+    state: &crate::commands::AppState,
+    id: &str,
+) -> anyhow::Result<()> {
+    let engine = &state.engine;
+    if engine.orch.is_reserved(id) || engine.orch.takeover(id).is_held() {
+        return Ok(());
+    }
+    loop_core::device_events::allowed(&engine.store, id)?;
+    let phone = loop_core::assistant::resolve_phone(&engine.store, id)?;
+    anyhow::ensure!(phone.id == id, "手机已变化");
+    let root = crate::phone_engine_settings::local_engine(
+        &engine.settings(),
+        &crate::phone_engine_settings::default_root(),
+    )
+    .map_err(anyhow::Error::msg)?;
+    loop_core::engine_host::prewarm(&root, &phone.serial)?;
+    // Do not wake, launch or issue any input during speech. The actual task must
+    // acquire the reservation and read its own post-submission observation.
+    if loop_device::reader::enabled() && state.mgr.get(&phone.serial).is_some() {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            loop_device::reader::dump(&phone.serial),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn desktop_stop_listening(window: WebviewWindow, state: State<'_, Dictation>, id: String) {
     if window.label() == "main" {
         state.cancel(Some(&id));

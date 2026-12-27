@@ -92,7 +92,7 @@ export function useDeskChat(ctx: Ctx, active: boolean, notify: (s: string) => vo
       messages.push({ id: "q" + p.at, role: "user", text: strip(p.text), files: p.meta?.files });
     messages.push({ id: "a" + p.at, role: "loop", text: p.stream || "正在思考…" });
   }
-  const send = async (text: string) => {
+  const send = async (text: string, speech?: { timing: import("./voice").SpeechTiming; phone?: { id: string; name: string } }) => {
     if (submitting.current || waiting.length || importing || (!text.trim() && !files.length)) return;
     setDraft(text);
     // Complex drafts keep the workbench's full picker and review flow.
@@ -113,6 +113,7 @@ export function useDeskChat(ctx: Ctx, active: boolean, notify: (s: string) => vo
     try {
       const thinking = thinkPref();
       const id = await ask(text, reloadThreads, {
+        speech: speech?.timing,
         askId: context?.askId ?? question,
         files,
         projectId: sessionStorage.getItem("loop.chat.project") || undefined,
@@ -124,7 +125,9 @@ export function useDeskChat(ctx: Ctx, active: boolean, notify: (s: string) => vo
                 label: ctx.today?.accounts.find((a) => a.id === context.accountId)?.handle ?? context.title,
               },
             ]
-          : undefined,
+          : speech?.phone && !question && !context?.askId
+            ? [{ kind: "phone", id: speech.phone.id, label: speech.phone.name }]
+            : undefined,
         thinking: thinking.on ? thinking.level : null,
       });
       if (!id) changeDraft(draftId, (prev) => [...new Set([...prev, ...files])].slice(0, 10));

@@ -633,13 +633,18 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
         .find(|p| p.serial == serial).context("测试手机未连接")?;
     let result = async {
         let send = async |text: &str| -> anyhow::Result<_> {
+            if mirrored {
+                crate::desktop_voice::prepare_phone(&state, &phone.id).await?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
             let started = Instant::now();
-            let response = chat_impl(&state, String::new(), None, text.to_owned(),
+            let response = timed_chat(&state, String::new(), None, text.to_owned(),
                 Some(vec![Mention { kind: "phone".into(), id: phone.id.clone() }]),
-                None, None, None, None, None).await.map_err(anyhow::Error::msg)?;
+                None, None, None, None, None, None).await.map_err(anyhow::Error::msg)?;
             let registered = started.elapsed();
             let action = &response["action"];
             ensure!(action["instant"] == true && action["phoneId"] == phone.id, "没有命中选中的手机");
+            ensure!(action["timing"]["submittedMs"].as_i64() <= action["timing"]["registeredMs"].as_i64());
             let id = action["errandId"].as_str().context("没有登记任务")?;
             let task = tokio::time::timeout(Duration::from_secs(45), async {
                 loop {
@@ -651,6 +656,10 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
                 }
             }).await??;
             ensure!(crate::phone_tools::instant::registered(&state.store, &task));
+            let (_, card) = loop_core::chat::message_action(&state.store, &task.message_id)?;
+            let timing = &card["timing"];
+            ensure!(timing["finishedMs"].is_i64() && timing["verifiedMs"].is_i64(), "缺少结束计时");
+            eprintln!("timing={timing}");
             for entry in &task.history {
                 let op = &entry["action"];
                 eprintln!("{} via={} device_ms={} preflight_ms={} dispatched_ms={:?}",

@@ -15,6 +15,7 @@ pub struct TaskSession<'a> {
     rate: f64,
     tz: i64,
     package: String,
+    timing: Value,
 }
 
 impl<'a> TaskSession<'a> {
@@ -67,7 +68,11 @@ impl<'a> TaskSession<'a> {
         task.ended_at = None;
         task.cost_cny = 0.0;
         save(store, &task)?;
+        let timing = crate::chat::message_action(store, &task.message_id).ok()
+            .filter(|(thread, card)| thread == &task.thread_id && card["errandId"] == task.id)
+            .map(|(_, card)| card["timing"].clone()).unwrap_or_default();
         Ok(Self {
+            timing,
             _active,
             ctl,
             store,
@@ -161,6 +166,24 @@ impl<'a> TaskSession<'a> {
     pub fn event(&mut self, ev: &Value) -> Result<bool> {
         let p = &ev["payload"];
         let task = &mut self.task;
+        if self.timing.is_object() {
+            let timing = &mut self.timing;
+            let now = now_ms();
+            match ev["type"].as_str() {
+                Some("AppForeground" | "ActionExecuted") => {
+                    if timing["firstDispatchMs"].is_null() && p["dispatch_at_ms"].is_i64() {
+                        timing["firstDispatchMs"] = p["dispatch_at_ms"].clone();
+                    }
+                    if timing["firstChangeMs"].is_null() && !timing["firstDispatchMs"].is_null()
+                        && (p["screen_changed"] == true || ev["type"] == "AppForeground") {
+                        timing["firstChangeMs"] = json!(now);
+                    }
+                }
+                Some("SubgoalAccepted") => timing["targetMs"] = json!(now),
+                Some("RunFinished") => timing["verifiedMs"] = json!(now),
+                _ => {}
+            }
+        }
         match ev["type"].as_str() {
             Some("ModelCalled") => {
                 let usage = Usage {
@@ -355,7 +378,14 @@ impl<'a> TaskSession<'a> {
             &task.status
         };
         self.log.end(run_status, raw_error.as_deref())?;
-        save(self.store, task)
+        save(self.store, task)?;
+        if self.timing.is_object() {
+            self.timing["finishedMs"] = json!(task.ended_at);
+            if let Err(error) = crate::chat::action_set(self.store, &task.message_id, "timing", self.timing) {
+                log::warn!("保存任务分段计时失败：{error}");
+            }
+        }
+        Ok(())
     }
 }
 

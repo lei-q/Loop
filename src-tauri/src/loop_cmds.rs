@@ -1311,6 +1311,13 @@ pub struct Mention {
     id: String,
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechTiming {
+    speech_end_ms: Option<i64>,
+    recognized_ms: i64,
+}
+
 /// A file selected in the Loop mobile app. It is decoded into a short-lived staging directory
 /// on the host, then uses the same attachment and chat pipeline as a desktop-selected file.
 #[derive(serde::Deserialize)]
@@ -1325,6 +1332,7 @@ pub struct ChatUpload {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChatInput {
+    speech: Option<SpeechTiming>,
     modes: Option<crate::bus::ChatModes>,
     thread_id: String,
     project_id: Option<String>,
@@ -1363,7 +1371,7 @@ pub async fn loop_chat(state: State<'_, AppState>, request: tauri::ipc::Request<
     };
     let input: ChatInput =
         serde::Deserialize::deserialize(body).map_err(|_| "聊天参数缺失或格式错误")?;
-    chat_impl(
+    timed_chat(
         &state,
         input.thread_id,
         input.project_id,
@@ -1374,6 +1382,7 @@ pub async fn loop_chat(state: State<'_, AppState>, request: tauri::ipc::Request<
         input.stream_key,
         input.thinking,
         input.modes,
+        input.speech,
     )
     .await
 }
@@ -1514,6 +1523,24 @@ pub async fn chat_impl(
     thinking: Option<String>,
     modes: Option<crate::bus::ChatModes>,
 ) -> R<Value> {
+    timed_chat(state,thread_id,project_id,text,mentions,skills,files,stream_key,thinking,modes,None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn timed_chat(
+    state: &AppState,
+    thread_id: String,
+    project_id: Option<String>,
+    text: String,
+    mentions: Option<Vec<Mention>>,
+    skills: Option<Vec<String>>,
+    files: Option<Vec<String>>,
+    stream_key: Option<String>,
+    thinking: Option<String>,
+    modes: Option<crate::bus::ChatModes>,
+    speech: Option<SpeechTiming>,
+) -> R<Value> {
+    let submitted = loop_core::runlog::now_ms();
     let engine = state.engine.clone();
     // 思考: 浅 / 中 / 深, or off.
     let thinking = thinking.filter(|t| matches!(t.as_str(), "low" | "medium" | "high"));
@@ -1673,7 +1700,7 @@ pub async fn chat_impl(
             .emit("chat-start", json!({ "key": k, "threadId": tid }));
     }
     let history = chat_history(s, &tid).map_err(e)?;
-    let req = chat_request(
+    let mut req = chat_request(
         &engine,
         &tid,
         &history,
@@ -1686,6 +1713,11 @@ pub async fn chat_impl(
         project_id.as_deref(),
     )
     .map_err(e)?;
+    req["submittedMs"] = json!(submitted);
+    if let Some(speech) = speech.filter(|v| (submitted-60_000..=submitted).contains(&v.recognized_ms)
+        && v.speech_end_ms.is_none_or(|at| (submitted-60_000..=v.recognized_ms).contains(&at))) {
+        req["speech"] = json!(speech);
+    }
     let t = run_turn(&engine, &tid, fresh, req).await;
     drop(turn_guard);
     // Tasks that ended while this turn went on are woken for now; the answer does not wait for that.
@@ -2027,6 +2059,8 @@ pub(crate) async fn run_turn(
     let mut output_files = Value::Null;
     let mut failed = false;
     let route = req["sma"].clone();
+    let submitted = req["submittedMs"].as_i64();
+    let speech = req["speech"].clone();
     let root = engine.paths.settings.parent().unwrap_or_else(|| std::path::Path::new("."));
     let local = loop_core::device_query::answer(s, engine.mirrors.clone(), tid, &req, root, || engine.skill_files())
         .await
@@ -2154,6 +2188,9 @@ pub(crate) async fn run_turn(
             if let Ok(x) = loop_core::phone_task::get(s, id) { cards.push((id.clone(), task_card(&x))); }
         } else if let Ok(x) = loop_core::phone_task::get(s, id) {
             let mut card = task_card(&x);
+            if let Some(at) = submitted {
+                card["timing"] = json!({"submittedMs":at, "registeredMs":x.created_at, "speech":speech});
+            }
             if instant.as_ref() == Some(id) {
                 card["instant"] = json!(true);
             }

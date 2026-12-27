@@ -1499,7 +1499,6 @@ async fn run_engine<P: Phone>(
     desktop: Option<Desktop<'_>>,
     read_only: bool,
 ) -> Result<Value> {
-    use std::process::Stdio;
     use tokio::io::BufReader;
 
     let (origin_name, data_dir) = match &origin {
@@ -1593,13 +1592,11 @@ async fn run_engine<P: Phone>(
     let interactive = matches!(origin, RunOrigin::Chat { .. });
     let local_command = interactive && routes == offline_routes() && max_steps == 1;
     let initial_mode = if interactive { ObserveMode::Tree } else { ObserveMode::Both };
-    let mut child = engine_command(engine_root)?
-        .current_dir(engine_root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()?;
+    let mut child = if interactive {
+        warm::take(engine_root, device.gateway.serial())
+    } else {
+        None
+    }.map(Ok).unwrap_or_else(|| warm::spawn(engine_root))?;
     let initial_generation = device.gateway.takeover().generation();
     let mut first: Option<loop_device::device::Observation> = None;
     let mut last_err: Option<anyhow::Error> = None;
@@ -1651,6 +1648,7 @@ async fn run_engine<P: Phone>(
         }
         if at_target(foreground.as_deref(), package) != AtTarget::Yes {
             anyhow::ensure!(!local_command || goal.starts_with("只打开"), "前台应用已经变化，请重新发出手势指令");
+            let dispatch_at = crate::runlog::now_ms();
             device
                 .gateway
                 .act(&Action::Launch {
@@ -1684,6 +1682,11 @@ async fn run_engine<P: Phone>(
                 tokio::time::timeout(std::time::Duration::from_secs(20), wait).await?,
                 "启动 {package} 后仍没有停在前台"
             );
+            if let Some(chat) = &desktop {
+                (chat.events)(&json!({"type":"AppForeground", "payload":{
+                    "dispatch_at_ms":dispatch_at, "observed_at_ms":crate::runlog::now_ms()
+                }}))?;
+            }
         } else if interactive && frame.is_in_foreground(package) && device.gateway.check_generation().is_ok() {
             device.initial_frame = Some((frame, initial_generation));
         }
@@ -1733,6 +1736,9 @@ async fn run_engine<P: Phone>(
     let _ = child.kill().await;
     result
 }
+
+mod warm;
+pub use warm::prewarm;
 
 /// 引擎进程：源码入口（需要 Node）或随安装包分发的单二进制（用户机器上不需要 Node）。
 fn engine_command(engine_root: &Path) -> Result<tokio::process::Command> {

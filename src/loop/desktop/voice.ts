@@ -8,6 +8,8 @@ type Recognition = {
   continuous: boolean;
   onresult: (event: { results: ArrayLike<{ isFinal: boolean; [index: number]: { transcript: string } }> }) => void;
   onerror: (event: { error: string }) => void;
+  onspeechstart: () => void;
+  onspeechend: () => void;
   onend: () => void;
   start: () => void;
   abort: () => void;
@@ -22,13 +24,17 @@ function listenOnce(
   signal: AbortSignal,
   interim: (s: string) => void,
   volume: (level: number) => void,
+  started: () => void,
+  ended: () => void,
 ): Promise<string> {
   if (isTauri() && /Win/.test(navigator.platform)) {
     const stop = () => void invoke("desktop_stop_listening", { id }).catch(() => {});
     signal.addEventListener("abort", stop, { once: true });
     const level = new Channel<number>();
     level.onmessage = (value) => {
-      if (!signal.aborted) volume(value / 100);
+      if (signal.aborted) return;
+      volume(value / 100);
+      if (value >= 10) { started(); ended(); }
     };
     return invoke<string>("desktop_listen", { id, level }).finally(() => signal.removeEventListener("abort", stop));
   }
@@ -43,6 +49,8 @@ function listenOnce(
     const abort = () => recognizer.abort();
     signal.addEventListener("abort", abort, { once: true });
     let result = "";
+    recognizer.onspeechstart = started;
+    recognizer.onspeechend = ended;
     recognizer.onresult = (event) => {
       if (signal.aborted) return;
       const parts = Array.from(event.results);
@@ -64,14 +72,16 @@ function listenOnce(
   });
 }
 
-export function useDictation(receive: (text: string, send: boolean) => void, notify: (s: string) => void) {
+export interface SpeechTiming { speechEndMs?: number; recognizedMs: number }
+
+export function useDictation(receive: (text: string, send: boolean, timing: SpeechTiming) => void, notify: (s: string) => void, prepare: () => void) {
   const [listening, setListening] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
   const [level, setLevel] = useState(0);
   const [interim, setInterim] = useState("");
   const session = useRef<AbortController | null>(null);
-  const handlers = useRef({ receive, notify });
-  handlers.current = { receive, notify };
+  const handlers = useRef({ receive, notify, prepare });
+  handlers.current = { receive, notify, prepare };
   const stop = () => {
     session.current?.abort();
     session.current = null;
@@ -100,15 +110,25 @@ export function useDictation(receive: (text: string, send: boolean) => void, not
     setListening(true);
     try {
       do {
-        const result = await listenOnce(crypto.randomUUID(), signal, setInterim, setLevel);
+        let speechEndMs: number | undefined;
+        let prepared = false;
+        const start = () => {
+          if (!continuous || prepared || signal.aborted) return;
+          prepared = true;
+          handlers.current.prepare();
+        };
+        const result = await listenOnce(crypto.randomUUID(), signal, text => {
+          if (text) start();
+          setInterim(text);
+        }, setLevel, start, () => { speechEndMs = Date.now(); });
         if (signal.aborted) break;
         setLevel(0);
         setInterim("");
         const command = utterance(result, continuous);
         if (command.type === "stop") break;
-        if (command.type !== "ignore" && command.text) handlers.current.receive(command.text, command.type === "send");
+        if (command.type !== "ignore" && command.text) handlers.current.receive(command.text, command.type === "send", { speechEndMs, recognizedMs: Date.now() });
         if (!continuous && !result) handlers.current.notify("没有听清，请再试一次");
-        if (continuous) await new Promise((done) => setTimeout(done, 350));
+        if (continuous) await new Promise((done) => setTimeout(done, result ? 60 : 350));
       } while (continuous && !signal.aborted);
     } catch (e) {
       if (!signal.aborted) handlers.current.notify(String(e));
