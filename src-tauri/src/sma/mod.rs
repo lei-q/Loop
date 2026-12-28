@@ -108,13 +108,24 @@ fn propose_inner(
             .any(|id| phone_task::get(&host.store, id).is_ok_and(|x| x.phone_id == p.id)),
         "本轮已为该手机登记任务"
     );
+    let mut task_request = json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes});
+    if let Some(old_id) = previous {
+        let lineage = phone_task::get(&host.store, old_id)?
+            .brief
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .and_then(|brief| brief["recoveryOf"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| old_id.to_owned());
+        task_request["recoveryFrom"] = json!(old_id);
+        task_request["recoveryOf"] = json!(lineage);
+    }
     let id = phone_task::propose_sma(
         &host.store,
         &r.thread,
         &p.id,
         r.app(),
         &goal,
-        &json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes}),
+        &task_request,
     )?;
     if standalone {
         // A click on the failed card does not participate in another chat turn's pending queue.

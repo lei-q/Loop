@@ -169,8 +169,10 @@ export interface MonitorSettings {
   target?: number | null;
 }
 
-export interface ReplyDirection {sessionId?: string; stage: string; goal: string; personal: boolean}
-export interface ModelDraft {text:string; model:string; cacheHit:boolean; cachedTokens:number; style?:string|null}
+export interface ReplyDirection {kind?:"ideas"|"profile"; sessionId?: string; stage: string; goal: string; personal: boolean}
+export type ReplyIdea = {label:string; text:string; why:string};
+export type ChatInsight = {kind:"进展"|"信息"|"倾向"|"预测"|"建议"; text:string; evidence:number[]};
+export interface ModelDraft {ideas?:ReplyIdea[]; profile?:ChatInsight[]; text:string; model:string; cacheHit:boolean; cachedTokens:number; style?:string|null}
 
 export interface ConversationScreen {
   phoneId: string;
@@ -245,6 +247,7 @@ export interface SpaceProps {
     read(phoneId: string): Promise<ConversationScreen | null>;
     open(screen: ConversationScreen): Promise<ConversationScreen | null>;
     held(phoneId:string): boolean;
+    release(phoneId:string): Promise<void>;
     host(screen:ConversationScreen, limit:number): Promise<string>;
     stopHosting(session:string): Promise<void>;
     write(expected: ConversationScreen, text: string, send: boolean, replace?: string, session?:string): Promise<"placed" | "tapped" | `conflict:${string}`>;

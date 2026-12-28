@@ -82,6 +82,43 @@ impl<'a> TaskSession<'a> {
             },
             None,
         )?;
+        // Keep the attempt tied to the errand. A failed intermediate attempt
+        // that is followed by a successful retry is a recovered attempt, not
+        // an unresolved failure in 今日统计。
+        let brief = task
+            .brief
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .unwrap_or_default();
+        let recovery_of = brief["recoveryOf"].as_str().map(str::to_owned);
+        let recovery_from = brief["recoveryFrom"].as_str().map(str::to_owned);
+        let lineage = recovery_of.unwrap_or_else(|| task.id.clone());
+        let previous_run = task.run_id.clone().or_else(|| {
+            recovery_from.as_deref().and_then(|previous| {
+                store
+                    .conn()
+                    .query_row(
+                        "SELECT run_id FROM errand WHERE id=?1",
+                        [previous],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .flatten()
+            })
+        });
+        let binding = json!({"errandId": lineage}).to_string();
+        if let Some(previous) = previous_run.as_deref() {
+            store.conn().execute(
+                "UPDATE run SET origin_thread=?2, thread_id=?2, params=?3 WHERE id=?1",
+                params![previous, task.thread_id, binding],
+            )?;
+        }
+        store.conn().execute(
+            "UPDATE run SET origin_thread=?2, thread_id=?2, params=?3 WHERE id=?1",
+            params![log.run_id, task.thread_id, binding],
+        )?;
         if task.mode == "sma"
             && let Some(brief) = &task.brief
         {
@@ -272,6 +309,11 @@ impl<'a> TaskSession<'a> {
                     return Ok(false);
                 };
                 let ok = p["ok"] == true;
+                // The action was deliberately not treated as a definitive
+                // failure. It either needs a safe re-check or the shared
+                // execution loop already moved to another route.
+                let recoverable = p["outcome_unknown"] == true
+                    || p["error_code"].as_str().is_some_and(|code| code.ends_with("_recoverable"));
                 let submitted = self.submitting && ok;
                 if submitted {
                     self.submitted_clicks += 1;
@@ -279,6 +321,8 @@ impl<'a> TaskSession<'a> {
                 self.submitting = false;
                 let step = if p["outcome_unknown"] == true {
                     format!("{label}，结果待核对，请先查看手机")
+                } else if recoverable {
+                    format!("{label}，本次未核实，已换用其他路径")
                 } else if submitted {
                     format!("已点击提交 {} 次，正在核验", self.submitted_clicks)
                 } else if ok {
@@ -302,7 +346,7 @@ impl<'a> TaskSession<'a> {
                     intent: step.clone(),
                     method: Method::Ai,
                     action: item.clone(),
-                    result: if ok { StepResult::Ok } else { StepResult::Fail },
+                    result: if ok { StepResult::Ok } else if recoverable { StepResult::Retry } else { StepResult::Fail },
                     reason: p["error"].as_str().unwrap_or_default().to_owned(),
                     confidence: None,
                     screenshot: None,
@@ -484,6 +528,14 @@ impl<'a> TaskSession<'a> {
         if self.submitted_clicks > 0 && task.status != "done" {
             let detail = task.error.as_deref().unwrap_or("任务已停止");
             task.error = Some(format!("已点击提交 {} 次，尚未核实完整结果。恢复时将先核对实际结果。{detail}", self.submitted_clicks));
+        }
+        // Keep a read-only notification watch after a completed social write.
+        // A later reply belongs to the user's conversation and must surface
+        // there as a reminder instead of disappearing in the notification bar.
+        if task.status == "done" && task.is_write_task() && self.package.contains('.') {
+            if let Err(error) = crate::device_events::watch_business(self.store, &task.phone_id, &self.package, true) {
+                log::warn!("开启后续消息提醒失败：{error:#}");
+            }
         }
         let run_status = match task.status.as_str() {
             "stopped" => "cancelled",
@@ -777,6 +829,13 @@ mod tests {
         let task = get(&store, &id)?;
         assert!(task.steps[0].contains("结果待核对"));
         assert_eq!(task.history[0]["action"]["error_code"], "device_offline");
+        let run_id = task.run_id.unwrap();
+        let result: String = store.conn().query_row(
+            "SELECT result FROM run_step WHERE run_id=?1 AND seq=1",
+            [&run_id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(result, "retry", "结果未知是待复核步骤，不应伪装成确定失败");
         Ok(())
     }
 

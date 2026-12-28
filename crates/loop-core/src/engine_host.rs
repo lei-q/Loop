@@ -1818,6 +1818,8 @@ fn engine_command(engine_root: &Path) -> Result<tokio::process::Command> {
     });
     if source.is_file() {
         let mut c = tokio::process::Command::new("node");
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW. The engine is an internal worker.
         c.env_remove("LOOP_ANDROID_TOKEN");
         // Node can fail with EISDIR on the verbatim drive path returned by
         // Windows canonicalize(). Keep the original path for filesystem checks.
@@ -1825,6 +1827,8 @@ fn engine_command(engine_root: &Path) -> Result<tokio::process::Command> {
         Ok(c)
     } else if bundled.is_file() {
         let mut c = tokio::process::Command::new(&bundled);
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW. The engine is an internal worker.
         c.env_remove("LOOP_ANDROID_TOKEN");
         Ok(c)
     } else {
@@ -1875,7 +1879,7 @@ async fn ask_engine_once(
         .current_dir(engine_root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
     let mut stdin = child.stdin.take().context("缺少引擎 stdin")?;
@@ -2290,7 +2294,7 @@ async fn idle_session(
         .current_dir(engine_root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
     let mut stdin = child.stdin.take().context("缺少引擎 stdin")?;

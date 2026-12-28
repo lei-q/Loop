@@ -157,17 +157,17 @@ impl PhoneTask {
             return true;
         }
         let goal = self.goal.split("背景和限制").next().unwrap_or(&self.goal);
-        let full_collection = goal.contains("评论")
-            && ["全部", "所有", "全量", "整个", "完整", "逐条", "抓全", "全都"]
-                .iter()
-                .any(|word| goal.contains(word));
         let write_action = [
             "发表评论", "发送评论", "回复评论", "评论区留言", "给评论点赞", "评论用户",
             "发布", "发帖", "发送", "私信", "点赞", "收藏", "关注",
         ]
         .iter()
         .any(|word| goal.contains(word));
-        if full_collection && !write_action {
+        let comment_read = goal.contains("评论")
+            && ["读取", "查看", "核对", "抓取", "采集", "分析", "全部", "所有", "全量", "整个", "完整", "逐条", "抓全", "全都"]
+                .iter()
+                .any(|word| goal.contains(word));
+        if comment_read && !write_action {
             return true;
         }
         if self.mode != "sma" {

@@ -2,7 +2,7 @@ import {useState,useEffect} from "react";
 import {STAGES,DAYS,WK,type Contact} from "./data";
 import {Avatar,Evidence,Tag} from "./common";
 
-export function Profile({c,show,count,followUp,schedule}:{c:Contact;show:(ids:string[])=>void;count:number;followUp?:string;schedule:(date:string)=>void}){
+export function Profile({c,show,count}:{c:Contact;show:(ids:string[])=>void;count:number}){
  const [day,setDay]=useState(8),[play,replay]=useState(false);
  const first=Math.max(0,c.temp.findIndex(v=>v!=null));
  const date=(i:number)=>{
@@ -23,11 +23,6 @@ export function Profile({c,show,count,followUp,schedule}:{c:Contact;show:(ids:st
  const event=c.events.filter(([i])=>i<=day).pop();
  return <>
  <div className="who"><Avatar p={c} size={46} tie={!c.screen}/><div><h2>{c.name}</h2><div className="sub">{c.screen?"会话标题 · "+c.org:c.full+" · "+c.org+" · "+c.role}</div><div className="sub">{c.screen?c.tie:"工作号 "+c.tie} · {c.since}</div></div></div>
- {c.screen&&<div className="schedule">
-   <label>跟进日期<input type="date" value={followUp??""} onChange={e=>schedule(e.target.value)}/></label>
-   {followUp&&<button className="btn gh sm" onClick={()=>schedule("")}>清除日期</button>}
-   <p>保存在本机，显示在「跟进日程」中。</p>
- </div>}
  <div className="tags"><Tag tag={c.stage==null?["gr",c.kind]:["bl",STAGES[c.stage]]}/>{c.type&&<Tag tag={["vi",c.type]}/>}<Tag tag={["gr",c.value]}/>{!c.screen&&<Tag tag={c.status}/>}</div>
  <div className="port">{port?.s.map((s,i)=>typeof s==="string"?s:<span key={i} className={day<8&&port.d===day?"nw":""}>{ev(...s)}</span>)??"当天还没有会话记录"}</div>
  <div className="now">{day===8?<><div className="k"><span className="pd or"/>{c.screen?"最近一次读取":"此刻他在想"}</div><div className="t">{ev(c.intent.t,c.intent.ev)}</div>{!c.screen&&<div className="cf">把握<div className="bar"><i style={{width:c.intent.c*100+"%"}}/></div>{Math.round(c.intent.c*100)}%</div>}</>:<><div className="k">回到 {date(day)}</div><div className="t">那时你对他的了解就这么多。拖回今天，看此刻他在想什么。</div><div className="cf">意向温度 {c.temp[day]??"—"} · 信任 {c.trust[day]??"—"}</div></>}</div>

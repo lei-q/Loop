@@ -246,6 +246,74 @@ async fn wake_phone(gw: &Gateway<Box<dyn Phone>>) -> Result<(), String> {
         .map_err(|err| format!("手机 {} 自动点亮失败：{err:#}", gw.serial()))
 }
 
+/// Safe automatic recovery for a run that stopped at a recoverable boundary.
+/// An unknown write is checked read-only and is never blindly replayed.
+fn automatic_continuation(summary: &Value) -> Option<(String, bool)> {
+    let unknown = summary["outcomeUnknown"] == true;
+    let text = ["result", "reason", "progress"]
+        .into_iter()
+        .filter_map(|key| summary[key].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if unknown || text.contains("手机动作结果未知") || text.contains("动作结果未知") {
+        return Some((
+            "上一动作没有可靠回执。只核对当前手机画面和已出现的结果，禁止重放上一动作。".into(),
+            true,
+        ));
+    }
+    if summary["outcome"] == "partial" && summary["phoneStepLimit"].is_u64() {
+        return Some((
+            "上一轮已保存进展。继续从当前画面读取剩余内容，不要从头开始。".into(),
+            false,
+        ));
+    }
+    let needs_replan = [
+        "手机操作模型没能给出下一步",
+        "当前页面或操作状态已变化",
+        "连续两次观察都离开了目标应用",
+        "完成核验未通过",
+        "换路后仍在重复相同操作",
+        "像是卡住了",
+        "无法确定操作区域",
+        "找不到可核对的点击目标",
+        "手机当前的画面没法继续操作",
+        "画面没法继续操作",
+        "outside_target_app",
+        "navigation_failed",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle));
+    needs_replan.then(|| (
+        "这一轮在中途页面停住了。根据当前画面继续完成剩余步骤，已经完成或已经发送的内容不得重复。".into(),
+        false,
+    ))
+}
+
+#[cfg(test)]
+mod automatic_continuation_tests {
+    use super::automatic_continuation;
+    use serde_json::json;
+
+    #[test]
+    fn unknown_action_is_rechecked_without_replaying_a_write() {
+        let next = automatic_continuation(&json!({
+            "outcome": "fail",
+            "outcomeUnknown": true,
+            "result": "手机动作结果未知，请先核对手机上的实际结果，避免重复操作"
+        }));
+        assert_eq!(next.map(|(_, read_only)| read_only), Some(true));
+    }
+
+    #[test]
+    fn intermediate_screen_failure_gets_a_writable_replan() {
+        let next = automatic_continuation(&json!({
+            "outcome": "fail",
+            "result": "手机操作模型没能给出下一步操作"
+        }));
+        assert_eq!(next.map(|(_, read_only)| read_only), Some(false));
+    }
+}
+
 /// 只有一条执行内核：新引擎。没配置就在任务里如实说明，不再静默退回旧循环。
 async fn drive_with_engine(
     engine: &Arc<Engine>,
@@ -363,6 +431,7 @@ async fn drive_with_engine(
         let mut instruction = goal.clone();
         let mut read_only = start.mode == "explore";
         let mut budget = Duration::from_secs(15 * 60);
+        let mut automatic_recoveries = 0u8;
         let result = async {
             loop {
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -381,10 +450,10 @@ async fn drive_with_engine(
                 };
                 let device = loop_core::engine_host::single_dispatch(Device::new(gw.serial(), engine.mirrors.clone()));
                 let started = std::time::Instant::now();
-                tokio::select! {
+                let run_result = tokio::select! {
                     biased;
                     _ = &mut control => break Ok(json!({"outcome":"aborted"})),
-                    paused = pause => paused?,
+                    paused = pause => { paused?; None },
                     result = async {
                         // Never reopen on hand-back or continue.
                         if let Some(target) = note.take() {
@@ -402,7 +471,38 @@ async fn drive_with_engine(
                         }
                         loop_core::engine_host::run_phone_task(device, held.clone(), &root, &attempt, routes.clone(),
                             &instruction, &app, remaining, account_scope, &data, &events, rx, start.brief.as_deref(), Some(id), budget, read_only).await
-                    } => break result,
+                    } => Some(result),
+                };
+                if let Some(run_result) = run_result {
+                    if let Some((recovery_note, verify_only)) = run_result
+                        .as_ref()
+                        .ok()
+                        .and_then(automatic_continuation)
+                        && automatic_recoveries < 2
+                        && budget > Duration::from_secs(30)
+                    {
+                        automatic_recoveries += 1;
+                        budget = budget.saturating_sub(started.elapsed());
+                        let steps_seen = run_result
+                            .as_ref()
+                            .ok()
+                            .and_then(|v| v["actionSteps"].as_array())
+                            .map(|steps| serde_json::to_string(steps).unwrap_or_else(|_| "[]".into()))
+                            .unwrap_or_else(|| "[]".into());
+                        instruction = format!(
+                            "{goal}\n这是 Loop 自动续跑第 {automatic_recoveries} 次，不需要用户盯着。{recovery_note}\n上一轮动作摘要仅供核对：{steps_seen}"
+                        );
+                        // An unknown receipt is checked without side effects. A
+                        // normal replan may continue so a multi-step errand can
+                        // finish after it leaves an intermediate screen.
+                        read_only = read_only || verify_only;
+                        remaining = steps.min(if verify_only { 12 } else { steps });
+                        attempt = engine.paths.runs.join(format!("engine-{id}")).join(loop_core::runlog::new_id("recovery"));
+                        std::fs::create_dir_all(&attempt)?;
+                        refresh(&engine.bus, &engine.store, id);
+                        continue;
+                    }
+                    break run_result;
                 }
                 // Dropping run_phone_task terminates its child. Never reuse a
                 // pending gesture, screen coordinates, or the old audit file.

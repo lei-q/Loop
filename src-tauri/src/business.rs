@@ -136,6 +136,7 @@ pub async fn loop_business_draft(
     screen: Conversation,
     previous: Option<String>,
     managed: Option<bool>,
+    kind: Option<String>,
     stage: Option<String>,
     goal: Option<String>,
     personal: Option<bool>,
@@ -178,7 +179,7 @@ pub async fn loop_business_draft(
         .map(|a| &a.id);
     let request = serde_json::json!({
         "account":account, "accountId":account_id, "sessionId":session_id, "screen": screen, "previous": previous,
-        "managed": managed.unwrap_or(false), "stage":stage, "goal":goal, "style":style
+        "managed": managed.unwrap_or(false), "kind":kind, "stage":stage, "goal":goal, "style":style
     });
     let result = engine
         .agent
@@ -204,7 +205,7 @@ pub async fn loop_business_draft(
     }
     let text = result["text"].as_str().ok_or("模型未返回草稿")?;
     Ok(serde_json::json!({
-        "text": text, "model": result["model"], "cacheHit": result["cacheHit"] == true,
+        "text": text, "ideas": result["ideas"], "profile": result["profile"], "model": result["model"], "cacheHit": result["cacheHit"] == true,
         "cachedTokens": result["usage"]["cachedTokens"].as_u64().unwrap_or(0),
         "style": style
     }))
@@ -213,7 +214,7 @@ pub async fn loop_business_draft(
 // One foreground handoff at a time. Never persist the authority to send.
 struct Hosting {
     token: String,
-    remaining: u8,
+    remaining: Option<u8>,
     previous: Conversation,
 }
 static HOSTING: std::sync::Mutex<Option<Hosting>> = std::sync::Mutex::new(None);
@@ -225,7 +226,7 @@ pub async fn loop_business_host(
     limit: u8,
 ) -> R<String> {
     let _guard = WRITE.try_lock().map_err(|_| "正在操作手机，请稍候")?;
-    if !matches!(limit, 3 | 5 | 10) || !screen.can_host() {
+    if !matches!(limit, 0 | 3 | 5 | 10) || !screen.can_host() {
         return Err("请先确认轮数、最新消息的来源和手机草稿".into());
     }
     let dev = device(&state, &screen.phone_id)?;
@@ -239,13 +240,13 @@ pub async fn loop_business_host(
     .await
     .map_err(|_| "核对会话超时")??;
     let (current, _) = inspect_editor(&tree, &screen.phone_id)?;
-    if current != screen {
+    if !current.can_host() || !loop_core::business::same_chat(&screen, &current) {
         return Err("手机会话有变化，请核对后重新开启".into());
     }
     let token = format!("{:032x}", rand::random::<u128>());
     *HOSTING.lock().unwrap() = Some(Hosting {
         token: token.clone(),
-        remaining: limit,
+        remaining: (limit != 0).then_some(limit),
         previous: current,
     });
     Ok(token)
@@ -269,7 +270,7 @@ fn with_hosting<T>(
         .as_mut()
         .filter(|h| {
             h.token == token
-                && h.remaining > 0
+                && h.remaining != Some(0)
                 && loop_core::business::new_incoming(&h.previous, expected)
         })
         .ok_or("托管已结束或本轮没有可回复的新消息")?;
@@ -333,7 +334,9 @@ pub async fn loop_business_write(
     access.check()?;
     if let Some(token) = &hosting_token {
         with_hosting(token, &expected, |h| {
-            h.remaining -= 1;
+            if let Some(left) = &mut h.remaining {
+                *left -= 1;
+            }
             h.previous = expected.clone().expect_reply(&text);
         })?;
     }

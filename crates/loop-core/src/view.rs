@@ -138,6 +138,9 @@ pub struct RunView {
     pub handle: Option<String>,
     pub phone_id: String,
     pub status: String,
+    /// The attempt failed, but a later attempt of the same errand succeeded.
+    /// It remains visible for review and is excluded from unresolved failures.
+    pub recovered: bool,
     pub priority: i64,
     pub planned_at: Option<i64>,
     pub started_at: Option<i64>,
@@ -463,6 +466,30 @@ pub fn runs(
         "SELECT r.id, r.skill_id, r.account_id, a.handle, r.phone_id, r.status, r.priority, r.planned_at, r.started_at, r.ended_at, r.error, r.cost_cny,
            (SELECT count(*) FROM run_step s WHERE s.run_id = r.id), r.job_id,
            (SELECT group_concat(DISTINCT method) FROM run_step s WHERE s.run_id = r.id),
+           EXISTS (
+             SELECT 1 FROM run newer
+             LEFT JOIN errand newer_task ON newer_task.run_id = newer.id
+             LEFT JOIN errand failed_task ON failed_task.run_id = r.id
+                OR (failed_task.phone_id = r.phone_id
+                    AND failed_task.created_at <= r.ended_at
+                    AND failed_task.ended_at >= r.ended_at)
+             WHERE r.status='failed' AND newer.status='done'
+               AND newer.ended_at > r.ended_at
+               AND newer.ended_at <= r.ended_at + 1800000
+               AND newer.phone_id = r.phone_id
+               AND (
+                 (json_valid(r.params)
+                  AND json_valid(newer.params)
+                  AND json_extract(r.params, '$.errandId') IS NOT NULL
+                  AND json_extract(newer.params, '$.errandId') = json_extract(r.params, '$.errandId'))
+                 OR (
+                   coalesce(nullif(r.origin_thread,''),nullif(r.thread_id,''),failed_task.thread_id) IS NOT NULL
+                   AND coalesce(nullif(newer.origin_thread,''),nullif(newer.thread_id,''),newer_task.thread_id) = coalesce(nullif(r.origin_thread,''),nullif(r.thread_id,''),failed_task.thread_id)
+                   AND (r.error LIKE '%结果未知%' OR r.error LIKE '%结果未确认%' OR r.error LIKE '%未核实%'
+                        OR r.error LIKE '%核验未通过%' OR r.error LIKE '%换一种方法%')
+                 )
+               )
+           ),
            coalesce((SELECT id FROM thread WHERE id=r.thread_id),r.origin_thread)
          FROM run r LEFT JOIN account a ON a.id = r.account_id
          WHERE (?1 IS NULL OR r.phone_id = ?1) AND (?2 IS NULL OR r.account_id = ?2)
@@ -471,13 +498,14 @@ pub fn runs(
     )?;
     let rows = st.query_map(params![phone_id, account_id, since], |r| {
         Ok(RunView {
-            origin_thread: r.get(15)?,
+            origin_thread: r.get(16)?,
             id: r.get(0)?,
             skill_id: r.get(1)?,
             account_id: r.get(2)?,
             handle: r.get(3)?,
             phone_id: r.get(4)?,
             status: r.get(5)?,
+            recovered: r.get::<_, i64>(15)? != 0,
             priority: r.get(6)?,
             planned_at: r.get(7)?,
             started_at: r.get(8)?,
@@ -704,6 +732,27 @@ mod tests {
         assert_eq!(old.followers, Some(8));
         assert_eq!(old.delta, None);
         assert_eq!(old.trend, [None; 7]);
+    }
+
+    #[test]
+    fn runs_mark_a_retried_errand_as_recovered() {
+        let s = Store::memory().unwrap();
+        let now = now_ms();
+        s.conn()
+            .execute_batch(&format!(
+                "INSERT INTO phone(id, name, region, endpoint) VALUES ('p', '手机', 'cn', 'adb:test');
+                 INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status, started_at, ended_at, params)
+                   VALUES ('failed-retry', 'p', 'errand', 0, 0, 'failed', {old}, {old}, '{{\"errandId\":\"e1\"}}');
+                 INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status, started_at, ended_at, params)
+                   VALUES ('done-retry', 'p', 'errand', 0, 0, 'done', {new}, {new}, '{{\"errandId\":\"e1\"}}');",
+                old = now - 2_000,
+                new = now - 1_000,
+            ))
+            .unwrap();
+        let rows = runs(&s, Some("p"), None, 0).unwrap();
+        let failed = rows.iter().find(|row| row.id == "failed-retry").unwrap();
+        assert!(failed.recovered);
+        assert!(!rows.iter().find(|row| row.id == "done-retry").unwrap().recovered);
     }
 
     #[test]

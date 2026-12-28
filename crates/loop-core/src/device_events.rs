@@ -60,17 +60,45 @@ pub fn filtered_page(
     )
 }
 
+/// Find a new inbound social notification that has not yet been surfaced in
+/// the conversation that launched a recent messaging task. Notification text
+/// stays out of the desktop transcript, while the user still gets a durable
+/// reminder to open the app and reply.
+pub fn next_inbound_reminder(store: &Store, phone: &str, app: &str) -> Result<Option<(i64, String)>> {
+    let row = store
+        .conn()
+        .query_row(
+            "SELECT e.seq,
+                (SELECT x.thread_id FROM errand x
+                 WHERE x.phone_id=e.phone_id AND x.app=e.app AND x.thread_id<>''
+                   AND x.status IN ('done','failed','stopped')
+                   AND x.created_at>=?3
+                   AND (x.goal LIKE '%发送%' OR x.goal LIKE '%回复%' OR x.goal LIKE '%评论%' OR x.goal LIKE '%私信%')
+                 ORDER BY coalesce(x.ended_at,x.created_at) DESC LIMIT 1)
+             FROM device_event e
+             WHERE e.kind='comment.new' AND e.phone_id=?1 AND e.app=?2
+               AND NOT EXISTS(
+                 SELECT 1 FROM message m
+                 WHERE json_extract(m.refs,'$.deviceEventSeq')=e.seq
+               )
+             ORDER BY e.seq LIMIT 1",
+            params![phone, app, now_ms() - 24 * 60 * 60 * 1000],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(seq, thread)| thread.map(|thread| (seq, thread))))
+}
+
 pub fn watch_business(store: &Store, phone: &str, app: &str, on: bool) -> Result<()> {
+    // Notification reading is a read-only phone capability. Accept any valid
+    // Android package so a new social app does not need a separate hard-coded
+    // branch before Loop can remind the user about an inbound message.
     ensure!(
-        matches!(
-            app,
-            "com.tencent.mm"
-                | "com.tencent.mobileqq"
-                | "com.tencent.wework"
-                | "com.xingin.xhs"
-                | "com.ss.android.ugc.aweme"
-        ),
-        "暂不支持此应用"
+        app.len() <= 255
+            && app.contains('.')
+            && app.split('.').all(|part| !part.is_empty()
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')),
+        "应用标识无效"
     );
     let mut c = store.conn();
     let tx = c.transaction()?;
@@ -202,6 +230,8 @@ pub fn ingest(store: &Store, source: &Source, notes: Option<&[Notice]>) -> Resul
         {
             continue;
         }
+        let inbound = (!jobs.is_empty() || *business)
+            && crate::orchestrator::is_inbound_notice(&n.title, &n.text);
         let reply = !jobs.is_empty() && crate::orchestrator::is_comment_notice(&n.title, &n.text);
         let lead = *business
             && enabled
@@ -220,7 +250,7 @@ pub fn ingest(store: &Store, source: &Source, notes: Option<&[Notice]>) -> Resul
             ]
             .iter()
             .any(|k| value.contains(k));
-        if !reply && !lead {
+        if !inbound && !lead {
             continue;
         }
         let signature = format!(
@@ -246,7 +276,7 @@ pub fn ingest(store: &Store, source: &Source, notes: Option<&[Notice]>) -> Resul
         // Do not infer a recipient from an app shared by several accounts.
         let account = (jobs.len() == 1).then(|| &jobs[0].1);
         for (kind, active, owner) in [
-            ("comment.new", reply, account),
+            ("comment.new", inbound, account),
             ("business.lead", lead, None),
         ] {
             if active {
@@ -356,6 +386,40 @@ mod tests {
                 .query_row("SELECT next_at FROM job", [], |r| r.get::<_, i64>(0))?,
             9999999999999
         );
+        Ok(())
+    }
+
+    #[test]
+    fn inbound_notice_is_linked_once_to_the_recent_write_topic() -> Result<()> {
+        let s = setup();
+        let app = "com.xingin.xhs";
+        watch_business(&s, "p", app, true)?;
+        let source = sources(&s)?.remove(0);
+        ingest(&s, &source, Some(&[]))?;
+        let thread = crate::chat::new_thread(&s, "回复消息", &[])?;
+        s.conn().execute(
+            "INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,status,created_at,ended_at)
+             VALUES('e1',?1,'m1','p','发送三条消息',?2,'done',?3,?3)",
+            params![thread, app, now_ms()],
+        )?;
+        let notice = Notice {
+            key: "new-reply".into(),
+            when: now_ms(),
+            title: "小王".into(),
+            text: "回复了你".into(),
+            package: app.into(),
+        };
+        assert_eq!(ingest(&s, &source, Some(&[notice]))?, 1);
+        let (seq, linked) = next_inbound_reminder(&s, "p", app)?.unwrap();
+        assert_eq!(linked, thread);
+        crate::chat::add_message(
+            &s,
+            &linked,
+            "loop",
+            "请回复",
+            &json!({"deviceEventSeq":seq}),
+        )?;
+        assert!(next_inbound_reminder(&s, "p", app)?.is_none());
         Ok(())
     }
     #[test]

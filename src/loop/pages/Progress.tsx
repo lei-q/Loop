@@ -135,11 +135,12 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
   const since=recentRunsSince(data);
   // The review counts completed runs by ended_at. Unscheduled errands and
   // distribution alerts have separate histories and are outside that total.
+  const unresolvedFailure=(r:RunView)=>r.status==="failed"&&!r.recovered;
   const done=[...rows.values()].filter(r=>matches(r.accountId) && ["failed","done","stopped","cancelled"].includes(r.status))
-    .filter(r=>!result || (r.status === result && r.endedAt != null))
+    .filter(r=>!result || ((result === "failed" ? unresolvedFailure(r) : r.status === result) && r.endedAt != null))
     .filter(r=>full || (r.endedAt??r.startedAt??r.plannedAt??0)>=since)
     .filter(r=>mode==="一次性任务" ? !r.jobId : mode==="定时任务" ? !!r.jobId : true)
-    .filter(r=>mode!=="失败" || r.status==="failed").sort((a,b)=>(b.endedAt??0)-(a.endedAt??0));
+    .filter(r=>mode!=="失败" || unresolvedFailure(r)).sort((a,b)=>(b.endedAt??0)-(a.endedAt??0));
   const expected = result === "failed" ? data.failed24h : result === "done" ? data.done24h : undefined;
   const changed = !filter && expected != null && expected !== done.length;
   const [acting,setActing]=useState(false);
@@ -219,7 +220,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
             </div>
             {editing&&<ScheduleSheet job={job} onClose={()=>edit(false)} onSave={async s=>{await loop.setJobSchedule(job.id,s);ctx.refresh()}}/>}
           </>:run?<><b>{run.handle} · {skillTitle(run.skillId)} · {workStatus(run)}</b>
-            {run.status==="failed"&&"error" in run?recover(run):<button className="plain" onClick={()=>ctx.trace(run.id)}>查看执行轨迹</button>}
+            {run.status==="failed"&&!run.recovered&&"error" in run?recover(run):<button className="plain" onClick={()=>ctx.trace(run.id)}>查看执行轨迹</button>}
           </>:work?<CycleCard w={work} actions={actions}/>:item&&target?.kind==="content"&&target.id?
             <ContentRecord ctx={ctx} tick={tick} id={target.id} accountId={item.accountId}/>:!assigned?"正在读取安排…":
             <small>{item?"仅有日历记录，当前没有可操作的任务。":"原任务已结束、移除或暂时无法读取。"}</small>}
@@ -269,7 +270,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
         {result && !error && assigned && changed && <p role="status">回顾显示 {expected} 项，当前查到 {done.length} 项。<button className="plain" onClick={ctx.refresh}>刷新回顾</button></p>}
         {result && !error && assigned && !changed && !done.length && <p role="status">当前范围没有匹配的执行记录</p>}
         {(result ? !error && !!assigned && done.length>0 : done.length>0 || !full) && <History key={mode} className="task-history" open={result ? undefined : full&&mode!=="全部"}>
-          {!result && <summary>{full ? "历史记录" : "最近 24 小时"} · {done.filter(x=>x.status==="done").length} 项执行完成，{done.filter(x=>x.status==="failed").length} 项失败</summary>}
+          {!result && <summary>{full ? "历史记录" : "最近 24 小时"} · {done.filter(x=>x.status==="done").length} 项执行完成，{done.filter(x=>x.status==="failed"&&!x.recovered).length} 项失败{done.some(x=>x.recovered) ? `，${done.filter(x=>x.recovered).length} 项已恢复` : ""}</summary>}
           {done.slice(0,limit).map(r=><div key={r.id} data-row={r.id} className="op-line run-record">
             <div className="run-info">
               <div className="run-identity">
@@ -278,12 +279,12 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
                 <small>{when(r.endedAt ?? r.startedAt)}</small>
                 {origin(r.originThread,r.jobId ?? r.id,r.startedAt ?? r.plannedAt ?? undefined)}
               </div>
-              <div className={r.status==="failed"?"down":"dim"}>
+              <div className={r.status==="failed"&&!r.recovered?"down":"dim"}>
                 {data.cycle?.work.some(w=>w.runId===r.id&&w.verification)?"已核实公开":workStatus(r)}
                 {r.error && <> · {userFacingError(r.error)} <details><summary>查看原因</summary><code>{r.error}</code></details></>}
               </div>
             </div>
-            {r.status==="failed" && <div className="op-actions">
+            {r.status==="failed"&&!r.recovered && <div className="op-actions">
               {r.jobId && jobs.some(j=>j.id===r.jobId && j.enabled) &&
               !r.skillId.endsWith(".publish") && !/(结果未知|待核实|核实已提交)/.test(r.error??"") && !queue.some(x=>x.jobId===r.jobId) &&
               !assigned?.paused.some(x=>x.id===r.accountId) && <button className="btn sm" disabled={acting} onClick={()=>{

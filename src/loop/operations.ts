@@ -107,6 +107,7 @@ const labels: Record<string, string> = {
 export function workStatus(r: Pick<RunView, "skillId" | "status"> & Partial<Pick<RunTask, "held" | "blocked">>) {
   if (r.held) return "已暂停";
   if (r.blocked) return r.blocked;
+  if ("recovered" in r && r.recovered) return "已恢复 · 可复盘异常步骤";
   if (r.skillId.endsWith(".publish")) {
     if (r.status === "done") return "执行完成 · 待验证公开";
     if (r.status === "queued") return "待发布";

@@ -67,7 +67,40 @@ pub fn facts(store: &Store, hours: i64) -> Result<DayFacts> {
             "SELECT count(*) FROM content WHERE status='published' AND published_at >= ?1",
         )?,
         runs_done: one("SELECT count(*) FROM run WHERE status='done' AND ended_at >= ?1")?,
-        runs_failed: one("SELECT count(*) FROM run WHERE status='failed' AND ended_at >= ?1")?,
+        // A phone errand can need a bounded retry after an uncertain action.
+        // Keep the failed attempt in the run log for review, while excluding
+        // it from today's unresolved failure count once the same errand later
+        // reaches a verified successful run.
+        runs_failed: c.query_row(
+            "SELECT count(*) FROM run r
+             WHERE r.status='failed' AND r.ended_at >= ?1
+               AND NOT EXISTS (
+                 SELECT 1 FROM run newer
+                 LEFT JOIN errand newer_task ON newer_task.run_id = newer.id
+                 LEFT JOIN errand failed_task ON failed_task.run_id = r.id
+                    OR (failed_task.phone_id = r.phone_id
+                        AND failed_task.created_at <= r.ended_at
+                        AND failed_task.ended_at >= r.ended_at)
+                 WHERE newer.status='done'
+                   AND newer.ended_at > r.ended_at
+                   AND newer.ended_at <= r.ended_at + 1800000
+                   AND newer.phone_id = r.phone_id
+                   AND (
+                     (json_valid(r.params)
+                      AND json_valid(newer.params)
+                      AND json_extract(r.params, '$.errandId') IS NOT NULL
+                      AND json_extract(newer.params, '$.errandId') = json_extract(r.params, '$.errandId'))
+                     OR (
+                       coalesce(nullif(r.origin_thread,''),nullif(r.thread_id,''),failed_task.thread_id) IS NOT NULL
+                       AND coalesce(nullif(newer.origin_thread,''),nullif(newer.thread_id,''),newer_task.thread_id) = coalesce(nullif(r.origin_thread,''),nullif(r.thread_id,''),failed_task.thread_id)
+                       AND (r.error LIKE '%结果未知%' OR r.error LIKE '%结果未确认%' OR r.error LIKE '%未核实%'
+                            OR r.error LIKE '%核验未通过%' OR r.error LIKE '%换一种方法%')
+                     )
+                   )
+               )",
+            params![since],
+            |r| r.get(0),
+        )?,
         cost_cny: c.query_row(
             "SELECT coalesce(sum(cost_cny),0) FROM ledger WHERE at >= ?1",
             params![since],
@@ -198,5 +231,33 @@ mod tests {
             one_line(&f),
             "2 个号，1 个照常。@a1 互动增长较快，建议关注评论。1 件事需要你，其余都处理好了：回了 1 条评论，粉丝 +12。"
         );
+    }
+
+    #[test]
+    fn recovered_errand_attempt_is_kept_out_of_unresolved_failures() {
+        let s = Store::memory().unwrap();
+        let now = now_ms();
+        s.conn()
+            .execute_batch(&format!(
+                "INSERT INTO phone(id, name, region, endpoint) VALUES ('p', '手机', 'cn', 'adb:test');
+                 INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status, started_at, ended_at, params)
+                   VALUES ('failed-retry', 'p', 'errand', 0, 0, 'failed', {old}, {old}, '{{\"errandId\":\"e1\"}}');
+                 INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status, started_at, ended_at, params)
+                   VALUES ('done-retry', 'p', 'errand', 0, 0, 'done', {new}, {new}, '{{\"errandId\":\"e1\"}}');
+                 INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status, started_at, ended_at, params)
+                   VALUES ('failed-open', 'p', 'errand', 0, 0, 'failed', {old}, {old}, '{{\"errandId\":\"e2\"}}');",
+                old = now - 2_000,
+                new = now - 1_000,
+            ))
+            .unwrap();
+        s.conn()
+            .execute(
+                "INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status, started_at, ended_at, params) VALUES ('failed-legacy', 'p', 'errand', 0, 0, 'failed', ?1, ?1, '')",
+                [now - 500],
+            )
+            .unwrap();
+        let f = facts(&s, 24).unwrap();
+        assert_eq!(f.runs_done, 1);
+        assert_eq!(f.runs_failed, 2, "已恢复尝试保留在审计中，但不计为未解决失败");
     }
 }

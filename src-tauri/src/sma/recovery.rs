@@ -307,6 +307,9 @@ mod tests {
         assert_eq!(reply["text"], RETRY_NOTE);
         let new = phone_task::latest_in(&s, &t)?.unwrap().id;
         assert_ne!(id, new);
+        let brief: Value = serde_json::from_str(&phone_task::get(&s, &new)?.brief.unwrap())?;
+        assert_eq!(brief["recoveryFrom"], id);
+        assert_eq!(brief["recoveryOf"], id);
         assert!(
             resume(&s, &t, &req, |_| panic!("pending"))?.unwrap()["text"]
                 .as_str()

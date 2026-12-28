@@ -58,6 +58,13 @@ export function conversationBridge(ctx: Ctx): NonNullable<SpaceProps["conversati
     read: phoneId => invoke("loop_business_read", {phoneId}),
     open: screen => invoke("loop_business_open", {screen}),
     held: id => ctx.taken.includes(id),
+    async release(id) {
+      const holder = (await loop.takeoverHolders()).find(h=>h.phoneId===id);
+      if (!holder) return;
+      if (holder.client.id!=="desktop") throw Error("手机正在被其他操作使用，请等待交还。");
+      await loop.takeover(id,false);
+      ctx.refresh();
+    },
     host: (screen,limit) => invoke("loop_business_host", {screen,limit}),
     stopHosting: session => invoke("loop_business_stop_hosting", {session}),
     write: (expected, text, send, replace, session) => invoke("loop_business_write", {expected,text,send,replace,session}),

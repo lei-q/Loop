@@ -5,6 +5,7 @@ import { useNavigation, isManagement } from "./navigation";
 import "./journeys.css";
 import { MemorySheet } from "./ui/MemorySheet";
 import { cycle } from "./cycle";
+import { useHosting, stopHosting } from "../../spaces/business/hosting";
 import { SpaceHost, spaceCatalog } from "./SpaceHost";
 import { useCreativeReader } from "./creativeBridge";
 import React, { useCallback, useEffect, useState } from "react";
@@ -260,8 +261,8 @@ export default function LoopApp() {
     returnFromPip.current=undefined;
     back?.();
   };
+  const hostedChat=useHosting();
   const navigate = (target:Nav, intent:"link"|"rail"|"back"|"reset"="link") => {
-    if(document.querySelector("[data-active-hosting]")&&!confirm("离开商务会停止当前托管。返回后需要重新核对并开启，继续离开？"))return;
     if(setup && target.page!=="first"){
       skip(true);
       localStorage.setItem("loop.setup.skipped","1");
@@ -454,6 +455,9 @@ export default function LoopApp() {
             <button key={id} className="tbb warn" title={"交还 "+(phones.find(p=>p.id===id)?.name??id)} onClick={async()=>{
             try{await loop.takeover(id,false);refresh()}catch(e){setToast({msg:String(e),err:true})}
           }}>{phones.find(p=>p.id===id)?.name??id} · 交还</button>)}
+          {hostedChat?.active&&<button className="tbb" title={hostedChat.screen.title+" · "+hostedChat.phase+" · 点击停止托管"} onClick={()=>stopHosting()}>
+            <span className="pd ok"/>托管中 · 停止
+          </button>}
           <TransferChip ctx={ctx} />
           {webAlerts.length>0 && <button className="tbb warn" aria-label={"浏览器提醒 · "+webAlerts.length} title={webAlerts.join("\n")} onClick={()=>navigate({page:"phones",tab:"browser"})}>
             <Icon name="warning" size={14}/><span className="tb-label">浏览器提醒 · {webAlerts.length}</span>

@@ -74,6 +74,7 @@ export interface DraftView { id: string; kind: string; accountId: string; handle
 export interface RunView { originThread?: string | null;
   methods?:string|null;
   id: string; jobId?: string | null; skillId: string; accountId: string | null; handle: string | null; phoneId: string; status: string; priority: number;
+  recovered?: boolean;
   plannedAt: number | null; startedAt: number | null; endedAt: number | null; error: string | null; costCny: number; steps: number;
 }
 export interface JobView { agreeStreak?:number; promoteAfter?:number; id: string; skillId: string; schedule: string; priority: number; trust: string; enabled: boolean; nextAt: number | null; runs30d: number; ok30d: number; lastAt: number | null; params: any }

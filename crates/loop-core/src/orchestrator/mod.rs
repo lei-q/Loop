@@ -60,6 +60,17 @@ pub fn is_comment_notice(title: &str, text: &str) -> bool {
     .iter()
     .any(|w| t.contains(w))
 }
+
+/// A new inbound social notification is a user-visible follow-up even when no
+/// automatic reply job is enabled. Keep this platform-neutral so the reminder
+/// works for every app that exposes a notification through the phone bridge.
+pub fn is_inbound_notice(title: &str, text: &str) -> bool {
+    let t = format!("{title} {text}").to_lowercase();
+    is_comment_notice(title, text)
+        || ["私信", "新消息", "发来消息", "message", "direct message", "dm"]
+            .iter()
+            .any(|w| t.contains(w))
+}
 pub const FAILS_TO_PAUSE: i64 = 3;
 
 /// A failed automation is not evidence against the account. Only explicit
@@ -1066,6 +1077,23 @@ impl<A: Agent + 'static> Orchestrator<A> {
             let notes=tokio::time::timeout(Duration::from_secs(8),phone.notifications(&source.app)).await.ok().and_then(Result::ok);
             if self.takeover(id).is_held() {continue}
             if crate::device_events::ingest(&self.store,&source,notes.as_deref())?>0 {
+                while let Some((seq, thread)) = crate::device_events::next_inbound_reminder(
+                    &self.store, &source.phone, &source.app,
+                )? {
+                    let refs = json!({
+                        "kind": "inbound_notice",
+                        "deviceEventSeq": seq,
+                        "phoneId": source.phone,
+                        "app": source.app,
+                    });
+                    crate::chat::add_message(
+                        &self.store,
+                        &thread,
+                        "loop",
+                        "刚收到新的评论或消息。请打开对应社媒 App 核对内容并回复，Loop 不会替你擅自回复。",
+                        &refs,
+                    )?;
+                }
                 self.emit("notice",None,id,"有新的手机提醒，请核对原应用");
             }
         }

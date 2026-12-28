@@ -678,7 +678,7 @@ const handlers: Record<string, (a: any) => any> = {
   remote_pair: async () => { await new Promise((r) => setTimeout(r, 800)); return "我的 Mac"; }, remote_forget: () => null,
   loop_takeover_holders: () => [...mockTaken].map((id) => ({ phoneId: id, client: location.pathname.endsWith("mobile.html") ? { id: "me123", name: "我的手机" } : {id:"desktop",name:"电脑"}, since: Date.now() })), loop_takeover_steal: (a: any) => { mockTaken.add(a.phoneId); return null; },
   loop_today: () => structuredClone({...today,cycle:board,updatedAt:Date.now(),
-    done24h:today.recent.length, failed24h:accounts.length ? runs.filter(r=>r.status==="failed").length : 0,
+    done24h:today.recent.length, failed24h:accounts.length ? runs.filter(r=>r.status==="failed"&&!('recovered' in r && r.recovered)).length : 0,
     asks:[...today.asks,...board.work.filter(w=>["waiting","idea","verify","failed","alert","strategy","followup"].includes(w.state)&&w.snoozeUntil<=Date.now()).map(w=>({id:w.id,accountId:w.accountId,handle:w.handle,phoneId:w.phoneId,title:w.topic,kind:"suggest",payload:{cycleId:w.id},createdAt:w.updatedAt}))],
     drafts:[...today.drafts.filter(d=>d.kind!=="caption"),...board.work.filter(w=>["approved","review"].includes(w.state)).map(w=>({...sampleReview,id:w.draftId,accountId:w.accountId,text:w.body,handle:w.handle,context:{content_id:w.contentId}}))]}),
   loop_cycle_history:({accountId})=>[...board.work.filter(w=>w.accountId===accountId), ...mockDistributions(accountId)],
