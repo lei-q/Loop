@@ -205,6 +205,7 @@ fn interrupted(code: Option<i32>, connected: bool) -> String {
         Some(25) => "脚本依赖加载失败",
         Some(26) => "未找到页面元素或元素已失效",
         Some(27) => "手机驱动会话异常",
+        Some(21) => "脚本内部异常（未归类）",
         _ => "脚本异常退出，具体原因未知",
     };
     format!(

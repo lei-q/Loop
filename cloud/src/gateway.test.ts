@@ -88,6 +88,7 @@ test(
         req.end(body);
       });
     const admin = "/v1/evolution/admin/overview";
+    assert.deepEqual(await send("/health", {}), { status: 200, data: { ok: true, service: "evolution-gateway" } });
     assert.equal((await send(admin, { authorization: "Bearer " + token })).status, 404);
     assert.equal((await send("/v1/evolution/installations", { "content-type": "application/json" }, "{}")).status, 401);
     assert.equal(
@@ -144,5 +145,7 @@ test(
     assert.equal(sent.uploads?.uploaded, 1);
     assert.equal(service.status().aggregate?.totals.runs, 1);
     assert.equal(service.auditLog().filter((a) => a.kind === "register").length, 1);
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    assert.equal((await send("/health", {})).status, 503);
   },
 );

@@ -1,0 +1,11 @@
+**
+!cloud/package.json
+!cloud/scripts/serve.ts
+!cloud/scripts/export-bundle-public-key.ts
+!cloud/src/**/*.ts
+!engine/package.json
+!engine/pnpm-lock.yaml
+!engine/tsconfig.json
+!engine/src/**/*.ts
+!engine/scripts/**/*.ts
+**/*.test.ts

@@ -383,10 +383,12 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                         }
                     }
                     let posts = progress["posts"].as_array_mut().unwrap();
-                    if posts.len() >= params["notes"].as_u64().unwrap_or_default() as usize
-                        || !row["title"].as_str().is_some_and(|s| !s.is_empty())
-                    {
-                        return Err(anyhow!("请核对作品标题或本次采集数量").into());
+                    let target = params["notes"].as_u64().unwrap_or_default() as usize;
+                    if posts.len() >= target {
+                        return Err(anyhow!("已采集 {target} 条作品，请用 done 汇报，不要继续点下一条").into());
+                    }
+                    if !row["title"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+                        return Err(anyhow!("当前作品标题未核实，请回到作品卡片或详情页补读标题").into());
                     }
                     if !posts.iter().any(|p| p["title"] == row["title"]) {
                         posts.push(row);

@@ -1427,9 +1427,11 @@ pub async fn run_phone_task<P: Phone>(
         read_only,
     )
     .await?;
-    // The host sends only maxSteps in the phone engine budget. Timeout is enforced separately.
-    if summary["result"] == "budget_exceeded"
-        || (summary["outcome"] == "partial" && summary["steps"].as_u64() == Some(u64::from(max_steps)))
+    // The host sends maxSteps only when a task has an explicit action-count budget.
+    // Timeout is enforced separately.
+    if max_steps != crate::phone_task::UNLIMITED_STEPS
+        && (summary["result"] == "budget_exceeded"
+            || (summary["outcome"] == "partial" && summary["steps"].as_u64() == Some(u64::from(max_steps))))
     {
         summary["phoneStepLimit"] = json!(max_steps);
     }
@@ -1766,7 +1768,12 @@ async fn run_engine<P: Phone>(
         "safetyFloor":{"commitWords":if read_only { crate::phone_task::COMMIT_WORDS } else { &[] },"humanOnlyKinds":[],"taintedPolicy":true},
         "modelRoutes":routes, "dataDir":data_dir,
     });
-    let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"origin":origin_name,"budget":{"maxSteps":max_steps}});
+    let budget = if max_steps == crate::phone_task::UNLIMITED_STEPS {
+        json!({})
+    } else {
+        json!({"maxSteps": max_steps})
+    };
+    let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"origin":origin_name,"budget":budget});
     start["readOnly"] = json!(read_only);
     if !local_command && !package.is_empty() && let Ok(Some(env)) = tokio::time::timeout(
         Duration::from_secs(2), device.gateway.phone_ref().app_environment(package),

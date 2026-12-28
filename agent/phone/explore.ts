@@ -89,7 +89,7 @@ export async function exploreStep(router: Router, req: ExploreStepRequest) {
   return { ...answer, action: parseAction(text) };
 }
 
-export async function phoneJson(router: Router, req: Pick<ExploreStepRequest, "screenshotB64" | "screenshotMime">, system: string, prompt: string) {
+export async function phoneJson(router: Router, req: Pick<ExploreStepRequest, "screenshotB64" | "screenshotMime">, system: string, prompt: string, maxOutputTokens = 2500) {
   const { model, route } = router.model("phone");
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [
     { type: "text", text: prompt },
@@ -105,7 +105,7 @@ export async function phoneJson(router: Router, req: Pick<ExploreStepRequest, "s
     // json(): JSON mode without a strict schema; we validate (and fill defaults) ourselves.
     ...(jsonMode === "none" ? {} : { output: Output.json() }),
     temperature: 0,
-    maxOutputTokens: 2500,
+    maxOutputTokens,
   });
   const usage = {
     inputTokens: res.usage.inputTokens,

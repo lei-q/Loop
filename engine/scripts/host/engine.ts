@@ -1199,7 +1199,8 @@ export class Engine {
         },
       },
       human: prep.human,
-      maxStepsPerAttempt: req.origin === "chat" ? Math.min(req.budget.maxSteps ?? 15, 30) : 15,
+      // Ordinary chat tasks have no action-count budget. Explicit depth choices still provide a budget.
+      maxStepsPerAttempt: req.origin === "chat" ? (req.budget.maxSteps ?? Number.MAX_SAFE_INTEGER) : 15,
       maxAttempts: 2,
       // 对话里由规划方明确求助。重试耗尽本身不足以要求用户接管或示范。
       ...(req.origin === "chat" || req.origin === "shadow" || req.origin === "revalidation" || this.hooks.knowledgeHelp === false ? { knowledgeHelp: false } : {}),

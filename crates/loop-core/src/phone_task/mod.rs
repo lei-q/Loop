@@ -643,9 +643,10 @@ impl Drop for Active {
     }
 }
 
-/// Steps an exploring task gets (a task that does something has no limit): it has to find the way, not walk all of it,
-/// and an app's feed will take every step it is given.
+/// Exploration is bounded so it cannot wander forever. Ordinary phone tasks use
+/// UNLIMITED_STEPS and stop on completion, cancellation, time, or another failure guard.
 pub const EXPLORE_STEPS: u32 = 30;
+pub const UNLIMITED_STEPS: u32 = u32::MAX;
 /// Say something in the errand's thread. `stage`: what the message is about, for its buttons.
 fn say(store: &Store, e: &PhoneTask, text: &str, stage: &str, extra: Value) -> Result<String> {
     let mut action =

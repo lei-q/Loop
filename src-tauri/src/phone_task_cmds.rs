@@ -402,7 +402,7 @@ async fn drive_with_engine(
         } else if start.brief.as_deref().is_some_and(|b| b.contains("[LOOP_EXECUTION_DEPTH=deep]")) {
             120
         } else {
-            30
+            phone_task::UNLIMITED_STEPS
         };
         let mut goal = start.goal.clone();
         let mut note = None;

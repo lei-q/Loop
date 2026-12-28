@@ -24,16 +24,21 @@ struct Consent {
 }
 
 fn deployment() -> Option<(String, Value)> {
-    let mut origin = option_env!("LOOP_EVOLUTION_ORIGIN")
-        .unwrap_or_default()
-        .to_owned();
-    let mut keys = option_env!("LOOP_EVOLUTION_PUBLIC_KEYS")
-        .unwrap_or_default()
-        .to_owned();
+    let mut origin = option_env!("LOOP_EVOLUTION_ORIGIN").map(str::to_owned);
+    let mut keys = option_env!("LOOP_EVOLUTION_PUBLIC_KEYS").map(str::to_owned);
     if cfg!(debug_assertions) {
-        origin = std::env::var("LOOP_EVOLUTION_ORIGIN").unwrap_or(origin);
-        keys = std::env::var("LOOP_EVOLUTION_PUBLIC_KEYS").unwrap_or(keys);
+        origin = std::env::var("LOOP_EVOLUTION_ORIGIN").ok().or(origin);
+        keys = std::env::var("LOOP_EVOLUTION_PUBLIC_KEYS").ok().or(keys);
     }
+    // 自定义部署必须完整指定地址和公钥，避免跨部署混用。
+    let (origin, value) = match (origin, keys) {
+        (None, None) => {
+            let built_in: Value = serde_json::from_str(include_str!("../../deploy/cloud/desktop.json")).ok()?;
+            (built_in["origin"].as_str()?.to_owned(), built_in["releaseKeys"].clone())
+        }
+        (Some(origin), Some(keys)) => (origin, serde_json::from_str(&keys).ok()?),
+        _ => return None,
+    };
     let url = reqwest::Url::parse(&origin).ok()?;
     if !url.username().is_empty()
         || url.password().is_some()
@@ -50,7 +55,6 @@ fn deployment() -> Option<(String, Value)> {
     {
         return None;
     }
-    let value: Value = serde_json::from_str(&keys).ok()?;
     let pinned = value.as_object()?;
     if pinned.is_empty()
         || pinned.values().any(|v| {
