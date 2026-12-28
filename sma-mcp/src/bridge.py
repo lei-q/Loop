@@ -38,6 +38,22 @@ def home_selected(driver):
     return False
 
 
+def normalize_xhs_handle(value):
+    """Compare the stored account handle with the value shown on the profile page.
+
+    The account table keeps the user-facing label in some older records, for
+    example ``小红书号：42375314546``.  The profile page exposes the identifier
+    after that label.  Comparing the two raw strings makes every publish task
+    wait until its identity check times out.
+    """
+    text = str(value or '').strip().lstrip('@').strip()
+    for prefix in ('头像,', '头像，', '小红书号：', '小红书号:', '小红书号'):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+            break
+    return text.lstrip('@').strip()
+
+
 def ensure_xhs_home(driver):
     """上一个任务可能把小红书留在消息页等位置；只允许点一次底部「首页」，仍不在首页就中止。"""
     import time
@@ -331,11 +347,15 @@ def unique_element(driver, xpath):
 
 def check_xhs_identity(driver, expected):
     import xml.etree.ElementTree as ET
+    from selenium.common.exceptions import TimeoutException
     from selenium.webdriver.support.ui import WebDriverWait
-    handle = expected.strip().lstrip('@')
+    handle = normalize_xhs_handle(expected)
     if not handle:
-        raise RuntimeError('missing account')
-    unique_element(driver, '//*[@content-desc="我" or @text="我"]').click()
+        raise RuntimeError('missing xhs account handle')
+    try:
+        unique_element(driver, '//*[@content-desc="我" or @text="我"]').click()
+    except TimeoutException as exc:
+        raise TimeoutError('小红书发布流程在「账号入口」等待超时') from exc
     def matches(session):
         tree = ET.fromstring(session.page_source)
         names = set()
@@ -347,25 +367,35 @@ def check_xhs_identity(driver, expected):
                     profile = True
                 for prefix in ('头像,', '头像，', '小红书号：', '小红书号:'):
                     if label.startswith(prefix):
-                        names.add(label.removeprefix(prefix).strip().lstrip('@'))
+                        names.add(normalize_xhs_handle(label))
                 if node.get('resource-id', '').split('/')[-1] in ('user_name', 'nickname', 'profile_username'):
-                    names.add(label.lstrip('@'))
+                    names.add(normalize_xhs_handle(label))
         return profile and handle in names
-    WebDriverWait(driver.driver, 10).until(matches)
+    try:
+        WebDriverWait(driver.driver, 10).until(matches)
+    except TimeoutException as exc:
+        raise TimeoutError('小红书发布流程在「账号身份核验」等待超时') from exc
     ensure_xhs_home(driver)
 
 
 def xhs_publish(flow, spec, params):
     # The upstream submit method may tap twice and dismiss a declaration.
     # Submit only once, after reading back the exact confirmed fields.
+    from selenium.common.exceptions import TimeoutException
     from selenium.webdriver.support.ui import WebDriverWait
     driver = flow.driver
     flow.login_checker.ensure_logged_in()
-    flow._open_publish_page()
+    def stage(name, action):
+        try:
+            return action()
+        except TimeoutException as exc:
+            raise TimeoutError(f'小红书发布流程在「{name}」等待超时') from exc
+
+    stage('打开发布页', flow._open_publish_page)
     media = spec['media']
     if media == 'text':
-        unique_element(driver, '//*[@text="写文字" or @content-desc="写文字"]').click()
-        card = unique_element(driver, '//android.widget.EditText')
+        stage('选择文字发布', lambda: unique_element(driver, '//*[@text="写文字" or @content-desc="写文字"]').click())
+        card = stage('定位正文输入框', lambda: unique_element(driver, '//android.widget.EditText'))
         card.send_keys(params['content'])
         if card.text != params['content']:
             raise RuntimeError('card mismatch')
@@ -373,23 +403,24 @@ def xhs_publish(flow, spec, params):
             unique_element(driver, '//*[@text="下一步"]').click()
             driver.random_wait(2)
     else:
-        flow._select_album()
+        stage('打开相册', flow._select_album)
         if media == 'video':
-            flow._choose_videos()
-            flow._confirm_selected_videos()
-            flow._skip_background_music()
-            flow._choose_cover()
-            flow._confirm_cover()
+            stage('选择视频素材', flow._choose_videos)
+            stage('确认视频素材', flow._confirm_selected_videos)
+            stage('处理背景音乐', flow._skip_background_music)
+            stage('选择封面', flow._choose_cover)
+            stage('确认封面', flow._confirm_cover)
         else:
-            flow._choose_images()
-            flow._confirm_selected_images()
-            flow._skip_background_music()
+            stage('选择图片素材', flow._choose_images)
+            stage('确认图片素材', flow._confirm_selected_images)
+            stage('处理背景音乐', flow._skip_background_music)
+    title = None
     if flow.text:
-        title = unique_element(driver, '//android.widget.EditText[contains(@text,"标题") or contains(@hint,"标题")]')
+        title = stage('定位标题输入框', lambda: unique_element(driver, '//android.widget.EditText[contains(@text,"标题") or contains(@hint,"标题")]'))
         title.send_keys(flow.text)
-    body = unique_element(driver, '//android.widget.EditText[contains(@text,"描述") or contains(@hint,"描述") or contains(@text,"正文") or contains(@hint,"正文")]')
+    body = stage('定位正文输入框', lambda: unique_element(driver, '//android.widget.EditText[contains(@text,"描述") or contains(@hint,"描述") or contains(@text,"正文") or contains(@hint,"正文")]'))
     body.send_keys(flow.content)
-    button = unique_element(driver, '//*[@text="发笔记" or @text="发布"]')
+    button = stage('定位发布按钮', lambda: unique_element(driver, '//*[@text="发笔记" or @text="发布"]'))
     fields = [e.text for e in driver.driver.find_elements('class name', 'android.widget.EditText')]
     if driver.driver.current_package != spec['app'] or body.text != flow.content or (flow.text and title.text != flow.text):
         raise RuntimeError('post mismatch')
@@ -629,8 +660,30 @@ def failure_code(exc):
     return 21
 
 
+def failure_detail(exc):
+    """Write only stable diagnostics to the host, never screen text or a traceback."""
+    message = str(exc).strip()
+    if message.startswith('小红书发布流程在「'):
+        return message[:120]
+    if isinstance(exc, TimeoutError) or type(exc).__name__ == 'TimeoutException':
+        return '脚本等待操作超时'
+    if isinstance(exc, ImportError):
+        return '脚本依赖加载失败'
+    if type(exc).__name__ in ('NoSuchElementException', 'StaleElementReferenceException'):
+        return '页面元素未找到或已失效'
+    if type(exc).__name__ in ('WebDriverException', 'InvalidSessionIdException', 'SessionNotCreatedException'):
+        return '手机自动化会话异常'
+    if message in ('device mismatch', 'unexpected foreground app', 'foreground changed', 'app changed'):
+        return message
+    return type(exc).__name__ or '脚本异常'
+
+
 if __name__ == '__main__':
     try:
         execute(json.loads(sys.stdin.buffer.read()))
     except Exception as exc:
+        Path('failure.json').write_text(
+            json.dumps({'type': type(exc).__name__, 'detail': failure_detail(exc)}, ensure_ascii=False),
+            encoding='utf-8',
+        )
         sys.exit(failure_code(exc))

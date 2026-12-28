@@ -351,6 +351,11 @@ async fn drive_with_engine(
         if let Some(answer) = &start.answer {
             goal.push_str(&format!("\n用户补充：{answer}"));
         }
+        if start.is_write_task() {
+            goal.push_str(
+                "\n这是一次有副作用的操作。提交类动作最多执行一次。看到平台上的发布、发送或互动记录已经出现并且可见，就结束并回报。链接等附加信息暂时读不到时说明缺失，不要为了补链接继续重复提交。结果不明时停止，先核对实际结果。",
+            );
+        }
         let account_scope = start.account_id.as_deref().unwrap_or(&scope);
         let held = gw.takeover();
         let mut attempt = out;

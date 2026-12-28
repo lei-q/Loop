@@ -2,6 +2,43 @@
 use super::*;
 use tokio::sync::mpsc;
 
+fn verified_write_receipt(task: &PhoneTask, summary: &Value) -> Option<String> {
+    if task.is_read_collection() {
+        return None;
+    }
+    let goal = task.goal.split("背景和限制").next().unwrap_or(&task.goal);
+    let write_goal = ["发布", "发帖", "发送", "回复", "评论", "点赞", "收藏", "关注", "私信"]
+        .iter()
+        .any(|word| goal.contains(word));
+    if !write_goal {
+        return None;
+    }
+    let result = summary["result"].as_str().unwrap_or_default();
+    let progress = summary["progress"].as_str().unwrap_or_default();
+    let claims = crate::engine_host::claims(summary);
+    let evidence = [result, progress, claims.as_str()].join("\n");
+    if evidence.is_empty()
+        || ["结果未知", "未确认", "尚未核实", "未完整核实", "不能确认", "无法确认"]
+            .iter()
+            .any(|word| evidence.contains(word))
+    {
+        return None;
+    }
+    let commit = ["已发布", "发布成功", "已发送", "已回复", "已评论", "已点赞", "已收藏", "已关注"]
+        .iter()
+        .any(|word| evidence.contains(word));
+    let visible = ["主页可见", "列表中出现", "笔记已出现", "作品已出现", "详情页可见", "已出现", "可见"]
+        .iter()
+        .any(|word| evidence.contains(word));
+    (commit && visible).then(|| {
+        if !claims.trim().is_empty() {
+            claims
+        } else {
+            result.to_owned()
+        }
+    })
+}
+
 pub struct TaskSession<'a> {
     _active: Active,
     ctl: Arc<Ctl>,
@@ -313,11 +350,28 @@ impl<'a> TaskSession<'a> {
         let mut raw_error: Option<String> = None;
         match result {
             Ok(summary) => {
-                let status = crate::engine_host::engine_status(summary["outcome"].as_str());
+                let mut status = crate::engine_host::engine_status(summary["outcome"].as_str());
+                let verified_write = verified_write_receipt(&task, &summary);
+                if status != "done" && verified_write.is_some() {
+                    // A write task can finish after a bounded run when the
+                    // platform record is visible. Optional follow-up data,
+                    // such as a copied link, must not keep the task alive.
+                    status = "done";
+                }
                 task.status = status.into();
                 let claims = crate::engine_host::claims(&summary);
                 // 子目标声明先于最终核验到达，核验未通过时不能把声明当成任务结果。
-                task.result = (status == "done" && !claims.is_empty()).then_some(claims.clone());
+                task.result = if status == "done" {
+                    Some(if !claims.is_empty() {
+                        claims.clone()
+                    } else if let Some(receipt) = verified_write.clone() {
+                        receipt
+                    } else {
+                        String::new()
+                    })
+                } else {
+                    None
+                };
                 if task.intent_id.is_some() && status == "done" && claims.trim().is_empty() {
                     task.status = "failed".into();
                     task.result = None;
@@ -332,7 +386,11 @@ impl<'a> TaskSession<'a> {
                 let partial = summary["outcome"] == "partial" && summary["pendingActionId"].is_null();
                 let exhausted = status == "stopped" && summary["result"] == "budget_exceeded"
                     && summary["phoneStepLimit"].is_u64();
-                if (partial || exhausted) && self.ctl.stop_reason.get().is_none() {
+                let depth_checkpoint = task.mode != "sma" && task.is_read_collection();
+                if (partial || exhausted)
+                    && depth_checkpoint
+                    && self.ctl.stop_reason.get().is_none()
+                {
                     // A model budget is a checkpoint, not a failed task. Preserve the receipt and
                     // ask whether the user wants another bounded attempt.
                     let progress = if partial { &summary["result"] } else { &summary["progress"] };
@@ -360,8 +418,23 @@ impl<'a> TaskSession<'a> {
                         None => receipt,
                     });
                     raw_error = None;
-                } else if status == "stopped" || partial {
-                    task.status = "stopped".into();
+                } else if (status == "stopped" || partial) && verified_write.is_none() {
+                    // SMA read collections have a durable partial receipt. Keep
+                    // them eligible for gap-aware follow-up, while an ordinary
+                    // interrupted phone task remains stopped.
+                    task.status = if partial && task.mode == "sma" {
+                        "failed"
+                    } else {
+                        "stopped"
+                    }
+                    .into();
+                    if partial {
+                        let progress = summary["result"]
+                            .as_str()
+                            .filter(|p| !p.trim().is_empty())
+                            .unwrap_or("已取得部分进展，但没有完整核验结果");
+                        task.result = Some(format!("部分进展（未完整核实）：{progress}"));
+                    }
                     let reason = self.ctl.stop_reason.get().copied()
                         .or_else(||summary["result"].as_str().filter(|s| !s.is_empty()))
                         .unwrap_or("执行中断，未收到完成回执");
@@ -444,7 +517,7 @@ mod tests {
         let thread = crate::chat::new_thread(&s, "评论", &[])?;
         let rows = format!("逐屏记录 {}最后一条", "原文".repeat(2500));
         for outcome in ["fail", "partial"] {
-            let id = create(&s, &thread, outcome, "fake", "只读采集评论", None)?;
+            let id = create(&s, &thread, outcome, "fake", "抓取全部评论内容", None)?;
             let result = if outcome == "fail" { "核验未通过" } else { &rows };
             TaskSession::begin(&s, &id, "app", 0., 480)?.finish(Ok(json!({
                 "outcome":outcome, "result":result, "progress":rows, "acceptedClaims":["错误结论"]
@@ -469,7 +542,7 @@ mod tests {
         let thread = crate::chat::new_thread(&s, "视频", &[])?;
         let old = create(&s,&thread,"m1","fake","旧任务",None)?;
         let session = TaskSession::begin(&s,&old,"app",0.,480)?;
-        let new = create(&s,&thread,"m2","fake","新任务",None)?;
+        let new = create(&s,&thread,"m2","fake","抓取全部评论内容",None)?;
         assert!(stop_with_reason(&s,&old,"对话请求停止")?);
         session.finish(Ok(json!({"outcome":"aborted"})))?;
         assert_eq!(get(&s,&old)?.error.as_deref(),Some("对话请求停止"));
@@ -480,6 +553,43 @@ mod tests {
         assert!(task.error.is_none());
         assert!(task.result.unwrap().contains("待核实第 3 条"));
         assert_eq!(task.question.unwrap()["assistance"], "execution_depth");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publish_receipt_finishes_without_a_depth_question() -> Result<()> {
+        let s = Store::memory()?;
+        s.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&s, "发布", &[])?;
+        let id = create(&s, &thread, "m1", "fake", "发布一条视频，核对主页可见", None)?;
+        TaskSession::begin(&s, &id, "com.example.social", 0., 480)?.finish(Ok(json!({
+            "outcome":"aborted",
+            "result":"已发布视频，主页可见，但没有读到分享链接",
+            "phoneStepLimit":30
+        })))?;
+        let task = get(&s, &id)?;
+        assert_eq!(task.status, "done");
+        assert!(task.question.is_none());
+        assert!(task.ended_at.is_some());
+        assert!(task.result.unwrap().contains("已发布视频"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uncertain_publish_receipt_stops_without_a_depth_question() -> Result<()> {
+        let s = Store::memory()?;
+        s.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&s, "发布", &[])?;
+        let id = create(&s, &thread, "m1", "fake", "发布一条视频", None)?;
+        TaskSession::begin(&s, &id, "com.example.social", 0., 480)?.finish(Ok(json!({
+            "outcome":"aborted",
+            "result":"发布结果未知",
+            "phoneStepLimit":30
+        })))?;
+        let task = get(&s, &id)?;
+        assert_eq!(task.status, "stopped");
+        assert!(task.question.is_none());
+        assert!(task.error.unwrap().contains("结果未知"));
         Ok(())
     }
 

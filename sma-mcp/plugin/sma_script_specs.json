@@ -3623,7 +3623,7 @@
         "type": "Optional[str]"
       }
     },
-    "sha256": "6dfcea6a39fc6e08081e5de10b6c9bcf73a0bb236812424387de0f17bef87cac"
+    "sha256": "0efcf5203d0fc307cbaa0f3f85819813727104c8207e8373aa4e9fe5cfd5d1b3"
   },
   {
     "id": "xhs/collect/xhs_author_notes_collect",

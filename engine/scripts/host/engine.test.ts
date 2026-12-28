@@ -1045,7 +1045,7 @@ describe("桌面对话：核验与学习", () => {
       ];
       assert.deepEqual(
         actRequests.map((r) => r.action),
-        expected.slice(0, mode === "clear" ? 1 : 2),
+        expected.slice(0, 2),
         JSON.stringify(fin),
       );
       if (mode === "ok") {
@@ -1056,7 +1056,8 @@ describe("桌面对话：核验与学习", () => {
         assert.ok(
           events.some(
             (e) =>
-              e.type === "ActionExecuted" && e.payload.outcome_unknown && e.payload.error_code === "input_unconfirmed",
+                e.type === "ActionExecuted" && !e.payload.outcome_unknown &&
+                e.payload.error_code === "input_unconfirmed_recoverable",
           ),
         );
       }

@@ -161,6 +161,9 @@ class XHSVideoPublisher:
             publish_btn = self.driver.find_element(
                 locators=[
                     (AppiumBy.XPATH, '//android.widget.RelativeLayout[@content-desc="发布"]'),
+                    (AppiumBy.XPATH, '//*[@content-desc="发布" or @text="发布"]'),
+                    (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().description("发布")'),
+                    (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().text("发布")'),
                 ],
                 timeout=5,
                 intent=("点击发布按钮", "Click publish button"),

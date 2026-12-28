@@ -464,9 +464,10 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
     // hints). Count actual writes per field across replans, not identical frames.
     let screenOnlyReads = 0;
     const edits = new Map<string, number>();
+    /** 已经派发过但回执未确认的编辑动作。相同页面和输入框禁止再次尝试。 */
+    const blockedEdits = new Set<string>();
     let lastEditorPage = "";
     let editWarnings = 0;
-    let consecutiveClears = 0;
     const request = spec.plannerMayAccept && rankedRequest(spec.description);
     const ranked = request ? opts.lists?.get(spec.id) ?? new RankedResults(request) : undefined;
     stats.ranked = ranked;
@@ -560,7 +561,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         const editorPage = JSON.stringify([obs.package, obs.activity]);
         if (editorPage !== lastEditorPage) {
           edits.clear();
-          consecutiveClears = editWarnings = 0;
+          editWarnings = 0;
           lastEditorPage = editorPage;
         }
         if (spec.launchOnly) {
@@ -832,25 +833,25 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         if (!obs.screenOnly && (a.primitive === "act.input" || a.primitive === "act.clear_input")) {
           const value = String(a.args["text"] ?? "");
           const field = obs.elements?.find(e => e.editable && e.focused);
-          const key = JSON.stringify([field?.bounds.slice(0, 2), value]);
+          const key = editKey(obs, a, field);
           const writing = a.primitive === "act.input";
           const searchLink = writing && obs.package === "com.xingin.xhs" &&
             /GlobalSearchActivity/.test(obs.activity ?? "") && /(?:xiaohongshu\.com|xhslink\.com)\//i.test(value);
           const duplicate = writing && !!value && obs.composerText === value;
-          const cycle = writing ? (edits.get(key) ?? 0) >= 2 : consecutiveClears >= 2;
+          // 同一页面的同一输入框，第一次编辑后就不应再无条件重放。以前按全局
+          // clear 次数统计，页面切换后也会把新的输入框误判成重复动作。
+          const cycle = blockedEdits.has(key) || (edits.get(key) ?? 0) >= 1;
           if (searchLink || duplicate || cycle) {
             const reason = searchLink ? "不能用笔记链接搜索。请改用标题、作者，缺少依据时说明。"
               : duplicate ? "输入框已有完整目标文字，不要重复输入。请核对后执行下一步。"
-              : "反复清空或输入同一内容，仍未进入下一步。请换一种方法，不能再重复输入。";
+              : blockedEdits.has(key)
+                ? "上一次输入动作没有得到可核对回执。先读取当前页面，禁止再次输入或清空同一内容，请改用已有结果或其他入口。"
+                : "同一页面的输入框已经执行过这项编辑。请先核对当前页面，换一种方法进入下一步。";
             rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason } });
             if (++editWarnings > 1) return finish(deps, rec, "fail", reason, null, stats);
             feedback = reason;
             continue;
           }
-          if (writing) {
-            edits.set(key, (edits.get(key) ?? 0) + 1);
-            consecutiveClears = 0;
-          } else consecutiveClears++;
         }
         // 读屏失败、只有截图时，元素类动作一律不执行（契约 §2.1：禁点按、输入）。
         if (obs.screenOnly && SCREEN_ONLY_FORBIDDEN.has(a.primitive)) {
@@ -1010,6 +1011,21 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         const startedAt = deps.now();
         const result = await deps.gateway.execute(auth.ticket!, req.event_id);
         if (result.outcomeUnknown) {
+          const recoverableEdit = task.trigger !== "submission" &&
+            (a.primitive === "act.input" || a.primitive === "act.clear_input");
+          if (recoverableEdit) {
+            const field = obs.elements?.find(e => e.editable && e.focused);
+            const key = editKey(obs, a, field);
+            const reason = "输入动作回执未确认。先重新读取当前页面，不要再次输入或清空相同内容，请改用页面现有结果或其他入口。";
+            blockedEdits.add(key);
+            // 输入框编辑是可恢复的本地动作。保留失败原因，但不把它升级为整条
+            // 运行的 outcome_unknown，否则后续只能停机，无法利用已变化的页面继续。
+            rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
+              payload: actionOutcome({ ...result, ok: false, outcomeUnknown: false, error: reason, errorCode: result.errorCode ?? "input_unconfirmed_recoverable" }, false, deps.now() - startedAt) });
+            feedback = reason;
+            editWarnings++;
+            continue;
+          }
           const reason = commitKey ? "提交结果未确认，请先核对手机，避免重复提交"
             : result.error || "设备动作结果未知，请先核对手机";
           // 必须先持久化回执。下一次读屏也可能因断线失败。
@@ -1088,13 +1104,19 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           return frame;
         };
         if (writing) {
-          const confirmed = await verifyEdit(deps, obs, a, sleep, readAfter);
+          const confirmed = await verifyEdit(deps, obs, a, sleep, readAfter, result.observation);
           if (!confirmed) {
-            const unknown = { ...result, ok: false, outcomeUnknown: true, errorCode: "input_unconfirmed",
-              error: "未能核对同一输入框的内容，请检查手机后再继续" };
+            const field = obs.elements?.find(e => e.editable && e.focused);
+            const key = editKey(obs, a, field);
+            const reason = "输入动作回执未确认。先重新读取当前页面，不要再次输入或清空相同内容，请改用页面现有结果或其他入口。";
+            blockedEdits.add(key);
+            const recoverable = { ...result, ok: false, outcomeUnknown: false, errorCode: "input_unconfirmed_recoverable",
+              error: reason };
             rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
-              payload: { ...actionOutcome(unknown, false, deps.now() - startedAt), post_reads: postReads } });
-            return finish(deps, rec, "fail", UNKNOWN_OUTCOME, null, stats);
+              payload: { ...actionOutcome(recoverable, false, deps.now() - startedAt), post_reads: postReads } });
+            feedback = reason;
+            editWarnings++;
+            continue;
           }
           rawAfter = confirmed;
         } else {
@@ -1107,6 +1129,11 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
             }
           }
           rawAfter = await readAfter(ready);
+        }
+        if (result.ok && (a.primitive === "act.input" || a.primitive === "act.clear_input")) {
+          const field = obs.elements?.find(e => e.editable && e.focused);
+          const key = editKey(obs, a, field);
+          edits.set(key, (edits.get(key) ?? 0) + 1);
         }
         // 只重读，不重发。切页中间可能短暂出现漏拦提示，不能让后续画面将其抹掉。
         const observedTexts = new Set(rawAfter.texts);
@@ -1485,7 +1512,8 @@ async function verifyEdit(
   before: Observation,
   action: PlannedAction,
   sleep: (ms: number) => Promise<void>,
-  readAfter: () => Promise<Observation>,
+  readAfter: (ready?: Observation) => Promise<Observation>,
+  ready?: Observation,
 ): Promise<Observation | null> {
   const typed = action.primitive === "act.clear_input" ? "" : String(action.args.text ?? "");
   const focused = (o: Observation) => o.elements?.filter((e) => e.focused && e.editable && e.enabled !== false) ?? [];
@@ -1495,32 +1523,46 @@ async function verifyEdit(
   for (const delay of [0, 180, 320]) {
     if (delay) await sleep(Math.min(delay, deps.settleMs ?? delay));
     if (deps.signal?.aborted) return null;
-    const current = await readAfter().catch(() => null);
+    // 执行器可能已经在同一个条件等待里拿到了新帧。优先使用这帧，避免
+    // 仅因再次读屏时机落在过渡动画中而把已完成的输入判成未知。
+    const current = ready ?? await readAfter().catch(() => null);
+    ready = undefined;
     if (
       !current ||
       isCaptureScreen(current) ||
       current.package !== before.package ||
       current.activity !== before.activity ||
-      current.windowId !== before.windowId ||
       current.popup ||
-      !current.inputFocused ||
       current.composerText === null
     )
       return null;
     const fields = focused(current);
-    const hit = fields[0];
+    const editable = current.elements?.filter((e) => e.editable && e.enabled !== false) ?? [];
+    const hit = field && editable.find((e) =>
+      (field.resourceId && e.resourceId === field.resourceId) ||
+      (!field.resourceId && e.bounds.every((v, i) => v === field.bounds[i])));
     if (
-      fields.length !== previous.length ||
-      (field &&
-        (!hit ||
-          hit.resourceId !== field.resourceId ||
-          (!field.resourceId && !hit.bounds.every((v, i) => v === field.bounds[i]))))
+      (current.inputFocused && fields.length !== previous.length) ||
+      (field && !hit)
     )
       return null;
     if (current.composerText === typed || (typed && current.composerText === (before.composerText ?? "") + typed))
       return current;
   }
   return null;
+}
+
+function editKey(obs: Observation, action: PlannedAction, field?: ScreenElement): string {
+  return JSON.stringify([
+    obs.package,
+    obs.activity ?? "",
+    obs.fingerprint ?? "",
+    obs.windowId ?? null,
+    field?.resourceId ?? "",
+    field?.bounds ?? null,
+    action.primitive,
+    String(action.args["text"] ?? ""),
+  ]);
 }
 
 function submittedSearch(action: PlannedAction, obs: Observation, query: string): boolean {

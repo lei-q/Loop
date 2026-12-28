@@ -1452,8 +1452,40 @@ describe("手机委托的无进展保护", () => {
       const r = await runTask(deps(phone,planner), { runId:"run-edit-"+mode, scope:ACC, deviceId:"dev-1",
         trigger:"user", mode:"execution", taskText:"搜索作者", subgoals:[{id:"s",description:"搜索作者",acceptanceRules:[],accept:()=>false}] });
       assert.equal(r.outcome,"fail");
-      assert.equal(phone.executions,mode === "edit" ? 4 : mode === "unknown" ? 1 : 0);
+      // 清空同一输入框只允许派发一次。第二次规划到相同清空动作时应交回
+      // 规划方换路，不再把重复动作送到设备。
+      assert.equal(phone.executions,mode === "edit" ? 2 : mode === "unknown" ? 1 : 0);
       assert.ok(calls <= 6);
     });
   }
+
+  test("普通输入回执未知时允许换路，且不把运行标成不可恢复", async () => {
+    const phone = new FakePhone();
+    phone.page = "shop";
+    const execute = phone.execute.bind(phone);
+    let firstInput = true;
+    phone.execute = async (primitive, args, target, actionId) => {
+      if (primitive === "act.input" && firstInput) {
+        firstInput = false;
+        phone.executions++;
+        phone.actionIds.push(actionId ?? "");
+        return { ok: false, outcomeUnknown: true, error: "输入结果未确认" };
+      }
+      return execute(primitive, args, target, actionId);
+    };
+    let calls = 0;
+    const planner: Planner = { async next() {
+      calls++;
+      if (!phone.cart.includes("替代入口")) {
+        if (calls === 1) return { kind: "act", action: { primitive: "act.input", channel: "L0", args: { text: "作者" }, target: null, targetKey: null, inverse: null } };
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: { item: "替代入口" }, target: tap("加入购物车"), targetKey: null, inverse: null } };
+      }
+      return { kind: "claim_done", evidence: "已通过替代入口核对" };
+    }};
+    const result = await runTask(deps(phone, planner), { runId: "run-input-recovery", scope: ACC, deviceId: "dev-1",
+      trigger: "user", mode: "execution", taskText: "搜索作者后继续",
+      subgoals: [{ id: "s", description: "搜索作者后继续", acceptanceRules: ["购物车含替代入口"], accept: has("购物车:替代入口") }] });
+    assert.equal(result.outcome, "success", result.reason);
+    assert.equal(phone.executions, 2, "未知输入只派发一次，之后走替代入口");
+  });
 });

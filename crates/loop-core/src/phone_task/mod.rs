@@ -150,6 +150,26 @@ pub struct PhoneTask {
 
 impl PhoneTask {
     pub fn is_read_collection(&self) -> bool {
+        // A read-only collection may be handled by the phone model when no SMA
+        // script matches. Keep the depth checkpoint tied to the task's intent,
+        // instead of tying it to the execution route.
+        if self.mode == "explore" {
+            return true;
+        }
+        let goal = self.goal.split("背景和限制").next().unwrap_or(&self.goal);
+        let full_collection = goal.contains("评论")
+            && ["全部", "所有", "全量", "整个", "完整", "逐条", "抓全", "全都"]
+                .iter()
+                .any(|word| goal.contains(word));
+        let write_action = [
+            "发表评论", "发送评论", "回复评论", "评论区留言", "给评论点赞", "评论用户",
+            "发布", "发帖", "发送", "私信", "点赞", "收藏", "关注",
+        ]
+        .iter()
+        .any(|word| goal.contains(word));
+        if full_collection && !write_action {
+            return true;
+        }
         if self.mode != "sma" {
             return false;
         }
@@ -160,6 +180,23 @@ impl PhoneTask {
         job["allow"].as_array().is_some_and(|a| a.is_empty())
             && job["script"].as_str().and_then(crate::sma::Script::find)
                 .is_some_and(|s| s.is_read_collection() && !s.is_metrics())
+    }
+
+    pub fn is_write_task(&self) -> bool {
+        if self.mode == "sma" {
+            return self
+                .brief
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|data| data["job"]["script"].as_str().map(str::to_owned))
+                .and_then(|id| crate::sma::Script::find(&id))
+                .is_some_and(crate::sma::Script::is_publish);
+        }
+        [
+            "发布", "发帖", "发送", "发表评论", "回复评论", "评论区留言", "点赞", "收藏", "关注", "私信",
+        ]
+        .iter()
+        .any(|word| self.goal.contains(word))
     }
 
     pub fn is_waiting(&self) -> bool {

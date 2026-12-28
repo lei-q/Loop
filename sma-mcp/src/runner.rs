@@ -213,6 +213,12 @@ fn interrupted(code: Option<i32>, connected: bool) -> String {
     )
 }
 
+fn script_failure_detail(dir: &Path) -> Option<String> {
+    let data: Value = serde_json::from_slice(&fs::read(dir.join("failure.json")).ok()?).ok()?;
+    let detail = data["detail"].as_str()?.trim();
+    (!detail.is_empty() && detail.chars().count() <= 160).then(|| detail.to_owned())
+}
+
 fn opinion_result(dir: &Path) -> Result<(String, bool)> {
     let path = dir.join("result.json");
     let error = "只读评论记录缺失或损坏，请核对当前笔记后补读";
@@ -432,6 +438,8 @@ async fn python(
                             bail!("只读采集未识别到有效记录，请核对目标页面后补读缺失内容"),
                         code => {
                             let reason = interrupted(code,connected || dir.join("session").exists());
+                            let reason = script_failure_detail(dir)
+                                .map_or(reason.clone(), |detail| format!("{reason}（{detail}）"));
                             if job.script.is_read_collection() {
                                 bail!("{reason}。核对目标页面后可补读缺失内容")
                             }
