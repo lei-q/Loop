@@ -65,7 +65,7 @@ def run(page, base):
           }
           if(a.op==='watch'){
             if(["bilibili","channels"].includes(a.platform))return window.creatorProbe;
-            if(a.platform==="xhs" && a.profile===1)return {status:"online",identity:"第二个账号",displayName:"小鹿分店"};
+            if(a.platform==="xhs" && a.profile===1)return window.reviewProbe||{status:"online",identity:"第二个账号",displayName:"小鹿分店"};
             if(a.platform==="weibo")return {status:"online",identity:"1234567890",displayName:"微博演示作者"};
             if(!window.actions.includes("open"))return {status:"closed"};
             return window.reads++?{status:"online",identity:"演示账号",displayName:"测试小鹿"}:{status:"expired"};
@@ -75,6 +75,11 @@ def run(page, base):
           else if(a.op==="add")window.weibo={...a,id:"new-web",accountId:"new-web",standalone:true,
             valid:true,health:"online",intervalMin:0,samples:[]};
           window.actions.push(a.op);
+          if(a.op==="correctXhsIdentity"){
+            if(a.id!==window.second.id||a.previous!==window.second.identity||a.identity!==window.reviewProbe.identity)throw Error("wrong review");
+            if(window.reviewFail)throw Error("请刷新创作首页后重新识别");
+            Object.assign(window.second,{health:"online",identity:a.identity});
+          }
           if(a.op==='probe')return {identity:"演示账号"};
           if(a.op==='bind'){window.binding=a;window.linked=true;}
           if(a.op==='separate')window.separated={accountId:a.id,handle:a.handle,standalone:true};
@@ -281,8 +286,38 @@ def run(page, base):
     page.evaluate("""() => {window.second.health="mismatch";window.__mockEmit("loop://changed",null)}""")
     expect(env.locator(".web-card")).to_contain_text("网页待核对")
     env.locator(".web-card").click()
-    expect(row).to_contain_text("独立账号无需与手机一致")
     expect(row).to_contain_text("此环境保存的「第二个账号」")
+    page.evaluate("window.reviewProbe={status:'ambiguous'}")
+    row.get_by_text("核对小红书号",exact=True).click()
+    expect(row.locator(".web-readout")).to_contain_text("多个账号")
+    confirm=row.get_by_text("确认是同一账号，更新小红书号",exact=True)
+    expect(confirm).to_have_count(0)
+    page.evaluate("window.reviewProbe={status:'mismatch',identity:'store2026',displayName:'小鹿分店'}")
+    row.get_by_text("重新识别账号",exact=True).click()
+    expect(row.locator(".web-readout")).to_contain_text("第二个账号")
+    expect(row.locator(".web-readout")).to_contain_text("store2026")
+    for is_light,width in [(True,1000),(False,800)]:
+        page.locator(".loop").evaluate("(el,b)=>el.classList.toggle('light',b)",is_light)
+        page.set_viewport_size(dict(width=width,height=780))
+        confirm.hover()
+        assert row.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+        if os.getenv("LOOP_SCREENSHOTS"):
+            row.screenshot(path=Path(os.environ["LOOP_SCREENSHOTS"])/("review-light.png" if is_light else "review-dark.png"))
+    page.locator(".loop").evaluate("(el,b)=>el.classList.toggle('light',b)",light)
+    page.set_viewport_size(size)
+    row.get_by_text("返回",exact=True).click()
+    assert page.evaluate("window.second.identity")=="第二个账号"
+    row.get_by_text("核对小红书号",exact=True).click()
+    page.evaluate("window.reviewFail=true")
+    confirm.click()
+    expect(row).to_contain_text("请刷新创作首页")
+    assert page.evaluate("window.second.identity")=="第二个账号"
+    page.evaluate("window.reviewFail=false")
+    confirm.click()
+    expect(row).to_contain_text("小红书号已更新为 store2026")
+    expect(row.locator(".web-monitor")).to_contain_text("921")
+    expect(profiles).to_have_value("1")
+    expect(confirm).to_have_count(0)
     page.keyboard.press("Escape")
     page.evaluate("""() => {window.second.health="expired";window.__mockEmit("loop://changed",null)}""")
     expect(env.locator(".web-card")).to_contain_text("登录过期")
@@ -355,7 +390,8 @@ def run(page, base):
     expect(ui.get_by_label("作品链接",exact=True)).to_have_value("https://www.xiaohongshu.com/explore/abc")
     click("确认链接")
     expect(ui.get_by_text("已记录作品链接",exact=False)).to_be_visible()
-    assert page.evaluate("actions")==["open","bind","schedule","collect","check","acknowledge","add","open","add","prepare","fill","resolve","recover","confirmLink"]
+    assert page.evaluate("actions")==["open","bind","schedule","collect","check","acknowledge","add","open",
+        "open","open","correctXhsIdentity","correctXhsIdentity","add","prepare","fill","resolve","recover","confirmLink"]
     page.locator('.rail [data-management]').click()
     switch("App")
     page.locator('.binding-accounts [data-source="browser"]').filter(has_text="演示账号").click()

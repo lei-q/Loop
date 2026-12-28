@@ -244,6 +244,10 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
             detail={!r.held&&r.blocked}
             actions={<>{origin(r.originThread,r.jobId??r.id,r.startedAt??r.plannedAt??undefined)}
               {(r.status==="queued"||r.status==="yielded")&&<button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.holdRun(r.id,!r.held),r.held?"已恢复排队":"已暂停")}>{r.held?"继续":"暂停"}</button>}
+              {r.status!=="running"&&<button className="btn sm" disabled={acting} onClick={()=>{
+                const label=r.blocked?"移除这条受阻记录？":"取消这条排队任务？";
+                if(confirm(label)) void act(()=>loop.cancelRun(r.id),r.blocked?"已移除受阻记录":"已取消任务");
+              }}>{r.blocked?"移除":"取消"}</button>}
               <button className="plain" onClick={()=>r.status==="running"?ctx.trace(r.id):ctx.go({page:"today",focus:"progress",task:{kind:"run",id:r.id}})}>{r.status==="running"?"查看进度":"管理"}</button></>}/>)}
         </TaskGroup>
         <TaskGroup label="分发排期" count={scheduled.length}>

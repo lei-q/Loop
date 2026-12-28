@@ -144,6 +144,7 @@ pub fn run() {
             tauri::async_runtime::spawn(sma_setup::phones::watch(app.handle().clone(), engine.clone()));
             exchange::init(db.with_added_extension("exchange"))?;
             exchange::connect_events(store.clone());
+            app.manage(creative::videos::Queue::open(db.with_added_extension("videos")));
             app.manage(creative::Inboxes::start(
                 db.with_added_extension("feishu.json"),
                 engine.core.clone().context("核心进程未启动")?,
@@ -318,6 +319,7 @@ pub fn run() {
             desktop_voice::desktop_prepare_phone,
             desktop_voice::desktop_stop_listening,
             dispatch::loop_rpc,
+            creative::videos::creative_video,
             creative::creative_items,
             creative::creative_read,
             creative::creative_photo,

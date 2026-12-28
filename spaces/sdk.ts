@@ -224,6 +224,7 @@ export interface SpaceProps {
   creative?: {
     received?: { count:number; open():void };
     readerId?: number;
+    video?<T>(request: {action: string; [key:string]: unknown}): Promise<T>;
     fitReader?(width:number, height:number):void;
     openReader?(id: number): Promise<boolean>;
     closeReader?(): void;

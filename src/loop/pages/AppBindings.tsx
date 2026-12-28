@@ -69,7 +69,7 @@ export function AppBindings({ctx, browserRows, sites, choices, active, visible, 
         onClick={() => choose(id)}>{mark(id)}<span>{nameOf(id)}</span><small>{count}</small></button>)}
     </div>
     {!rows.length ? <p className="dim">{active ? "此 App 暂无绑定账号" : "暂无绑定账号，选择 App 可查看安装状态。"}</p> :
-    <div className="card binding-scroll">
+    <div className="binding-scroll">
       <div className="binding-grid" style={{gridTemplateRows:`auto ${height}px`}}>
         <div>账号 <b>{unique(rows)}</b></div><div>App <b>{apps.length}</b></div><div>登录环境 <b>{phones.length}</b></div>
         <div className="binding-column binding-accounts">
@@ -80,7 +80,7 @@ export function AppBindings({ctx, browserRows, sites, choices, active, visible, 
             const [metric]=sampleMetrics(b?.samples[0]);
             const detail=b?b.standalone?"独立浏览器 · "+(metric?metric.join(" "):b.identity):"浏览器 · 关联 "+b.handle
               :"手机 · "+phoneName(a.phoneId)+(linked?" · 已关联":"");
-            return <button key={a.id} {...trace("id",a.id)} data-source={b?"browser":"phone"} style={{top:y,borderRightColor:palette.get(a.platform)}}
+            return <button key={a.id} {...trace("id",a.id)} data-source={b?"browser":"phone"} style={{top:y}}
               title={[nameOf(a.platform),handle,detail,b&&bindingStatus(b)].filter(Boolean).join(" · ")}
               onClick={()=>b&&!b.standalone?ctx.go({page:"phones",tab:"browser",accountId:b.accountId,focus:b.platform}):ctx.go({page:"acct",id:a.id})}>
               {a.phone?<Avatar a={a.phone} size={30} showPlatform={false}/>:<span className="binding-web"><Icon name="devices" size={18}/></span>}
@@ -91,7 +91,7 @@ export function AppBindings({ctx, browserRows, sites, choices, active, visible, 
         {links(true)}
         <div className="binding-column binding-apps">
           {apps.map(({id, members, y, height:h}) => <button key={id} {...trace("platform",id)}
-            style={{top:y, height:h, borderColor:palette.get(id)}} aria-pressed={active === id}
+            style={{top:y, height:h, backgroundColor:`color-mix(in srgb, ${palette.get(id)} ${active === id ? 24 : 14}%, var(--panel))`}} aria-pressed={active === id}
             title={nameOf(id)} onClick={() => choose(active === id ? undefined : id)}>
             {mark(id)}<span><strong>{nameOf(id)}</strong>
             <small>{unique(members)} 个账号 · {members.length} 条绑定</small></span>

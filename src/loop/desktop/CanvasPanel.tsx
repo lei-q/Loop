@@ -232,7 +232,7 @@ function WorkList({ state: s, act, tab }: Props & { tab: "tasks" | "todo" }) {
         {!list.length && !s.loadingTasks && (
           <div className="desk-empty">
             <Icon name={tasks ? "clock" : "check"} size={29} />
-            <b>{s.stale ? "请刷新重试" : tasks ? "暂无进行中的任务" : "待办已清空"}</b>
+            <b>{s.stale ? "请刷新重试" : tasks ? "暂无进行中的任务" : "暂时没有待办了"}</b>
             {tasks && <span>任务开始后可以在这里查看进度。</span>}
           </div>
         )}

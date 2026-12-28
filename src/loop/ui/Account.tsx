@@ -284,7 +284,7 @@ export function AccountSheet({ ctx, initial = "login", onClose, welcome = false 
   }
   const content = <>{body}{err && <div role="alert" className="down acct-err">{err}</div>}</>;
   if (welcome) return <section className="loop-welcome card" aria-label="Loop 账号">
-    <div className="welcome-brand"><Logo size={32}/>Loop</div>
+    <div className="welcome-brand"><Logo size={32} mood={busy ? "observing" : "idle"}/>Loop</div>
     <h1>{title}</h1>
     {!a?.loggedIn && !challenge && !waitWindow && <p className="dim">{tab === "forgot" ? "用注册时的手机号或邮箱接收验证码。" : "先登录 Loop，再添加社媒账号。官方 AI 按用量扣积分。"}</p>}
     {content}

@@ -34,6 +34,7 @@ type Action =
   | {op:"add";profile:number;platform:string;identity:string;handle:string}
   | {op:"bind";profile:number;account:string;platform:string;identity:string}
   | {op:"associate";id:string;account:string}
+  | {op:"correctXhsIdentity";id:string;previous:string;identity:string}
   | {op:"separate";id:string;handle:string}
   | {op:"unbind"|"analytics"|"read";id:string}
   | {op:"save";id:string;scope:string;metrics:Record<string,string>}

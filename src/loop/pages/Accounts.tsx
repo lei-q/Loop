@@ -194,7 +194,7 @@ function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: C
         {samples>=2 && <div><small>近 7 天趋势</small><FollowerTrend data={a.trend}/></div>}
       </div>}
       <div className="account-collection">
-        <small>{a.followers!=null ? [a.followersAt?"更新于 "+when(a.followersAt):"",samples===1?"近 7 天已有 1 天记录，再记录一天就能看趋势。":""].filter(Boolean).join(" · ")
+        <small>{a.followers!=null ? [a.followersAt?"我在 "+when(a.followersAt)+" 更新了粉丝数":"",samples===1?"近 7 天已有 1 天记录，再记录一天就能看趋势。":""].filter(Boolean).join(" · ")
           : runId?"正在等待读取结果，完成后这里会自动更新。"
           : canRead ? "用手机读取粉丝数和最近 10 条笔记的互动数据。记录两天后就能看趋势。"
           : ctx.browser.data?.sites.some(s=>s.id===a.platform)?"可在浏览器管理中读取平台提供的创作者数据。":"账号已添加，可以先设置运营目标。"}</small>
@@ -243,10 +243,13 @@ function ContentTab({ ctx, d, reload,initial }: { ctx: Ctx; d: AccountDetail; re
   const drafts=d.contents.filter(c=>c.status==="draft"&&!linked(c.id)&&!reviews(ctx,a.id).some(x=>x.context?.content_id===c.id));
   const results=d.contents.filter(c=>["published","failed"].includes(c.status)&&!linked(c.id));
   const upcoming=d.contents.filter(c=>c.status==="scheduled"&&!linked(c.id));
+  const discussed = d.snapshot?.posts.filter(p => p.title?.trim() && p.comments > 0)
+    .sort((a,b) => b.comments - a.comments)[0];
   return (
     <div style={{ display: "grid", gap: 18 }}>
       <div className="card" style={{ padding: "14px 16px" }}>
         <h4 className="h4">最近内容 · 比平时</h4>
+        {discussed && <p>有人在聊《{discussed.title}》了，已有 {discussed.comments} 条评论。</p>}
         <div className="posts">
           <div className="p h"><span>标题</span><span>赞</span><span>藏</span><span>评</span><span>比平时</span></div>
           {(d.snapshot?.posts ?? []).map((p, i) => (

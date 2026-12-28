@@ -87,7 +87,17 @@ fn domain(host: &str, root: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
-async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
+async fn get(url: Url) -> Result<(Url, bool, Vec<u8>)> {
+    let (url, response, mime) = response(url, false).await?;
+    let image = mime.starts_with("image/") || mime.starts_with("application/octet-stream");
+    ensure!(
+        image || mime.starts_with("text/html") || mime.starts_with("application/xhtml+xml"),
+        "unsupported preview"
+    );
+    Ok((url, image, limited(response, image).await?))
+}
+
+async fn response(mut url: Url, video: bool) -> Result<(Url, reqwest::Response, String)> {
     for _ in 0..5 {
         ensure!(
             matches!(url.scheme(), "http" | "https")
@@ -109,11 +119,16 @@ async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
             "private address"
         );
         // The desktop landing page can redirect to a sign-in page with a brand banner.
-        let mobile = ["xhslink.com", "xiaohongshu.com", "xhscdn.com"]
-            .iter()
-            .any(|root| domain(host, root));
+        let mobile = (video
+            && ["douyin.com", "iesdouyin.com"]
+                .iter()
+                .any(|root| domain(host, root)))
+            || ["xhslink.com", "xiaohongshu.com", "xhscdn.com"]
+                .iter()
+                .any(|root| domain(host, root));
         let builder = reqwest::Client::builder();
-        let builder = if url.scheme() == "https"
+        let builder = if !video
+            && url.scheme() == "https"
             && matches!(
                 host,
                 "github.com"
@@ -126,20 +141,30 @@ async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
             builder.no_proxy()
         };
         let client = builder
-            .timeout(Duration::from_secs(9))
+            .timeout(Duration::from_secs(if video {300} else {9}))
             .user_agent(if mobile {
                 "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 Loop/1.0"
+            } else if video {
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Loop/1.0"
             } else { "Loop/1.0 (link preview)" })
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(host, &addrs)
             .build()?;
         let request = client.get(url.clone()).header(
             "Accept",
-            "text/html,image/webp,image/jpeg,image/png,image/gif",
+            if video {
+                "video/*,text/html,*/*"
+            } else {
+                "text/html,image/webp,image/jpeg,image/png,image/gif"
+            },
         );
         let request = if domain(host, "xhscdn.com") {
             request.header("Referer", "https://www.xiaohongshu.com/")
-        } else if domain(host, "hdslb.com") {
+        } else if video && domain(host, "douyinvod.com") {
+            request.header("Referer", "https://www.douyin.com/")
+        } else if domain(host, "hdslb.com")
+            || (video && (domain(host, "bilivideo.com") || host == "api.bilibili.com"))
+        {
             request.header("Referer", "https://www.bilibili.com/")
         } else {
             request
@@ -155,6 +180,9 @@ async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
             )?;
             continue;
         }
+        if video && matches!(response.status().as_u16(), 401 | 403 | 412 | 429 | 451) {
+            anyhow::bail!("restricted")
+        }
         ensure!(response.status().is_success(), "preview unavailable");
         let mime = response
             .headers()
@@ -162,13 +190,7 @@ async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
             .and_then(|s| s.to_str().ok())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let image = mime.starts_with("image/") || mime.starts_with("application/octet-stream");
-        ensure!(
-            image || mime.starts_with("text/html") || mime.starts_with("application/xhtml+xml"),
-            "unsupported preview"
-        );
-        let bytes = limited(response, image).await?;
-        return Ok((url, image, bytes));
+        return Ok((url, response, mime));
     }
     anyhow::bail!("too many redirects")
 }
@@ -518,3 +540,6 @@ mod tests {
         assert!(thumbnail(vec![1, 2, 3]).is_err());
     }
 }
+
+mod video;
+pub(super) use video::save_video;

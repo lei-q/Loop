@@ -1,4 +1,32 @@
-import type { Assigned, TodayView, AccountView } from "./api";
+import type { Assigned, TodayView, AccountView, DraftView } from "./api";
+
+// A pair of snapshots can prove a crossing, but cannot identify a follower.
+export function crossedTenThousand(a: AccountView) {
+  const { followers, delta } = a;
+  return followers != null && delta != null && followers >= 10_000 &&
+    followers - delta >= 0 && followers - delta < 10_000;
+}
+
+// Only count the same question on the same account, from distinct visible names.
+export function repeatedQuestion(replies: DraftView[]) {
+  const groups = new Map<string, { handle: string; text: string; names: Set<string>; count: number }>();
+  for (const reply of replies) {
+    const comment = reply.context?.comment;
+    if (reply.kind !== "reply" || !reply.accountId || reply.context?.needsSource ||
+        typeof comment?.text !== "string" || typeof comment.user !== "string") continue;
+    const text = comment.text.trim(), name = comment.user.trim();
+    if (!name || name === "未知用户" || !/[?？]$/.test(text)) continue;
+    const question = text.normalize("NFKC").replace(/\?+$/, "").trim();
+    if (!question) continue;
+    const key = JSON.stringify([reply.accountId, question]);
+    const group = groups.get(key) ?? { handle: reply.handle, text, names: new Set<string>(), count: 0 };
+    group.names.add(name);
+    group.count++;
+    groups.set(key, group);
+  }
+  const top = [...groups.values()].sort((a,b) => b.names.size - a.names.size)[0];
+  return top && top.names.size >= 3 ? top : undefined;
+}
 
 export function attentionRank(a: AccountView) {
   if (a.status==="bad" || a.status==="paused") return 0;
@@ -13,9 +41,11 @@ export function dailyBrief(data: TodayView, total=data.accounts.length) {
   const hot=accounts.find(a=>a.status==="hot" && !issues.includes(a));
   const growing=accounts.filter(a=>!issues.includes(a) && (a.delta??0)>0)
     .sort((a,b)=>b.delta!-a.delta!)[0];
-  const lead=issues[0] ?? hot ?? growing;
+  const milestone=accounts.find(a=>!issues.includes(a) && crossedTenThousand(a));
+  const lead=issues[0] ?? milestone ?? hot ?? growing;
   const news=issues.length ? (issues[0].statusNote || "需要检查登录与执行状态") :
-    hot ? "互动增长较快，建议先看评论" : growing ? "近 24 小时涨粉 "+growing.delta!.toLocaleString() : "";
+    milestone ? "粉丝到 1 万了，最新 "+milestone.followers!.toLocaleString()+" 位" :
+    hot ? "互动涨得快，去看看评论吧" : growing ? "约 24 小时多了 "+growing.delta!.toLocaleString()+" 位粉丝" : "";
   const count=asks.length+drafts.length;
   const summary=total+" 个账号"+(total>accounts.length?"，其中 "+(total-accounts.length)+" 个仅在浏览器登录":"")+"。";
   const result=[

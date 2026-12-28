@@ -10,7 +10,9 @@ def run(page, url):
     page.set_default_timeout(6000)
     page.goto(url.rstrip("/") + "/?mock&sma=ready")
     loc = page.locator
-    expect(loc(".rt-tip")).to_have_count(2)
+    # The default board no longer adds a second tip for retired comment automation.
+    expect(loc(".rt-tip")).to_have_count(1)
+    expect(loc(".rt-tip")).to_contain_text("账号还没有日常安排")
     assert page.evaluate("!!window.__mockEmit"), "mock host required"
     desk = loc(".daily .desk")
     tabs = loc(".brief-sub .seg button")

@@ -1,8 +1,8 @@
 .bc-space .bc-scope-summary {display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;margin:0 0 10px;}
 .bc-space .bc-target {outline:2px solid var(--mint);outline-offset:-2px;scroll-margin:20px;}
 .bc-space {
-  height:100%; max-width:1640px; margin-inline:auto; overflow:auto; container:broadcast / inline-size;
-  padding:var(--space-head-pad) var(--space-inset) var(--page-bottom);
+  height:100%; overflow:auto; container:broadcast / inline-size;
+  padding-block:var(--space-head-pad) var(--page-bottom);
   font:var(--text-body)/1.5 var(--sans); color:var(--fg); text-align:left; overflow-wrap:anywhere;
 }
 .bc-space :is(h1,h2,p) { margin:0; }
@@ -44,7 +44,7 @@
 
 .bc-actions .bc-personas { white-space:normal; height:auto; padding:5px 10px; background:var(--panel2); }
 .bc-avatar { display:grid; place-items:center; flex:none; width:23px; height:23px; border-radius:50%; overflow:hidden; color:#562912; background:#efb798; font-weight:600; }
-.bc-toolbar { margin:var(--space-1) 0 var(--space-body-gap); border-bottom:1px solid var(--line); }
+.bc-toolbar { margin:var(--space-1) 0 var(--space-body-gap); }
 .bc-tabs { gap:20px; }
 .bc-space .bc-tabs button { position:relative; min-height:var(--control-height-nav); font-size:var(--text-body); }
 .bc-tabs button[aria-pressed=true] { color:var(--fg); font-weight:600; }

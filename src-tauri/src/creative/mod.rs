@@ -4,6 +4,7 @@ mod attachments;
 pub use attachments::*;
 mod history;
 mod translate;
+pub mod videos;
 use cache::Cache;
 mod inboxes;
 pub use inboxes::Inboxes;
@@ -300,6 +301,7 @@ pub async fn creative_translate(
 
 #[tauri::command]
 pub async fn creative_items(
+    videos: tauri::State<'_, videos::Queue>,
     inbox: tauri::State<'_, Inboxes>,
     action: String,
     id: Option<i64>,
@@ -335,6 +337,7 @@ pub async fn creative_items(
                 .await?;
             if remove {
                 cache.remove(id.unwrap());
+                videos.remove(id.unwrap()).map_err(|e| e.to_string())?;
             }
         }
     }

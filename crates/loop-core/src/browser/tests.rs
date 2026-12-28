@@ -58,6 +58,39 @@ fn separate_preserves_samples_and_guards_scheduled_posts() -> Result<()> {
     Ok(())
 }
 #[test]
+fn xhs_correction_requires_a_current_standalone_mismatch_without_pending_work() -> Result<()> {
+    let (s, mut post) = fixture();
+    let b = bindings(&s, "owner")?.remove(0);
+    let correct = || correct_xhs_identity(&s, "owner", &b.id, &b.identity, "new");
+    record_check(&s, "owner", &b, "mismatch", "请核对")?;
+    assert!(correct().is_err()); // linked to phone
+    separate(&s, "owner", &b.id, "网页备注")?;
+    assert!(correct().is_err()); // unknown
+    let old = bindings(&s, "owner")?.remove(0);
+    record_check(&s, "owner", &old, "mismatch", "请核对")?;
+    let duplicate = add_browser_account_in_profile(&s, "owner", "xhs", "new", "另一个", 1)?;
+    assert!(correct().is_err());
+    unbind(&s, "owner", &duplicate)?;
+    assert!(correct_xhs_identity(&s, "owner", &b.id, "stale", "new").is_err());
+    assert!(correct_xhs_identity(&s, "other", &b.id, &b.identity, "new").is_err());
+    post.account_ids = vec![b.id.clone()];
+    queue::schedule(&s, &[queue::CopyRequest {
+        post,
+        planned_at: now_ms() + 60_000,
+        publish_zone: "Asia/Shanghai".into(),
+        fingerprint: "test".into(),
+    }], None)?;
+    assert!(correct().is_err());
+    s.conn().execute("DELETE FROM broadcast_queue", [])?;
+    correct()?;
+    assert!(record_check(&s, "owner", &old, "mismatch", "过期检查").is_err());
+    let updated = bindings(&s, "owner")?.remove(0);
+    assert_eq!(updated.identity, "new");
+    assert_eq!(updated.handle, "网页备注");
+    assert_eq!(updated.health, "online");
+    Ok(())
+}
+#[test]
 fn independent_account_has_no_phone_or_phone_actions() -> Result<()> {
     let s = Store::memory()?;
     let id = add_browser_account(&s, "owner", "weibo", "456", "小蓝")?;

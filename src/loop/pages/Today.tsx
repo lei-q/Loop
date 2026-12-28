@@ -1,6 +1,7 @@
 import {DeviceSignals} from "../ui/DeviceHealth";
 import { RoutineTips } from "../routines/Panel";
-import { dailyBrief, attentionRank } from "../brief";
+import { dailyBrief, attentionRank, repeatedQuestion } from "../brief";
+import { Logo, type LogoMood } from "../ui/Logo";
 import { ReplyRulesEditor } from "../ui/Assigned";
 import { type JobTask } from "../api";
 import { useEffect, useState } from "react";
@@ -35,35 +36,6 @@ function AskShot({ ask }: { ask: AskView }) {
 }
 
 
-type TodayMood = "anxious" | "listening" | "joyful" | "pleased" | "bright";
-
-function moodForToday(data: TodayView, count: number, issues: AccountView[], missed: number) {
-  if (missed || (data.failed24h ?? 0) > 0) return "anxious" as const;
-  if (issues.length) return "listening" as const;
-  if (count) return "listening" as const;
-  if (data.accounts.some(a => a.status === "hot" || (a.delta ?? 0) > 0)) return "joyful" as const;
-  if ((data.done24h ?? 0) > 0) return "pleased" as const;
-  return "bright" as const;
-}
-
-function TodayMoodFace({ mood, day }: { mood: TodayMood; day: number }) {
-  const variant = Math.abs(day) % 3;
-  const eyes = mood === "joyful" || mood === "pleased"
-    ? variant === 1 ? <><path d="M8 18q4 5 8 0"/><path d="M36 18q4 5 8 0"/></>
-      : <><path d="M8 17q4-5 8 0"/><path d="M36 17q4-5 8 0"/></>
-    : <><circle cx="12" cy="17" r={mood === "anxious" ? 4.8 : 3.8}/><circle cx="40" cy="17" r={mood === "anxious" ? 4.8 : 3.8}/></>;
-  const brows = mood === "anxious" ? <><path d="m6 8 13 3"/><path d="m46 8-13 3"/></>
-
-    : <><path d="m7 9 11-1"/><path d="m33 8 11 1"/></>;
-  const mouth = mood === "anxious" ? <path d="M19 34q7-6 14 0"/>
-    : mood === "listening" ? <ellipse cx="26" cy="33" rx={variant === 2 ? 5 : 3.5} ry={variant === 2 ? 6 : 4}/>
-    : <path d="M18 31q8 9 16 0"/>;
-  return <svg className={`today-mood today-mood-${mood}`} viewBox="0 0 52 44" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" role="img" aria-label={`Loop 今天是${mood === "anxious" ? "担心" : mood === "listening" ? "倾听" : mood === "joyful" ? "开心" : mood === "pleased" ? "满意" : "有好主意"}的表情`}>
-    {mood === "bright" && <><path d="M26 2v5M7 12l4 3M45 12l-4 3" stroke="var(--mint)"/></>}
-    {brows}{eyes}{mouth}
-    {mood === "anxious" && variant === 2 && <path d="M46 26q3 4 0 8" stroke="var(--blue)"/>}
-  </svg>;
-}
 
 type ReviewMode = "on-demand" | "daily" | "issues" | "silent";
 function OperationsReview({ ctx, data, records, brief, mode, setMode }: {
@@ -392,7 +364,7 @@ function Roster({ctx,accounts}:{ctx:Ctx;accounts:AccountView[]}) {
 }
 
 import { CycleCard, desktop } from "../ui/CycleCard";
-export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:number;records:boolean}) {
+export function Today({ctx,data,tick,records,mood}:{ctx:Ctx;data:TodayView|null;tick:number;records:boolean;mood?:LogoMood}) {
   const [mode, setMode] = useState<ReviewMode>(() => {
     const saved = localStorage.getItem("loop.review-mode");
     return saved === "daily" || saved === "issues" || saved === "silent" ? saved : "on-demand";
@@ -405,13 +377,13 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
   const hasAccounts = ctx.identities.length > 0;
   const webWork = ctx.browser.data?.work?.filter(liveWork) ?? [];
   const webPending = webWork.filter(w=>["waiting","held","paused"].includes(w.state)).length;
+  const pending = count + webPending;
   const clear = !records && !count && hasAccounts && !webWork.length;
   const alert = !!data.failed24h || issues.length > 0;
   const showReview = (data.accounts.length>0 || !!data.done24h || !!data.failed24h || !!count) && mode !== "silent" && (mode !== "issues" || alert);
-  const highlightFailures = !count && !issues.length && !missed && showReview && !!data.failed24h;
+  const highlightFailures = !pending && !issues.length && !missed && showReview && !!data.failed24h;
   const review = showReview && <OperationsReview ctx={ctx} data={data} records={records} brief={brief} mode={mode} setMode={setMode}/>;
-  const mood=moodForToday(data,count,issues,missed);
-  const day=Math.floor(new Date(data.updatedAt).setHours(0,0,0,0)/86400000);
+  const face = alert || missed || ctx.browser.error ? "concerned" : !pending && (lead || data.done24h) ? "happy" : "calm";
   const asks=[...data.asks].sort((a,b)=>Number(human.includes(b.kind))-Number(human.includes(a.kind)));
   const actions={...desktop(ctx),grouped:true};
   const card=(id:string)=>{
@@ -419,6 +391,7 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
     return w?<CycleCard w={w} actions={actions}/>:null;
   };
   const replies=data.drafts.filter(d=>d.kind==="reply");
+  const question=repeatedQuestion(replies);
   const entries=[...asks.map(a=>({id:a.id,owner:a.accountId,row:card(a.id)??<AskRow ctx={ctx} ask={a}/> })),
     ...data.drafts.filter(d=>d.kind!=="reply").map(d=>({id:d.id,owner:d.accountId,row:card(d.id)??<DraftRow ctx={ctx} d={d}/> }))];
   const groups=new Map<string,typeof entries>();
@@ -430,20 +403,22 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
   return <div className="page daily">
     <header>
       <div className="today-title-line">
-        <TodayMoodFace mood={mood} day={day}/>
+        <Logo size={36} mood={mood} face={face}/>
         <div className="today-brief">
-          <h1 className="lead" aria-live="polite">{count ? <><span>{count} 件事</span>需要你决定</>
-            : issues.length ? "先检查异常账号" : missed ? "有排期未执行" : !ctx.identities.length ? "欢迎使用 Loop"
-            : highlightFailures ? `过去 24 小时有 ${data.failed24h} 项执行失败` : "待办已清空"}</h1>
+          <h1 className="lead" aria-live="polite">{pending ? <>有 <span>{pending} 件事</span>想请你看看</>
+            : issues.length ? "先检查异常账号" : missed ? "有排期未执行"
+            : highlightFailures ? `过去 24 小时有 ${data.failed24h} 项执行失败`
+            : ctx.browser.error ? "浏览器状态待核对" : !ctx.identities.length ? "欢迎，今天想做点什么？"
+            : webWork.some(w=>w.state==="running") ? "网页任务还在进行" : webWork.length ? "网页任务正在排队" : "暂时没有待办了"}</h1>
           {highlightFailures && <span>待办已清空</span>}
           {hasAccounts && <span>{summary}</span>}
-          {lead && <button className="plain" onClick={()=>ctx.go({page:"acct",id:lead.id})}>{lead.handle} {news}</button>}
+          {lead && <button className={issues.length ? "plain" : "plain good-news"} onClick={()=>ctx.go({page:"acct",id:lead.id})}>{lead.handle} {news}</button>}
           {hasAccounts && !showReview && result && <span>过去 24 小时{result}</span>}
         </div>
       </div>
       <div className="op-heading brief-sub">
         <div className="seg">
-          <button className={records ? "" : "on"} aria-pressed={!records} onClick={()=>ctx.go({page:"today",focus:"participate"})}>待办 · {count+webPending}</button>
+          <button className={records ? "" : "on"} aria-pressed={!records} onClick={()=>ctx.go({page:"today",focus:"participate"})}>待办 · {pending}</button>
           <button className={records ? "on" : ""} aria-pressed={records} onClick={progress}>任务与记录</button>
         </div>
         {!records && !!missed && <button className="btn sm" onClick={progress}>{missed} 条分发排期未执行 · 查看原因</button>}
@@ -483,6 +458,7 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
       })}
       {replies.length>0 && <div className="card inbox account-work reply-flow">
         <div className="work-head"><b>{replies.length} 条回复等你确认</b><span className="sp"/><small>回车发送并跳到下一条 · Shift + 回车换行</small></div>
+        {question && <p className="reply-question">{question.handle} 有 {question.count} 条待回评论在问同一个问题「{question.text}」</p>}
         {replies.map((d,i)=><div key={d.id} data-row={d.id} tabIndex={-1}
           id={!groups.has(d.accountId)&&replies.findIndex(r=>r.accountId===d.accountId)===i?"todo-"+d.accountId:undefined}>
           <DraftRow ctx={ctx} d={d}/></div>)}

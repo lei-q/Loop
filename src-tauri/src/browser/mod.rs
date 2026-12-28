@@ -356,6 +356,11 @@ pub enum Action {
         id: String,
         account: String,
     },
+    CorrectXhsIdentity {
+        id: String,
+        previous: String,
+        identity: String,
+    },
     Separate {
         id: String,
         handle: String,
@@ -761,9 +766,11 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         | Add { platform, .. }
         | Probe { platform, .. }
         | Bind { platform, .. } => platform,
-        Associate { id, .. } | Analytics { id } | Read { id } | Save { id, .. } => {
-            &binding(id)?.platform
-        }
+        CorrectXhsIdentity { id, .. }
+        | Associate { id, .. }
+        | Analytics { id }
+        | Read { id }
+        | Save { id, .. } => &binding(id)?.platform,
         Prepare { .. } | Fill { .. } | Resolve { .. } => &job.as_ref().unwrap().platform,
         _ => unreachable!(),
     };
@@ -787,9 +794,11 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
             ensure!(*profile <= next, "登录环境已变化，请重新选择");
             *profile
         }
-        Associate { id, .. } | Analytics { id } | Read { id } | Save { id, .. } => {
-            binding(id)?.profile
-        }
+        CorrectXhsIdentity { id, .. }
+        | Associate { id, .. }
+        | Analytics { id }
+        | Read { id }
+        | Save { id, .. } => binding(id)?.profile,
         Prepare { .. } | Fill { .. } | Resolve { .. } => {
             let id = job
                 .as_ref()
@@ -831,24 +840,52 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         let bound = bindings
             .iter()
             .find(|x| x.platform == site.id && x.profile == profile);
-        let data = inspect_login(
-            browser,
-            site,
-            bound.map(|x| x.identity.as_str()).unwrap_or(""),
-        )
-        .await
-        .unwrap_or_else(|_| json!({"status":"closed"}));
+        // Compare only after resolving all open creator tabs. A conflicting tab
+        // must produce "ambiguous", never a candidate for a change of ID.
+        let review = site.id == "xhs" && bound.is_some_and(|x| x.standalone);
+        let expected = bound.filter(|_| !review).map_or("", |x| x.identity.as_str());
+        let mut data = inspect_login(browser, site, expected)
+            .await
+            .unwrap_or_else(|_| json!({"status":"closed"}));
         ensure!(owner(state) == user, "当前 LOOP 用户已变化");
         if let Some(binding) = bound
             && matches!(data["status"].as_str(), Some("online" | "mismatch"))
         {
-            verify(state, &user, binding, &data)?;
+            if review {
+                let (status, _) = check::record_inspection(state, &user, binding, &data)?;
+                data["status"] = json!(status);
+            } else {
+                verify(state, &user, binding, &data)?;
+            }
         }
         return Ok(data);
     }
     let b = instance(state, &user, site.global, profile, &mut lock).await?;
     match action {
         Open { .. } => b.login(site.id, site.home).await?,
+        CorrectXhsIdentity { id, previous, identity } => {
+            let bound = binding(&id)?;
+            ensure!(
+                site.id == "xhs" && bound.standalone && bound.health == "mismatch"
+                    && bound.identity == previous && !identity.is_empty() && identity != previous,
+                "账号状态已变化，请重新核对小红书号"
+            );
+            // The open tab may be stale. Require the same ID on a fresh home
+            // page in this profile and on the still-open login page.
+            let key = b.background(site.home).await?;
+            let home = inspect_tab(b, site, &key, site.home, "probe", "", Value::Null, true).await;
+            b.close_background(&key).await;
+            let home = home?;
+            require_online(&home)?;
+            let current = inspect_login(b, site, "").await?;
+            require_online(&current)?;
+            ensure!(
+                current["identity"] == identity && home["identity"] == identity,
+                "小红书号已变化或首页未刷新，请刷新创作首页后重新识别"
+            );
+            ensure!(owner(state) == user, "当前 LOOP 用户已变化");
+            db::correct_xhs_identity(store, &user, &id, &previous, &identity)?;
+        }
         Probe { .. } => {
             let bound = bindings
                 .iter()
@@ -1038,6 +1075,7 @@ pub async fn loop_browser(
             | Action::Add { .. }
             | Action::Bind { .. }
             | Action::Associate { .. }
+            | Action::CorrectXhsIdentity { .. }
             | Action::Separate { .. }
             | Action::Unbind { .. }
             | Action::Save { .. }

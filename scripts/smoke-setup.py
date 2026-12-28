@@ -95,7 +95,9 @@ def run(browser, url):
     click("注册账号")
     register()
     page.wait_for_selector(".fr-header")
-    assert page.locator(".fr-header .loop-account-entry").inner_text() == "阿雷"
+    entry = page.locator(".fr-header .loop-account-entry")
+    assert entry.locator(".user-face").get_attribute("aria-label") == "阿雷"
+    assert entry.locator("span:not(.user-face)").inner_text() == "阿雷"
 
     visit("&first&keyError")
     welcome.get_by_text("登录 Loop 账号").wait_for()
@@ -202,7 +204,7 @@ def run(browser, url):
     visit("")
     assert not page.locator(".rail").get_by_text("账单").count()
     page.locator(".rail").get_by_text("设置").click()
-    click("账单与用量")
+    click("账号与用量")
     for tab in ["投入与产出", "AI 用量", "账号与模型", "云手机", "预算与提醒"]:
         click(tab)
         fits()
@@ -210,7 +212,7 @@ def run(browser, url):
         loggedIn:true, username:'test', displayName:'测试', key:'ok', outOfCredits:true
     })""")
     for _ in range(2):
-        click("常用设置")
+        click("个人与界面")
         click("积分不足 · 去充值")
         page.locator(".bill .acct-bal").wait_for()
     click("积分记录")
@@ -287,9 +289,19 @@ def run(browser, url):
         elif name == "设置":
             nav = page.locator(".set-nav")
             assert nav.get_by_text("自动执行与授权", exact=True).count() == 0
-            nav.locator("summary").click()
-            nav.get_by_text("自定义模型", exact=True).click()
-            fits(", .set-main")
+            nav.get_by_text("模型与连接", exact=True).click()
+            page.locator(".set-main").get_by_text("自定义模型", exact=True).wait_for()
+            # The model list has its own scroll area. Its last section must be reachable
+            # without scrolling the window or clipping the settings navigation.
+            settings = page.locator(".set-main")
+            last = settings.locator(".codex-runtime")
+            last.wait_for()
+            last.scroll_into_view_if_needed()
+            assert settings.evaluate("""e => {
+              const box=e.getBoundingClientRect(), end=e.querySelector('.codex-runtime').getBoundingClientRect();
+              return e.scrollWidth<=e.clientWidth+1 && end.bottom<=box.bottom+1 && end.top>=box.top-1;
+            }""")
+            fits()
             click("空闲检查手机流程")
             fits(", .set-main")
         fits()

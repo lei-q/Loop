@@ -16,6 +16,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ago, AiSkill, ComputerTask, onComputerTask, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, PhoneTask, loop, snapshots, Mem, Mention, MessageMeta, MessageView, onErrand, PlanStep, ProjectView, signed, skillTitle, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
+import { chatMood } from "../ui/useLogoMood";
 import { Markdown } from "../ui/Markdown";
 import { Sheet } from "../ui/Sheet";
 import { Dropdown } from "../ui/Dropdown";
@@ -48,10 +49,20 @@ import { AccountLink } from "../ui/AccountLink";
 import { DynamicWidget } from "../ui/DynamicWidget";
 export { docFileName } from "../workspace";
 export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { drawer?: boolean; awaitingApproval?: boolean; review?: ReturnType<typeof useApproval>; ctx: Ctx; data: TodayView | null; tick: number }) {
-  const [sidebar,showSidebar]=useState(()=>!drawer && window.innerWidth>=1090 && localStorage.getItem("loop.files.panel")==="on");
+  const root = useRef<HTMLDivElement>(null);
+  const [sidebar, showSidebar] = useState(false);
+  // An overlay is temporary. Only restore or persist the side-by-side layout.
+  const isOverlay = () => drawer || !root.current ||
+    getComputedStyle(root.current).getPropertyValue("--workspace-overlay").trim() === "1";
+  useLayoutEffect(() => {
+    if (!isOverlay() && localStorage.getItem("loop.files.panel") === "on") showSidebar(true);
+  }, [drawer]);
   const [threadSidebar, setThreadSidebar] = useState(() => drawer || localStorage.getItem("loop.chat.thread-sidebar") !== "off");
   const [contextTab, setContextTab] = useState<"workspace" | "context">(()=>localStorage.getItem("loop.files.tab")==="context"?"context":"workspace");
-  const toggleFiles=(on:boolean)=>{showSidebar(on);if(!drawer && window.innerWidth>=1090)localStorage.setItem("loop.files.panel",on?"on":"off")};
+  const toggleFiles = (on: boolean) => {
+    showSidebar(on);
+    if (!isOverlay()) localStorage.setItem("loop.files.panel", on ? "on" : "off");
+  };
   const toggleThreadSidebar = () => setThreadSidebar(open => {
     const next = !open;
     localStorage.setItem("loop.chat.thread-sidebar", next ? "on" : "off");
@@ -331,10 +342,9 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   }
   const attachments=[...new Set([...(staged.key===draftId?staged.files:[]),...waiting.filter(p=>!saved(p)).flatMap(p=>p.paths||[])])];
   const [preview,showPreview]=useState<Item>();
-  const root=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>showPreview(undefined),[draftId]);
   const dismissOverlay=()=>{
-    if(window.innerWidth<1090 || drawer)toggleFiles(false);
+    if (isOverlay()) showSidebar(false);
   };
   const jumpToItem=(file:Item)=>{
     showPreview(undefined);
@@ -412,8 +422,8 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
     <div ref={root} className={"cv topic-space "+(sidebar?"files-on":"files-off")+(threadSidebar?"":" threads-collapsed")}>
       <div className="cl">
         <div className="lead">
-          <span className="ava"><Logo size={22} /></span>
-          <div className="lead-copy"><div className="t1">Loop</div><div className="t2">你的运营总监</div></div>
+          <span className="ava"><Logo size={22} mood={chatMood(waiting, !!awaitingApproval) ?? "idle"} /></span>
+          <div className="lead-copy"><div className="t1">Loop</div><div className="t2">你的运营搭档</div></div>
           <button className="ibtn thread-sidebar-toggle" aria-label={threadSidebar ? "收起话题侧栏" : "展开话题侧栏"} aria-expanded={threadSidebar} onClick={toggleThreadSidebar}>
             <Icon name={threadSidebar ? "arrowLeft" : "arrowRight"} size={16} />
           </button>
@@ -497,8 +507,8 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
           {taskCards("")}
           {st.context?.evidence && !works.length && <div className="op-block card topic-context"><b>{st.context.title}</b>{st.context.routineAccounts && <p>正在讨论 {st.context.routineAccounts.length} 个账号 · 变更前需逐项核对范围</p>}<p>{st.context.evidence}</p><button className="btn sm" onClick={()=>select("")}>另开话题</button></div>}
           {(sel === TODAY || !sel) && !st.context && !msgs.length && !waiting.length && <div className="chat-welcome">
-            <Logo size={34}/><h2>想交给 Loop 什么事？</h2>
-            <p>{data?.accounts.length ? "可以分析账号、准备帖子，也可以安排每天要做的事。" : "可以先讨论选题、写文案。需要操作手机时再接入账号。"}</p>
+            <Logo size={34}/><h2>今天想一起做点什么？</h2>
+            <p>{data?.accounts.length ? "聊聊下一篇怎么写，或一起看看最近哪篇表现好。" : "给我一句想法，我们一起写成帖子。要用手机时再接入账号。"}</p>
             {need > 0 && <button className="btn sm" onClick={()=>ctx.go({page:"today",focus:"participate"})}>查看 {need} 件待办</button>}
             {!data?.accounts.length && <button className="btn sm" onClick={()=>ctx.go({page:"first"})}>接入账号</button>}
           </div>}
@@ -542,7 +552,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
               </div></div> : null}
             </Fragment>
           ))}
-          {review && <div className="msg a"><span className="who"><Logo size={16}/></span><div className="bb">
+          {review && <div className="msg a"><span className="who"><Logo size={16} mood="waiting"/></span><div className="bb">
             <PlanReview key={review.cur.id} request={review} inline/>
           </div></div>}
           {works.map(w=><details key={w.id} id={"work-"+w.id} className="inline-work" open={!waiting.length && (w.state==="review" || ((!msgs.length || !!st.context) && (w.id===link || works.length===1)))}>
@@ -573,15 +583,17 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
       </div>
 
       {routine&&<RoutineEditor ctx={ctx} initial={routine.draft} rows={routine.rows} done={ids=>recordRoutine({key:draftId,ids,text:routine.draft.text??""})} close={()=>propose(undefined)}/>}
-      {sidebar&&<aside className="cr workspace-panel">
-        <div className="workspace-tabs">
+      {sidebar&&<aside className="cr workspace-panel" aria-label="话题侧栏">
+        <div className="workspace-tabs" role="group" aria-label="侧栏视图">
           <button aria-pressed={contextTab === "workspace"} onClick={() => switchContextTab("workspace")}>话题工作区</button>
           <button aria-pressed={contextTab === "context"} onClick={() => switchContextTab("context")}>记忆与账号动态</button>
           <button className="ibtn ws-close" aria-label="收起侧栏" onClick={() => toggleFiles(false)}><Icon name="close" size={16}/></button>
         </div>
-        {contextTab === "workspace" ? <Workspace ctx={ctx} files={files} works={works} staged={attachments}
-          open={showPreview} focus={id=>{jumpToWork(id);dismissOverlay()}}/>
-          : <ContextPanel accountId={cur?.memoryAccount} ctx={ctx} data={data} tick={`${sel}-${msgs.length}`} />}
+        <div className="workspace-body" key={contextTab}>
+          {contextTab === "workspace" ? <Workspace ctx={ctx} files={files} works={works} staged={attachments}
+            open={showPreview} focus={id=>{jumpToWork(id);dismissOverlay()}}/>
+            : <ContextPanel accountId={cur?.memoryAccount} ctx={ctx} data={data} tick={`${sel}-${msgs.length}`} />}
+        </div>
       </aside>}
       {preview && <WorkspacePreview thread={sel} key={preview.id} file={preview} ctx={ctx} staged={attachments}
         jump={jumpToItem} close={()=>showPreview(undefined)}

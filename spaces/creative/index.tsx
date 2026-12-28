@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Idea, SpaceProps } from "../sdk";
 import { Poster, source, sourceInfo, project, categories } from "./Poster";
 import { Reader, type ReadingCache } from "./Reader";
+import { useVideos } from "./Videos";
 import "./style.css";
 
 const paths = {
@@ -174,6 +175,7 @@ function PlatformFilter({
 }
 
 function Pin({
+  video,
   item,
   platformIcon,
   selected,
@@ -181,6 +183,7 @@ function Pin({
   detail,
   like,
 }: {
+  video?: string;
   item: Idea;
   platformIcon: NonNullable<SpaceProps["creative"]>["platformIcon"];
   selected: boolean;
@@ -213,6 +216,7 @@ function Pin({
           ) : (
             item.note && (title || !item.cover) && item.links.length > 0 && <small>{title || item.links[0]}</small>
           )}
+          {video && <small className="video-caption">{video}</small>}
           {item.pendingCover && <small>正在读取原帖封面…</small>}
           <span className="idea-meta">
             {label === "GitHub" ? (
@@ -274,6 +278,10 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
   const cache = useRef<ReadingCache>(new Map());
   const editing = items.find((i) => i.id === edit);
   const chosen = selected.flatMap((id) => items.filter((i) => i.id === id));
+  const videos = useVideos(api, revision, () => {
+    if (edit === 0 && !draft.trim()) dialog.current?.close();
+    void api.items("list").then(setItems).catch(e=>setError(String(e)));
+  });
   const show = items.filter(
     (i) =>
       (!favorite || i.favorite) &&
@@ -306,7 +314,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [items, favorite, sourceFilter, query, api.readerId]);
+  }, [items, favorite, sourceFilter, query, api.readerId, videos.jobs]);
   const request = useRef(0);
   useEffect(() => {
     const n = ++request.current;
@@ -375,6 +383,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
       setReady(true);
       if (action === "add") reset();
       if (action === "remove") {
+        videos.reload();
         setSelected((old) => old.filter((n) => n !== id));
         if (!rows.some((i) => categories(i).includes(sourceFilter))) setSource("");
       }
@@ -419,6 +428,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
               </label>
             </div>
             <div className="space-actions">
+              <button className="btn" onClick={()=>videos.open()}>视频分析{videos.pending ? " · "+videos.pending : ""}</button>
               {!!api.received?.count && <button className="btn" onClick={api.received.open}>收到的素材 · {api.received.count}</button>}
               <button className="btn" onClick={api.settings}>
                 <Icon name="link" />
@@ -463,6 +473,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
                 <Pin
                   key={i.id}
                   item={i}
+                  video={videos.label(i.id)}
                   platformIcon={api.platformIcon}
                   selected={selected.includes(i.id)}
                   select={() =>
@@ -480,6 +491,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
                 <Icon name="close" />
                 已选 {chosen.length} 条
               </button>
+              <button className="btn" onClick={()=>videos.open(chosen)}>分析视频</button>
               <button className="btn pri" onClick={() => api.discuss(chosen)}>
                 <Icon name="chat" />
                 加入对话
@@ -488,6 +500,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
           )}
         </>
       )}
+      {videos.panel}
       <dialog
         ref={dialog}
         className={reading ? "idea-reading" + (api.readerId ? " native-reader" : "") : ""}
@@ -507,6 +520,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
       >
         {reading ? (
           <Reader key={editing.id} item={editing} api={api} cache={cache.current} note={draft} close={close}>
+            <button className="btn sm" onClick={()=>videos.open([editing])}>视频分析</button>
             <button className="btn sm gh" aria-expanded={notes} onClick={() => setNotes(!notes)}>
               想法与封面
             </button>
@@ -591,6 +605,9 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
               )}
             </>
           )}
+          {!reading && <div className="idea-actions">
+            <button className="btn sm" onClick={()=>videos.open(editing ? [editing] : [])}>{editing ? videos.label(editing.id) ? "查看视频分析" : "关联视频" : "添加本地视频"}</button>
+          </div>}
           <textarea
             aria-label={editing ? "我的想法" : "链接和描述"}
             placeholder={editing ? "写下你觉得有趣的地方…" : "粘贴帖子链接，写下你觉得有趣的地方…"}
@@ -605,7 +622,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
                 className="btn gh"
                 disabled={busy}
                 onClick={() => {
-                  if (confirm("从创意橱窗中移除这条内容？")) act("remove", editing.id, "");
+                  if (confirm(videos.label(editing.id) ? "同时清除这条创意的视频缓存、逐字稿和标记？本地原件和已导出的片段不会删除。" : "从创意橱窗中移除这条内容？")) act("remove", editing.id, "");
                 }}
               >
                 移除

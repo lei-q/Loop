@@ -7,7 +7,7 @@ fn health(data: &Value) -> (&'static str, &'static str) {
         Some("expired") => ("expired", "登录已失效，请重新登录"),
         Some("mismatch") => (
             "mismatch",
-            "当前网页登录与此浏览器环境保存的账号不同，已暂停网页操作。请切回原账号，或另添加浏览器账号",
+            "网页登录标识与保存的账号不同，网页操作已暂停。请在「浏览器」中核对账号",
         ),
         Some("inconsistent") => (
             "unknown",
@@ -33,7 +33,13 @@ pub(super) fn require_online(data: &Value) -> Result<()> {
     );
     Ok(())
 }
-pub(super) fn verify(state: &AppState, user: &str, b: &db::Binding, data: &Value) -> Result<()> {
+/// Login review needs the status for display. Actions must use verify instead.
+pub(super) fn record_inspection(
+    state: &AppState,
+    user: &str,
+    b: &db::Binding,
+    data: &Value,
+) -> Result<(&'static str, &'static str)> {
     ensure!(owner(state) == user, "当前 LOOP 用户已变化");
     // A secondary page may require separate permission or still be redirecting.
     if b.platform == "xhs" && data["homeChecked"] != true {
@@ -58,6 +64,11 @@ pub(super) fn verify(state: &AppState, user: &str, b: &db::Binding, data: &Value
     if b.health != status {
         state.engine.bus.emit("changed", ());
     }
+    Ok((status, why))
+}
+
+pub(super) fn verify(state: &AppState, user: &str, b: &db::Binding, data: &Value) -> Result<()> {
+    let (status, why) = record_inspection(state, user, b, data)?;
     ensure!(status == "online", "{why}");
     require_online(data)
 }

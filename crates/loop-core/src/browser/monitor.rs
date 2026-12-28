@@ -106,8 +106,8 @@ pub fn record_check(s: &Store, owner: &str, b: &Binding, health: &str, detail: &
     let n = s.conn().execute(
         "UPDATE browser_binding SET
  alert=CASE WHEN ?3='online' THEN NULL WHEN health<>?3 OR detail='' THEN ?5 ELSE alert END,
- health=?3,detail=?4,checked_at=?6 WHERE owner=?1 AND id=?2",
-        params![owner, b.id, health, detail, message, now_ms()],
+ health=?3,detail=?4,checked_at=?6 WHERE owner=?1 AND id=?2 AND identity=?7",
+        params![owner, b.id, health, detail, message, now_ms(), b.identity],
     )?;
     ensure!(n == 1, "浏览器绑定已更改");
     Ok(())

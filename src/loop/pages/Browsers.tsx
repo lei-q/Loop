@@ -181,12 +181,14 @@ function SiteDetail({site,ctx,binding:b,enabled,run,initial,profile,onSaved}:{pr
   const name=platformName(platform);
   const sample=b?.samples[0];
   if(!b)return <LoginPanel {...{site,ctx,initial,enabled,run,profile,onSaved}}/>;
+  const reviewXhs=platform==="xhs"&&b.standalone&&b.health==="mismatch";
+  const login=()=>run(async()=>{await browser({op:"open",platform,profile});setMode("login")});
   return <>
     {!mode && <>
     <div className="web-actions">
       <span><b>{b.standalone?b.handle:b.identity}</b><br/>{b.standalone?"独立浏览器账号 · "+b.identity:"关联的手机账号 · "+b.handle}</span>
       {b.valid&&<button className="btn sm" disabled={!enabled} onClick={()=>run(async()=>{await browser({op:"analytics",id:b.id});setMetrics({});setMode("data")})}>读数据</button>}
-      <button className="btn sm" disabled={!enabled} onClick={()=>run(async()=>{await browser({op:"open",platform,profile});setMode("login")})}>打开后台</button>
+      {!reviewXhs&&<button className="btn sm" disabled={!enabled} onClick={login}>打开后台</button>}
       {b.standalone&&available.length>0&&<button className="btn sm" disabled={!enabled} onClick={()=>{setPhoneId("");setMode("associate")}}>关联手机账号</button>}
       {!b.standalone&&<button className="btn sm" onClick={()=>{setSeparateName("");setMode("separate")}}>分为两个账号</button>}
       <button className="btn sm gh" onClick={()=>setMode("remove")}>{b.standalone?"移除":"解绑"}</button>
@@ -194,9 +196,12 @@ function SiteDetail({site,ctx,binding:b,enabled,run,initial,profile,onSaved}:{pr
     {b && <div className="web-monitor">
       <BrowserMetrics binding={b}/>
       <div className="web-actions">
-        <span role={b.alert?"alert":undefined}>{b.health==="mismatch"
+        <span role={b.alert?"alert":undefined}>{reviewXhs
+          ? "官网显示的小红书号与此环境保存的「"+b.identity+"」不同，网页操作已暂停。如果改过小红书号，请核对后更新。"
+          : b.health==="mismatch"
           ? "当前网页登录与此环境保存的「"+b.identity+"」不同，网页操作已暂停。"+(b.standalone?"独立账号无需与手机一致。":"")+"请切回原账号后点「立即检查」，或选择「添加其他账号」。"
           : b.detail||"尚未核验"}{b.checkedAt?" · "+new Date(b.checkedAt).toLocaleString():""}</span>
+        {reviewXhs&&<button className="btn sm pri" disabled={!enabled} onClick={login}>核对小红书号</button>}
         {b.alert && <button className="btn sm" onClick={()=>run(()=>browser({op:"acknowledge",id:b.id,alert:b.alert!}))}>知道了</button>}
         {b.valid && <button className="btn sm" disabled={!enabled} onClick={()=>run(()=>browser({op:"check",id:b.id}))}>立即检查</button>}
       </div>
@@ -222,7 +227,7 @@ function SiteDetail({site,ctx,binding:b,enabled,run,initial,profile,onSaved}:{pr
         {b.intervalMin>0 && <p>下次检查 · {b.nextCheck?new Date(b.nextCheck).toLocaleString():"即将开始"}</p>}
         {b.sampleNote && <p>{b.sampleNote}{b.lastSample?" · 最近成功 "+new Date(b.lastSample).toLocaleString():""}</p>}
       </>}
-      {mode==="login"&&<LoginPanel {...{site,ctx,initial,enabled,run,profile,onSaved}} binding={b}/>}
+      {mode==="login"&&<LoginPanel {...{site,ctx,initial,enabled,run,profile}} binding={b} onSaved={()=>{onSaved();setMode("")}}/>}
       {mode==="associate"&&b.standalone&&<>
         <p>浏览器登录的是 {name} · {b.identity}。确认手机上也是这个账号后再关联，两个来源的采集记录都会保留。</p>
         <label>手机账号<select value={phoneId} onChange={e=>setPhoneId(e.target.value)}>

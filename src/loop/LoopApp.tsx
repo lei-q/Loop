@@ -40,7 +40,8 @@ import { UpdateDialog, useUpdate } from "./ui/Update";
 import { SmaEnvSheet, useSmaEnv } from "./ui/SmaEnv";
 import { AdbSheet, useAdb } from "./ui/Adb";
 import { ApprovalDock, useApproval } from "./ui/Approval";
-import { TopCommandBar } from "./ui/TopCommandBar";
+import { TopCommandBar, useTopActivity } from "./ui/TopCommandBar";
+import { useLogoMood } from "./ui/useLogoMood";
 import { CodexRuntime } from "./ui/CodexRuntime";
 import { Icon, type IconName } from "./ui/icons";
 
@@ -142,7 +143,7 @@ export default function LoopApp() {
   const [trace, setTrace] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("loop-theme") as any) ?? "dark");
-  const [railCompact, setRailCompactState] = useState(() => localStorage.getItem("loop.rail") === "compact");
+  const [railCompact, setRailCompactState] = useState(() => localStorage.getItem("loop.rail") !== "comfortable");
   const [phoneDisplay, setPhoneDisplayState] = useState<"floating" | "embedded">(() => localStorage.getItem("loop.phone-display") === "embedded" ? "embedded" : "floating");
   const floatingPhone = phoneDisplay === "floating" && !!pip;
   const setRailCompact = (compact: boolean) => {
@@ -409,6 +410,8 @@ export default function LoopApp() {
   const fullScreenChat = nav.page === "chat";
   const approval=useApproval(ctx.toast);
   const card=approval?.cur;
+  const activity = useTopActivity(ctx, !!loadError, !setup && !loading);
+  const mood = useLogoMood(today, web.data?.work, activity, Object.values(chat.pending), !!card);
   // On the first turn the host has already assigned a thread id, but the UI
   // only knows the stream key until the reply finishes.
   const stream=card?.preview?.streamKey;
@@ -442,13 +445,13 @@ export default function LoopApp() {
       ) : <>
       <div className="tb" onMouseDown={dragWindow}>
         <div className="tb-start">
-          <Canvas ctx={ctx} approval={card} stale={!!loadError} onActive={setCanvasActive}
+          <Canvas ctx={ctx} mood={mood} approval={card} stale={!!loadError} onActive={setCanvasActive}
             phone={pip} openPhone={showPhone} closePhone={closePip}/>
           <button className="tbb" title="问 Loop" onClick={() => openChatDrawer()}>
             问 Loop <span className="kbd">{navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}K</span>
           </button>
         </div>
-        <TopCommandBar ctx={ctx} stale={!!loadError} />
+        <TopCommandBar ctx={ctx} activity={activity} />
         <div className="tb-tools">
           {taken.filter(id=>id!==teaching).map(id=>remoteControl[id]?
             <button key={id} className="tbb" onClick={()=>ctx.pip(id)}>{phones.find(p=>p.id===id)?.name??id} · {remoteControl[id]}</button>:
@@ -502,7 +505,7 @@ export default function LoopApp() {
           <div className="grow" />
           <FilesButton ctx={ctx} open={sheet?.kind==="files"}/>
           <button className={sheet?.kind==="memory"?"it on":"it"} title="记忆" onClick={()=>ctx.openMemory()}><Icon name="database" size={22}/>记忆</button>
-          <button className={`it ${nav.page === "settings" ? "on" : ""}`} onClick={() => navigate({ page: "settings" },"rail")}><Icon name="settings" size={22} />设置
+          <button className={`it ${nav.page === "settings" ? "on" : ""}`} title="设置" onClick={() => navigate({ page: "settings" },"rail")}><Icon name="settings" size={22} />设置
             {settingsWarning && <span className="rdot" title={settingsWarning} />}
           </button>
         </nav>
@@ -511,7 +514,7 @@ export default function LoopApp() {
         <ViewState.Provider value={routes.current.state}>
         <main className="main" key={routes.current.key}>
           {loadError && <div role="alert" className="load-warning">{today ? "Loop 暂时没有刷新成功，先显示上次结果。" : "Loop 暂时还没拿到今天的结果。"} <button className="btn sm" onClick={refresh}>重试</button><details><summary>查看原因</summary><code>{loadError}</code></details></div>}
-          {nav.page === "today" && <Today ctx={ctx} data={today} tick={tick} records={nav.focus === "progress"} />}
+          {nav.page === "today" && <Today ctx={ctx} mood={mood} data={today} tick={tick} records={nav.focus === "progress"} />}
           {nav.page === view && <Management key={view} view={view} selected={selection} nav={nav} ctx={ctx} tick={tick}/>}
           {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} review={review} awaitingApproval={!!inThread} />}
           {nav.page === "settings" && <Settings ctx={ctx} nav={nav} />}

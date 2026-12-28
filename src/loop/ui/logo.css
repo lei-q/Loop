@@ -1,0 +1,36 @@
+.loop-mark {
+  --signal: var(--mint);
+  flex: none;
+  overflow: visible;
+}
+.loop-mark[data-face="concerned"] { color: var(--amber); }
+.loop-mark[data-mood="waiting"] { --signal: var(--orange); }
+.loop-mark[data-mood="thinking"] { --signal: var(--blue); }
+.loop-mark .mark-dot { fill: var(--signal); }
+.loop-mark .mark-wave { stroke: var(--signal); opacity: 0; }
+.loop-mark > * { transform-origin: 10px 10px; }
+.loop-mark .mark-dot { transform-origin: 10px 5.2px; }
+.loop-mark[data-mood="waiting"] .mark-orbit { transform: rotate(55deg); }
+.loop-mark[data-mood="thinking"] .mark-inner { stroke-dasharray: 12 3.08; }
+.loop-mark[data-mood="completed"] .mark-inner { stroke: var(--signal); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .loop-mark[data-mood="idle"] .mark-outer { animation: mark-breathe 8s ease-in-out infinite; }
+  .loop-mark[data-mood="observing"] .mark-orbit { animation: mark-turn 5s linear infinite; }
+  .loop-mark[data-mood="thinking"] .mark-outer { animation: mark-turn 12s linear infinite reverse; }
+  .loop-mark[data-mood="thinking"] .mark-inner,
+  .loop-mark[data-mood="thinking"] .mark-orbit { animation: mark-turn 2.4s ease-in-out infinite; }
+  .loop-mark[data-mood="waiting"] .mark-dot { animation: mark-tap 3.6s ease-in-out infinite; }
+  .loop-mark[data-mood="opportunity"] .mark-orbit { animation: mark-turn .84s cubic-bezier(.5,0,.2,1); }
+  .loop-mark .mark-wave { animation: mark-wave .65s .55s ease-out; }
+  .loop-mark[data-mood="completed"] .mark-orbit { animation: mark-turn .85s ease-out; }
+  .loop-mark[data-mood="completed"] .mark-inner { animation: mark-close .85s ease-out; }
+}
+@keyframes mark-breathe { 0%, 62%, 100% { opacity: 1; } 81% { transform: scale(.92); opacity: .65; } }
+@keyframes mark-turn { to { transform: rotate(360deg); } }
+@keyframes mark-tap { 0%, 75%, 100% { transform: none; } 86% { transform: translateY(-1px) scale(1.12); } }
+@keyframes mark-wave { from { transform: scale(.6); opacity: .95; } to { transform: scale(1.18); opacity: 0; } }
+@keyframes mark-close {
+  from { stroke-dasharray: 30.16; stroke-dashoffset: 30.16; transform: rotate(-90deg); }
+  to { stroke-dasharray: 30.16; stroke-dashoffset: 0; transform: rotate(-90deg); }
+}

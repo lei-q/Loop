@@ -69,7 +69,7 @@ export function AccountInbox({ctx,detail,content=false}:{ctx:Ctx;detail:AccountD
             <button className="plain" onClick={()=>ctx.openChat({key:"draft:"+d.id,title:"核对原稿",accountId:id,evidence:d.text})}>讨论这份文案</button>
           </article>:<DraftRow ctx={ctx} d={d}/>)}</div>;
       })}
-      {!count&&<p role="status">本账号待办已清空</p>}
+      {!count&&<p role="status">这个账号暂时没有待办了</p>}
     </section>}
   </>;
 }

@@ -12,6 +12,8 @@
 /* Design tokens: UI_SPEC §1–3. Components use these variables only (no hard-coded colours). */
 :root, .loop.dark {
   --bg: #10100F; --panel: #1D1D1B; --panel2: #272724; --panel3: #32322E;
+  --sidebar-bg: color-mix(in srgb, var(--panel) 78%, var(--bg));
+  --sidebar-selected: var(--panel3);
   --line: rgb(245 244 238 / .14); --line2: rgb(245 244 238 / .25);
   --fg: #F5F4EE; --fg2: #CDCCC5; --fg3: #AEADA5; --fg4: #A3A29B;
   /* Text, solid actions and tinted surfaces have independent contrast needs. */
@@ -27,7 +29,7 @@
   --card-radius: 13px; --card-pad: 14px; --layout-gap: 12px;
   --page-top: 24px; --page-bottom: 32px; --page-inline: 28px;
   --space-head-pad: var(--space-3); --space-body-gap: var(--space-3);
-  --space-inset: clamp(var(--space-4), 2.5%, var(--page-inline));
+  --workspace-gutter: var(--space-4);
   --titlebar-height: 44px; --titlebar-padding: var(--space-3);
   --popover-padding: var(--space-4); --popover-gap: 6px;
   --section-gap: 24px; --section-head-gap: 10px; --column-gap: 16px; --row-gap: 12px; --content-gap: 16px; --page-nav-gap: 20px; --sidebar-gap: 32px;
@@ -42,6 +44,8 @@
 }
 .loop.light {
   --bg: #EFEFEA; --panel: #FFFFFF; --panel2: #E8E8E2; --panel3: #E0DFD8;
+  --sidebar-bg: color-mix(in srgb, var(--panel3) 62%, var(--bg));
+  --sidebar-selected: var(--panel);
   --line: rgb(26 25 22 / .14); --line2: rgb(26 25 22 / .26);
   --fg: #1A1916; --fg2: #393933; --fg3: #54544E; --fg4: #5A5A54;
   --orange: #983304; --orange-soft: #FFF0E7;

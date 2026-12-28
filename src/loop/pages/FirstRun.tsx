@@ -121,7 +121,7 @@ function Header({ ctx, step, dragWindow, busy }: {
 }) {
   return <header className="fr-header" onMouseDown={dragWindow}>
     <div className="fr-identity">
-      <h1><Logo size={24}/>首次接入</h1>
+      <h1><Logo size={24} mood={busy ? "observing" : "idle"}/>首次接入</h1>
       <AccountEntry ctx={ctx} />
     </div>
     <ol aria-label="配置进度">{steps.map((s, i) =>

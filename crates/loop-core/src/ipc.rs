@@ -33,6 +33,11 @@ pub enum Command {
         id: String,
         revision: i64,
     },
+    AddVideoIdea {
+        at: i64,
+        title: String,
+        link: Option<String>,
+    },
     SaveIdea {
         key: Option<String>,
         at: i64,
@@ -144,6 +149,34 @@ impl Command {
                 crate::references::remove(store, &id, revision)?;
                 Ok(Value::Null)
             }
+            Self::AddVideoIdea { at, title, link } => {
+                use rusqlite::OptionalExtension;
+                anyhow::ensure!(
+                    (link.is_some() || !title.trim().is_empty()) && title.len() <= 2048,
+                    "视频名称无效"
+                );
+                let conn = store.conn();
+                if let Some(url) = &link {
+                    anyhow::ensure!(
+                        url.len() <= 16384 && url.split_once("://").is_some_and(|(scheme, _)|
+                            scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")),
+                        "视频链接无效"
+                    );
+                    if let Some(id) = conn.query_row(
+                        "SELECT id FROM creative_items WHERE removed=0
+                        AND EXISTS(SELECT 1 FROM json_each(creative_items.links) WHERE value=?)
+                        ORDER BY created_at DESC,id DESC LIMIT 1",
+                        [url], |r| r.get::<_, i64>(0),
+                    ).optional()? {
+                        return Ok(json!(id));
+                    }
+                }
+                conn.execute(
+                    "INSERT INTO creative_items(created_at,links,note) VALUES(?1,?2,?3)",
+                    rusqlite::params![at, serde_json::to_string(link.as_slice())?, title],
+                )?;
+                Ok(json!(conn.last_insert_rowid()))
+            }
             Self::SaveIdea {
                 key,
                 at,
@@ -228,4 +261,33 @@ impl Command {
             )?)),
         }
     }
+}
+
+#[test]
+fn creative_local_video_creates_a_dedicated_card() {
+    let db = Store::memory().unwrap();
+    let add = || Command::AddVideoIdea { at: 100, title: "演示.mp4".into(), link:None }
+        .execute(&db, Path::new(".")).unwrap().as_i64().unwrap();
+    let id = add();
+    assert_ne!(id, add());
+    let item = db.ideas_for(Some(id)).unwrap().pop().unwrap();
+    assert_eq!(item.note, "演示.mp4");
+    assert!(item.links.is_empty() && !item.feishu && !item.pending_cover);
+}
+
+#[test]
+fn creative_video_reuses_existing_active_post() {
+    let db = Store::memory().unwrap();
+    let url = "https://example.org/video";
+    db.save_idea(None,1,&[url.into(),"https://example.org/other".into()],"已有备注").unwrap();
+    let add = || Command::AddVideoIdea { at: 100, title: String::new(), link: Some(url.into()) }
+        .execute(&db, Path::new(".")).unwrap().as_i64().unwrap();
+    let id=add();
+    assert_eq!(db.ideas().unwrap().len(),1);
+    assert_eq!(db.ideas_for(Some(id)).unwrap()[0].note,"已有备注");
+    db.change_idea(id,"remove","").unwrap();
+    let next=add();
+    assert_ne!(id,next);
+    assert_eq!(next,add());
+    assert_eq!(db.ideas().unwrap()[0].links,[url]);
 }

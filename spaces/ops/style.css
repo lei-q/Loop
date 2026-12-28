@@ -43,7 +43,7 @@
 .ops-space .kv b { font-weight: 500; }
 
 .ops-space { display:flex; flex-direction:column; height:100%; padding-bottom:var(--page-bottom); text-align:left; font-variant-numeric:tabular-nums; }
-.ops-body { margin:var(--space-body-gap) var(--space-inset) 0; min-height:0; overflow:auto; }
+.ops-body { margin-top:var(--space-body-gap); min-height:0; overflow:auto; }
 .ops-web { margin-bottom:var(--content-gap); font-size:var(--text-sm) }
 .ops-web header,.ops-web strong,.ops-web button>div { display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap }
 .ops-web header {margin-bottom:10px}
