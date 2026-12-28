@@ -149,6 +149,19 @@ pub struct PhoneTask {
 }
 
 impl PhoneTask {
+    pub fn is_read_collection(&self) -> bool {
+        if self.mode != "sma" {
+            return false;
+        }
+        let Some(data) = self.brief.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()) else {
+            return false;
+        };
+        let job = &data["job"];
+        job["allow"].as_array().is_some_and(|a| a.is_empty())
+            && job["script"].as_str().and_then(crate::sma::Script::find)
+                .is_some_and(|s| s.is_read_collection() && !s.is_metrics())
+    }
+
     pub fn is_waiting(&self) -> bool {
         matches!(self.status.as_str(), "need_you" | "paused") || (self.status == "asking" && self.question.is_some())
     }
@@ -787,6 +800,11 @@ pub fn plain_failure(raw: &str) -> String {
             plain_failure(reason)
         };
     }
+    if let Some(detail) = t.strip_prefix("模型输出无法使用：")
+        && (detail.starts_with("屏幕上找不到「") || detail.starts_with("屏幕上有多个「"))
+    {
+        return format!("{}，未点击。请根据最新画面重新定位", clip(detail, 100));
+    }
     for (prefix, plain) in [
         ("模型输出无法使用", "手机操作模型没能给出下一步操作"),
         ("模型调用失败", "手机操作模型没有响应"),
@@ -1028,6 +1046,7 @@ mod plain_failure_tests {
             "手机操作模型没能给出下一步操作"
         );
         assert_eq!(plain_failure("证据不足"), "证据不足");
+        assert!(plain_failure("subgoal_failed:task：模型输出无法使用：屏幕上找不到「展开 1 条回复」").contains("展开 1 条回复"));
         assert_eq!(
             plain_failure("宿主底线拦截：commit_denied"),
             "这一步要在手机上确认后才能继续"

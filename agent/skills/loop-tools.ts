@@ -55,7 +55,7 @@ const viaLoop: Host = (name, args) => callHost("tool", { name, args });
 const who = z.string().describe("账号：handle（带不带 @ 都行）、id，或用户说的名字");
 
 /** Loop's own tools whose answer is what somebody else wrote: the text on the phone's screen. */
-const OTHERS_WORDS = new Set(["phone_screen"]);
+const OTHERS_WORDS = new Set(["phone_screen", "phone_task_result"]);
 
 /**
  * Tools for one chat turn; `turn` fills up as the model uses them. `name` turns what the model
@@ -78,6 +78,13 @@ interface ScriptDescription {
   label: string;
   kind: string;
   gates: string[];
+}
+
+function needsPhoneReadDepth(goal: string): boolean {
+  const text = goal.split("背景和限制")[0] ?? goal;
+  if (!/评论|comments?\b/i.test(text)) return false;
+  if (!/全部|所有|全量|整个|完整|逐条|抓全|全都|all/i.test(text)) return false;
+  return !/只(?:看|读|记|记录|采集)(?:当前屏|这一屏|主评|一级评论)|不含楼中楼|不展开/.test(text);
 }
 export interface TurnContext {
   completed?: string[];
@@ -469,7 +476,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       },
     }),
     phone_task: tool({
-      description: "一次交办完整手机目标。用户要求打开或读取小红书笔记时，goal 保留用户给的笔记链接路径、标题和作者，去掉分享参数，禁止把链接当搜索词。执行者只看到 goal 和 brief，续办时写清进度和待核验项。一部手机同时执行一件，回复后启动，结果回到本话题。",
+      description: "一次交办完整手机目标。用户要求打开或读取小红书笔记时，goal 保留用户给的笔记链接路径、标题和作者，去掉分享参数，禁止把链接当搜索词。执行者只看到 goal 和 brief，续办时写清进度和待核验项。一部手机同时执行一件，回复后启动，结果回到本话题。长篇只读采集若没有匹配 SMA，必须先向用户询问 standard（约30步）或 deep（约120步），不能自行登记。匹配 SMA 时直接交给 SMA，脚本运行到结束。",
       inputSchema: z.object({
         smaGap,
         goal: z.string().describe("目标、对象、用户指定的关键词、数量、原文和完成条件。未指定数量时不补硬指标"),
@@ -478,6 +485,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         app: z.string().optional().describe("用户指定的目标 App 包名，不确定就用 get_phone 查；当前软件或页面省略，不要套用历史包名"),
         brief: z.string().optional().describe("定位线索、禁令、偏好、已核实进度和待核实项。区分估算和用户要求"),
         step: z.number().int().optional().describe("这件事是工作单的第几步：填了，手机引擎会知道自己是第几步、前面几步办成了什么，任务结束时这一步自己标好"),
+        executionDepth: z.enum(["standard", "deep"]).optional().describe("仅在用户明确选择执行深度后填写。standard 为约 30 步，deep 为约 120 步。长篇只读采集没有匹配 SMA 时必须先问用户，不能自行选择"),
         explore: z.boolean().optional().describe("摸索：只读地把这类事在 App 里怎么走摸一遍（不付款、不提交、不发送），返回现场观察。用户要实际执行时直接办。"),
         research: z.boolean().optional().describe("兼容旧参数。需要教程时在对话中先读取网页搜索技能，核对后把操作线索交给手机。"),
       }),
@@ -488,8 +496,16 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (target === undefined && !args.step && ungroundedPlatform(latest, app ?? undefined)) return mismatch;
         const check = await beforeNative(app, args.smaGap);
         if (check) return check;
+        if (needsPhoneReadDepth(args.goal) && !sma?.ready && !args.executionDepth) {
+          return {
+            error: "这项任务需要手机模型连续读取较多页面。请先向用户询问执行深度，选项为：标准（约 30 步）或深度（约 120 步）。用户选择前不要登记任务，也不要自行重试。",
+            code: "DEPTH_REQUIRED",
+            options: ["standard", "deep"],
+          };
+        }
         const task = { goal: args.goal, phone: args.phone, account: args.account, app: args.app,
-          brief: args.brief, step: args.step, explore: args.explore, research: args.research };
+          brief: args.brief, step: args.step, executionDepth: args.executionDepth,
+          explore: args.explore, research: args.research };
         // 仅启动和前台单次手势是自足的指令，不让改写引入额外导航或丢失次数。
         // 工作单与探索仍使用模型拆出的步骤；quote 满 200 字时可能已被截断。
         if (!args.step && !args.explore && latest.length < 200 && !latest.includes("（附件：")) {
@@ -507,6 +523,11 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         turn.reports = true;
         return r;
       },
+    }),
+    phone_task_result: tool({
+      description: "分页读取本话题已结束的手机任务原始结果，不操作手机。id 填原回执的 errandId。预览截断时从 nextOffset 继续，直到返回 null。失败任务只作部分证据。",
+      inputSchema: z.object({ id: z.string(), offset: z.number().int().nonnegative().optional() }),
+      execute: (args) => run("phone_task_result", { ...args, _thread: ctx.threadId ?? null }, "读取原任务结果"),
     }),
     phone_task_stop: tool({
       description: "让这个话题里一件正在做的手机任务停下（id 是 phone_task 返回的 errandId）。用户说「停」「算了」「别做了」时用。",

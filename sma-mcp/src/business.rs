@@ -53,6 +53,11 @@ pub(crate) fn host_only(flow: &str, key: &str) -> bool {
 pub fn validate(job: &Request) -> Result<()> {
     let spec = job.script.spec();
     let p = serde_json::to_value(&job.params)?;
+    if job.script.is_read_collection() {
+        for key in ["like_action_prob", "follow_action_prob", "collect_action_prob", "comment_action_prob"] {
+            ensure!(p.get(key).is_none_or(|n| n.as_f64() == Some(0.)), "只读采集不允许互动：{key}");
+        }
+    }
     let present = |k: &str| {
         p.get(k)
             .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()))
@@ -318,8 +323,67 @@ pub fn snapshot(job: &Request, data: &Value) -> Result<loop_core::stats::Snapsho
     })
 }
 
+/// The analysis is optional. Only the rows themselves are evidence of collection.
+pub fn opinion(records: &[Value]) -> Result<(String, bool)> {
+    use std::fmt::Write;
+    let error = "只读采集未返回可核对的评论原文，请核对当前笔记后补读";
+    let [report] = records else { anyhow::bail!(error) };
+    ensure!(report["flow"] == "XHSPublicOpinion", "{error}");
+    let rows = report["comments"].as_array().context(error)?;
+    ensure!(!rows.is_empty(), "{error}");
+    let mut seen = std::collections::HashSet::new();
+    let mut replies = 0;
+    let mut lines = String::new();
+    let mut truncated = false;
+    for (i, row) in rows.iter().enumerate() {
+        let field = |key: &str| row[key].as_str().filter(|s| !s.trim().is_empty()).context(error);
+        let author = field("author")?;
+        let text = field("text")?;
+        let reply = row["reply"].as_bool().context(error)?;
+        let screen = row["screen"].as_u64().filter(|n| *n > 0).context(error)?;
+        let meta = row["meta"].as_str().unwrap_or_default();
+        ensure!(seen.insert((author, text, reply, meta)), "{error}");
+        replies += usize::from(reply);
+        truncated |= text.ends_with("完整回答") || text.ends_with("…展开");
+        let kind = if reply { "回复" } else { "主评" };
+        let owner = if row["owner"] == true { "·作者" } else { "" };
+        let liked = if row["owner_liked"] == true { "·作者赞过" } else { "" };
+        let likes = field("likes").unwrap_or("未显示");
+        writeln!(lines, "{}. 第{screen}屏 {kind}{owner}{liked} {author}（{meta}，赞{likes}）{text}", i + 1)?;
+    }
+    let total = report["total"].as_u64();
+    let start = report["start"] == true;
+    let bottom = report["bottom"] == true;
+    let partial = !start || !bottom || report["gaps"] != false || truncated
+        || total != Some(rows.len() as u64);
+    let mut summary = format!(
+        "小红书评论原文 {} 条（主评 {}，回复 {}），页面总数 {}。{}。{}，{}。\n",
+        rows.len(), rows.len() - replies, replies,
+        total.map_or_else(|| "未显示".into(), |n| n.to_string()),
+        if partial { "部分采集，不能作为全量" } else { "已从头到底，条数与页面一致" },
+        if start { "已见开头" } else { "未见开头" },
+        report["stop"].as_str().unwrap_or("停止原因未知"),
+    );
+    if report["gaps"] == true {
+        summary.push_str("存在未展开的内容、无法识别的行或相邻屏之间的缺口。\n");
+    }
+    if truncated {
+        summary.push_str("部分行仅显示片段，未取得全文。\n");
+    }
+    if let Some(analysis) = report["analysis"].as_str().filter(|s| !s.trim().is_empty()) {
+        writeln!(summary, "分析（输入 {} 条）\n{analysis}", report["analyzed"].as_u64().unwrap_or(0))?;
+    } else {
+        summary.push_str("脚本未生成分析，可直接依据下列原文分析。\n");
+    }
+    summary.push_str(&lines);
+    Ok((summary, partial))
+}
+
 pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
     let spec = job.script.spec();
+    if spec.flow == "XHSPublicOpinion" {
+        return opinion(records).map(|r| r.0);
+    }
     let p = serde_json::to_value(&job.params)?;
     let record = records.first().context(error.to_owned())?;
     let populated = |row: &Value, k: &str| row[k].as_str().is_some_and(|s| !s.trim().is_empty());
@@ -417,7 +481,8 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
         spec.kind.as_str(),
         "collect" | "analysis" | "question" | "lead"
     ) {
-        for row in records.iter().take(10) {
+        let collection = job.script.is_read_collection();
+        for row in records.iter().take(if collection { records.len() } else { 10 }) {
             let fields = [
                 "title",
                 "topic",
@@ -439,7 +504,17 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
                 .collect::<Vec<_>>()
                 .join(" · ");
             summary.push('\n');
-            summary.extend(line.chars().take(500));
+            if collection {
+                summary.push_str(&line);
+                if let Some(url) = row["source_url"].as_str().and_then(|url| url.split(['?', '#']).next())
+                    .filter(|url| valid_link(&spec.platform, url))
+                {
+                    summary.push_str(" · ");
+                    summary.push_str(url);
+                }
+            } else {
+                summary.extend(line.chars().take(500));
+            }
         }
     }
     if spec.flow == "XHSNurturing" {

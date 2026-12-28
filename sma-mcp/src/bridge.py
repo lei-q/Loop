@@ -1,4 +1,4 @@
-"""由宿主以内嵌 -I -c 启动。仅接受宿主校验过的源码和参数，不执行脚本的 CLI 入口。"""
+"""由宿主在隔离目录内以 -I 启动。仅接受宿主校验过的源码和参数，不执行脚本的 CLI 入口。"""
 import json
 from pathlib import Path
 import sys
@@ -258,7 +258,7 @@ class Evidence:
         if isinstance(result, str):
             self.events.append(result)
 
-    def attach(self, driver):
+    def attach(self, driver, checkpoint=False):
         driver.report = self
         # SMA 1.5 drops non-display fields (action/result) on flush. Capture
         # exactly what the business flow submitted before that projection.
@@ -268,6 +268,10 @@ class Evidence:
         def capture(**row):
             add(**row)
             self.rows.append({k: v for k, v in row.items() if isinstance(v, (str, bool, int, float))})
+            if checkpoint:
+                temp = Path('collection.tmp')
+                temp.write_text(json.dumps({'records': self.rows}, ensure_ascii=False), encoding='utf-8')
+                temp.replace('collection.json')
         report.add = capture
 
     def verify(self, spec, flow, params):
@@ -406,11 +410,15 @@ def run_business(mod, driver, job):
     spec = job['spec']
     params = business_params(spec, job['params'])
     events = Evidence()
-    events.attach(driver)
+    events.attach(driver, job.get('checkpoint', False))
     driver._locator.healing = None
     # Album lifecycle belongs to the host. No global media cleanup or retries.
     mod.cleanup_media_files = lambda *args, **kwargs: None
     flow = getattr(mod, spec['flow'])(driver=driver, job_id=job['id'], account_id=job['account'], **params)
+    if spec['flow'] == 'XHSPublicOpinion':
+        # This adapter checkpoints the original rows before calling the model.
+        run_opinion(flow)
+        return
     followers = None
     if spec['flow'] == 'XHSMetricsTsdbScraper':
         mod.tsdb.write_user_info = lambda **kwargs: False
@@ -606,7 +614,7 @@ def failure_code(exc):
     message = str(exc)
     if any(word in message for word in ('未登录', '验证码', '风控', '安全验证')):
         return 20
-    if message in ('business result unconfirmed', 'no business record'):
+    if message in ('business result unconfirmed', 'no business record', 'no comment rows'):
         return 22
     if message in ('device mismatch', 'unexpected foreground app', 'foreground changed', 'app changed'):
         return 23

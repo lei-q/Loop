@@ -67,11 +67,11 @@ pub struct ModelGateway {
     pub token: String,
     /// Independently selected SMA model ids. The local gateway chooses the
     /// text or vision target from the request payload.
-    #[serde(default)]
+    #[serde(default, alias = "textModel")]
     pub text_model: String,
-    #[serde(default)]
+    #[serde(default, alias = "visionModel")]
     pub vision_model: String,
-    #[serde(default)]
+    #[serde(default, alias = "imageModel")]
     pub image_model: String,
     /// Compatibility with the pre-split gateway payload.
     #[serde(default)]
@@ -208,17 +208,34 @@ fn interrupted(code: Option<i32>, connected: bool) -> String {
         _ => "脚本异常退出，具体原因未知",
     };
     format!(
-        "SMA 执行中断（{stage}，退出码 {}）：{reason}。结果未确认，请先核实，不要重复提交",
+        "SMA 执行中断（{stage}，退出码 {}）：{reason}",
         code.map_or_else(|| "未知".into(), |n| n.to_string())
     )
 }
 
+fn opinion_result(dir: &Path) -> Result<(String, bool)> {
+    let path = dir.join("result.json");
+    let error = "只读评论记录缺失或损坏，请核对当前笔记后补读";
+    ensure!(path.metadata().is_ok_and(|m| m.is_file() && m.len() < 4 * 1024 * 1024), "{error}");
+    let data: Value = serde_json::from_slice(&fs::read(path)?).context(error)?;
+    sma_mcp::business::opinion(data["records"].as_array().context(error)?)
+}
+
 fn result(job: &Request, dir: &Path) -> Result<String> {
     let path = dir.join("result.json");
-    let unconfirmed = "SMA 没有返回匹配的业务记录，结果未确认，请先核实，不要重复执行";
+    if job.script.spec().flow == "XHSPublicOpinion" {
+        return opinion_result(dir).map(|r| r.0);
+    }
+    let collection = job.script.is_read_collection();
+    let unconfirmed = if collection {
+        "只读采集未返回有效记录，核对目标页面后可补读缺失内容"
+    } else {
+        "SMA 没有返回匹配的业务记录，结果未确认，请先核实，不要重复执行"
+    };
+    let limit = if collection { 4 * 1024 * 1024 } else { 128 * 1024 };
     ensure!(
         path.metadata()
-            .is_ok_and(|m| m.is_file() && m.len() < 128 * 1024),
+            .is_ok_and(|m| m.is_file() && m.len() < limit),
         "{unconfirmed}"
     );
     let data: Value = serde_json::from_slice(&fs::read(path)?).context(unconfirmed)?;
@@ -310,7 +327,8 @@ async fn python(
     if !reuse {
         progress("手机缺少辅助操作组件，正在自动安装 UiAutomator2");
     }
-    let payload = json!({"id":loop_core::runlog::new_id("sma"),"serial":serial,"url":server.url,"systemPort":port,"reuseServer":reuse,"script":job.script,"source":source,"params":job.params,"account":job.account,"spec":job.script.spec(),"expectedHandle":job.expected_handle});
+    let payload = json!({"id":loop_core::runlog::new_id("sma"),"serial":serial,"url":server.url,"systemPort":port,"reuseServer":reuse,"script":job.script,"source":source,"params":job.params,"account":job.account,"spec":job.script.spec(),"expectedHandle":job.expected_handle,
+        "checkpoint":job.script.is_read_collection() && !job.script.is_metrics()});
     let config = dir.join("local.json");
     let gateway_root = gateway
         .map(|g| g.url.trim_end_matches('/').strip_suffix("/v1").unwrap_or(g.url.trim_end_matches('/')))
@@ -352,7 +370,9 @@ async fn python(
             .map(Path::to_owned)
             .chain(std::env::split_paths(&paths)),
     )?;
-    cmd.args(["-I", "-c", include_str!("bridge.py")])
+    // Keep the combined bridge out of Windows' command-line length limit.
+    fs::write(dir.join("bridge.py"), concat!(include_str!("xhs_comments.py"), "\n", include_str!("bridge.py")))?;
+    cmd.args(["-I", "bridge.py"])
         .current_dir(dir)
         .env_clear();
     for k in [
@@ -408,7 +428,15 @@ async fn python(
                     match status?.code(){
                         Some(0)=>return result(job,dir),
                         Some(20)=>bail!("SMA 遇到登录或安全验证，请在手机上处理；本次不会自动重试"),
-                        code=>bail!("{}",interrupted(code,connected || dir.join("session").exists())),
+                        Some(22) if job.script.is_read_collection() =>
+                            bail!("只读采集未识别到有效记录，请核对目标页面后补读缺失内容"),
+                        code => {
+                            let reason = interrupted(code,connected || dir.join("session").exists());
+                            if job.script.is_read_collection() {
+                                bail!("{reason}。核对目标页面后可补读缺失内容")
+                            }
+                            bail!("{reason}。结果未确认，请先核实，不要重复提交")
+                        }
                     }
                 }
                 _=sleep(Duration::from_millis(300)), if !connected=>{
@@ -428,7 +456,9 @@ async fn python(
     let outcome = tokio::select! {
         biased;
         _=cancel.cancelled()=>Err(anyhow::anyhow!("已停止")),
-        r=timeout(limit,run)=>r.unwrap_or_else(|_|Err(anyhow::anyhow!("SMA 执行超时，结果未确认，请先核实"))),
+        r=timeout(limit,run)=>r.unwrap_or_else(|_|Err(anyhow::anyhow!(if job.script.is_read_collection() {
+            "只读采集超时，请核对已采集内容和当前页面"
+        } else { "SMA 执行超时，结果未确认，请先核实" }))),
     };
     if child.id().is_some() {
         terminate(&mut child).await;
@@ -516,19 +546,92 @@ pub async fn execute_with_agent(
         }
     }
     // Release alone is never a business receipt. Preserve the original outcome.
-    let summary = outcome?;
+    let (summary, partial) = collection_outcome(job, &work.0, outcome, cancel.is_cancelled())?;
     let snapshot = if job.script.is_metrics() {
         let data: Value = serde_json::from_slice(&fs::read(work.0.join("result.json"))?)?;
         Some(sma_mcp::business::snapshot(job, &data)?)
     } else {
         None
     };
-    Ok(Execution { summary, snapshot })
+    Ok(Execution { summary, partial, snapshot })
+}
+
+fn collection_outcome(job: &Request, dir: &Path, outcome: Result<String>, cancelled: bool) -> Result<(String, bool)> {
+    if !job.script.is_read_collection() || !job.allow.is_empty() || job.script.is_metrics()
+        || cancelled || outcome.as_ref().is_err_and(|e| e.to_string().contains("请在手机上处理"))
+    {
+        return outcome.map(|s| (s, false));
+    }
+    if job.script.spec().flow == "XHSPublicOpinion" && dir.join("result.json").is_file() {
+        return opinion_result(dir);
+    }
+    let path = dir.join("collection.json");
+    if let Err(ref error) = outcome
+        && path.metadata().is_ok_and(|m| m.is_file() && m.len() < 4 * 1024 * 1024)
+    {
+        let data: Value = serde_json::from_slice(&fs::read(path)?)?;
+        let rows = data["records"].as_array().context("采集记录格式错误")?;
+        let verified = sma_mcp::business::verify(job, rows, "只读采集记录不匹配")?;
+        return Ok((format!("部分采集，{error}\n{verified}"), true));
+    }
+    outcome.map(|s| (s, false))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collection_preserves_long_rows_without_relaxing_write_receipts() {
+        let dir = Work::new().unwrap();
+        let make = |id: &str| -> Request {
+            serde_json::from_value(json!({"script":id, "_thread":"t","account":"a","params":{}})).unwrap()
+        };
+        for id in ["fb/collect/fb_commit_user_collect", "tiktok/live/tiktok_live_comment_leads"] {
+            let job = make(id);
+            let rows: Vec<_> = (1..=50).map(|i| json!({"action":job.script.spec().kind,
+                "nickname":"同名","comment_text":format!("{}末尾{i}", "长".repeat(1000))})).collect();
+            let data = serde_json::to_vec(&json!({"records":rows})).unwrap();
+            fs::write(dir.0.join("result.json"), &data).unwrap();
+            assert!(result(&job,&dir.0).unwrap().contains("末尾50"));
+            fs::write(dir.0.join("collection.json"), &data).unwrap();
+            let interrupted = || Err(anyhow::anyhow!("中断"));
+            let (saved, partial) = collection_outcome(&job, &dir.0, interrupted(), false).unwrap();
+            assert!(partial && saved.contains("末尾50"));
+            assert!(collection_outcome(&job, &dir.0, interrupted(), true).is_err());
+            for write in ["douyin/douyin_comment","fb/msg/fb_lead_mining","tiktok/base/tiktok_video_comment"] {
+                let job = make(write);
+                assert!(!job.script.is_read_collection());
+                assert!(collection_outcome(&job, &dir.0, interrupted(), false).is_err());
+                assert!(result(&job,&dir.0).unwrap_err().to_string().contains("不要重复执行"));
+            }
+        }
+    }
+    #[test]
+    fn opinion_checks_original_rows_even_without_analysis() {
+        let gateway: ModelGateway = serde_json::from_value(json!({
+            "url":"http://localhost/v1","token":"t","textModel":"loop-sma-text"
+        })).unwrap();
+        assert_eq!(gateway.text_model, "loop-sma-text");
+        let dir = Work::new().unwrap();
+        let path = dir.0.join("result.json");
+        let rows: Vec<_> = (1..=263).map(|n| json!({
+            "author":"作者甲","text":format!("{n}{}", "正文".repeat(90)), "meta":"昨天",
+            "reply": n%2==0,"screen":n,"likes":"","owner":n==2
+        })).collect();
+        let mut data = json!({"records":[{"flow":"XHSPublicOpinion","analysis":"",
+            "start":true,"bottom":true,"gaps":false,"stop":"已到底","total":263,"comments":rows}]});
+        let check = |data: &Value| {
+            fs::write(&path, serde_json::to_vec(data).unwrap()).unwrap();
+            opinion_result(&dir.0)
+        };
+        let (summary, partial) = check(&data).unwrap();
+        assert!(!partial && summary.contains("263正文") && summary.contains("回复·作者"));
+        data["records"][0]["start"] = json!(false);
+        assert!(check(&data).unwrap().1);
+        data["records"][0]["comments"] = json!([]);
+        data["records"][0]["analysis"] = json!("分析不等于评论");
+        assert!(check(&data).is_err());
+    }
     #[test]
     fn failures_distinguish_missing_records_from_unexplained_errors() {
         assert!(interrupted(Some(22), true).contains("业务记录"));

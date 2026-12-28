@@ -369,6 +369,10 @@ async fn execute_attempt(
     let current = call("sma_describe", json!({"script":job.script})).await?;
     let expected = job.script.spec();
     ensure!(
+        current["sha256"] == expected.sha256,
+        "本机 SMA 脚本与 LOOP 目录版本不一致，尚未操作手机。请同步插件并重启 LOOP"
+    );
+    ensure!(
         current["app"] == expected.app
             && current["kind"] == expected.kind
             && current["gates"] == json!(expected.gates)
@@ -393,7 +397,8 @@ async fn execute_attempt(
     };
     let args = json!({"taskId":id,"device":serial,"account":job.account,"expectedHandle":job.expected_handle,
         "script":job.script,"params":job.params,"allow":job.allow,"allowInstall":allow_install,
-        "gateway":gateway.as_ref().map(|g|json!({"url":g.url,"token":g.token}))});
+        "gateway":gateway.as_ref().map(|g|json!({"url":g.url,"token":g.token,
+            "textModel":if job.script.is_read_collection() { "loop-sma-text" } else { "" }}))});
     let result: Result<Execution> = async {
         if cancel.is_cancelled() {
             return Err(Cancelled.into());
@@ -428,12 +433,14 @@ async fn execute_attempt(
         let reason = state["error"].as_str().unwrap_or("未收到业务回执");
         ensure!(
             state["status"] != "outcome_unknown",
-            "结果未确认，请先核实，勿重复执行：{reason}"
+            "{}", if reason.contains("未确认") { reason.to_owned() }
+                else { format!("结果未确认，请先核实，勿重复执行：{reason}") }
         );
         if state["status"] == "cancelled" {
             return Err(Cancelled.into());
         }
-        ensure!(state["status"] == "succeeded", "{reason}");
+        ensure!(state["status"] == "succeeded" || (state["status"] == "partial"
+            && job.script.is_read_collection() && state["result"]["partial"] == true), "{reason}");
         Ok(serde_json::from_value(state["result"].take())?)
     }
     .await;

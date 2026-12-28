@@ -11,4 +11,4 @@ description: 小红书图文、视频、文字卡片、浏览和运营数据的�
 
 采集搜索联想词时选择 xhs/collect/xhs_search_suggest_collect，search_keywords 按行填写，max_suggestions 为每个词保留 1–50 条。按搜索词分别汇报实际采集的建议。
 
-用户已经进入目标笔记、当前帖子或评论区时，分析评论优先使用 xhs/base/xhs_public_opinion，并传 resume_current=true。脚本会核验前台仍是小红书笔记详情页，跳过打开链接和搜索，直接采集正文、评论并分析。页面核验失败时停止并报告当前页面，不能返回首页后重试。
+用户已经进入目标笔记或评论区时，采集或分析评论优先使用 xhs/base/xhs_public_opinion，传 resume_current=true。核验前台详情页后，在本笔记内寻找评论开头，逐屏记录主评和回复，尝试展开回复与折叠评论。用户要求不回顶、只读主评或限制屏数时，改用 phone_task 保留这些限制。页面核验失败时停止，不重新搜索。核对开头、到底、已读条数、页面总数及未展开项。分析失败时用已存原文，不用为生成摘要重复采集。

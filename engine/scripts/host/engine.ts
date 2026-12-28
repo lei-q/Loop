@@ -650,6 +650,7 @@ export class Engine {
       // 托管配置只下发 execution_decision；复用同一手机模型，独立上下文，不另找服务。
       const judging = models.roles.judging ?? models.roles.execution_decision ?? models.roles.default;
       const router = new ModelRouter({ ...models, roles: { ...models.roles, judging } }, piClient);
+      deps.collectCommentTree = router.mayShareUiTree;
       deps.verifyCompletion = async (record, stopped, missing) => {
         const { events, corruptLines } = readRun(prep.root, req.scope, req.runId);
         const rule = checkAcceptance(resumed ? events.filter(e => e.type !== "RunInterrupted") : events);

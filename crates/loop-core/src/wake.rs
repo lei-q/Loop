@@ -251,11 +251,18 @@ pub fn note(e: &PhoneTask) -> Value {
         .into_iter()
         .rev()
         .collect();
+    let read_collection = e.is_read_collection();
+    let limit = if read_collection || e.result.as_deref().is_some_and(|r| r.contains("逐屏记录 ")) {
+        16000
+    } else { 4000 };
     json!({
         "errandId": e.id,
         "status": e.status,
         "goal": e.goal,
-        "result": e.result.as_deref().map(|r| clip(r, 4000)),
+        "readCollection": read_collection,
+        "result": e.result.as_deref().map(|r| clip(r, limit)),
+        "nextOffset": e.result.as_deref().and_then(|r| (r.chars().count() > limit).then_some(limit)),
+        "question": e.question.as_ref(),
         "error": e.error.as_deref().map(crate::phone_task::plain_failure),
         // What it last knew about the screen: a task that failed may still have found what was asked (use it before looking again).
         "lastSeen": if e.status == "done" { Vec::new() } else { crate::phone_task::last_seen(e) },

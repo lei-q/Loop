@@ -86,6 +86,19 @@ test("没有点名平台的普通浏览不执行养号", async () => {
   expect(calls).toHaveLength(0);
 });
 
+test("长篇只读采集没有 SMA 时先询问执行深度，不先登记手机任务", async () => {
+  const { tools, calls } = chat("在小红书抓取全部评论内容");
+  const r = await tools.phone_task.execute({ goal: "在小红书抓取全部评论内容", app: xhs });
+  expect(r).toMatchObject({ code: "DEPTH_REQUIRED", options: ["standard", "deep"] });
+  expect(calls).toHaveLength(0);
+});
+
+test("用户选定模型执行深度后才登记长篇采集", async () => {
+  const { tools, calls } = chat("在小红书抓取全部评论内容");
+  await tools.phone_task.execute({ goal: "在小红书抓取全部评论内容", app: xhs, executionDepth: "deep" });
+  expect(calls[0]).toMatchObject({ goal: "在小红书抓取全部评论内容", app: xhs, executionDepth: "deep" });
+});
+
 test("明确不要养号时，不能补出养号按钮", () => {
   const { req } = chat("不用养号，就浏览一下");
   expect(ensureAction(parseChat("好"), req).action).toBeNull();

@@ -144,7 +144,12 @@ pub(super) fn business_goal(text: &str, app: Option<&str>) -> Option<Script> {
     ]) {
         return find("metrics_tsdb_scraper");
     }
-    if pkg == "com.xingin.xhs" && has(&["评论"]) && has(&["分析"]) {
+    if pkg == "com.xingin.xhs" && has(&["评论"])
+        && (has(&["分析"]) || (has(&["抓取", "抓全", "采集", "收集", "抓整个", "抓全部", "抓所有"])
+            && has(&["帖子", "笔记", "评论区", "评论内容", "全部评论", "所有评论", "整个评论"])
+            && !has(&["用户", "意向", "直播", "发评论", "评论者"])))
+        && !has(&["只看当前屏", "只看主评", "只读主评", "顶级评论", "不展开", "不要展开", "不要回顶"])
+    {
         return find("public_opinion");
     }
     let rules: &[(&[&str], &str)] = &[
@@ -271,6 +276,10 @@ fn publish_routes_match_confirmed_media_and_exclude_drafts() {
 
 #[test]
 fn xhs_comment_analysis_routes_to_public_opinion() {
+    for text in ["小红书抓整个评论的内容", "采集小红书当前帖子的全部评论", "小红书号：123 分析一下我打开的这个帖子的评论内容"] {
+        assert_eq!(super::goal(text, None).map(|s| s.id()), Some("xhs/base/xhs_public_opinion"));
+    }
+    assert_ne!(super::goal("小红书采集评论用户", None).map(|s| s.id()), Some("xhs/base/xhs_public_opinion"));
     let script = super::goal("收集当前已经打开的小红书帖子评论，并进行分析", None);
     assert_eq!(script.map(|s| s.id()), Some("xhs/base/xhs_public_opinion"));
     let script = super::goal(

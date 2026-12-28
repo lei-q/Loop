@@ -1062,6 +1062,61 @@ describe("确认后立即提交（发笔记录制：停在提交点，用户在�
   });
 });
 
+test("跨平台全量采集过早结束时补读一次，仍缺证据只报部分", async () => {
+  const phone = new FakePhone();
+  const base = await phone.observe();
+  let n = 0;
+  phone.observe = async () => ({ ...base, package: "com.sina.weibo", texts: ["评论区"],
+    list: { page:"帖子", reliable:true, headers:[], items:[{title:"读者", texts:["读者","正文" + ++n,"回复"]}] } });
+  let calls = 0;
+  const planner: Planner = { async next() {
+    calls++;
+    return {kind:"claim_done",evidence:"已经全部完成"};
+  }};
+  const goal = "抓整个评论区的内容";
+  const r = await runTask({ ...deps(phone, planner), collectCommentTree:true }, {
+    runId:"comments",scope:ACC,deviceId:"dev-1",trigger:"user",mode:"learning",taskText:goal,
+    subgoals:[{id:"task",description:goal,plannerMayAccept:true,acceptanceRules:[],accept:()=>false}],
+  });
+  assert.equal(calls, 2);
+  assert.equal(r.outcome, "partial");
+  assert.match(r.reason, /正文1.*正文2/s);
+});
+
+test("评论跨屏保留原文，缺少展开按钮只刷新一次，核验失败不丢行", async () => {
+  const phone = new FakePhone();
+  const base = await phone.observe();
+  let screen = 0;
+  phone.observe = async () => {
+    const first = !screen++;
+    const treeXml = `<hierarchy><node text="博主" class="android.widget.TextView"/>
+      <node clickable="true" content-desc="评论 263"/>
+      <node clickable="true" long-clickable="true" bounds="[${first ? 150 : 0},200][1080,600]">
+        <node clickable="true" text="${first ? "博主" : "读者"}"/>
+        ${first ? '<node text="作者"/>' : ""}
+        <node long-clickable="true" text="${first ? "8" : "第二屏"}"/>
+        <node text="昨天 回复"/><node text="2" bounds="[900,700][940,760]"/>
+      </node></hierarchy>`;
+    return { ...base, activity: "NoteDetailActivity", screen: { width: 1080, height: 2400 }, raw: { treeXml, png: null } };
+  };
+  let calls = 0;
+  const planner: Planner = { async next(view) {
+    if (!calls++) return { kind: "subgoal_failed", reason: "模型输出无法使用：屏幕上找不到「展开 1 条回复」" };
+    assert.match(view.commentHint!, /保存 2 条/);
+    return { kind: "claim_done", evidence: "只有第二屏，猜测2赞" };
+  }};
+  const goal = "只读采集评论原文";
+  const r = await runTask({ ...deps(phone, planner), collectCommentTree: true,
+    verifyCompletion: async () => ({pass:false,reason:"缺少到底证据"}) }, {
+    runId:"comments",scope:ACC,deviceId:"dev-1",trigger:"user",mode:"learning",taskText:goal,
+    subgoals:[{id:"task",description:goal,plannerMayAccept:true,acceptanceRules:[],accept:()=>false}],
+  });
+  assert.equal(r.outcome, "fail");
+  assert.match(r.progress!, /回复·作者 博主：8.*读者：第二屏/s);
+  assert.doesNotMatch(r.progress!, /赞2|猜测/);
+  assert.equal(phone.executions, 0);
+});
+
 describe("关掉请人示范（录制首次遇到时的失败）", () => {
   test("重试用尽时不请人示范，直接结束", async () => {
     const phone = new FakePhone();

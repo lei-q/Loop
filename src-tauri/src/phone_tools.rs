@@ -46,6 +46,7 @@ pub const TOOLS: &[&str] = &[
     "sma_search",
     "sma_describe",
     "phone_task",
+    "phone_task_result",
     "phone_task_stop",
     "phone_adb",
     "phone_push_media",
@@ -62,6 +63,15 @@ fn arg<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|v| !v.is_empty())
+}
+
+fn execution_depth(args: &Value) -> Result<Option<&'static str>> {
+    match args.get("executionDepth").and_then(Value::as_str) {
+        None => Ok(None),
+        Some("standard") => Ok(Some("standard")),
+        Some("deep") => Ok(Some("deep")),
+        Some(_) => bail!("executionDepth 只能是 standard 或 deep"),
+    }
 }
 
 /// The phone the model meant: named, or the only one there is.
@@ -114,6 +124,7 @@ pub async fn call(h: &PhoneHost, name: &str, args: &Value) -> Result<Value> {
         }
         "run_sma" => crate::sma::routes::dispatch(h,name,args)?.ok_or_else(||anyhow!("未登记 SMA 任务")),
         "phone_task" => task(h, args),
+        "phone_task_result" => result_page(&h.store, args),
         "prepare_task" => prepare(h, args).await,
         "forget_playbook" => forget(h, args),
         "phone_task_stop" => stop(h, args),
@@ -214,6 +225,9 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         .unwrap_or_default();
     let mut brief =
         phone_task::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, left_out, &traces);
+    if let Some(depth) = execution_depth(args)? {
+        brief.push_str(&format!("\n[LOOP_EXECUTION_DEPTH={depth}]"));
+    }
     // A task for a step of the topic's 工作单: which step, and what the steps before it came to. Checked before the task exists.
     let step = args.get("step").and_then(Value::as_i64);
     if let Some(seq) = step {
@@ -616,6 +630,23 @@ mod media_tests {
     }
 }
 
+/// Read a stored receipt without acquiring the phone or restarting a task.
+fn result_page(store: &Store, args: &Value) -> Result<Value> {
+    let thread = arg(args, "_thread").ok_or_else(|| anyhow!("缺少当前话题"))?;
+    let id = arg(args, "id").ok_or_else(|| anyhow!("缺少原任务编号"))?;
+    let task = phone_task::get(store, id)?;
+    let depth_waiting = task.status == "asking"
+        && task.question.as_ref().is_some_and(|q| q["assistance"] == "execution_depth");
+    anyhow::ensure!(task.thread_id == thread && (task.is_over() || depth_waiting), "当前话题没有这条可读取的任务");
+    let result = task.result.as_deref().ok_or_else(|| anyhow!("没有保存可读取的结果"))?;
+    let offset = args.get("offset").map_or(Some(0), Value::as_u64).ok_or_else(|| anyhow!("起点无效"))?;
+    let mut chars = result.chars().skip(usize::try_from(offset)?);
+    let page: String = chars.by_ref().take(6000).collect();
+    let next = chars.next().map(|_| offset + 6000);
+    Ok(json!({"ok":true,"errandId":id,"taskStatus":task.status,"taskError":task.error,
+        "offset":offset,"result":page,"nextOffset":next}))
+}
+
 /// Stop a task of this thread (the card also has 停止).
 fn stop(h: &PhoneHost, args: &Value) -> Result<Value> {
     let thread = arg(args, "_thread").ok_or_else(|| anyhow!("这条消息不在任何话题里"))?;
@@ -708,6 +739,24 @@ async fn adb(h: &PhoneHost, args: &Value) -> Result<Value> {
 }
 
 #[test]
+fn result_pages_are_scoped_and_preserve_unicode() -> Result<()> {
+    let store = Store::memory()?;
+    store.ensure_dev_phone("fake")?;
+    let tid = loop_core::chat::new_thread(&store, "结果", &[])?;
+    let id = phone_task::create(&store, &tid, "m", "fake", "采集", None)?;
+    let args = json!({"_thread":tid,"id":id});
+    assert!(result_page(&store, &args).is_err());
+    let text = "汉".repeat(5999) + "👍结尾";
+    store.conn().execute("UPDATE errand SET status='failed',result=?1 WHERE id=?2", [&text, &id])?;
+    let first = result_page(&store, &args)?;
+    let last = result_page(&store, &json!({"_thread":tid,"id":id,"offset":first["nextOffset"]}))?;
+    assert_eq!(last["result"], "结尾");
+    assert!(last["nextOffset"].is_null());
+    assert!(result_page(&store, &json!({"_thread":"other","id":id})).is_err());
+    Ok(())
+}
+
+#[test]
 fn chat_can_register_tasks_but_has_no_direct_ui_commands() {
     let mut names = TOOLS.to_vec();
     names.sort_unstable();
@@ -719,6 +768,7 @@ fn chat_can_register_tasks_but_has_no_direct_ui_commands() {
             "phone_push_media",
             "phone_screen",
             "phone_task",
+            "phone_task_result",
             "phone_task_stop",
             "prepare_task",
             "publish_post",

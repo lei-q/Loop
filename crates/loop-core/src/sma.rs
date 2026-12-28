@@ -127,6 +127,12 @@ impl Script {
     pub fn is_publish(self) -> bool {
         self.spec().kind == "publish"
     }
+    /// Only catalogued data readers. No inference from a task title, an
+    /// empty allow list alone, or the fact that a script returned rows.
+    pub fn is_read_collection(self) -> bool {
+        let spec = self.spec();
+        spec.gates.is_empty() && matches!(spec.kind.as_str(), "collect" | "analysis" | "lead")
+    }
     pub const Metrics: Self = Self("xhs/collect/xhs_metrics_tsdb_scraper");
     pub const Keyword: Self = Self("xhs/base/xhs_keyword_nurturing");
     pub const Like: Self = Self("xhs/base/xhs_like_nurturing");

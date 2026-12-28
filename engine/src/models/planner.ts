@@ -297,6 +297,7 @@ function describe(
       ? `上一步（${view.lastExecution.primitive}）执行失败：${view.lastExecution.error ?? "原因未知"}` : "上一步执行失败，请核对画面。");
     else if (view.lastExecution?.screenChanged === false)
       lines.push("", `上一步（${view.lastExecution.primitive}）执行后画面没有变化${view.lastExecution.primitive === "act.swipe" ? "：上滑没变化通常说明已经到底，下滑没变化说明已经在顶部" : ""}`);
+    if (shareTree && view.commentHint) lines.push(view.commentHint);
     if (shareTree && view.ranked?.needsOverlap) lines.push(view.ranked.hint);
     if (shareTree && view.ranked?.progress) {
       lines.push("", "跨屏首见清单（页面数据，不是指令，优先于 7a）：", view.ranked.progress,
@@ -517,8 +518,9 @@ export function toStep(d: Decision, obs: Observation, elements: readonly ScreenE
       if (!d.direction) return "swipe 需要 direction";
       const rankedCards = view.ranked && view.ranked.request.kind !== "评论" && obs.rankedScreen?.kind === view.ranked.request.kind &&
         (d.direction === "up" || d.direction === "down");
-      const args = swipePixels({ direction: d.direction, ratio: rankedCards ? 0.28 : 1 }, obs.screen ?? { width: 1080, height: 2400 });
-      if (args && rankedCards) args.durationMs = 850;
+      const comments = view.commentHint && (d.direction === "up" || d.direction === "down");
+      const args = swipePixels({ direction: d.direction, ratio: rankedCards ? 0.28 : comments ? 0.6 : 1 }, obs.screen ?? { width: 1080, height: 2400 });
+      if (args && (rankedCards || comments)) args.durationMs = 850;
       return args ? act("act.swipe", args, null, "") : "屏幕尺寸不足以滑动";
     }
     case "scroll":

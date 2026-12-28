@@ -135,7 +135,7 @@ pub fn chat_spec(script: Script) -> Value {
             notes.push("非 feed 模式必须提供 search_keywords。");
         }
         if s.flow == "XHSPublicOpinion" {
-            notes.push("如果用户已经进入目标小红书笔记页，传 resume_current=true，脚本会核验当前页面后直接采集正文和评论，不重新搜索或打开其他笔记。");
+            notes.push("已打开目标笔记时传 resume_current=true。只读核验当前页，在评论区从头逐屏采集主评和回复，尝试展开折叠项，不重新搜索。以回执原文、页头总数、到底证据和缺口为准。分析为空也要使用原文，样本不能当全量。用户限定只看当前屏、只读主评或不许回顶时改用按范围读屏。");
         }
         if script == Script::Comment {
             notes.push("先点赞再评论，需同时授权。提供单条规范抖音链接和不超过 200 字的单行评论。");
@@ -479,11 +479,10 @@ mod tests {
             );
         }
         inputs.insert("bundle".into(), bundle.bundle_version);
-        let bridge = fs::read_to_string(root.join("src/bridge.py")).unwrap();
-        inputs.insert(
-            "bridge.py".into(),
-            hash(bridge.replace("\r\n", "\n").as_bytes()),
-        );
+        for file in ["bridge.py", "xhs_comments.py"] {
+            let code = fs::read_to_string(root.join("src").join(file)).unwrap();
+            inputs.insert(file.into(), hash(code.replace("\r\n", "\n").as_bytes()));
+        }
         for entry in fs::read_dir(plugin).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "whl") {
