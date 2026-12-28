@@ -1,0 +1,25 @@
+[Unit]
+Description=Loop evolution public client gateway
+After=loop-evolution.service
+Requires=loop-evolution.service
+
+[Service]
+Type=simple
+User=loop-evolution
+Group=loop-evolution
+WorkingDirectory=/opt/echo-hand
+ExecStart=/usr/bin/node cloud/scripts/serve.ts --gateway --config /var/lib/loop-evolution/gateway.json --host 127.0.0.1 --port 18443
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/loop-evolution/tls
+RestrictAddressFamilies=AF_INET AF_UNIX
+MemoryMax=256M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

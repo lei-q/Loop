@@ -758,7 +758,24 @@ function goalProgress(req: ChatRequest) {
       },
     }),
   };
-  return { tools, observe, status: () => status, evidence: () => evidence, rejection: () => rejection };
+  return {
+    tools,
+    observe,
+    status: () => status,
+    evidence: () => evidence,
+    rejection: () => rejection,
+    unfinished: () => [...unfinished].sort((a, b) => a - b),
+  };
+}
+
+/** A goal-mode reply must not claim the whole job is complete while its durable work order is open. */
+function guardPlanCompletion(text: string, progress: ReturnType<typeof goalProgress> | undefined) {
+  if (!progress) return text;
+  const unfinished = progress.unfinished();
+  if (!unfinished.length) return text;
+  if (/(?:未完成|待办|待做|失败|还要|还剩)/.test(text)) return text;
+  if (!/(?:工作单|整件事|全部|所有|任务[^。\n]{0,12}(?:已经?|已)?完成)/.test(text)) return text;
+  return ["工作单还有第 ", unfinished.join("、"), " 项待办，不能报告整件事已完成。"].join("");
 }
 
 export async function chat(router: Router, req: ChatRequest, host?: LoopHost, stream?: Stream, signal?: AbortSignal) {
@@ -957,11 +974,16 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
     answer = { ...answer, text: rejected, action: null };
     widgetCode = null;
   }
+  if (req.goalMode && progress?.unfinished().length) {
+    answer = { ...answer, text: guardPlanCompletion(answer.text, progress) };
+  }
   flow.live?.finish(usage,answer.text);
   const learned = learnFromTurn(modelKey(route), was, { asked, thought: thought.thought, refused, answerChars: (res.text ?? "").length });
   return {
     ...answer,
-    goalStatus: turn.cancelled ? "blocked" : progress?.status(),
+    goalStatus: turn.cancelled
+      ? "blocked"
+      : progress?.status() ?? (req.goalMode && progress?.unfinished().length ? "continue" : undefined),
     goalEvidence: turn.cancelled ? undefined : progress?.evidence(),
     steps: turn.steps,
     changes: turn.changes,
@@ -1374,6 +1396,9 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     answer = { ...answer, text: turn.webRegistered ? "网页任务已登记，进度和结果会返回当前话题。" : emptyAnswerText(req, turn.changes, turn.phoneRegistered || turn.smaRegistered) };
   }
   if (rejected && !turn.cancelled && !res.incomplete) answer = { ...answer, text: rejected, action: null };
+  if (req.goalMode && progress?.unfinished().length) {
+    answer = { ...answer, text: guardPlanCompletion(answer.text, progress) };
+  }
   const usage = res.usage;
   const totalUsage = {
     inputTokens: (usage.inputTokens ?? 0),
@@ -1384,7 +1409,9 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const learned = learnFromTurn(modelKey(route.route), was, { asked, thought: thought.thought, refused, answerChars: res.text.length });
   return {
     ...answer,
-    goalStatus: turn.cancelled || res.incomplete ? "blocked" : progress?.status(),
+    goalStatus: turn.cancelled || res.incomplete
+      ? "blocked"
+      : progress?.status() ?? (req.goalMode && progress?.unfinished().length ? "continue" : undefined),
     goalEvidence: turn.cancelled || res.incomplete ? undefined : progress?.evidence(),
     steps: turn.steps,
     changes: turn.changes,

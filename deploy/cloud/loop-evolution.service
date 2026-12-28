@@ -1,0 +1,25 @@
+[Unit]
+Description=Loop evolution release service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=loop-evolution
+Group=loop-evolution
+WorkingDirectory=/opt/echo-hand
+ExecStart=/usr/bin/node cloud/scripts/serve.ts --config /var/lib/loop-evolution/config.json --host 127.0.0.1 --port 18788 --data /var/lib/loop-evolution/state
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/loop-evolution/state
+RestrictAddressFamilies=AF_INET AF_UNIX
+MemoryMax=512M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

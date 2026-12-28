@@ -1164,6 +1164,28 @@ describe("对话 on pi-agent-core", () => {
     }
   });
 
+  test("工作单仍有待办时，不把结果正文误报成整件事已完成", async () => {
+    const { core, route } = faux();
+    core.setResponses([fauxAssistantMessage("工作单上的任务已经完成。")]);
+    const result = await chatPi(
+      {} as never,
+      req("阅读五篇笔记并汇总", {
+        goalMode: true,
+        planStates: [
+          { seq: 1, status: "done" },
+          { seq: 2, status: "todo" },
+          { seq: 3, status: "todo" },
+        ],
+      }),
+      "chat",
+      undefined,
+      undefined,
+      route,
+    );
+    expect(result.text).toContain("工作单还有第 2、3 项待办");
+    expect("goalStatus" in result && result.goalStatus).toBe("continue");
+  });
+
   test("tools, a button and a title come back as tool calls; the text stays plain", async () => {
     const { core, route } = faux();
     const asked: string[] = [];

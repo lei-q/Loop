@@ -1,0 +1,6 @@
+{
+  "upstream": "http://127.0.0.1:18788",
+  "clientServiceToken": "COPY_THE_VALUE_FROM_CONFIG_JSON",
+  "cert": "-----BEGIN CERTIFICATE-----\\n...\\n-----END CERTIFICATE-----\\n",
+  "key": "-----BEGIN PRIVATE KEY-----\\n...\\n-----END PRIVATE KEY-----\\n"
+}

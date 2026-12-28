@@ -44,6 +44,8 @@ services:
     depends_on: [relay]
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "80:80"      # Let's Encrypt (HTTP-01) and nothing else
       - "7878:7878"  # wss://<DOMAIN>:7878

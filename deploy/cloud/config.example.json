@@ -1,0 +1,14 @@
+{
+  "dataDir": "/var/lib/loop-evolution/state",
+  "registration": true,
+  "clientServiceToken": "REPLACE_WITH_48_OR_MORE_RANDOM_URL_SAFE_CHARACTERS",
+  "members": [{
+    "name": "ops",
+    "role": "publisher",
+    "token": "REPLACE_WITH_A_SEPARATE_32_OR_MORE_CHARACTER_TOKEN"
+  }],
+  "bundleKeyId": "loop-cloud-2026-01",
+  "bundlePrivateKeyPem": "REPLACE_WITH_ED25519_PRIVATE_KEY_PEM",
+  "clientPublicKeys": {},
+  "clientInstallations": {}
+}

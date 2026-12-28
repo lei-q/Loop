@@ -1,0 +1,50 @@
+services:
+  evolution:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: loop-cloud:evolution
+    restart: unless-stopped
+    command: ["node", "cloud/scripts/serve.ts", "--config", "/run/secrets/cloud-config", "--host", "0.0.0.0", "--port", "8787", "--data", "/var/lib/loop-evolution/state"]
+    environment:
+      LOOP_CLOUD_CONTAINER: "1"
+    ports:
+      - "127.0.0.1:18789:8787"
+    secrets: [cloud-config]
+    volumes:
+      - cloud-state:/var/lib/loop-evolution/state
+    networks: [cloud]
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 512m
+    pids_limit: 64
+  gateway:
+    image: loop-cloud:evolution
+    restart: unless-stopped
+    command: ["node", "cloud/scripts/serve.ts", "--gateway", "--config", "/run/secrets/gateway-config", "--host", "172.17.0.1", "--port", "18443"]
+    environment:
+      LOOP_CLOUD_CONTAINER: "1"
+    network_mode: host
+    secrets: [gateway-config]
+    depends_on: [evolution]
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 256m
+    pids_limit: 32
+networks:
+  cloud:
+    internal: true
+volumes:
+  cloud-state:
+    name: loop-cloud-state
+    external: true
+    external: true
+secrets:
+  cloud-config:
+    file: /data/loop-evolution/private/config.json
+  gateway-config:
+    file: /data/loop-evolution/private/gateway.json

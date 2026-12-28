@@ -10,6 +10,16 @@
 # Only WebSocket upgrades reach the relay; anything else gets a plain 404.
 # (`handle` blocks, because Caddy orders bare `respond` before `reverse_proxy`: a catch-all 404 written below the proxy would win.)
 {$DOMAIN}:7878 {
+	@cloud {
+		path /health /v1/evolution/*
+	}
+	handle @cloud {
+		reverse_proxy https://host.docker.internal:18443 {
+			transport http {
+				tls_insecure_skip_verify
+			}
+		}
+	}
 	@ws {
 		header Connection *Upgrade*
 		header Upgrade websocket

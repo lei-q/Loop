@@ -11,6 +11,7 @@ export interface GatewayConfig {
 }
 
 function clientLimit(method: string, path: string) {
+  if (method === "GET" && path === "/health") return 0;
   if (method === "GET" && /^\/v1\/evolution\/bundles\?[A-Za-z0-9._=&%-]{1,1024}$/.test(path)) return 0;
   if (method !== "POST") return null;
   if (path === "/v1/evolution/ingest") return MAX_PACKAGE_BYTES;
@@ -33,7 +34,8 @@ async function boundedBody(req: IncomingMessage, limit: number) {
 
 export function createClientGateway(config: GatewayConfig) {
   const base = new URL(config.upstream);
-  if (base.origin !== config.upstream || base.protocol !== "http:" || base.hostname !== "127.0.0.1")
+  const containerUpstream = process.env.LOOP_CLOUD_CONTAINER === "1" && base.hostname === "evolution";
+  if (base.origin !== config.upstream || base.protocol !== "http:" || (base.hostname !== "127.0.0.1" && !containerUpstream))
     throw Error("发布服务必须使用本机回环地址");
   if (typeof config.clientServiceToken !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(config.clientServiceToken))
     throw Error("缺少客户端网关凭据");
@@ -46,6 +48,7 @@ export function createClientGateway(config: GatewayConfig) {
       };
       const path = req.url ?? "";
       const method = req.method ?? "";
+      if (method === "GET" && path === "/health") return respond(200, '{"ok":true,"service":"evolution-gateway"}');
       const limit = clientLimit(method, path);
       if (limit === null) return respond(404, '{"error":"not_found"}');
       if (method === "POST" && req.headers["content-type"]?.split(";")[0] !== "application/json")

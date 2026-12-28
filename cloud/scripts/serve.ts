@@ -45,7 +45,8 @@ function start(file: string) {
   };
   if (!config.bundlePrivateKeyPem) throw Error("配置缺少云端反馈包签名私钥");
   const port = Number(arg("port") ?? "8787");
-  if (host !== "127.0.0.1") throw new Error("发布服务仅允许回环地址");
+  if (host !== "127.0.0.1" && !(process.env.LOOP_CLOUD_CONTAINER === "1" && (host === "0.0.0.0" || host === "172.17.0.1")))
+    throw new Error("发布服务仅允许回环地址");
   const { server } = createCloudServer(config);
   server.listen(port, host, () => console.log("cloud listening http://" + host + ":" + port + " data=" + config.dataDir));
   return server;

@@ -1,0 +1,15 @@
+{
+    admin off
+    servers {
+        protocols h1 h2
+    }
+}
+
+{$DOMAIN} {
+    encode zstd gzip
+    reverse_proxy https://127.0.0.1:18443 {
+        transport http {
+            tls_insecure_skip_verify
+        }
+    }
+}
