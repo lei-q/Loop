@@ -1,0 +1,283 @@
+use crate::Client;
+use anyhow::{Context, Result, ensure};
+use std::{
+    env,
+    fs::{self, File},
+    io::Read,
+    net::TcpListener,
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::{Child, Command},
+    time::timeout,
+};
+
+/// The process and profile lock are owned together. Never attach to the user's Alma daemon.
+pub struct Server {
+    client: Client,
+    child: Child,
+    _lock: File,
+}
+
+pub fn locked_version() -> &'static str {
+    #[derive(serde::Deserialize)]
+    struct Lock<'a> {
+        version: &'a str,
+    }
+    let lock: Lock<'static> =
+        serde_json::from_str(include_str!("../../../integrations/alma/lock.json"))
+            .expect("invalid Alma lock");
+    lock.version
+}
+
+impl Server {
+    pub async fn start(bundle: &Path, profile: &Path) -> Result<Self> {
+        Self::launch(bundle, profile, locked_version()).await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn test_compatibility(bundle: &Path, profile: &Path, version: &str) -> Result<Self> {
+        Self::launch(bundle, profile, version).await
+    }
+
+    async fn launch(bundle: &Path, profile: &Path, version: &str) -> Result<Self> {
+        let bundle = bundle.canonicalize().context("缺少 Alma 服务包")?;
+        let go = bundle
+            .join("go")
+            .join(format!("alma-server{}", env::consts::EXE_SUFFIX));
+        let runtime = bundle.join("runtime");
+        let node = runtime.join(format!("node{}", env::consts::EXE_SUFFIX));
+        let entry = bundle.join("lib/server.mjs");
+        let mut header = Vec::new();
+        File::open(&entry)?.take(512).read_to_end(&mut header)?;
+        let stamp = format!("// alma-version: {version}");
+        ensure!(
+            String::from_utf8_lossy(&header).lines().any(|l| l == stamp),
+            "Alma Node 版本与锁不符"
+        );
+        ensure!(node.is_file(), "缺少 Alma Node 运行时");
+        fs::create_dir_all(profile)?;
+        let root = profile.canonicalize()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        }
+        let lock = File::create(root.join("instance.lock"))?;
+        lock.try_lock().context("当前 LOOP 工作库已有 Alma 服务")?;
+        let user = root.join("profile");
+        let data = root.join("data");
+        let temp = root.join("tmp");
+        for dir in [&data, &temp, &user] {
+            fs::create_dir_all(dir)?;
+        }
+        let port = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port();
+        let client = Client::new(port)?;
+        let mut command = Command::new(go);
+        command.env_clear();
+        for name in [
+            "SystemRoot",
+            "WINDIR",
+            "ComSpec",
+            "PATHEXT",
+            "LANG",
+            "LC_ALL",
+            "TZ",
+        ] {
+            if let Some(value) = env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        let paths = env::var_os("PATH").unwrap_or_default();
+        let path = env::join_paths(
+            std::iter::once(runtime).chain(env::split_paths(&paths).filter(|p| p.is_absolute())),
+        )?;
+        // Both Go's UserHomeDir and Node's homedir resolve the child profile,
+        // including .config/alma, .agents and .claude outside ALMA_DATA_DIR.
+        command
+            .arg("serve")
+            .current_dir(&user)
+            .env("HOME", &user)
+            .env("USERPROFILE", &user)
+            .env("APPDATA", user.join("AppData/Roaming"))
+            .env("LOCALAPPDATA", user.join("AppData/Local"))
+            .env("TMPDIR", &temp)
+            .env("TMP", &temp)
+            .env("TEMP", &temp)
+            .env("PATH", path)
+            .env("ALMA_APP_PATH", &bundle)
+            .env("ALMA_RESOURCES_PATH", bundle.join("resources"))
+            .env("ALMA_DATA_DIR", data)
+            .env("ALMA_PORT", port.to_string())
+            .env("ALMA_NODE_BIN", node)
+            .env("ALMA_NODE_SERVER", entry)
+            .env("ALMA_NATIVE_BUNDLE", "1")
+            .env("ALMA_TOOL_APPROVAL", "ask")
+            .env("ALMA_AUTO_UPDATE", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let mut child = command.spawn().context("无法启动 Alma Server")?;
+        let stderr = child.stderr.take().context("缺少 Alma 启动管道")?;
+        let mut server = Self {
+            client,
+            child,
+            _lock: lock,
+        };
+        let mut lines = BufReader::new(stderr).lines();
+        // The Go entry may move to the next port on contention. Only trust the
+        // listening address announced through this specific child's pipe.
+        let expected = format!("Go server on http://127.0.0.1:{port} (build {version});");
+        timeout(Duration::from_secs(45), async {
+            while let Some(line) = lines.next_line().await? {
+                if line.contains("Go server on ") {
+                    ensure!(line.contains(&expected), "Alma 服务端口或构建版本不匹配");
+                    return Ok(());
+                }
+            }
+            anyhow::bail!("Alma 启动时退出")
+        })
+        .await
+        .context("等待 Alma 启动超时")??;
+        tokio::spawn(async move {
+            // Drain without forwarding prompts or tool arguments to the desktop log.
+            let _ = tokio::io::copy(&mut lines.into_inner(), &mut tokio::io::sink()).await;
+        });
+        // The listener exists before Go finishes booting its store and the Node bridge.
+        let health = timeout(Duration::from_secs(45), async {
+            loop {
+                ensure!(server.is_running()?, "Alma 启动时退出");
+                if let Ok(health) = server.client.health().await
+                    && health["status"] == "ok"
+                {
+                    return Ok::<_, anyhow::Error>(health);
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        })
+        .await
+        .context("Alma 健康检查超时")??;
+        ensure!(health["version"] == version, "Alma 服务版本校验失败");
+        server.client.configure().await?;
+        Ok(server)
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    pub fn is_running(&mut self) -> Result<bool> {
+        Ok(self.child.try_wait()?.is_none())
+    }
+
+    pub async fn shutdown(mut self) -> Result<()> {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            // SAFETY: an unreaped child PID cannot be reassigned.
+            unsafe {
+                libc::kill(pid as i32, libc::SIGTERM);
+            }
+            if let Ok(result) = timeout(Duration::from_secs(6), self.child.wait()).await {
+                result?;
+                return Ok(());
+            }
+        }
+        self.kill_group();
+        self.child.wait().await?;
+        Ok(())
+    }
+
+    fn kill_group(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            // SAFETY: process_group(0) makes this child leader of a private group.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+        }
+        let _ = self.child.start_kill();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.kill_group();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::fixture_model;
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_server() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let client = server.client();
+        let provider = json!({"id":"loop-test","name":"Loop test","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_model().await?,"models":["loop-test"]});
+        client.save_provider(&provider).await?;
+        client.save_provider(&provider).await?;
+        let id = client
+            .create_thread("LOOP 临时测试", "loop-test:loop-test")
+            .await?;
+        assert_eq!(client.thread(&id).await?["title"], "LOOP 临时测试");
+        let ask = |key| crate::Turn {
+            thread_id: &id,
+            request_id: key,
+            parts: vec![json!({"type":"text","text":"测试"})],
+            tools: vec![],
+            servers: vec![],
+            reasoning: None,
+            context: "",
+        };
+        let mut chunks = Vec::new();
+        let answer = timeout(
+            Duration::from_secs(25),
+            client.generate(ask("test-1"), CancellationToken::new(), |text, reset| {
+                if reset {
+                    chunks.clear();
+                }
+                chunks.push(text.to_owned());
+            }),
+        )
+        .await??;
+        assert_eq!(answer.text, "LOOP 已连接");
+        assert_eq!(chunks.concat(), answer.text);
+        assert!(chunks.len() >= 2, "未收到流式回复 {chunks:?}");
+        let stop = CancellationToken::new();
+        let stopped = timeout(
+            Duration::from_secs(25),
+            client.generate(ask("test-2"), stop.clone(), |_, _| stop.cancel()),
+        )
+        .await?;
+        assert_eq!(stopped.unwrap_err().to_string(), "已停止");
+        assert!(
+            Server::launch(Path::new(&bundle), dir.path(), &version)
+                .await
+                .is_err()
+        );
+        server.shutdown().await?;
+        let next = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        assert_eq!(next.client().thread(&id).await?["id"], id);
+        next.client().delete_thread(&id).await?;
+        assert!(next.client().thread(&id).await.is_err());
+        next.shutdown().await
+    }
+}

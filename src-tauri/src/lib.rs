@@ -1,5 +1,6 @@
 mod account;
 mod account_cmds;
+mod alma;
 mod app_knowledge;
 mod adb_setup;
 mod android_bridge;
@@ -655,8 +656,11 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_, event| {
+        .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(state) = app.try_state::<AppState>() {
+                    tauri::async_runtime::block_on(state.engine.agent.alma.shutdown());
+                }
                 tauri::async_runtime::block_on(browser::shutdown());
             }
         });

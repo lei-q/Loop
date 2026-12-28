@@ -1479,17 +1479,10 @@ pub fn loop_chat_modes(
 
 #[tauri::command]
 pub async fn loop_chat_stop(state: State<'_, AppState>, thread_id: String) -> R<()> {
-    use loop_core::agent::Agent as _;
     let engine = &state.engine;
     engine.chats.update(&thread_id, |m| m.stopped = true);
     engine.wake_queue.take(&thread_id);
     let skills = engine.orch.stop_chat_runs(&thread_id);
-    for key in engine.chats.keys(&thread_id) {
-        let agent = engine.agent.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = agent.call("chat_stop", json!({"key": key})).await;
-        });
-    }
     for task in loop_core::phone_task::in_thread(&engine.store, &thread_id).map_err(e)? {
         if !task.is_over() && task.mode != "browser" {
             crate::phone_task_cmds::errand_stop_impl(&state, task.id)?;
@@ -2064,7 +2057,6 @@ pub(crate) async fn run_turn(
     fresh: bool,
     req: Value,
 ) -> R<Turned> {
-    use loop_core::agent::Agent as _;
     let s = &engine.store;
     let t0 = std::time::Instant::now();
     // What the agent says about how the answer was worked out: written to the 对话 trace once the reply is stored.
@@ -2110,7 +2102,8 @@ pub(crate) async fn run_turn(
         } else {
             let mut req=req;
             let started=crate::support::trace::start(s,&mut req);
-            let response=engine.agent.call("chat", req).await;
+            let response=engine.agent.alma.chat(engine,tid,&req).await;
+            engine.agent.note(&response);
             crate::support::trace::finish(s,started,if engine.chats.modes(tid).stopped{"stopped"}else if response.is_err(){"failed"}else{"done"});
             response
         }

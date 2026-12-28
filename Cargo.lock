@@ -68,6 +68,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "alma-client"
+version = "0.2.55"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "libc",
+ "log",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "urlencoding",
+]
+
+[[package]]
 name = "alsa"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1461,6 +1479,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 name = "echo-hand"
 version = "0.2.55"
 dependencies = [
+ "alma-client",
  "anyhow",
  "base64 0.23.1",
  "cc",

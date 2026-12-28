@@ -1,0 +1,142 @@
+//! Client for LOOP's private Alma Server. Independent of Tauri and the business store.
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture;
+mod runtime;
+mod turn;
+
+use anyhow::{Context, Result, ensure};
+use reqwest::{Client as Http, Method};
+pub use runtime::{Server, locked_version};
+use serde_json::{Value, json};
+use std::time::Duration;
+pub use turn::{Reply, Turn};
+
+#[derive(Clone)]
+pub struct Client {
+    http: Http,
+    port: u16,
+}
+
+impl Client {
+    fn new(port: u16) -> Result<Self> {
+        let http = Http::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        Ok(Self { http, port })
+    }
+
+    async fn request(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+        let mut request = self
+            .http
+            .request(method, format!("http://127.0.0.1:{}/api/{path}", self.port));
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.context("连接 Alma 服务失败")?;
+        let status = response.status();
+        let data = response.bytes().await?;
+        if !status.is_success() {
+            let problem: Value = serde_json::from_slice(&data).unwrap_or_default();
+            let message = problem["error"].as_str().unwrap_or("请求失败");
+            anyhow::bail!("Alma {path} ({status}): {message}");
+        }
+        if data.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&data).context("Alma 响应格式无效")
+    }
+
+    pub async fn health(&self) -> Result<Value> {
+        self.request(Method::GET, "health", None).await
+    }
+
+    async fn configure(&self) -> Result<()> {
+        let settings = json!({
+            "security": { "autoApproveToolRequests": false },
+            "memory": { "enabled": false, "autoRetrieve": false, "autoSummarize": false },
+            "general": { "updateSchedule": "manual" }
+        });
+        self.request(Method::PUT, "settings", Some(&settings))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn save_provider(&self, provider: &Value) -> Result<()> {
+        let id = provider["id"].as_str().context("缺少供应商 ID")?;
+        ensure!(
+            id.starts_with("loop-") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+            "无效的供应商 ID"
+        );
+        let providers = self.request(Method::GET, "providers", None).await?;
+        let list = providers.as_array().context("Alma 供应商目录格式无效")?;
+        if list.iter().any(|entry| entry["id"] == id) {
+            self.request(Method::PUT, &format!("providers/{id}"), Some(provider))
+                .await?;
+        } else {
+            self.request(Method::POST, "providers", Some(provider))
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn create_thread(&self, title: &str, model: &str) -> Result<String> {
+        let body =
+            json!({"title": title, "model": model, "noProject":true, "enableArtifacts":false});
+        let thread = self.request(Method::POST, "threads", Some(&body)).await?;
+        let id = thread["id"].as_str().context("Alma 未返回话题 ID")?;
+        self.request(
+            Method::PUT,
+            &thread_path(id)?,
+            Some(&json!({"skillIds":[],"tools":[]})),
+        )
+        .await?;
+        Ok(id.to_owned())
+    }
+
+    pub async fn thread(&self, id: &str) -> Result<Value> {
+        self.request(Method::GET, &thread_path(id)?, None).await
+    }
+
+    pub async fn run_status(&self, id: &str) -> Result<Value> {
+        self.request(
+            Method::GET,
+            &format!("{}/run-status", thread_path(id)?),
+            None,
+        )
+        .await
+    }
+
+    pub async fn set_model(&self, id: &str, model: &str) -> Result<()> {
+        self.request(
+            Method::PUT,
+            &thread_path(id)?,
+            Some(&json!({"model":model})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn remove_provider(&self, id: &str) -> Result<()> {
+        ensure!(
+            id.starts_with("loop-") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+            "无效的供应商 ID"
+        );
+        self.request(Method::DELETE, &format!("providers/{id}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_thread(&self, id: &str) -> Result<()> {
+        self.request(Method::DELETE, &thread_path(id)?, None)
+            .await?;
+        Ok(())
+    }
+}
+
+fn thread_path(id: &str) -> Result<String> {
+    ensure!(!id.is_empty() && !matches!(id, "." | ".."), "无效的话题 ID");
+    Ok(format!("threads/{}", urlencoding::encode(id)))
+}

@@ -1,6 +1,10 @@
 use super::*;
 
 async fn isolated_phones() -> anyhow::Result<(AppState, std::path::PathBuf, usize)> {
+    isolated_workspace(true).await
+}
+
+async fn isolated_workspace(discover:bool) -> anyhow::Result<(AppState, std::path::PathBuf, usize)> {
     use crate::engine::{AgentSlot, Engine, Paths};
     use loop_core::{Store, orchestrator::Orchestrator};
     use loop_device::{adb, device::Device, scrcpy::SessionManager};
@@ -10,8 +14,8 @@ async fn isolated_phones() -> anyhow::Result<(AppState, std::path::PathBuf, usiz
     let settings = home.join("settings.json");
     let store = Arc::new(Store::open(&home.join("test.db"))?);
     let mut count = 0;
-    for phone in adb::list_devices()
-        .await?
+    let devices=if discover {adb::list_devices().await?} else {Vec::new()};
+    for phone in devices
         .into_iter()
         .filter(|p| p.state == "device")
     {
@@ -24,7 +28,7 @@ async fn isolated_phones() -> anyhow::Result<(AppState, std::path::PathBuf, usiz
             None,
         )?;
     }
-    anyhow::ensure!(count > 0, "未连接手机");
+    anyhow::ensure!(!discover || count > 0, "未连接手机");
     let jar = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/scrcpy-server");
     let mgr = SessionManager::new(jar.clone());
     let agent = Arc::new(AgentSlot::new(store.clone()));
@@ -78,6 +82,43 @@ async fn isolated_phones() -> anyhow::Result<(AppState, std::path::PathBuf, usiz
         account: Arc::new(crate::account::Account::new(home.clone(), settings)),
     };
     Ok((state, home, count))
+}
+
+#[tokio::test]
+#[ignore = "requires a local Alma bundle and loopback"]
+async fn alma_chat_acceptance() -> anyhow::Result<()> {
+    let (state,home,_)=isolated_workspace(false).await?;
+    let result=async {
+        let mut config=loop_core::settings::Settings::default();
+        config.providers.insert("fixture".into(),loop_core::settings::Provider{
+            name:"Fixture".into(),base_url:alma_client::fixture::fixture_model().await?,api_key:"local-fixture-only".into(),..Default::default()
+        });
+        config.models.insert("chat".into(),loop_core::settings::Route{provider:"fixture".into(),model:"loop-test".into(),protocol:"openai".into(),..Default::default()});
+        loop_core::settings::save(&state.engine.paths.settings,&config)?;
+        let mut events=state.engine.bus.subscribe();
+        let mut thread=String::new();
+        for i in 0..2 {
+            let key=format!("accept-{i}");
+            let answer=tokio::time::timeout(std::time::Duration::from_secs(50),chat_impl(&state,thread.clone(),None,format!("对话连接测试 {i}"),None,None,None,Some(key.clone()),None,None)).await?.map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(answer["text"]=="LOOP 已连接","回复错误 {}",answer["text"]);
+            if i==0 {thread=answer["threadId"].as_str().unwrap().to_owned();}
+            anyhow::ensure!(answer["threadId"]==thread);
+            let mut sequence=Vec::new();
+            while let Ok(evt)=events.try_recv(){
+                if evt.payload["key"]==key {sequence.push(evt.name);}
+            }
+            anyhow::ensure!(sequence.first().is_some_and(|s|s=="chat-start") && sequence.iter().any(|s|s=="chat-delta") && sequence.last().is_some_and(|s|s=="chat-done"),"事件顺序异常 {sequence:?}");
+            state.engine.agent.alma.shutdown().await;
+        }
+        anyhow::ensure!(loop_core::chat::desktop_messages(&state.store,&thread)?.len()==4);
+        let count:i64=state.store.conn().query_row("SELECT count(DISTINCT alma_id) FROM alma_turn WHERE status='done'",[],|r|r.get(0))?;
+        anyhow::ensure!(count==1);
+        Ok::<(),anyhow::Error>(())
+    }.await;
+    state.engine.agent.alma.shutdown().await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
 }
 
 #[tokio::test]

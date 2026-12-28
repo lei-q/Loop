@@ -1,12 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["sma-mcp", "src-tauri", "crates/loop-device", "crates/loop-core", "crates/loop-storage", "crates/loop-assets", "crates/loop-memory", "crates/loop-scheduler", "crates/loop-policy", "crates/loopd", "crates/loop-protocol", "crates/loop-relay", "crates/loop-e2e", "crates/loop-rtc", "mobile/src-tauri"]
+members = ["sma-mcp", "src-tauri", "crates/alma-client", "crates/loop-device", "crates/loop-core", "crates/loop-storage", "crates/loop-assets", "crates/loop-memory", "crates/loop-scheduler", "crates/loop-policy", "crates/loopd", "crates/loop-protocol", "crates/loop-relay", "crates/loop-e2e", "crates/loop-rtc", "mobile/src-tauri"]
 
 [workspace.package]
 version = "0.2.55"
 edition = "2024"
 
 [workspace.dependencies]
+alma-client = { path = "crates/alma-client" }
 loop-storage = { path = "crates/loop-storage" }
 loop-assets = { path = "crates/loop-assets" }
 loop-memory = { path = "crates/loop-memory" }

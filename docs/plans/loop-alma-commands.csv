@@ -1,0 +1,342 @@
+﻿命令,桌面注册平台,桌面模块,lib.rs 行,dispatch 远端级别,dispatch.rs 行,src 字面量样例,拟验收阶段,拟主责模块,拟处理方式
+loop_rpc,全平台,dispatch,320,未登记,,,P1,命令网关,来源与参数校验
+desktop_drop_target,Windows,desktop_drop,316,未登记,,src/loop/ui/fileDrag.ts:27,P1,桌面壳,原生适配
+desktop_listen,全平台,desktop_voice,317,未登记,,src/loop/desktop/voice.ts:39,P1,桌面壳,原生适配
+desktop_prepare_phone,全平台,desktop_voice,318,未登记,,src/loop/desktop/Canvas.tsx:156,P1,桌面壳,原生适配
+desktop_stop_listening,全平台,desktop_voice,319,未登记,,src/loop/desktop/voice.ts:31,P1,桌面壳,原生适配
+loop_open_logs,全平台,loop_cmds,636,未登记,,src/loop/api.ts:528,P1,桌面壳,原生适配
+loop_save_docx,全平台,loop_cmds,585,未登记,,src/loop/api.ts:526,P1,桌面壳,原生适配
+loop_save_text,全平台,loop_cmds,583,未登记,,src/loop/api.ts:524,P1,桌面壳,原生适配
+loop_update_cancel,全平台,updates,652,未登记,,src/loop/api.ts:553,P1,桌面壳,原生适配
+loop_update_check,全平台,updates,650,未登记,,src/loop/api.ts:551,P1,桌面壳,原生适配
+loop_update_confirm,全平台,updates,651,未登记,,src/loop/api.ts:552,P1,桌面壳,原生适配
+loop_update_now,全平台,updates,653,未登记,,src/loop/api.ts:549,P1,桌面壳,原生适配
+loop_update_state,全平台,updates,654,未登记,,src/loop/api.ts:550,P1,桌面壳,原生适配
+native_mirror_layout,macOS,native_mirror,343,未登记,,src/lib/nativeMirror.ts:54,P1,桌面壳,原生适配
+native_mirror_start,macOS,native_mirror,341,未登记,,src/lib/nativeMirror.ts:70,P1,桌面壳,原生适配
+native_mirror_stop,macOS,native_mirror,345,未登记,,src/lib/nativeMirror.ts:22,P1,桌面壳,原生适配
+loop_restart_agent,全平台,loop_cmds,485,Confirm,854,src/loop/api.ts:666,P1,运行时管理,Alma 进程监管
+loop_chat,全平台,loop_cmds,514,Allow,252,src/loop/api.ts:426,P2,对话,Alma 线程与事件转换
+loop_chat_inflight,全平台,loop_cmds,327,Allow,255,src/loop/api.ts:352,P2,对话,Alma 线程与事件转换
+loop_chat_modes,全平台,loop_cmds,515,未登记,,src/loop/api.ts:350,P2,对话,Alma 线程与事件转换
+loop_chat_stop,全平台,loop_cmds,517,未登记,,src/loop/api.ts:351,P2,对话,Alma 线程与事件转换
+loop_chat_thinking,全平台,loop_cmds,584,Allow,543,src/loop/api.ts:433,P2,对话,Alma 线程与事件转换
+loop_chat_upload,,,,Allow,254,src/loop/api.ts:426,P2,对话,Alma 线程与事件转换
+loop_delete_thread,全平台,loop_cmds,508,Allow,715,src/loop/api.ts:418,P2,对话,Alma 线程与事件转换
+loop_messages,全平台,loop_cmds,505,Allow,248,src/loop/api.ts:415,P2,对话,Alma 线程与事件转换
+loop_new_thread,全平台,loop_cmds,506,Allow,711,src/loop/api.ts:416,P2,对话,Alma 线程与事件转换
+loop_threads,全平台,loop_cmds,498,Allow,223,src/loop/api.ts:409,P2,对话,Alma 线程与事件转换
+loop_list_models,全平台,settings_cmds,538,Confirm,354,src/loop/api.ts:378,P2,模型,Alma 供应商与用途适配
+loop_save_model,全平台,settings_cmds,537,Confirm,345,src/loop/api.ts:376,P2,模型,Alma 供应商与用途适配
+loop_set_harness,全平台,settings_cmds,436,Confirm,335,src/loop/api.ts:356,P2,模型,旧引擎开关退役
+loop_set_web_research,全平台,settings_cmds,437,Confirm,340,src/loop/api.ts:357,P2,模型,Alma 供应商与用途适配
+loop_settings,全平台,settings_cmds,536,Allow,331,src/loop/api.ts:355,P2,模型,Alma 供应商与用途适配
+loop_test_vision,全平台,loop_cmds,390,Confirm,856,src/loop/api.ts:577,P2,模型,Alma 供应商与用途适配
+loop_billing,全平台,loop_cmds,603,Allow,538,src/loop/api.ts:642,P2,用量与预算,Alma 用量加业务账本
+loop_set_budget,全平台,loop_cmds,604,Confirm,784,src/loop/api.ts:643,P2,用量与预算,Alma 用量加业务账本
+loop_usage,全平台,loop_cmds,484,Allow,561,src/loop/api.ts:640,P2,用量与预算,Alma 用量加业务账本
+loop_add_memory,全平台,loop_cmds,400,Allow,581,src/loop/api.ts:624,P2,记忆与资料,限定作用域的存储与检索
+loop_delete_memory,全平台,loop_cmds,399,Allow,577,src/loop/api.ts:608,P2,记忆与资料,限定作用域的存储与检索
+loop_dream_latest,全平台,memory_cmds,457,Allow,320,src/loop/api.ts:621,P2,记忆与资料,限定作用域的存储与检索
+loop_dream_now,全平台,memory_cmds,459,Confirm,326,src/loop/api.ts:623,P2,记忆与资料,限定作用域的存储与检索
+loop_dream_undo,全平台,memory_cmds,458,Allow,323,src/loop/api.ts:622,P2,记忆与资料,限定作用域的存储与检索
+loop_memories,全平台,memory_cmds,451,Allow,300,src/loop/api.ts:614,P2,记忆与资料,限定作用域的存储与检索
+loop_memory_add,全平台,memory_cmds,452,Allow,301,src/loop/api.ts:616,P2,记忆与资料,限定作用域的存储与检索
+loop_memory_confirm,全平台,memory_cmds,454,Allow,311,src/loop/api.ts:618,P2,记忆与资料,限定作用域的存储与检索
+loop_memory_history,全平台,memory_cmds,456,Allow,317,src/loop/api.ts:620,P2,记忆与资料,限定作用域的存储与检索
+loop_memory_policy,全平台,memory_cmds,450,Allow,297,src/loop/api.ts:615,P2,记忆与资料,限定作用域的存储与检索
+loop_memory_reject,全平台,memory_cmds,455,Allow,314,src/loop/api.ts:619,P2,记忆与资料,限定作用域的存储与检索
+loop_memory_update,全平台,memory_cmds,453,Allow,303,src/loop/api.ts:617,P2,记忆与资料,限定作用域的存储与检索
+loop_reference_extract,全平台,memory_cmds,449,未登记,,src/loop/api.ts:613,P2,记忆与资料,限定作用域的存储与检索
+loop_reference_original,全平台,memory_cmds,447,未登记,,src/loop/api.ts:612,P2,记忆与资料,限定作用域的存储与检索
+loop_reference_remove,全平台,memory_cmds,448,未登记,,src/loop/api.ts:611,P2,记忆与资料,限定作用域的存储与检索
+loop_reference_save,全平台,memory_cmds,446,未登记,,src/loop/api.ts:610,P2,记忆与资料,限定作用域的存储与检索
+loop_references,全平台,memory_cmds,445,未登记,,src/loop/api.ts:609,P2,记忆与资料,限定作用域的存储与检索
+loop_merge_threads,全平台,loop_cmds,507,Confirm,712,src/loop/api.ts:417,P2,话题与项目,Alma 加业务映射
+loop_project_create,全平台,loop_cmds,500,Allow,226,src/loop/api.ts:411,P2,话题与项目,Alma 加业务映射
+loop_project_delete,全平台,loop_cmds,502,Allow,244,src/loop/api.ts:413,P2,话题与项目,Alma 加业务映射
+loop_project_update,全平台,loop_cmds,501,Allow,235,src/loop/api.ts:412,P2,话题与项目,Alma 加业务映射
+loop_projects,全平台,loop_cmds,499,Allow,224,src/loop/api.ts:410,P2,话题与项目,Alma 加业务映射
+loop_thread_project,全平台,loop_cmds,503,Allow,247,src/loop/api.ts:414,P2,话题与项目,Alma 加业务映射
+loop_account_documents,全平台,account_cmds,606,Allow,483,src/loop/api.ts:646,P2,身份与积分,对接账户中心
+loop_account_key,全平台,account_cmds,624,未登记,,src/loop/api.ts:665,P2,身份与积分,对接账户中心
+loop_checkin,全平台,account_cmds,617,Allow,492,src/loop/api.ts:658,P2,身份与积分,对接账户中心
+loop_checkin_enabled,全平台,account_cmds,618,Allow,489,src/loop/api.ts:659,P2,身份与积分,对接账户中心
+loop_credit_ledger,全平台,account_cmds,616,Allow,488,src/loop/api.ts:657,P2,身份与积分,对接账户中心
+loop_credits,全平台,account_cmds,615,Allow,486,src/loop/api.ts:656,P2,身份与积分,对接账户中心
+loop_forgot_reset,全平台,account_cmds,614,未登记,,src/loop/api.ts:655,P2,身份与积分,对接账户中心
+loop_forgot_start,全平台,account_cmds,613,未登记,,src/loop/api.ts:654,P2,身份与积分,对接账户中心
+loop_login,全平台,account_cmds,609,未登记,,src/loop/api.ts:650,P2,身份与积分,对接账户中心
+loop_login_window,全平台,account_cmds,611,未登记,,src/loop/api.ts:652,P2,身份与积分,对接账户中心
+loop_logout,全平台,account_cmds,612,未登记,,src/loop/api.ts:653,P2,身份与积分,对接账户中心
+loop_me,全平台,account_cmds,605,Allow,482,src/loop/api.ts:645,P2,身份与积分,对接账户中心
+loop_recharge,全平台,account_cmds,620,Confirm,504,src/loop/api.ts:661,P2,身份与积分,对接账户中心
+loop_recharge_close,全平台,account_cmds,622,Allow,497,src/loop/api.ts:663,P2,身份与积分,对接账户中心
+loop_recharge_options,全平台,account_cmds,619,Allow,494,src/loop/api.ts:660,P2,身份与积分,对接账户中心
+loop_recharge_order,全平台,account_cmds,621,未登记,,src/loop/api.ts:662,P2,身份与积分,对接账户中心
+loop_recharge_orders,全平台,account_cmds,623,Allow,500,src/loop/api.ts:664,P2,身份与积分,对接账户中心
+loop_register_complete,全平台,account_cmds,608,未登记,,src/loop/api.ts:649,P2,身份与积分,对接账户中心
+loop_register_start,全平台,account_cmds,607,未登记,,src/loop/api.ts:647,P2,身份与积分,对接账户中心
+loop_remember_login_credentials,全平台,account_cmds,610,未登记,,src/loop/api.ts:651,P2,身份与积分,对接账户中心
+loop_action_done,全平台,loop_cmds,513,Allow,719,src/loop/api.ts:421,P3,工作单与回执,独立业务状态
+loop_chat_runs,全平台,loop_cmds,516,未登记,,src/loop/api.ts:349,P3,工作单与回执,独立业务状态
+loop_chat_undo,全平台,loop_cmds,575,Allow,723,src/loop/api.ts:424,P3,工作单与回执,独立业务状态
+loop_close_ask,全平台,loop_cmds,393,Allow,172,src/loop/api.ts:580,P3,工作单与回执,独立业务状态
+loop_confirm_plan,全平台,loop_cmds,512,Confirm,718,src/loop/api.ts:420,P3,工作单与回执,独立业务状态
+loop_resolve_goal,全平台,loop_cmds,504,未登记,,src/loop/api.ts:423,P3,工作单与回执,独立业务状态
+loop_thread_plan,全平台,phone_task_cmds,375,Allow,261,src/loop/api.ts:482,P3,工作单与回执,独立业务状态
+loop_audit_clear,全平台,ext_cmds,421,Confirm,466,src/loop/api.ts:460,P3,扩展与审批,Alma 能力加授权适配
+loop_audit_tail,全平台,ext_cmds,420,Allow,405,src/loop/api.ts:459,P3,扩展与审批,Alma 能力加授权适配
+loop_chat_skills,全平台,loop_cmds,518,Allow,542,src/loop/api.ts:431,P3,扩展与审批,Alma 能力加授权适配
+loop_ext_approve,全平台,ext_cmds,418,Confirm,288,src/loop/api.ts:457,P3,扩展与审批,Alma 能力加授权适配
+loop_hook_approve,全平台,ext_cmds,433,Confirm,478,src/loop/api.ts:474,P3,扩展与审批,Alma 能力加授权适配
+loop_hook_remove,全平台,ext_cmds,431,Confirm,475,src/loop/api.ts:472,P3,扩展与审批,Alma 能力加授权适配
+loop_hook_save,全平台,ext_cmds,430,未登记,,src/loop/api.ts:471,P3,扩展与审批,Alma 能力加授权适配
+loop_hook_set_enabled,全平台,ext_cmds,432,Allow,439,src/loop/api.ts:473,P3,扩展与审批,Alma 能力加授权适配
+loop_hooks_list,全平台,ext_cmds,429,Allow,437,src/loop/api.ts:469,P3,扩展与审批,Alma 能力加授权适配
+loop_import_commit,全平台,ext_cmds,435,未登记,,src/loop/api.ts:477,P3,扩展与审批,Alma 能力加授权适配
+loop_import_scan,全平台,ext_cmds,434,未登记,,src/loop/api.ts:476,P3,扩展与审批,Alma 能力加授权适配
+loop_mcp_approve,全平台,ext_cmds,414,Confirm,453,src/loop/api.ts:453,P3,扩展与审批,Alma 能力加授权适配
+loop_mcp_list,全平台,ext_cmds,408,Allow,366,src/loop/api.ts:445,P3,扩展与审批,Alma 能力加授权适配
+loop_mcp_parse,全平台,ext_cmds,409,Allow,368,src/loop/api.ts:447,P3,扩展与审批,Alma 能力加授权适配
+loop_mcp_remove,全平台,ext_cmds,411,Confirm,450,src/loop/api.ts:450,P3,扩展与审批,Alma 能力加授权适配
+loop_mcp_restart,全平台,ext_cmds,417,Allow,393,src/loop/api.ts:456,P3,扩展与审批,Alma 能力加授权适配
+loop_mcp_save,全平台,ext_cmds,410,未登记,,src/loop/api.ts:449,P3,扩展与审批,Alma 能力加授权适配
+loop_mcp_set_enabled,全平台,ext_cmds,412,Allow,372,src/loop/api.ts:451,P3,扩展与审批,Alma 能力加授权适配
+loop_mcp_set_scope,全平台,ext_cmds,413,Allow,381,src/loop/api.ts:452,P3,扩展与审批,Alma 能力加授权适配
+loop_mcp_set_tool_level,全平台,ext_cmds,415,Confirm,457,src/loop/api.ts:454,P3,扩展与审批,Alma 能力加授权适配
+loop_mcp_test,全平台,ext_cmds,416,Allow,390,src/loop/api.ts:455,P3,扩展与审批,Alma 能力加授权适配
+loop_open_skills_dir,全平台,loop_cmds,401,未登记,,src/loop/api.ts:434,P3,扩展与审批,Alma 能力加授权适配
+loop_permission_remove,全平台,ext_cmds,419,Allow,397,src/loop/api.ts:458,P3,扩展与审批,Alma 能力加授权适配
+loop_plugin_approve,全平台,ext_cmds,427,Confirm,469,src/loop/api.ts:467,P3,扩展与审批,Alma 能力加授权适配
+loop_plugin_install_commit,全平台,ext_cmds,423,未登记,,src/loop/api.ts:463,P3,扩展与审批,Alma 能力加授权适配
+loop_plugin_remove,全平台,ext_cmds,428,Confirm,472,src/loop/api.ts:468,P3,扩展与审批,Alma 能力加授权适配
+loop_plugin_set_chat,全平台,ext_cmds,425,Allow,420,src/loop/api.ts:465,P3,扩展与审批,Alma 能力加授权适配
+loop_plugin_set_enabled,全平台,ext_cmds,424,Allow,411,src/loop/api.ts:464,P3,扩展与审批,Alma 能力加授权适配
+loop_plugin_set_errand,全平台,ext_cmds,426,Allow,429,src/loop/api.ts:466,P3,扩展与审批,Alma 能力加授权适配
+loop_plugins_list,全平台,ext_cmds,422,Allow,406,src/loop/api.ts:462,P3,扩展与审批,Alma 能力加授权适配
+loop_skill_delete,全平台,ext_cmds,404,Confirm,447,src/loop/api.ts:438,P3,扩展与审批,Alma 能力加授权适配
+loop_skill_install_cancel,全平台,ext_cmds,407,未登记,,src/loop/api.ts:443,P3,扩展与审批,Alma 能力加授权适配
+loop_skill_install_commit,全平台,ext_cmds,406,未登记,,src/loop/api.ts:442,P3,扩展与审批,Alma 能力加授权适配
+loop_skill_install_preview,全平台,ext_cmds,405,未登记,,src/loop/api.ts:440,P3,扩展与审批,Alma 能力加授权适配
+loop_skill_set_enabled,全平台,ext_cmds,403,Allow,358,src/loop/api.ts:437,P3,扩展与审批,Alma 能力加授权适配
+loop_skills_all,全平台,ext_cmds,402,Allow,356,src/loop/api.ts:436,P3,扩展与审批,Alma 能力加授权适配
+loop_codex_cancel,全平台,codex_setup,545,未登记,,src/loop/api.ts:389,P3,电脑任务,Alma 工具与本地执行宿主
+loop_codex_install,全平台,codex_setup,544,未登记,,src/loop/api.ts:388,P3,电脑任务,Alma 工具与本地执行宿主
+loop_codex_probe,全平台,codex_setup,543,未登记,,src/loop/api.ts:387,P3,电脑任务,Alma 工具与本地执行宿主
+loop_codex_status,全平台,codex_setup,542,未登记,,src/loop/api.ts:386,P3,电脑任务,Alma 工具与本地执行宿主
+loop_computer_question_answer,全平台,computer_task_cmds,541,未登记,,src/loop/api.ts:481,P3,电脑任务,Alma 工具与本地执行宿主
+loop_computer_task_stop,全平台,computer_task_cmds,540,未登记,,src/loop/api.ts:480,P3,电脑任务,Alma 工具与本地执行宿主
+loop_computer_tasks,全平台,computer_task_cmds,539,未登记,,src/loop/api.ts:479,P3,电脑任务,Alma 工具与本地执行宿主
+loop_sma_env_cancel,全平台,sma_setup,549,未登记,,src/loop/api.ts:383,P4,SMA 与教学,注册表与受控执行
+loop_sma_env_check,全平台,sma_setup,547,未登记,,src/loop/api.ts:381,P4,SMA 与教学,注册表与受控执行
+loop_sma_env_install,全平台,sma_setup,548,未登记,,src/loop/api.ts:382,P4,SMA 与教学,注册表与受控执行
+loop_sma_env_state,全平台,sma_setup,546,未登记,,src/loop/api.ts:380,P4,SMA 与教学,注册表与受控执行
+loop_sma_env_use,全平台,sma_setup,550,未登记,,src/loop/api.ts:384,P4,SMA 与教学,注册表与受控执行
+loop_sma_specs,全平台,loop_cmds,383,未登记,,src/loop/api.ts:379,P4,SMA 与教学,注册表与受控执行
+loop_teach_cancel,全平台,teach_cmds,602,未登记,,src/loop/api.ts:348,P4,SMA 与教学,注册表与受控执行
+loop_teach_event,全平台,teach_cmds,596,未登记,,src/loop/api.ts:343,P4,SMA 与教学,注册表与受控执行
+loop_teach_finish,全平台,teach_cmds,599,未登记,,src/loop/api.ts:346,P4,SMA 与教学,注册表与受控执行
+loop_teach_save,全平台,teach_cmds,600,未登记,,src/loop/api.ts:347,P4,SMA 与教学,注册表与受控执行
+loop_teach_search,全平台,teach_cmds,601,未登记,,src/loop/api.ts:337,P4,SMA 与教学,注册表与受控执行
+loop_teach_start,全平台,teach_cmds,595,未登记,,src/loop/api.ts:336,P4,SMA 与教学,注册表与受控执行
+loop_teach_state,全平台,teach_cmds,598,未登记,,src/loop/api.ts:345,P4,SMA 与教学,注册表与受控执行
+loop_teach_undo,全平台,teach_cmds,597,未登记,,src/loop/api.ts:344,P4,SMA 与教学,注册表与受控执行
+loop_add_cloud_phone,全平台,loop_cmds,558,Confirm,808,src/loop/api.ts:397,P4,云机,对接云机服务
+loop_close_cloud_phone,全平台,loop_cmds,560,Confirm,818,src/loop/api.ts:399,P4,云机,对接云机服务
+loop_cloud_status,全平台,settings_cmds,534,Allow,332,src/loop/api.ts:354,P4,云机,对接云机服务
+loop_cloud_ticket,全平台,loop_cmds,559,Allow,562,src/loop/api.ts:398,P4,云机,对接云机服务
+loop_set_cloud_keys,全平台,settings_cmds,535,未登记,,src/loop/api.ts:396,P4,云机,对接云机服务
+loop_clip_from_phone,全平台,loop_cmds,520,Confirm,846,src/loop/api.ts:405,P4,传输,文件与剪贴板服务
+loop_clip_to_phone,全平台,loop_cmds,519,Confirm,836,src/loop/api.ts:404,P4,传输,文件与剪贴板服务
+loop_exchange,全平台,exchange,567,未登记,,src/loop/ui/Files.tsx:230,P4,传输,文件与剪贴板服务
+loop_exchange_mobile,,,,Allow,253,src/mobile/MobileApp.tsx:52,P4,传输,文件与剪贴板服务
+loop_files_from_phone,全平台,loop_cmds,524,未登记,,src/loop/api.ts:403,P4,传输,文件与剪贴板服务
+loop_files_to_phone,全平台,loop_cmds,521,Deny,867,src/loop/api.ts:400,P4,传输,文件与剪贴板服务
+loop_phone_file_preview,全平台,loop_cmds,523,未登记,,src/loop/api.ts:402,P4,传输,文件与剪贴板服务
+loop_phone_files,全平台,loop_cmds,522,未登记,,src/loop/api.ts:401,P4,传输,文件与剪贴板服务
+loop_phone_ls,全平台,loop_cmds,574,Allow,552,src/loop/api.ts:502,P4,传输,文件与剪贴板服务
+loop_transfer_cancel,全平台,loop_cmds,572,Allow,731,src/loop/api.ts:499,P4,传输,文件与剪贴板服务
+loop_transfer_clear,全平台,loop_cmds,573,Allow,734,src/loop/api.ts:501,P4,传输,文件与剪贴板服务
+loop_transfer_pull,全平台,loop_cmds,569,未登记,,src/loop/api.ts:496,P4,传输,文件与剪贴板服务
+loop_transfer_retry,全平台,loop_cmds,571,未登记,,src/loop/api.ts:498,P4,传输,文件与剪贴板服务
+loop_transfer_send,全平台,loop_cmds,568,Deny,868,src/loop/api.ts:495,P4,传输,文件与剪贴板服务
+loop_transfers,全平台,loop_cmds,570,Allow,560,src/loop/api.ts:497,P4,传输,文件与剪贴板服务
+loop_decide,全平台,phone_decision,377,Allow,276,src/loop/api.ts:485,P4,手机任务,Alma 专用会话加设备执行器
+loop_errand_answer,全平台,phone_task_cmds,376,Allow,268,src/loop/api.ts:486,P4,手机任务,Alma 专用会话加设备执行器
+loop_errand_continue,全平台,phone_task_cmds,378,Allow,279,src/loop/api.ts:487,P4,手机任务,Alma 专用会话加设备执行器
+loop_errand_save_skill,全平台,phone_task_cmds,380,Allow,285,src/loop/api.ts:489,P4,手机任务,Alma 专用会话加设备执行器
+loop_errand_start,全平台,phone_task_cmds,373,Allow,264,src/loop/api.ts:483,P4,手机任务,Alma 专用会话加设备执行器
+loop_errand_stop,全平台,phone_task_cmds,379,Allow,282,src/loop/api.ts:488,P4,手机任务,Alma 专用会话加设备执行器
+loop_errands,全平台,phone_task_cmds,374,Allow,258,src/loop/api.ts:478,P4,手机任务,Alma 专用会话加设备执行器
+loop_phone_engine_settings,全平台,settings_cmds,438,未登记,,src/loop/api.ts:358,P4,手机任务,Alma 专用会话加设备执行器
+loop_reset_locate,全平台,settings_cmds,441,未登记,,src/loop/api.ts:363,P4,手机任务,Alma 专用会话加设备执行器
+loop_save_phone_model,全平台,settings_cmds,440,未登记,,src/loop/api.ts:362,P4,手机任务,Alma 专用会话加设备执行器
+loop_set_phone_engine,全平台,settings_cmds,439,未登记,,src/loop/api.ts:360,P4,手机任务,旧引擎开关退役
+act,全平台,commands,362,未登记,,src/lib/api.ts:81,P4,设备与媒体,原生驱动与设备租约
+adb_location,全平台,commands,360,未登记,,src/lib/api.ts:79,P4,设备与媒体,原生驱动与设备租约
+batch_install,全平台,commands,356,未登记,,src/lib/api.ts:74,P4,设备与媒体,原生驱动与设备租约
+batch_launch,全平台,commands,359,未登记,,src/lib/api.ts:78,P4,设备与媒体,原生驱动与设备租约
+batch_push,全平台,commands,357,未登记,,src/lib/api.ts:76,P4,设备与媒体,原生驱动与设备租约
+batch_reboot,全平台,commands,358,未登记,,src/lib/api.ts:77,P4,设备与媒体,原生驱动与设备租约
+batch_shell,全平台,commands,355,未登记,,src/lib/api.ts:73,P4,设备与媒体,原生驱动与设备租约
+connect_remote,全平台,commands,350,未登记,,src/lib/api.ts:67,P4,设备与媒体,原生驱动与设备租约
+device_info,全平台,commands,363,未登记,,,P4,设备与媒体,原生驱动与设备租约
+disconnect_remote,全平台,commands,351,未登记,,src/lib/api.ts:68,P4,设备与媒体,原生驱动与设备租约
+enable_wifi,全平台,commands,352,未登记,,src/lib/api.ts:69,P4,设备与媒体,原生驱动与设备租约
+forget_device,全平台,commands,349,未登记,,src/lib/api.ts:66,P4,设备与媒体,原生驱动与设备租约
+list_devices,全平台,commands,347,未登记,,src/lib/api.ts:64,P4,设备与媒体,原生驱动与设备租约
+loop_adb_cancel,全平台,adb_setup,554,未登记,,src/loop/api.ts:392,P4,设备与媒体,原生驱动与设备租约
+loop_adb_check,全平台,adb_setup,552,未登记,,src/loop/api.ts:390,P4,设备与媒体,原生驱动与设备租约
+loop_adb_dismiss,全平台,adb_setup,556,未登记,,src/loop/api.ts:394,P4,设备与媒体,原生驱动与设备租约
+loop_adb_install,全平台,adb_setup,553,未登记,,src/loop/api.ts:391,P4,设备与媒体,原生驱动与设备租约
+loop_adb_open_dir,全平台,adb_setup,557,未登记,,src/loop/api.ts:395,P4,设备与媒体,原生驱动与设备租约
+loop_adb_state,全平台,adb_setup,551,未登记,,src/loop/api.ts:385,P4,设备与媒体,原生驱动与设备租约
+loop_adb_use,全平台,adb_setup,555,未登记,,src/loop/api.ts:393,P4,设备与媒体,原生驱动与设备租约
+loop_add_phone,全平台,loop_cmds,493,Confirm,798,src/loop/api.ts:568,P4,设备与媒体,原生驱动与设备租约
+loop_audio,全平台,loop_cmds,586,Deny,869,src/loop/ui/Sound.tsx:33,P4,设备与媒体,原生驱动与设备租约
+loop_audio_state,全平台,loop_cmds,587,Deny,870,src/loop/ui/Sound.tsx:21,P4,设备与媒体,原生驱动与设备租约
+loop_device_events,全平台,device_link,633,未登记,,src/loop/api.ts:506,P4,设备与媒体,原生驱动与设备租约
+loop_device_health,全平台,device_link,632,未登记,,src/loop/api.ts:504,P4,设备与媒体,原生驱动与设备租约
+loop_diagnose,全平台,loop_cmds,626,Allow,574,src/loop/api.ts:508,P4,设备与媒体,原生驱动与设备租约
+loop_diagnose_app,全平台,diagnose,627,未登记,,src/loop/api.ts:509,P4,设备与媒体,原生驱动与设备租约
+loop_install_apk,全平台,loop_cmds,579,Deny,859,src/loop/api.ts:519,P4,设备与媒体,原生驱动与设备租约
+loop_login_apps,全平台,loop_cmds,577,未登记,,src/loop/api.ts:516,P4,设备与媒体,原生驱动与设备租约
+loop_pair_wireless,全平台,loop_cmds,494,未登记,,src/loop/api.ts:535,P4,设备与媒体,原生驱动与设备租约
+loop_phone_apps,全平台,loop_cmds,576,Allow,548,src/loop/api.ts:515,P4,设备与媒体,原生驱动与设备租约
+loop_phone_info,全平台,loop_cmds,625,Allow,545,src/loop/api.ts:503,P4,设备与媒体,原生驱动与设备租约
+loop_phone_power,全平台,loop_cmds,582,Allow,736,src/loop/api.ts:527,P4,设备与媒体,原生驱动与设备租约
+loop_phone_speech,全平台,phone_speech,588,未登记,,src/loop/api.ts:511,P4,设备与媒体,原生驱动与设备租约
+loop_phones,全平台,loop_cmds,382,Allow,152,src/loop/api.ts:570,P4,设备与媒体,原生驱动与设备租约
+loop_reboot_phone,全平台,loop_cmds,635,Confirm,832,src/loop/api.ts:514,P4,设备与媒体,原生驱动与设备租约
+loop_remove_phone,全平台,loop_cmds,566,Confirm,775,src/loop/api.ts:493,P4,设备与媒体,原生驱动与设备租约
+loop_rename_phone,全平台,loop_cmds,562,Allow,614,src/loop/api.ts:490,P4,设备与媒体,原生驱动与设备租约
+loop_review_submit,全平台,device_link,634,未登记,,src/loop/api.ts:507,P4,设备与媒体,原生驱动与设备租约
+loop_set_phone_proxy,全平台,loop_cmds,581,Confirm,822,src/loop/api.ts:522,P4,设备与媒体,原生驱动与设备租约
+loop_set_quality,全平台,loop_cmds,561,Allow,641,src/loop/api.ts:353,P4,设备与媒体,原生驱动与设备租约
+loop_social_app,全平台,loop_cmds,578,未登记,,src/loop/api.ts:518,P4,设备与媒体,原生驱动与设备租约
+loop_stop_diagnosis,全平台,diagnose,628,未登记,,src/loop/api.ts:510,P4,设备与媒体,原生驱动与设备租约
+loop_takeover,全平台,loop_cmds,394,Allow,182,src/loop/api.ts:581,P4,设备与媒体,原生驱动与设备租约
+loop_takeover_holders,全平台,loop_cmds,329,Allow,197,src/loop/api.ts:586,P4,设备与媒体,原生驱动与设备租约
+loop_takeover_state,全平台,loop_cmds,395,Allow,221,src/loop/api.ts:583,P4,设备与媒体,原生驱动与设备租约
+loop_takeover_steal,全平台,loop_cmds,328,Allow,192,src/loop/api.ts:585,P4,设备与媒体,原生驱动与设备租约
+loop_uninstall_app,全平台,loop_cmds,580,Confirm,824,src/loop/api.ts:520,P4,设备与媒体,原生驱动与设备租约
+loop_usb_to_wifi,全平台,loop_cmds,637,未登记,,src/loop/api.ts:534,P4,设备与媒体,原生驱动与设备租约
+loop_watch_app,全平台,diagnose,629,未登记,,src/loop/api.ts:513,P4,设备与媒体,原生驱动与设备租约
+observe,全平台,commands,361,未登记,,src/components/ObservePanel.tsx:63,P4,设备与媒体,原生驱动与设备租约
+save_device_meta,全平台,commands,348,未登记,,src/lib/api.ts:65,P4,设备与媒体,原生驱动与设备租约
+server_config,全平台,commands,346,未登记,,src/lib/api.ts:63,P4,设备与媒体,原生驱动与设备租约
+set_mirror_options,全平台,commands,354,未登记,,src/lib/api.ts:72,P4,设备与媒体,原生驱动与设备租约
+stop_mirror,全平台,commands,353,未登记,,src/lib/api.ts:70,P4,设备与媒体,原生驱动与设备租约
+loop_app_knowledge,全平台,app_knowledge,630,未登记,,src/loop/api.ts:339,P4,轨迹与反馈,证据与知识库
+loop_erase_feedback,全平台,idle_feedback,527,未登记,,src/loop/api.ts:372,P4,轨迹与反馈,证据与知识库
+loop_flag_step,全平台,loop_cmds,460,Allow,591,src/loop/api.ts:625,P4,轨迹与反馈,证据与知识库
+loop_idle_explore,全平台,idle::exploration,443,未登记,,src/loop/api.ts:365,P4,轨迹与反馈,证据与知识库
+loop_idle_learning,全平台,settings_cmds,442,未登记,,src/loop/api.ts:366,P4,轨迹与反馈,证据与知识库
+loop_learning_feedback,全平台,idle_feedback,526,未登记,,src/loop/api.ts:368,P4,轨迹与反馈,证据与知识库
+loop_patch_set,全平台,loop_cmds,389,Confirm,751,src/loop/api.ts:576,P4,轨迹与反馈,证据与知识库
+loop_phone_runs,全平台,loop_cmds,386,Allow,517,src/loop/api.ts:573,P4,轨迹与反馈,证据与知识库
+loop_set_idle_learning,全平台,settings_cmds,444,未登记,,src/loop/api.ts:374,P4,轨迹与反馈,证据与知识库
+loop_step_shot,全平台,loop_cmds,388,Allow,523,src/loop/api.ts:575,P4,轨迹与反馈,证据与知识库
+loop_task_diagnostic,全平台,idle_feedback::task_reports,528,未登记,,src/loop/api.ts:371,P4,轨迹与反馈,证据与知识库
+loop_trace,全平台,loop_cmds,387,Allow,519,src/loop/api.ts:574,P4,轨迹与反馈,证据与知识库
+loop_verify_navigation,全平台,app_knowledge,631,未登记,,src/loop/api.ts:341,P4,轨迹与反馈,证据与知识库
+loop_browser,全平台,browser,368,未登记,,src/loop/browser.ts:42,P5,业务浏览器,登录隔离与发布核验
+loop_cancel_post,全平台,loop_cmds,483,Allow,649,src/loop/api.ts:639,P5,发布与草稿,内容快照与提交回执
+loop_cancel_scheduled_post,全平台,phone_task_cmds,372,未登记,,src/loop/api.ts:557,P5,发布与草稿,内容快照与提交回执
+loop_check_post,全平台,publish_check,367,未登记,,src/loop/api.ts:558,P5,发布与草稿,内容快照与提交回执
+loop_confirm_post,全平台,loop_cmds,482,Confirm,737,src/loop/api.ts:638,P5,发布与草稿,内容快照与提交回执
+loop_drop_draft,全平台,loop_cmds,392,Allow,170,src/loop/api.ts:579,P5,发布与草稿,内容快照与提交回执
+loop_new_post,全平台,loop_cmds,481,Deny,735,src/loop/api.ts:637,P5,发布与草稿,内容快照与提交回执
+loop_publish_post,全平台,phone_task_cmds,369,未登记,,src/loop/api.ts:562,P5,发布与草稿,内容快照与提交回执
+loop_schedule_posts,全平台,phone_task_cmds,370,未登记,,src/loop/api.ts:556,P5,发布与草稿,内容快照与提交回执
+loop_scheduled_posts,全平台,phone_task_cmds,371,未登记,,src/loop/api.ts:554,P5,发布与草稿,内容快照与提交回执
+loop_send_draft,全平台,loop_cmds,391,Confirm,169,src/loop/api.ts:578,P5,发布与草稿,内容快照与提交回执
+loop_apply_routines,全平台,loop_cmds,492,Confirm,540,src/loop/routines/store.ts:22,P5,日程与流程,业务调度与执行
+loop_assign,全平台,loop_cmds,490,Allow,705,src/loop/api.ts:567,P5,日程与流程,业务调度与执行
+loop_assigned,全平台,loop_cmds,638,Allow,541,src/loop/api.ts:536,P5,日程与流程,业务调度与执行
+loop_cancel_run,全平台,loop_cmds,640,Allow,661,src/loop/api.ts:538,P5,日程与流程,业务调度与执行
+loop_delay_run,全平台,loop_cmds,641,Allow,665,src/loop/api.ts:539,P5,日程与流程,业务调度与执行
+loop_delete_job,全平台,loop_cmds,645,Confirm,759,src/loop/api.ts:543,P5,日程与流程,业务调度与执行
+loop_delete_skill,全平台,loop_cmds,647,Confirm,762,src/loop/api.ts:546,P5,日程与流程,业务调度与执行
+loop_hold_run,全平台,loop_cmds,639,Allow,653,src/loop/api.ts:537,P5,日程与流程,业务调度与执行
+loop_plan_run,全平台,loop_cmds,642,Allow,696,src/loop/api.ts:540,P5,日程与流程,业务调度与执行
+loop_routines,全平台,loop_cmds,491,Allow,539,src/loop/routines/store.ts:21,P5,日程与流程,业务调度与执行
+loop_run_job,全平台,loop_cmds,398,Allow,691,src/loop/api.ts:607,P5,日程与流程,业务调度与执行
+loop_run_skill_now,全平台,loop_cmds,648,Allow,694,src/loop/api.ts:547,P5,日程与流程,业务调度与执行
+loop_set_job_enabled,全平台,loop_cmds,643,Allow,674,src/loop/api.ts:541,P5,日程与流程,业务调度与执行
+loop_set_job_schedule,全平台,loop_cmds,644,Allow,683,src/loop/api.ts:542,P5,日程与流程,业务调度与执行
+loop_skill_titles,全平台,loop_cmds,646,Allow,513,src/loop/api.ts:545,P5,日程与流程,业务调度与执行
+loop_skills,全平台,loop_cmds,489,Allow,530,src/loop/api.ts:565,P5,日程与流程,业务调度与执行
+run_skill,全平台,commands,364,未登记,,,P5,日程与流程,业务调度与执行
+creative_feishu,全平台,creative,326,未登记,,src/loop/pages/settings/Feishu.tsx:23,P5,空间与运营,业务数据与 Alma 生成
+creative_items,全平台,creative,321,未登记,,src/loop/creativeBridge.ts:17,P5,空间与运营,业务数据与 Alma 生成
+creative_photo,全平台,creative,323,未登记,,src/loop/creativeBridge.ts:15,P5,空间与运营,业务数据与 Alma 生成
+creative_read,全平台,creative,322,未登记,,src/loop/creativeBridge.ts:14,P5,空间与运营,业务数据与 Alma 生成
+creative_stage,全平台,creative,324,未登记,,src/loop/creativeBridge.ts:73,P5,空间与运营,业务数据与 Alma 生成
+creative_translate,全平台,creative,325,未登记,,src/loop/creativeBridge.ts:16,P5,空间与运营,业务数据与 Alma 生成
+loop_broadcast_drafts,全平台,cycle_cmds,365,未登记,,src/main.tsx:55,P5,空间与运营,业务数据与 Alma 生成
+loop_business_draft,全平台,business,591,未登记,,src/loop/SpaceHost.tsx:104,P5,空间与运营,业务数据与 Alma 生成
+loop_business_host,全平台,business,592,未登记,,src/loop/conversationBridge.tsx:68,P5,空间与运营,业务数据与 Alma 生成
+loop_business_open,全平台,business,590,未登记,,src/loop/conversationBridge.tsx:59,P5,空间与运营,业务数据与 Alma 生成
+loop_business_read,全平台,business,589,未登记,,src/loop/conversationBridge.tsx:58,P5,空间与运营,业务数据与 Alma 生成
+loop_business_stop_hosting,全平台,business,593,未登记,,src/loop/conversationBridge.tsx:69,P5,空间与运营,业务数据与 Alma 生成
+loop_business_write,全平台,business,594,未登记,,src/loop/conversationBridge.tsx:70,P5,空间与运营,业务数据与 Alma 生成
+loop_calendar,全平台,loop_cmds,497,Allow,535,src/loop/api.ts:408,P5,空间与运营,业务数据与 Alma 生成
+loop_correct_research,全平台,loop_cmds,511,未登记,,src/loop/evolution.ts:21,P5,空间与运营,业务数据与 Alma 生成
+loop_cycle_act,全平台,cycle_cmds,470,Allow,109,src/loop/cycle.ts:146,P5,空间与运营,业务数据与 Alma 生成
+loop_cycle_generate,全平台,cycle_cmds,479,Confirm,142,src/loop/cycle.ts:148,P5,空间与运营,业务数据与 Alma 生成
+loop_cycle_history,全平台,cycle_cmds,476,未登记,,src/loop/cycle.ts:147,P5,空间与运营,业务数据与 Alma 生成
+loop_cycle_plan,全平台,cycle_cmds,469,Confirm,117,src/loop/cycle.ts:149,P5,空间与运营,业务数据与 Alma 生成
+loop_cycle_preview,全平台,cycle_cmds,471,Allow,133,src/loop/cycle.ts:150,P5,空间与运营,业务数据与 Alma 生成
+loop_cycle_schedule,全平台,cycle_cmds,480,Confirm,150,src/loop/cycle.ts:152,P5,空间与运营,业务数据与 Alma 生成
+loop_cycle_seed,全平台,cycle_cmds,478,未登记,,src/loop/cycle.ts:153,P5,空间与运营,业务数据与 Alma 生成
+loop_cycle_signal,全平台,cycle_cmds,477,未登记,,src/loop/cycle.ts:155,P5,空间与运营,业务数据与 Alma 生成
+loop_cycle_upload,全平台,cycle_cmds,475,Allow,125,src/loop/cycle.ts:164,P5,空间与运营,业务数据与 Alma 生成
+loop_evolution,全平台,loop_cmds,509,未登记,,src/loop/evolution.ts:22,P5,空间与运营,业务数据与 Alma 生成
+loop_experiment,全平台,loop_cmds,510,未登记,,src/loop/evolution.ts:24,P5,空间与运营,业务数据与 Alma 生成
+loop_live,全平台,loop_cmds,495,Allow,533,src/loop/api.ts:406,P5,空间与运营,业务数据与 Alma 生成
+loop_local_media_preview,全平台,cycle_cmds,472,未登记,,src/loop/api.ts:561,P5,空间与运营,业务数据与 Alma 生成
+loop_output_text,全平台,cycle_cmds,474,未登记,,src/loop/api.ts:559,P5,空间与运营,业务数据与 Alma 生成
+loop_posts,全平台,loop_cmds,496,Allow,534,src/loop/api.ts:407,P5,空间与运营,业务数据与 Alma 生成
+loop_save_broadcast_drafts,全平台,cycle_cmds,366,未登记,,src/main.tsx:56,P5,空间与运营,业务数据与 Alma 生成
+loop_set_space,全平台,loop_cmds,488,Allow,632,src/loop/api.ts:564,P5,空间与运营,业务数据与 Alma 生成
+loop_spaces,全平台,loop_cmds,487,Allow,529,src/loop/api.ts:563,P5,空间与运营,业务数据与 Alma 生成
+loop_today,全平台,loop_cmds,381,Allow,151,src/loop/api.ts:569,P5,空间与运营,业务数据与 Alma 生成
+loop_workspace_media,全平台,cycle_cmds,473,未登记,,src/loop/api.ts:560,P5,空间与运营,业务数据与 Alma 生成
+loop_cleanup_delete,全平台,cleanup,533,未登记,,src/loop/api.ts:533,P5,诊断与维护,多库维护与诊断
+loop_cleanup_history,全平台,cleanup::history,530,未登记,,src/loop/api.ts:529,P5,诊断与维护,多库维护与诊断
+loop_cleanup_open,全平台,cleanup,532,未登记,,src/loop/api.ts:531,P5,诊断与维护,多库维护与诊断
+loop_cleanup_scan,全平台,cleanup,531,未登记,,src/loop/api.ts:530,P5,诊断与维护,多库维护与诊断
+loop_diagnostic,全平台,support,529,未登记,,src/loop/pages/settings/DiagnosticCard.tsx:16,P5,诊断与维护,多库维护与诊断
+loop_experience,全平台,experience,525,未登记,,src/loop/api.ts:364,P5,诊断与维护,多库维护与诊断
+loop_health,全平台,loop_cmds,486,Allow,526,,P5,诊断与维护,多库维护与诊断
+loop_account,全平台,loop_cmds,385,Allow,164,src/loop/api.ts:572,P5,运营账号,账号与人设服务
+loop_accounts,全平台,loop_cmds,384,Allow,153,src/loop/api.ts:571,P5,运营账号,账号与人设服务
+loop_add_account,全平台,loop_cmds,467,Confirm,791,src/loop/api.ts:635,P5,运营账号,账号与人设服务
+loop_assign_persona,全平台,loop_cmds,463,Allow,605,src/loop/api.ts:630,P5,运营账号,账号与人设服务
+loop_change_persona_links,全平台,loop_cmds,464,Allow,603,src/loop/api.ts:629,P5,运营账号,账号与人设服务
+loop_footprint,全平台,loop_cmds,564,Allow,566,src/loop/api.ts:492,P5,运营账号,账号与人设服务
+loop_refresh_account_profile,全平台,loop_cmds,468,Allow,793,src/loop/api.ts:636,P5,运营账号,账号与人设服务
+loop_remove_account,全平台,loop_cmds,565,Confirm,766,src/loop/api.ts:494,P5,运营账号,账号与人设服务
+loop_rename_account,全平台,loop_cmds,563,Allow,623,src/loop/api.ts:491,P5,运营账号,账号与人设服务
+loop_resume_account,全平台,loop_cmds,649,Allow,707,src/loop/api.ts:548,P5,运营账号,账号与人设服务
+loop_set_account_goal,全平台,loop_cmds,461,Allow,601,src/loop/api.ts:626,P5,运营账号,账号与人设服务
+loop_set_account_topic,全平台,loop_cmds,465,Allow,155,src/loop/api.ts:633,P5,运营账号,账号与人设服务
+loop_set_persona,全平台,loop_cmds,462,Allow,602,src/loop/api.ts:627,P5,运营账号,账号与人设服务
+loop_set_publish_zone,全平台,loop_cmds,466,未登记,,src/loop/api.ts:632,P5,运营账号,账号与人设服务
+loop_set_reply_rules,全平台,loop_cmds,396,Confirm,738,src/loop/api.ts:605,P5,运营账号,账号与人设服务
+loop_set_trust,全平台,loop_cmds,397,Confirm,742,src/loop/api.ts:606,P5,运营账号,账号与人设服务
+loop_mobile_status,全平台,pair_cmds,330,未登记,,src/loop/api.ts:593,P6,配对与远程,移动网关与实时媒体
+loop_pair_answer,全平台,pair_cmds,337,未登记,,src/loop/api.ts:602,P6,配对与远程,移动网关与实时媒体
+loop_pair_cancel,全平台,pair_cmds,335,未登记,,src/loop/api.ts:600,P6,配对与远程,移动网关与实时媒体
+loop_pair_pending,全平台,pair_cmds,336,未登记,,src/loop/api.ts:601,P6,配对与远程,移动网关与实时媒体
+loop_pair_revoke,全平台,pair_cmds,339,未登记,,src/loop/api.ts:604,P6,配对与远程,移动网关与实时媒体
+loop_pair_start,全平台,pair_cmds,334,未登记,,src/loop/api.ts:599,P6,配对与远程,移动网关与实时媒体
+loop_paired_devices,全平台,pair_cmds,338,未登记,,src/loop/api.ts:603,P6,配对与远程,移动网关与实时媒体
+loop_relay_config,全平台,pair_cmds,331,未登记,,src/loop/api.ts:594,P6,配对与远程,移动网关与实时媒体
+loop_relay_reset,全平台,pair_cmds,333,未登记,,src/loop/api.ts:598,P6,配对与远程,移动网关与实时媒体
+loop_relay_save,全平台,pair_cmds,332,未登记,,src/loop/api.ts:596,P6,配对与远程,移动网关与实时媒体
+loop_rtc_close,,,,Allow,218,src/loop/api.ts:591,P6,配对与远程,移动网关与实时媒体
+loop_rtc_ice,,,,Allow,214,src/loop/api.ts:588,P6,配对与远程,移动网关与实时媒体
+loop_rtc_open,,,,Confirm,203,src/loop/api.ts:590,P6,配对与远程,移动网关与实时媒体

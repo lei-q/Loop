@@ -18,7 +18,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 cc = "1"
 tauri-build = { version = "2", features = [] }
 
+[dev-dependencies]
+alma-client = { workspace = true, features = ["test-support"] }
+
 [dependencies]
+alma-client.workspace = true
 sma-mcp = { path = "../sma-mcp" }
 rusqlite.workspace = true
 hyper = { version = "1", features = ["server", "http1"] }

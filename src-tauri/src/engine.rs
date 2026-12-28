@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 /// Model process that can be (re)started after the user edits settings. Every model call
 /// goes through here, so the budgets (账单与用量) are checked here.
 pub struct AgentSlot {
+    pub(crate) alma: crate::alma::Harness,
     pub(crate) web_host: std::sync::OnceLock<std::sync::Weak<crate::commands::AppState>>,
     inner: Mutex<Option<Arc<Sidecar>>>,
     gateway: Option<crate::core_worker::Gateway>,
@@ -58,6 +59,7 @@ const SPENDING: &[&str] = &[
 impl AgentSlot {
     pub fn new(store: Arc<Store>) -> AgentSlot {
         AgentSlot {
+            alma: Default::default(),
             web_host: Default::default(),
             inner: Mutex::new(None),
             gateway: None,
@@ -67,7 +69,7 @@ impl AgentSlot {
             wake: tokio::sync::Notify::new(),
         }
     }
-    async fn check_budget(&self, account: Option<&str>) -> anyhow::Result<()> {
+    pub(crate) async fn check_budget(&self, account: Option<&str>) -> anyhow::Result<()> {
         if let Some(gateway) = &self.gateway {
             return gateway.call(loop_core::ipc::Command::CheckBudget {
                 account: account.map(str::to_owned),
@@ -120,7 +122,7 @@ impl AgentSlot {
         self.key_refused
             .store(0, std::sync::atomic::Ordering::Relaxed);
     }
-    fn note<T>(&self, r: &anyhow::Result<T>) {
+    pub(crate) fn note<T>(&self, r: &anyhow::Result<T>) {
         if let Err(e) = r {
             let m = format!("{e:#}");
             if crate::account::is_out_of_credits(&m) {
