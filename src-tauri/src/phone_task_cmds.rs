@@ -329,7 +329,13 @@ async fn drive_with_engine(
             }
             Ok(())
         };
-        let steps = if search { 8 } else if instant { 1 } else if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
+        let steps = if search { 8 } else if instant { 1 } else if start.mode == "explore" {
+            phone_task::EXPLORE_STEPS
+        } else if start.brief.as_deref().is_some_and(|b| b.contains("[LOOP_EXECUTION_DEPTH=deep]")) {
+            120
+        } else {
+            30
+        };
         let mut goal = start.goal.clone();
         let mut note = None;
         if app == "com.xingin.xhs" && let Some((target, clean)) = phone_task::xhs_note_goal(&goal) {
@@ -592,6 +598,13 @@ pub(crate) fn start_sma(engine: Arc<Engine>, task: &PhoneTask) -> R<()> {
 
 /// Hand an answer to the errand, or (when it let the phone go) keep it and start it again.
 pub fn deliver(engine: Arc<Engine>, x: &PhoneTask, text: &str) -> R<()> {
+    if x.status == "asking"
+        && x.question.as_ref().is_some_and(|q| q["assistance"] == "execution_depth")
+        && text.trim().to_lowercase().contains("停止")
+    {
+        phone_task::stop_with_reason(&engine.store, &x.id, "按你的选择停止，保留已有采集结果").map_err(e)?;
+        return Ok(());
+    }
     if x.question.as_ref().is_some_and(|q| q["askId"].is_string()) {
         return Err("请从当前问题作答".into());
     }

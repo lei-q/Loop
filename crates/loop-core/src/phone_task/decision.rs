@@ -432,9 +432,9 @@ mod tests {
         ))?;
         let task = get(&s, &id)?;
         let plan = crate::plan::get(&s, &thread)?;
-        assert_eq!(plan[0].status, "failed");
+        assert_eq!(plan[0].status, "doing");
         assert_eq!(plan[1].status, "todo");
-        assert_eq!(task.status, "failed");
+        assert_eq!(task.status, "asking");
         assert!(plan[0].note.contains("另 2 条未核实"));
         assert!(task.result.unwrap().contains("另 2 条未核实"));
         assert!(crate::view::asks(&s)?.is_empty());

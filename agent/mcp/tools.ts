@@ -102,7 +102,7 @@ export interface Guard {
  * Tools whose answer is text somebody else wrote (a screen, a comment, a web page). After one of
  * them ran, the turn is tainted. Answers of MCP tools that only read count too (see `after`).
  */
-const TAINT_SOURCES = new Set(["phone_screen", "phone_task", "web_search", "fetch_page"]);
+const TAINT_SOURCES = new Set(["phone_screen", "phone_task", "phone_task_result", "web_search", "fetch_page"]);
 
 const sourceOf = (m: ToolMeta) => (m.server === LOCAL_SERVER ? "local" : `mcp:${m.server}`);
 

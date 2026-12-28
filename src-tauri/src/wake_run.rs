@@ -52,7 +52,9 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
     let Ok(x) = phone_task::get(&engine.store, &id) else {
         return;
     };
-    if x.origin != "chat" || !x.is_over() || x.status == "stopped" {
+    let depth_choice = x.status == "asking"
+        && x.question.as_ref().is_some_and(|q| q["assistance"] == "execution_depth");
+    if x.origin != "chat" || (!x.is_over() && !depth_choice) || x.status == "stopped" {
         return;
     }
     // The task's own money counts against the chain, woken or not.
@@ -208,6 +210,12 @@ async fn turn(
         "任务总用时包含执行时间，等待时长只采用本次请求的实际计时，不能推断用户已经看到请求。"
     } else if notes.iter().any(|n| n["error"].as_str().is_some_and(|e| e.starts_with("已点击提交") || e.starts_with("提交结果未确认"))) {
         "已尝试提交。先只读检查实际结果，逐项区分已核实、待核实和未执行，跳过已完成项，确认未完成的继续执行，结果不明时避免重复提交。"
+    } else if notes.iter().any(|n| n["question"]["assistance"] == "execution_depth") {
+        "手机模型已达到本轮执行深度上限，但任务没有失败，已保留已有进展。请把执行深度选择交给用户，询问继续读取还是停止并分析已有内容。用户选择前不要自动重启，不要把部分内容说成全部内容。"
+    } else if sma && notes.len() == 1 && notes[0]["readCollection"] == true
+        && matches!(notes[0]["status"].as_str(), Some("failed" | "done"))
+        && !notes[0]["error"].as_str().is_some_and(|v| ["未确认", "会话", "接管", "停止", "登录", "安全验证", "取消", "授权", "账号", "设备"].iter().any(|s| v.contains(s))) {
+        "这是只读采集。先用原始记录分析，只有分析缺失时不要重采。按已读条数、页面总数和起止证据核对覆盖范围，部分结果不得声称全量。仍有缺口时先用 phone_screen 核实仍在同一目标页面，在原授权内用 phone_task 只读补齐缺失段，smaGap 说明缺口及起点。不可反复重跑、切换目标或互动。"
     } else if sma {
         "核对 SMA 的实际结果。提交状态不明时先查证，禁止重复提交或换执行器重做已提交动作。"
     } else if ids.iter().any(|x| matches!(x, Ended::Run(_))) {

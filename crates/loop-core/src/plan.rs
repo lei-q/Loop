@@ -155,6 +155,7 @@ pub fn sync_errand(store: &Store, errand_id: &str) -> Result<()> {
 pub(crate) fn sync_errand_conn(c: &rusqlite::Connection, e: &crate::phone_task::PhoneTask) -> Result<()> {
     let (status, note) = match e.status.as_str() {
         "done" => ("done", e.result.clone().unwrap_or_default()),
+        "asking" => ("doing", e.result.clone().unwrap_or_default()),
         "failed" if e.has_partial_progress() => ("failed", format!("{} {}",
             e.error.as_deref().unwrap_or_default(), e.result.as_deref().unwrap_or_default())),
         "failed" => ("failed", e.error.clone().unwrap_or_default()),

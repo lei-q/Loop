@@ -6,7 +6,7 @@ import type { Mode } from "./chat-context";
 const groups = {
   account: ["account_channels", "account_task", "get_account", "list_accounts", "list_jobs", "about_loop", "PureShowWidget"],
   memory: ["get_account", "list_accounts", "update_persona", "add_memory", "delete_memory", "remember_about_user"],
-  phone: ["get_phone", "list_phones", "phone_screen", "phone_task", "phone_task_stop", "prepare_task", "adb_shell", "forget_playbook", "phone_push_media", "publish_post"],
+  phone: ["get_phone", "list_phones", "phone_screen", "phone_task", "phone_task_result", "phone_task_stop", "prepare_task", "adb_shell", "forget_playbook", "phone_push_media", "publish_post"],
   flow: ["list_skills", "run_skill", "propose_action", "sma_search", "sma_describe", "run_sma", "get_phone", "list_phones", "get_account", "list_accounts"],
   schedule: ["list_jobs", "update_job", "stop_job", "propose_action", "list_skills", "get_account", "list_accounts"],
   plan: ["plan_set", "plan_update"],

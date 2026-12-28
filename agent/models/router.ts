@@ -28,7 +28,7 @@ import { isTemperatureRejection, learnTemperatureRejected, rejectsTemperatureSet
 /** Loop's app id on the Callfans platform (source of its gateway calls). */
 export const LOOP_APP_ID = "loop";
 
-export type Cap = "locate" | "triage" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "phone" | "explore";
+export type Cap = "locate" | "triage" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "phone" | "explore" | "sma_text";
 export type Protocol = "openai" | "anthropic";
 export type JsonMode = "schema" | "object" | "none";
 
@@ -93,6 +93,7 @@ const DEFAULT_ROUTES: Record<Exclude<Cap, "explore">, string> = {
   triage: "qwen:qwen-vl-max",
   extract: "qwen:qwen-vl-max",
   reply: "deepseek:deepseek-chat",
+  sma_text: "deepseek:deepseek-chat",
   classify_sensitive: "deepseek:deepseek-chat",
   caption: "anthropic:claude-sonnet-5-5",
   summary: "anthropic:claude-sonnet-5-5",
@@ -295,6 +296,7 @@ export class Router {
     if (cap === "explore") cap = "phone";
     const phone = s.models.phone ?? s.models.explore;
     let r = cap === "phone" ? phone : s.models[cap];
+    if (cap === "sma_text") r ??= s.models.reply ?? s.models.chat;
     if (cap === "locate") r ??= phone;
     // 判断卡住原因 sees the same screens as 看屏幕: use its model unless set on its own.
     if (!r && cap === "triage") r = s.models.locate;

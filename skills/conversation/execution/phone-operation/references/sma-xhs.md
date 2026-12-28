@@ -10,7 +10,7 @@
 | 小红书楼中楼评论 | `xhs/base/xhs_nested_comment` | target_url_list、comment_match_keywords、comment_list |  | 评论 | 最多回复一次。 |
 | 小红书笔记评论 | `xhs/base/xhs_note_and_video_comment` | target_url_list、comment_list |  | 点赞、收藏、评论 |  |
 | 小红书发布图文 | `xhs/base/xhs_note_publisher` | body、files、title |  | 发布 | image 标题最多 20 字，正文最多 1000 字。 |
-| 小红书分析舆情 | `xhs/base/xhs_public_opinion` |  | article_title、author_user_id、resume_current、sentiment_requirement、target_url、title_match_threshold |  | 如果用户已经进入目标小红书笔记页，传 resume_current=true，脚本会核验当前页面后直接采集正文和评论，不重新搜索或打开其他笔记。 |
+| 小红书分析舆情 | `xhs/base/xhs_public_opinion` |  | article_title、author_user_id、resume_current、sentiment_requirement、target_url、title_match_threshold |  | 已打开目标笔记时传 resume_current=true。只读核验当前页，在评论区从头逐屏采集主评和回复，尝试展开折叠项，不重新搜索。以回执原文、页头总数、到底证据和缺口为准。分析为空也要使用原文，样本不能当全量。用户限定只看当前屏、只读主评或不许回顶时改用按范围读屏。 |
 | 小红书发布视频 | `xhs/base/xhs_video_publisher` | body、files、title |  | 发布 | video 标题最多 20 字，正文最多 1000 字。 |
 | 小红书采集作者笔记 | `xhs/collect/xhs_author_notes_collect` | author_id | collect_content、collect_link、max_notes、max_scrolls |  |  |
 | 小红书采集笔记 | `xhs/collect/xhs_content_collect` |  | collect_link、days、max_notes、max_scrolls、mode、search_keywords |  | 非 feed 模式必须提供 search_keywords。 |

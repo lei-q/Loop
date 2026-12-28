@@ -12,6 +12,14 @@ import { buildReplyPrompt, guard, parseReply, reply as replyCall } from "../oper
 import { buildCaptionPrompt, guard as captionGuard } from "../publishing/caption";
 import { Router, cost, sourceHeaders, stripAutoToolChoice } from "../models/router";
 
+test("SMA 文本路由独立，旧配置回落到回复模型", () => {
+  const models = { reply: { provider: "p", model: "fallback" }, chat: { provider: "p", model: "chat" } };
+  expect(new Router({ providers: {}, models }).route("sma_text").model).toBe("fallback");
+  const r = new Router({ providers: {}, models: { ...models, sma_text: { provider: "p", model: "analysis" } } });
+  expect(r.route("sma_text").model).toBe("analysis");
+  expect(r.route("chat").model).toBe("chat");
+});
+
 function openAiSse(content: string, reasoning?: string) {
   const parts = [
     ...(reasoning ? [{ reasoning_content: reasoning }] : []),

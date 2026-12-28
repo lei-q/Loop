@@ -209,13 +209,13 @@ impl Service {
             let mut v = current.lock().unwrap();
             match result {
                 Ok(out) => {
-                    v["status"] = json!("succeeded");
+                    v["status"] = json!(if out.partial { "partial" } else { "succeeded" });
                     v["result"] = json!(out);
                 }
                 Err(e) => {
                     let needs_user = e.to_string().contains("请在手机上处理");
                     let uncertain = e.is::<runner::CleanupFailed>()
-                        || e.to_string().contains("未确认")
+                        || (!request.script.is_read_collection() && e.to_string().contains("未确认"))
                         || !request.allow.is_empty();
                     v["cleanupFailed"] = json!(e.is::<runner::CleanupFailed>());
                     v["status"] = json!(if needs_user {

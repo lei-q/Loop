@@ -367,8 +367,8 @@ pub async fn run(
             tokio::time::sleep(Duration::from_millis(400)).await;
             state = client.tool("sma_progress", json!({"taskId":task_id})).await?;
         }
-        ensure!(state["status"] == "succeeded", "{}", state["error"].as_str().unwrap_or("SMA 执行失败"));
-        Ok::<_, anyhow::Error>(json!({"source":"sma","script":script,"status":"succeeded","result":state["result"]}))
+        ensure!(matches!(state["status"].as_str(), Some("succeeded" | "partial")), "{}", state["error"].as_str().unwrap_or("SMA 执行失败"));
+        Ok::<_, anyhow::Error>(json!({"source":"sma","script":script,"status":state["status"],"result":state["result"]}))
     }.await;
     gateway.stop().await;
     result

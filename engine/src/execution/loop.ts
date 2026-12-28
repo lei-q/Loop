@@ -11,6 +11,7 @@ import { requestAssistance, type AssistanceSpec, type HumanChannel } from "./ass
 import { feedDurationMs, singleSwipe, type ClaimContext, type TrailStep } from "./completion-criteria.ts";
 import type { RankedScreen } from "../device/ranked-screen.ts";
 import { RankedResults, rankedRequest } from "./ranked-results.ts";
+import { CommentCollection } from "./comment-collection.ts";
 import { ListMerger, type MergedList, type ScreenList } from "./list-merge.ts";
 import { LOOSENING_KINDS } from "../shared/page-kind.ts";
 import { pageFeatures } from "./page-features.ts";
@@ -218,6 +219,7 @@ export interface PlannerView {
   mergedList?: MergedList;
   /** 只在当前子目标内共享，按首见顺序收集的前 N 条记录。 */
   ranked?: RankedResults;
+  commentHint?: string;
   canPlan?: () => boolean;
   /** 把一次模型调用写入轨迹（input_refs 由循环补上：当前观察的截图与控件树）。 */
   recordModelCall(p: Omit<Payloads["ModelCalled"], "input_refs">): void;
@@ -259,6 +261,7 @@ export interface TaskSpec {
 }
 
 export interface LoopDeps {
+  collectCommentTree?: boolean;
   /** 云端技能只读试跑：不代关弹窗、不降级放行动作、不生成草稿。 */
   strictTrial?: boolean;
   writer: TrajectoryWriter;
@@ -332,6 +335,7 @@ export interface RunResult {
 }
 
 interface Stats {
+  comments?: CommentCollection;
   ranked?: RankedResults;
   verification?: "passed" | "failed";
   leaks: number;
@@ -466,6 +470,11 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
     const request = spec.plannerMayAccept && rankedRequest(spec.description);
     const ranked = request ? opts.lists?.get(spec.id) ?? new RankedResults(request) : undefined;
     stats.ranked = ranked;
+    const comments = deps.collectCommentTree && spec.plannerMayAccept && !ranked
+      ? CommentCollection.forTask(spec.description) : undefined;
+    stats.comments = comments;
+    let refreshedReply = false;
+    let correctedCoverage = false;
     /** 各屏见过的文字（去重，保持首次出现的顺序）。 */
     const seen = new Set<string>();
     /** 按页面分开合并的列表条目（真机：不分页面时，首页、“我”页的条目会混进设置页的清单）。 */
@@ -579,6 +588,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         }
         if (!task.targetApp || task.targetApp === obs.package) {
           ranked?.observe(obs, lastExecution?.primitive, lastObsSeq, lastExecution?.errorCode);
+          if (lastObsSeq !== undefined) comments?.observe(obs, lastObsSeq);
         }
         if (ranked && lastExecution?.screenChanged && ranked.progress) {
           if (ranked.progress === lastEvidence) evidenceStagnation++;
@@ -667,6 +677,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
             elapsedMs: deps.now() - runStartedAt,
             ...(feedMs ? { browse: { elapsedMs: feedElapsed, targetMs: feedMs } } : {}),
             ranked,
+            commentHint: comments?.hint,
             mode: rec.run.mode,
             observation: obs,
             lastDecision,
@@ -704,9 +715,18 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
         }
         recovery = undefined;
         feedback = null;
+        // A screenshot and its UI tree can straddle a scroll. Re-observe once,
+        // never guess a tap or retry the stale locator on the same frame.
+        if (comments?.hint && !refreshedReply && !closing && !skipped && s.kind === "subgoal_failed" &&
+            /^模型输出无法使用：屏幕上找不到「/.test(s.reason)) {
+          refreshedReply = true;
+          feedback = "目标控件与截图可能不同步。重新核对当前屏，仍不存在时保留缺口并继续采集其他可见评论。";
+          carried = await observe(sgId);
+          continue;
+        }
         // A skipped proposal only allows a report. Even an erroneous replan cannot replay the declined operation.
         if (s.kind === "partial" || (skipped && s.kind !== "claim_done")) {
-          const progress = s.kind === "partial" && s.progress ? s.progress : skipped;
+          const progress = comments?.evidence || (s.kind === "partial" && s.progress ? s.progress : skipped);
           return progress ? finish(deps, rec, "partial", progress, null, stats)
             : finish(deps, rec, "fail", "未提供可报告的进展", null, stats);
         }
@@ -723,6 +743,17 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           continue;
         }
         if (s.kind === "claim_done") {
+          if (comments?.correction && !correctedCoverage && !closing && !skipped && !oneSwipe) {
+            feedback = comments.correction;
+            correctedCoverage = true;
+            rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
+              payload: { step: "replan", reason: feedback } });
+            continue;
+          }
+          if (comments?.evidence) {
+            if (comments.missing) return finish(deps, rec, "partial", comments.evidence, null, stats);
+            s = { kind: "claim_done", evidence: comments.evidence };
+          }
           if (oneSwipe && !swiped) {
             feedback = "还没有成功执行用户要求的一次滑动，不能报完成。";
             continue;
@@ -744,7 +775,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: {
           }
           if (spec.plannerMayAccept) {
             rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId,
-              payload: { subgoal_id: sgId, rule_results: { planner_claimed: true, ...(collected ? { ranked_tree: true } : {}) },
+              payload: { subgoal_id: sgId, rule_results: { planner_claimed: true, ...(collected || comments?.hint ? { ranked_tree: true } : {}) },
                 claim: s.evidence, ...(collected && ranked ? {sources:ranked.sources} : {}) } });
             stats.claims.push({ subgoalId: sgId, evidence: s.evidence });
             accepted = true;
@@ -1703,13 +1734,15 @@ async function finish(
     payload: { outcome, self_reported: stats.claims.length > 0 ? "success" : "unknown", steps: rec.run.executedSteps,
       cost: stats.cost, prelim_failure_tag: null, ...(stats.verification ? { verification: stats.verification } : {}) } });
   let progress: string | undefined;
-  if (reason === "budget_exceeded") {
+  if (stats.comments?.hint && (outcome === "fail" || reason === "budget_exceeded")) {
+    progress = stats.comments.evidence;
+  } else if (reason === "budget_exceeded") {
     const lines = stats.claims.map(c => c.evidence);
     if (stats.ranked?.progress && !lines.includes(stats.ranked.progress)) lines.push(stats.ranked.progress);
     const missing = stats.ranked?.needsEvidence ? stats.ranked.hint : "最终结果与尚未完成的步骤";
     progress = [lines.join("\n").slice(0,2300), "待核实：" + missing].filter(Boolean).join("\n");
   } else if (stats.ranked?.progress) {
-    progress = [stats.ranked.progress.slice(0, 2300), "待核实：" + stats.ranked.hint].join("\n");
+    progress = [stats.ranked.progress, "待核实：" + stats.ranked.hint].join("\n");
   }
   return { runId: rec.run.runId, outcome, reason, pendingActionId, ...(pendingWord ? { pendingWord } : {}),
     ...(progress ? { progress } : {}), leaks: stats.leaks, assisted: stats.assisted, claims: stats.claims };

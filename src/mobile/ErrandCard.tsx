@@ -29,7 +29,7 @@ export function ErrandCard({ e, offline, onChange, toast }: { e: PhoneTask; offl
       )}
       {q && !(q.options && q.options.length) && <div className="m-note dim">在下面输入框里回答。</div>}
       {!q?.askId && e.status === "need_you" && <div className="m-note warn">{e.question?.text} {e.question?.why} {e.question?.completionCondition} 到「手机」页接管，处理完交还，再点「好了，继续」。</div>}
-      {(e.status === "done" || e.status === "stopped") && e.result && <div className="m-body">{e.result}</div>}
+      {(e.status === "done" || e.status === "stopped" || e.status === "asking" || e.status === "paused") && e.result && <div className="m-body">{e.result}</div>}
       {(e.status === "failed" || e.status === "stopped") && e.error && <div className="m-note dn">{e.error}</div>}
       <div className="m-acts">
         {!q?.askId && e.status === "need_you" && <button className="m-btn pri" disabled={offline || busy} onClick={() => run(() => loop.errandContinue(e.id))}>好了，继续</button>}

@@ -86,7 +86,7 @@ impl AgentSlot {
         let result = self
             .call(
                 "sma_text",
-                serde_json::json!({"accountId":account,"prompt":prompt}),
+                serde_json::json!({"accountId":account,"prompt":prompt,"capability":"sma_text"}),
             )
             .await?;
         let usage = serde_json::from_value(result["usage"].clone())?;
@@ -95,7 +95,7 @@ impl AgentSlot {
             Some(account),
             Some(run_id),
             None,
-            "chat",
+            "sma_text",
             result["model"].as_str().unwrap_or_default(),
             Some(&usage),
             result["costCny"].as_f64().unwrap_or_default(),

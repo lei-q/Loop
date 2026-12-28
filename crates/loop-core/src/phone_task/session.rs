@@ -22,6 +22,8 @@ impl<'a> TaskSession<'a> {
     pub fn begin(store: &'a Store, id: &str, package: &str, rate: f64, tz: i64) -> Result<Self> {
         let (_active, ctl) = Active::new(id)?;
         let mut task = get(store, id)?;
+        let continuing_depth = matches!(task.status.as_str(), "paused" | "asking")
+            && task.question.as_ref().is_some_and(|q| q["assistance"] == "execution_depth");
         anyhow::ensure!(task.mode != "browser", "浏览器任务不能交给手机执行");
         if task.mode == "sma" {
             anyhow::ensure!(
@@ -58,11 +60,13 @@ impl<'a> TaskSession<'a> {
             }
         }
         task.run_id = Some(log.run_id.clone());
-        task.steps.clear();
-        task.history.clear();
+        if !continuing_depth {
+            task.steps.clear();
+            task.history.clear();
+            task.result = None;
+        }
         task.status = "running".into();
         task.error = None;
-        task.result = None;
         task.question = None;
         task.answer = None;
         task.ended_at = None;
@@ -329,17 +333,33 @@ impl<'a> TaskSession<'a> {
                 let exhausted = status == "stopped" && summary["result"] == "budget_exceeded"
                     && summary["phoneStepLimit"].is_u64();
                 if (partial || exhausted) && self.ctl.stop_reason.get().is_none() {
-                    // The phone attempt ended. The conversation still owes the user a result.
+                    // A model budget is a checkpoint, not a failed task. Preserve the receipt and
+                    // ask whether the user wants another bounded attempt.
                     let progress = if partial { &summary["result"] } else { &summary["progress"] };
                     let progress = progress.as_str().filter(|p| !p.trim().is_empty()).unwrap_or("尚未核实最终结果");
-                    let reason = match summary["phoneStepLimit"].as_u64() {
-                        Some(n) => format!("本轮手机操作已达到 {n} 步上限，任务未完成。"),
-                        None => "手机只取得了部分结果，任务未完成。".into(),
-                    };
-                    task.status = "failed".into();
-                    task.result = Some(format!("部分进展（未完整核实）：{}", clip(progress, 3000)));
-                    task.error = Some(reason.clone());
-                    raw_error = Some(reason);
+                    let limit = summary["phoneStepLimit"].as_u64();
+                    let reason = limit.map_or_else(
+                        || "手机已取得部分进展，仍有内容待核实。".to_owned(),
+                        |n| format!("本轮手机模型已执行 {n} 步，先暂停等待你选择是否继续。"),
+                    );
+                    task.status = "asking".into();
+                    task.question = Some(json!({
+                        "kind":"ask",
+                        "assistance":"execution_depth",
+                        "text": if limit.is_some() { "已保留本轮读到的内容。要继续读取，还是停止并直接分析已有内容？" } else { "已保留当前进展。要继续尝试其他读取方式，还是停止并整理已有内容？" },
+                        "options":["继续读取","停止并分析已有内容"],
+                        "why":reason,
+                        "completionCondition":"用户选择继续或停止"
+                    }));
+                    task.ended_at = None;
+                    task.error = None;
+                    let receipt = format!("部分进展（未完整核实）：{progress}");
+                    task.result = Some(match task.result.take() {
+                        Some(old) if !old.contains(progress) => format!("{old}\n\n{receipt}"),
+                        Some(old) => old,
+                        None => receipt,
+                    });
+                    raw_error = None;
                 } else if status == "stopped" || partial {
                     task.status = "stopped".into();
                     let reason = self.ctl.stop_reason.get().copied()
@@ -350,6 +370,12 @@ impl<'a> TaskSession<'a> {
                 } else if status == "failed" {
                     raw_error = summary["result"].as_str().map(str::to_owned);
                     task.error = raw_error.as_deref().map(plain_failure);
+                    // These are separately observed rows, never the rejected model claim.
+                    if self.submitted_clicks == 0 && self.ctl.stop_reason.get().is_none()
+                        && let Some(rows) = summary["progress"].as_str().filter(|v| v.starts_with("逐屏记录 "))
+                    {
+                        task.result = Some(format!("部分进展（未完整核实）：{rows}"));
+                    }
                 }
             }
             Err(error) => {
@@ -386,13 +412,16 @@ impl<'a> TaskSession<'a> {
             let detail = task.error.as_deref().unwrap_or("任务已停止");
             task.error = Some(format!("已点击提交 {} 次，尚未核实完整结果。恢复时将先核对实际结果。{detail}", self.submitted_clicks));
         }
-        let run_status = if task.status == "stopped" {
-            "cancelled"
-        } else {
-            &task.status
+        let run_status = match task.status.as_str() {
+            "stopped" => "cancelled",
+            "asking" | "need_you" | "paused" => "waiting",
+            other => other,
         };
         self.log.end(run_status, raw_error.as_deref())?;
         save(self.store, task)?;
+        // Keep a linked work-plan step aligned with a checkpoint as well as with a terminal result.
+        // Without this, the errand card showed progress while the plan still looked blank.
+        crate::plan::sync_errand(self.store, &task.id)?;
         if self.timing.is_object() {
             self.timing["finishedMs"] = json!(task.ended_at);
             if let Err(error) = crate::chat::action_set(self.store, &task.message_id, "timing", self.timing) {
@@ -409,6 +438,31 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
+    async fn failed_comment_review_retains_only_observed_rows() -> Result<()> {
+        let s = Store::memory()?;
+        s.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&s, "评论", &[])?;
+        let rows = format!("逐屏记录 {}最后一条", "原文".repeat(2500));
+        for outcome in ["fail", "partial"] {
+            let id = create(&s, &thread, outcome, "fake", "只读采集评论", None)?;
+            let result = if outcome == "fail" { "核验未通过" } else { &rows };
+            TaskSession::begin(&s, &id, "app", 0., 480)?.finish(Ok(json!({
+                "outcome":outcome, "result":result, "progress":rows, "acceptedClaims":["错误结论"]
+            })))?;
+            let task = get(&s, &id)?;
+            if outcome == "fail" {
+                assert_eq!(task.status, "failed");
+            } else {
+                assert_eq!(task.status, "asking");
+                assert_eq!(task.question.as_ref().unwrap()["assistance"], "execution_depth");
+            }
+            let data = task.result.unwrap();
+            assert!(data.ends_with("最后一条") && !data.contains("错误结论"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn stopping_one_task_does_not_stop_its_replacement() -> Result<()> {
         let s = Store::memory()?;
         s.ensure_dev_phone("fake")?;
@@ -421,8 +475,11 @@ mod tests {
         assert_eq!(get(&s,&old)?.error.as_deref(),Some("对话请求停止"));
         assert_eq!(get(&s,&new)?.status,"running");
         TaskSession::begin(&s,&new,"app",0.,480)?.finish(Ok(json!({"outcome":"aborted","result":"budget_exceeded","phoneStepLimit":30,"progress":"已读 2 条，待核实第 3 条"})))?;
-        assert!(get(&s,&new)?.error.unwrap().contains("30 步上限"));
-        assert!(get(&s,&new)?.result.unwrap().contains("待核实第 3 条"));
+        let task = get(&s, &new)?;
+        assert_eq!(task.status, "asking");
+        assert!(task.error.is_none());
+        assert!(task.result.unwrap().contains("待核实第 3 条"));
+        assert_eq!(task.question.unwrap()["assistance"], "execution_depth");
         Ok(())
     }
 

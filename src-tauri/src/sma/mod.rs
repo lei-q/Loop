@@ -240,6 +240,7 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
     };
     let outcome = match result {
         Err(e) if e.is::<runner::Cancelled>() => Ok(json!({"outcome":"aborted"})),
+        Ok(output) if output.partial => Ok(json!({"outcome":"partial","result":output.summary})),
         Ok(output) => business::save_snapshot(store, &output, session.run_id())
             .map(|_| json!({"outcome":"success","acceptedClaims":[output.summary]})),
         Err(e) => Err(e),
