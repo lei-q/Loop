@@ -39,6 +39,7 @@ const SPENDING: &[&str] = &[
     "business_draft",
     "reference_extract",
     "caption",
+    "broadcast_rewrite",
     "chat",
     "explore_step",
     "skill_step",
