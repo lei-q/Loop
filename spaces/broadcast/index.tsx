@@ -290,7 +290,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const [sourceOpen,setSourceOpen]=useViewState("sourceOpen",true);
   const [listView,setListView]=useViewState("listView",false);
   const [versions,setVersions]=useState<SpaceAccount[] | "ai" | null>(null);
-  const [previewAfterScope,setPreviewAfterScope]=useState(false);
+  const [rewriteAfterScope,setRewriteAfterScope]=useState(false);
   const [pendingIds,setPendingIds]=useState<string[]>([]);
   const [metadata,setMetadata]=useState({file:"",duration:0});
   const [sourceId,choose]=useViewState("sourceId",requested);
@@ -421,7 +421,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const shown = filled && selected.length ? selectedAccounts : activeAccounts;
   const currentReport = (a:SpaceAccount) => {
     const entry=checks[a.id];
-    return entry && entry.scope===scopeKey(selected) ? entry.report.rows.find(r=>r.accountId===a.id) : undefined;
+    return entry && entry.scope===selectedScope ? entry.report.rows.find(r=>r.accountId===a.id) : undefined;
   };
   const issueFor = (a:SpaceAccount) => {
     const report=currentReport(a);
@@ -451,12 +451,6 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     updateState({drafts:{...state.drafts,[id]:previous.draft},customized:{...state.customized,[id]:previous.customized},
       basedOn:{...state.basedOn,[id]:previous.basedOn??""},undo});
     setChecks({});setReviewAck({});
-  };
-  const applyVariants=(targets=selectedAccounts)=>{
-    if(!filled)return;
-    setVersions(targets);
-    setSourceOpen(false);
-    setPreviewAfterScope(false);
   };
   const saveSource = (patch: Partial<Draft>) => {
     const source = { ...state.source, ...patch, files: patch.files ? [...patch.files] : [...state.source.files] };
@@ -492,7 +486,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     }catch(e){setError(String(e))}
   };
   const openEdit = (account: SpaceAccount) => { setEditing(account); setDraftEdit({ ...draftFor(state, account.id), files: [...draftFor(state, account.id).files] }); requestAnimationFrame(() => editorDialog.current?.showModal()); };
-  const saveEdit = () => { if (!editing) return; saveDraft(editing.id, { ...draftEdit, files: [...draftEdit.files] }); editorDialog.current?.close(); setEditing(null); setChecks({}); toast("已保存微调"); };
+  const saveEdit = () => { if (!editing || !draftEdit.body.trim()) return; saveDraft(editing.id, { ...draftEdit, files: [...draftEdit.files] }); editorDialog.current?.close(); setEditing(null); setChecks({}); toast("已保存微调"); };
   const pickMedia = async (editingCopy = false) => {
     try {
       const files = await publish?.pickMedia();
@@ -517,8 +511,9 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   };
   const scopeKey=(ids:string[])=>JSON.stringify([state.timed,state.time,ids.map(id=>{
     const a=activeAccounts.find(item=>item.id===id);
-    return a && [id,a.handle,a.platform,a.publishZone,a.browser?.id,makePost(a)];
+    return a && [id,a.handle,a.platform,a.phoneId,a.publishZone,a.browser?.id,blockedReason(a),makePost(a)];
   })]);
+  const selectedScope=Object.keys(checks).length ? scopeKey(selected) : "";
   const filters = [
     ["all","全部",shown], ["need","待检查",shown.filter(issueFor)],
     ["custom","已微调",shown.filter(a=>state.customized[a.id])],
@@ -534,7 +529,23 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     const requestId = ++requestSeq.current;
     setChecking(true); setError(""); setChecks({}); setReviewAck({});
     try {
-      const pairs = await Promise.all(ids.map(async (id) => { const account = activeAccounts.find((a) => a.id === id); if (!account) throw new Error("账号已移除，请重新选择"); const post = makePost(account); if (blockedReason(account)) return [id, { scope:scopeKey(ids), post, report: { fingerprint: "blocked", rows: [{ accountId: id, handle: account.handle, platform: account.platform, blocked: [blockedReason(account)], review: [] }] } }] as const; return [id, { scope:scopeKey(ids), post, report: await publish.check(post) }] as const; }));
+      const scope=scopeKey(ids);
+      const pairs = await Promise.all(ids.map(async id=>{
+        const account=activeAccounts.find(a=>a.id===id);
+        if(!account)throw Error("账号已移除，请重新选择");
+        const post=makePost(account);
+        const blocked=(reason:string)=>({fingerprint:"blocked",rows:[{
+          accountId:id,handle:account.handle,platform:account.platform,blocked:[reason],review:[],
+        }]});
+        let report:PostCheck;
+        try {
+          report=blockedReason(account)?blocked(blockedReason(account)):await publish.check(post);
+          if(!report.rows.some(r=>r.accountId===id))report=blocked("没有收到该账号的检查结果，请重新检查");
+        } catch(error) {
+          report=blocked("检查失败，请重新检查 · "+String(error));
+        }
+        return [id,{scope,post,report}] as const;
+      }));
       if (requestId === requestSeq.current) setChecks(Object.fromEntries(pairs));
     } catch (e) { if (requestId === requestSeq.current) setError(String(e)); }
     finally { if (requestId === requestSeq.current) setChecking(false); }
@@ -549,7 +560,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const submit = async () => {
     if (!publish || !readyToSubmit || confirmIds.length !== targetAccounts.length || !targetAccounts.length || checking || busy || !confirm.current?.open) return;
     const entries = targetAccounts.map((a) => ({ account: a, entry: checks[a.id] })).filter((x): x is { account: SpaceAccount; entry: CheckEntry } => !!x.entry);
-    if(entries.some(({entry})=>entry.scope!==scopeKey(confirmIds))){
+    if(entries.some(({entry})=>entry.scope!==confirmedScope)){
       setChecks({});setReviewAck({});setError("账号、原稿或时间已变化，请重新检查");return;
     }
     if (entries.length !== targetAccounts.length || !canAuthorizeBatch(entries.map(({ account, entry }) => ({ accountId: account.id, report: entry.report })), reviewAck) || entries.some(({ account }) => blockedReason(account))) return;
@@ -611,17 +622,16 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const domestic=selectedAccounts.filter(a=>a.region==="cn").length;
   const groupName=personas.length===1?personas[0].name:personas.length+" 个人设";
   const scheduled = publish.scheduled;
-  const openScope = (ids=selected) => {setPendingIds(ids);scopeDialog.current?.showModal()};
+  const openScope = (ids=selected,rewrite=false) => {setRewriteAfterScope(rewrite);setPendingIds(ids);scopeDialog.current?.showModal()};
   const applyScope = () => {
     updateState({selected:available.filter(a=>pendingIds.includes(a.id)).map(a=>a.id)});
     setPreviewRegion("all"); setChecks({}); setReviewAck({}); setError("");
     scopeDialog.current?.close();
-    if(previewAfterScope && pendingIds.length) applyVariants(available.filter(a=>pendingIds.includes(a.id)));
-    setPreviewAfterScope(false);
-
+    if(rewriteAfterScope && pendingIds.length) setVersions("ai");
   };
   const confirmedPersonas = new Set(targetAccounts.map(groupKey)).size;
-  const scopeChanged=targetAccounts.some(a=>checks[a.id]&&checks[a.id].scope!==scopeKey(confirmIds));
+  const confirmedScope=scopeKey(confirmIds);
+  const scopeChanged=targetAccounts.some(a=>checks[a.id]&&checks[a.id].scope!==confirmedScope);
   const readyToSubmit = !scopeChanged && targetAccounts.length > 0 && targetAccounts.length === confirmIds.length &&
     targetAccounts.length === Object.keys(checks).length && targetAccounts.every(a=>
       !stale(state,a.id) && (!state.unverified?.includes(a.id)||reviewAck["receipt:"+a.id]) &&
@@ -631,7 +641,8 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const cover = source.cover || source.files[0];
   const checkedCopies=new Set<string>();
   const pendingReview=targetAccounts.filter(a=>checks[a.id]?.report.rows.some(r=>r.review.length)&&!reviewAck[a.id]).length;
-  const blockedCount=targetAccounts.filter(a=>checks[a.id]?.report.rows.some(r=>r.blocked.length)||plans.get(a.id)?.error).length;
+  const blockedCount=targetAccounts.filter(a=>checks[a.id]?.report.rows.some(r=>r.blocked.length)||plans.get(a.id)?.error||
+    (!state.timed && state.jobs.some(j=>j.accountId===a.id && j.fingerprint===checks[a.id]?.report.fingerprint))).length;
   const mediaInfo = isVideo(cover) ? "视频" + (metadata.file===cover ? " · "+durationLabel(metadata.duration) : "") :
     source.files.length ? source.files.length+" 张图片" : source.body.trim() ? "文字" : "";
   const canSubmit = selected.length>0 && selected.length===state.selected.length && !!source.body.trim();
@@ -704,7 +715,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
             <button aria-label="网格视图" aria-pressed={!listView} onClick={()=>setListView(false)}><Icon name="grid"/></button>
             <button aria-label="列表视图" aria-pressed={listView} onClick={()=>setListView(true)}><Icon name="list"/></button>
           </div>}
-          {adapt?.rewrite && <button className="btn bc-preview-button" disabled={!canSubmit} onClick={()=>setVersions("ai")}><Icon name="spark" size={15}/>AI 适配各平台</button>}
+          {adapt?.rewrite && <button className="btn bc-preview-button" disabled={!source.body.trim()||!available.length} onClick={()=>canSubmit?setVersions("ai"):openScope(selected,true)}><Icon name="spark" size={15}/>AI 适配各平台</button>}
         </div>
       </div>
       {entryAccount && !workspace && blockedReason(entryAccount) && <p className="bc-error">{blockedReason(entryAccount)}</p>}
@@ -761,7 +772,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
               <div className="bc-card-head">
                 <PlatformMark account={account}/>
                 <div className="bc-identity"><b>{account.platformName}<RegionTag region={account.region}/></b>{accountLink(account)}</div>
-                <span className={"bc-status "+(warning?"blocked":"ready")} title={issue}>
+                <span className={"bc-status "+(warning?"blocked":status==="尚未检查"?"unchecked":"ready")} title={issue}>
                   <i/>{status}
                 </span>
               </div>
@@ -772,7 +783,10 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 {preview(account,draft)}
               </div>}
               <div className="bc-card-foot">
-                {issue && <div className="bc-issue">{issue}</div>}
+                {issue && <div className="bc-issue">{issue}
+                  {account.phoneId && !chosenBrowser(account) && (account.blocked || currentReport(account)?.review.length) && publish.viewPhone
+                    ? <button className="bc-link" onClick={()=>publish.viewPhone?.(account.id,()=>{})}>查看手机</button>:null}
+                </div>}
                 {(account.browser||routes[account.id]) && <select aria-label={account.handle+"发布方式"} disabled={account.browser?.standalone} value={account.browser?.standalone?account.browser.id:routes[account.id]??"auto"} onChange={e=>{
                   const next={...routes};
                   if(e.target.value==="auto")delete next[account.id];else next[account.id]=e.target.value;
@@ -895,7 +909,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         <button className="bc-link" onClick={()=>setPendingIds(available.map(a=>a.id))}>全选可用账号</button>
         <span className="sp"/>
         <button className="btn" onClick={()=>scopeDialog.current?.close()}>取消</button>
-        <button className="btn primary" disabled={previewAfterScope && !pendingIds.length} onClick={applyScope}>{previewAfterScope?"应用并预览":"应用发布范围"} · {pendingIds.length}</button>
+        <button className="btn primary" disabled={rewriteAfterScope && !pendingIds.length} onClick={applyScope}>{rewriteAfterScope?"应用并查看 AI 适配":"应用发布范围"} · {pendingIds.length}</button>
       </div>
     </dialog>
     <dialog ref={confirm} className="bc-dialog bc-confirm" onCancel={e=>{ if (busy) e.preventDefault(); }}
@@ -963,7 +977,8 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 <summary>{repeat?"与前面成稿相同 · 查看全文":"查看成稿"} · {entry.post.files.length} 份素材</summary>
                 {!!entry.post.files.length && <div className="bc-mini">{entry.post.files.map((file,i)=>
                   <MediaThumb key={i} file={file} publish={publish}/>)}</div>}
-                <div className="bc-final">{[entry.post.title,entry.post.body].filter(Boolean).join("\n")}</div>
+                {custom ? <details><summary>查看完整文案</summary><div className="bc-final">{[entry.post.title,entry.post.body].filter(Boolean).join("\n")}</div></details>
+                  : <div className="bc-final">{[entry.post.title,entry.post.body].filter(Boolean).join("\n")}</div>}
                 {custom && <Differences before={adaptDraft(source,account.platform)} after={draft} labels={["原稿适配","独立版本"]}/>}
                 </details>
                 {state.unverified?.includes(id)&&<label className="bc-review bc-receipt-check">
@@ -998,6 +1013,9 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         <PlatformMark account={editing}/><h2>微调 · {editing.handle}</h2><span className="sp"/>
         <button className="icon" aria-label="关闭微调" onClick={()=>editorDialog.current?.close()}><Icon name="close" size={17}/></button>
       </div>
+      {stale(state,editing.id) && <div className="bc-alert">原稿已经更新。请先查看两个版本的差异，保存后将使用当前独立版本。
+        <details><summary>查看差异</summary><Differences before={adaptDraft(source,editing.platform)} after={draftEdit} labels={["最新原稿适配","当前微调"]}/></details>
+      </div>}
       <div className="bc-editor-layout">
         {preview(editing,draftEdit)}
         <div className="bc-form">
@@ -1010,7 +1028,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
       </div>
       <div className="bc-dialog-foot">
         <button className="btn" onClick={()=>editorDialog.current?.close()}>取消</button>
-        <button className="btn primary" disabled={!draftEdit.body.trim()} onClick={saveEdit}>保存微调</button>
+        <button className="btn primary" disabled={!draftEdit.body.trim()} onClick={saveEdit}>{stale(state,editing.id)?"保存并保留独立版本":"保存微调"}</button>
       </div>
     </dialog>}
   </div>;

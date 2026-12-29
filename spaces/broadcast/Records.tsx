@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useViewState } from "../sdk";
 import type { BrowserJob, BrowserResult, Distribution, PublishRecord, ScheduledPost, SpaceProps } from "../sdk";
 
 type Publisher=NonNullable<SpaceProps["publish"]>;
@@ -23,8 +24,6 @@ function outcome(row:Row, sample?:Sample) {
 const attention=new Set(["排期失败","读取失败","执行失败","需要接管","等待回复","待网页发布","待补链接","已暂停","待核实公开"]);
 
 function Delivery({job,publish,sample,retry}:{job:PublishRecord;publish:Publisher;sample?:Sample;retry:()=>void}) {
-  const current=useRef(publish);
-  current.current=publish;
   const phase=outcome({job,id:job.taskId,at:job.submittedAt,title:job.label},sample);
   const detail=job.verification||sample?.error||sample?.status?.detail;
   return <div className="bc-log-row">
@@ -34,12 +33,13 @@ function Delivery({job,publish,sample,retry}:{job:PublishRecord;publish:Publishe
       {phase==="执行失败" && <small>请先核对平台记录，避免重复发布。</small>}
     </div>
     {sample?.error && <button className="btn sm" onClick={retry}>重试读取</button>}
-    {job.threadId && <button className="btn sm" onClick={()=>current.current.openThread(job.threadId)}>查看对话</button>}
+    {job.threadId && <button className="btn sm" onClick={()=>publish.openThread(job.threadId)}>查看对话</button>}
   </div>;
 }
 
 function Batch({rows,publish,insights,navigation,web,result,plan,index}:Props & {rows:Row[];index:number}) {
-  const [onlyIssues,filter]=useState(false);
+  const batchKey=rows[0].original?.id??rows[0].id;
+  const [onlyIssues,filter]=useViewState("issues:"+batchKey,false);
   const [samples,set]=useState<Record<string,Sample>>({});
   const [attempt,retry]=useState(0);
   const current=useRef(publish);
@@ -67,15 +67,17 @@ function Batch({rows,publish,insights,navigation,web,result,plan,index}:Props & 
   for(const r of rows)counts.set(phase(r),(counts.get(phase(r))??0)+1);
   const issues=rows.filter(r=>attention.has(phase(r)));
   const first=rows[0];
+  const accounts=new Set(rows.map(r=>r.job?.accountId || r.plan?.accountId || r.web?.post.accountIds[0] || r.result?.binding || r.id));
   const original=first.original;
   const hasPending=rows.some(r=>r.web || r.result&&!r.result.link || r.plan || insights?.verification?.some(v=>v.taskId===r.id));
-  const [open,expand]=useState(index===0||hasPending);
-  useEffect(()=>{if(hasPending)expand(true)},[hasPending]);
+  const [open,expand]=useViewState("open:"+batchKey,index===0||hasPending);
+  const focus=rows.some(r=>r.plan && r.id===insights?.scheduleId);
+  useEffect(()=>{if(focus){expand(true);filter(false)}},[focus]);
   return <section className="bc-log bc-batch">
     <div className="bc-batch-head">
       <button className="bc-batch-title" aria-expanded={open} onClick={()=>expand(!open)}>
         <b>{original?.title || first.title || "未命名原稿"}</b>
-        <span>{rows.length} 项{first.at>0?" · "+(first.plan?"计划 ":"")+new Date(first.at).toLocaleString():""}</span>
+        <span>{accounts.size} 个账号{accounts.size!==rows.length?" · "+rows.length+" 项":""}{first.at>0?" · "+(first.plan?"计划 ":"")+new Date(first.at).toLocaleString():""}</span>
       </button>
       <div className="bc-counts">{[...counts].map(([label,n])=><span key={label} className={attention.has(label)?"bc-caution":undefined}>{label} {n}</span>)}</div>
       {issues.length>0 && issues.length<rows.length && <button className="bc-link" onClick={()=>{filter(!onlyIssues);expand(true)}}>{onlyIssues?"查看全部":"仅看待处理"}</button>}
