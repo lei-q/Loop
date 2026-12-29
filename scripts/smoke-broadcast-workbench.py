@@ -123,7 +123,12 @@ def workbench(browser,base):
         page.evaluate("checkError=false")
         click("重新检查")
         expect(ui.locator(".bc-review input")).to_have_count(3)
-        expect(ui.locator(".bc-copy:not([open])")).to_have_count(1)
+        expect(ui.locator(".bc-copy:not([open])")).to_have_count(3)
+        repeated=ui.locator(".bc-copy").filter(has_text="成稿相同")
+        expect(repeated).to_have_count(1)
+        repeated.locator("summary").click()
+        expect(repeated.locator(".bc-final")).to_contain_text("周六四点")
+        repeated.locator("summary").click()
         for el in ui.locator(".bc-review input").all():
             el.check()
         expect(ui.locator(".bc-confirm .primary")).to_be_enabled()

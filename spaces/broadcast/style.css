@@ -324,7 +324,9 @@
 .bc-issue { flex:1 0 100%; font-size:var(--text-sm); line-height:1.5; }
 .bc-space :is(.bc-filter-hint,.bc-notice,.bc-batch-head) .bc-link { color:var(--mint); }
 .bc-status:not(.blocked) { color:var(--fg2); }
-.bc-status:not(.blocked) i { color:var(--mint); }
+.bc-status.ready i { color:var(--mint); }
+.bc-status.unchecked i { color:var(--fg3); }
+.bc-issue .bc-link { color:var(--mint); margin-inline-start:6px; }
 .bc-space .bc-card-foot { align-content:flex-end; }
 .bc-card-foot > select { min-width:0; }
 .bc-space .bc-confirm,.bc-space .bc-versions { width:min(840px,94vw); }

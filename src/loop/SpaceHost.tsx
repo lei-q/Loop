@@ -44,6 +44,7 @@ function recordFor(w:Work) {
   return {
     distribution:w.distribution, platform:w.platform, accountId:w.accountId, threadId:w.threadId, taskId:w.taskId!,
     label:[platformName(w.platform),w.handle,w.title||w.topic].join(" · "), submittedAt:w.submittedAt??w.updatedAt,
+    failure:w.state==="failed" ? w.error||"未能发布，请核对平台记录" : undefined,
     submitted:w.submittedAt!=null, verification:w.verification, fingerprint:"",
   };
 }

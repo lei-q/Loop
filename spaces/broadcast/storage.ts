@@ -2,7 +2,9 @@ import type { PublishRecord } from '../sdk';
 import type { Draft } from './adapt';
 
 export type Delivery = PublishRecord;
+export type MissingReceipt = Pick<PublishRecord,"distribution"|"accountId"|"label"|"submittedAt"> & {reason:string};
 export type GroupState = {
+  missing?: MissingReceipt[];
   distributionId?: string;
   unverified?: string[];
   sourceThread?:string; sourceContent?:string;
@@ -70,7 +72,7 @@ function sameDraft(left: unknown, right: unknown): boolean {
     Object.prototype.hasOwnProperty.call(right,key) && sameDraft(value, (right as Record<string,unknown>)[key]));
 }
 function hasContent(group: GroupState) {
-  return group.source.title || group.source.body || group.source.tags || group.source.files.length || group.jobs.length;
+  return group.source.title || group.source.body || group.source.tags || group.source.files.length || group.jobs.length || group.missing?.length;
 }
 
 // Compare each edited group with the version that this window actually loaded.

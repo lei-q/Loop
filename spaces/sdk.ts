@@ -112,7 +112,7 @@ export interface PostReceipt {
 
 export type PublishRecord = PostReceipt & {
   distribution?:Distribution; platform?:string; label:string; submittedAt:number;
-  fingerprint:string; verification?:string; submitted?:boolean;
+  fingerprint:string; verification?:string; submitted?:boolean; failure?:string;
 };
 export interface Distribution { id: string; title: string }
 export interface DistributionCopy {

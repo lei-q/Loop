@@ -144,6 +144,12 @@ def run(page, url):
     expect(ui.get_by_role("button",name="确认发布到 1 个账号")).to_be_enabled()
     assert page.evaluate("testCopies.length===2 && testCopies[0]!==testCopies[1] && checkedPosts.at(-1).accountIds[0]===testCopies[1]")
     click("返回修改")
+    click("发布记录")
+    batch = ui.locator(".bc-batch").filter(has_text=title)
+    expect(batch).to_contain_text("提交结果未知 1")
+    expect(batch).to_contain_text("模拟该账号未创建任务")
+    expect(batch.locator(".bc-log-row")).to_have_count(2)
+    click("返回分发")
     click("发布范围")
     click("编辑人设")
     expect(page.locator(".account-persona-card")).to_be_visible()
@@ -266,8 +272,9 @@ def check_platform_wall(page, url):
     expect(ui.locator(".bc-interactions")).to_have_count(3)
     for expanded in (False, True):
         if expanded:
+            page.locator(".theme-trigger").click()
             ui.get_by_role("button", name="展开原稿").click()
-        for width, height in [(3440, 1440), (3840, 2160), (2560, 900), (1920, 2160),
+        for width, height in [(1440,900), (3440, 1440), (1440,2160), (3840, 2160), (2560,720), (2560, 900), (1920, 2160),
                               (1680, 900), (1280, 1800), (1280, 900), (960, 900), (720, 900)]:
             page.set_viewport_size({"width": width, "height": height})
             page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
@@ -323,8 +330,20 @@ def check_platform_wall(page, url):
     ui.get_by_role("button", name="国内").click()
     expect(ui.locator(".bc-card")).to_have_count(3)
     expect(ui.locator(".bc-actions .primary")).to_contain_text("8")
+    expect(ui.locator(".bc-filter-hint")).to_contain_text("仅预览 3 个 · 本次发布 8 个")
+    expect(ui.locator(".bc-issue").first).to_contain_text("当前为图片")
+    only = ui.get_by_role("button",name="仅发布到这 3 个账号")
+    only.click()
+    scope = ui.locator(".bc-scope-dialog")
+    expect(scope.locator(":checked")).to_have_count(3)
+    scope.get_by_role("button",name="取消",exact=True).click()
+    expect(ui.locator(".bc-actions .primary")).to_contain_text("8")
+    only.click()
+    scope.get_by_role("button",name="应用发布范围").click()
+    expect(ui.locator(".bc-actions .primary")).to_contain_text("3")
+    expect(ui.locator(".bc-card")).to_have_count(3)
     assert not errors, errors
-    print("Eight-platform layout passed")
+    print("Eight-platform layout and explicit filtered targeting passed")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { MissingReceipt } from "./storage";
 import { useViewState } from "../sdk";
 import type { BrowserJob, BrowserResult, Distribution, PublishRecord, ScheduledPost, SpaceProps } from "../sdk";
 
@@ -7,12 +8,14 @@ type Status=Awaited<ReturnType<Publisher["status"]>>;
 type Sample={status?:Status;error?:string};
 type Row={
   id:string; original?:Distribution; at:number; title:string;
-  job?:PublishRecord; web?:BrowserJob; result?:BrowserResult; plan?:ScheduledPost;
+  missing?:MissingReceipt; job?:PublishRecord; web?:BrowserJob; result?:BrowserResult; plan?:ScheduledPost;
 };
 const labels: Record<Status["state"],string>={
   running:"执行中",asking:"等待回复",need_you:"需要接管",paused:"已暂停",done:"待核实公开",failed:"执行失败",stopped:"已停止",
 };
 function outcome(row:Row, sample?:Sample) {
+  if(row.missing)return "提交结果未知";
+  if(row.job?.failure)return "执行失败";
   if(row.plan)return row.plan.error?"排期失败":"已排期";
   if(row.web)return "待网页发布";
   if(row.job?.verification)return "已核实公开";
@@ -21,11 +24,11 @@ function outcome(row:Row, sample?:Sample) {
   if(sample?.status)return labels[sample.status.state];
   return row.job?.submitted?"待核实公开":"读取中";
 }
-const attention=new Set(["排期失败","读取失败","执行失败","需要接管","等待回复","待网页发布","待补链接","已暂停","待核实公开"]);
+const attention=new Set(["提交结果未知","排期失败","读取失败","执行失败","需要接管","等待回复","待网页发布","待补链接","已暂停","待核实公开"]);
 
 function Delivery({job,publish,sample,retry}:{job:PublishRecord;publish:Publisher;sample?:Sample;retry:()=>void}) {
   const phase=outcome({job,id:job.taskId,at:job.submittedAt,title:job.label},sample);
-  const detail=job.verification||sample?.error||sample?.status?.detail;
+  const detail=job.failure||job.verification||sample?.error||sample?.status?.detail;
   return <div className="bc-log-row">
     <div><b>{job.label}</b>
       <small className={attention.has(phase)?"error":undefined}>{new Date(job.submittedAt).toLocaleString()} · {phase}</small>
@@ -37,14 +40,14 @@ function Delivery({job,publish,sample,retry}:{job:PublishRecord;publish:Publishe
   </div>;
 }
 
-function Batch({rows,publish,insights,navigation,web,result,plan,index}:Props & {rows:Row[];index:number}) {
+function Batch({rows,publish,insights,navigation,web,result,plan,index,account}:Props & {rows:Row[];index:number}) {
   const batchKey=rows[0].original?.id??rows[0].id;
   const [onlyIssues,filter]=useViewState("issues:"+batchKey,false);
   const [samples,set]=useState<Record<string,Sample>>({});
   const [attempt,retry]=useState(0);
   const current=useRef(publish);
   current.current=publish;
-  const jobs=rows.flatMap(r=>r.job && !r.web && !r.result && !r.job.verification && r.job.threadId ? [r.job]:[]);
+  const jobs=rows.flatMap(r=>r.job && !r.web && !r.result && !r.job.verification && !r.job.failure && r.job.threadId ? [r.job]:[]);
   const key=JSON.stringify(jobs.map(j=>[j.taskId,j.threadId]));
   useEffect(()=>{
     let stopped=false;
@@ -67,9 +70,9 @@ function Batch({rows,publish,insights,navigation,web,result,plan,index}:Props & 
   for(const r of rows)counts.set(phase(r),(counts.get(phase(r))??0)+1);
   const issues=rows.filter(r=>attention.has(phase(r)));
   const first=rows[0];
-  const accounts=new Set(rows.map(r=>r.job?.accountId || r.plan?.accountId || r.web?.post.accountIds[0] || r.result?.binding || r.id));
+  const accounts=new Set(rows.map(r=>r.missing?.accountId || r.job?.accountId || r.plan?.accountId || r.web?.post.accountIds[0] || r.result?.binding || r.id));
   const original=first.original;
-  const hasPending=rows.some(r=>r.web || r.result&&!r.result.link || r.plan || insights?.verification?.some(v=>v.taskId===r.id));
+  const hasPending=rows.some(r=>r.missing || r.job?.failure || r.web || r.result&&!r.result.link || r.plan || insights?.verification?.some(v=>v.taskId===r.id));
   const [open,expand]=useViewState("open:"+batchKey,index===0||hasPending);
   const focus=rows.some(r=>r.plan && r.id===insights?.scheduleId);
   useEffect(()=>{if(focus){expand(true);filter(false)}},[focus]);
@@ -86,7 +89,11 @@ function Batch({rows,publish,insights,navigation,web,result,plan,index}:Props & 
     </div>
     <div hidden={!open}>
       {(onlyIssues && issues.length && issues.length<rows.length?issues:rows).map(r=><div className="bc-record" data-row={r.id} key={r.id}>
-        {r.plan?plan(r.plan):r.web?web(r.web):r.result?result(r.result):r.job?
+        {r.missing?<div className="bc-log-row">
+          <div><b>{r.missing.label}</b><small className="error">{new Date(r.at).toLocaleString()} · 提交结果未知 · {r.missing.reason}</small>
+            <small>请先核对平台记录，确认没有提交后再试。</small></div>
+          <button className="btn sm" onClick={()=>account(r.missing!.accountId)}>查看账号</button>
+        </div>:r.plan?plan(r.plan):r.web?web(r.web):r.result?result(r.result):r.job?
           <Delivery job={r.job} publish={publish} sample={samples[r.id]} retry={()=>retry(n=>n+1)}/>:null}
         {insights?.verification?.find(v=>v.taskId===r.id)?.card}
       </div>)}
@@ -95,7 +102,7 @@ function Batch({rows,publish,insights,navigation,web,result,plan,index}:Props & 
 }
 
 type Props={
-  log:PublishRecord[]; publish:Publisher; insights:SpaceProps["insights"]; navigation:SpaceProps["navigation"];
+  missing:MissingReceipt[]; account:(id:string)=>void; log:PublishRecord[]; publish:Publisher; insights:SpaceProps["insights"]; navigation:SpaceProps["navigation"];
   web:(j:BrowserJob)=>ReactNode; result:(r:BrowserResult)=>ReactNode; plan:(p:ScheduledPost)=>ReactNode;
 };
 
@@ -125,8 +132,12 @@ export function Records(props:Props) {
     tasks.set(result.task,{...previous,id:result.task,original:result.distribution??previous?.original,title:result.title,at:result.submittedAt,result,web:undefined});
   }
   for(const plan of publish.scheduled)tasks.set(plan.id,{id:plan.id,original:plan.distribution,title:plan.title,at:plan.plannedAt,plan});
+  props.missing.forEach((missing,i)=>{
+    const id="missing:"+missing.submittedAt+":"+i;
+    tasks.set(id,{id,original:missing.distribution,title:missing.label,at:missing.submittedAt,missing});
+  });
   const groups=new Map<string,Row[]>();
-  const priority=(r:Row)=>r.web?0:r.plan?.error?1:r.plan?2:3;
+  const priority=(r:Row)=>r.web?0:r.missing||r.plan?.error?1:r.plan?2:3;
   for(const row of [...tasks.values()].sort((a,b)=>priority(a)-priority(b)||(a.plan?a.at-b.at:b.at-a.at))){
     const id=row.original?"original:"+row.original.id:"task:"+row.id;
     if(!groups.has(id))groups.set(id,[]);

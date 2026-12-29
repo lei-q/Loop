@@ -87,7 +87,7 @@ function createGroupState(accounts: SpaceAccount[], old?: Partial<GroupState>): 
   for (const account of accounts) if (!drafts[account.id] || !old?.customized?.[account.id]) drafts[account.id] = adaptDraft(source,account.platform);
   const distributionId = old?.distributionId ?? (old?.origin ? "approved:" + old.origin
     : old?.sourceContent ? "content:" + old.sourceContent : crypto.randomUUID());
-  return { distributionId, unverified:old?.unverified, sourceThread:old?.sourceThread,sourceContent:old?.sourceContent,origin:old?.origin, adapted:true, basedOn:old?.basedOn, undo:old?.undo, source, drafts, customized: { ...(old?.customized || {}) }, selected: old?.selected || [], time: old?.time || "", timed: !!old?.timed, jobs: old?.jobs || [] };
+  return { distributionId, missing:old?.missing, unverified:old?.unverified, sourceThread:old?.sourceThread,sourceContent:old?.sourceContent,origin:old?.origin, adapted:true, basedOn:old?.basedOn, undo:old?.undo, source, drafts, customized: { ...(old?.customized || {}) }, selected: old?.selected || [], time: old?.time || "", timed: !!old?.timed, jobs: old?.jobs || [] };
 }
 function RegionTag({ region }: { region: "cn" | "gl" }) { return <span className={`bc-region ${region}`}>{region === "gl" ? "海外" : "国内"}</span>; }
 function PlatformMark({account:a}:{account:SpaceAccount}) {
@@ -582,6 +582,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         return;
       }
       const unverified=new Set(state.unverified);
+      const missing=[...(state.missing??[])].filter(row=>!confirmIds.includes(row.accountId)||row.distribution?.id!==state.distributionId);
       for (const { account, entry } of entries) {
         if (state.jobs.some(job=>job.accountId===account.id && job.fingerprint===entry.report.fingerprint)) {
           failures.push(accountLabel(account)+" 已有同版任务");
@@ -594,12 +595,14 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
           created.push(...receipts.map(receipt=>({...receipt,distribution:entry.post.distribution,platform:account.platform,label:accountLabel(account),submittedAt:Date.now(),fingerprint:entry.report.fingerprint})));
         } catch(e){
           unverified.add(account.id);
+          missing.unshift({accountId:account.id,label:accountLabel(account),distribution:entry.post.distribution,
+            reason:String(e),submittedAt:Date.now()});
           failures.push(accountLabel(account)+" · "+String(e));
         }
       }
       if (created.length > 1) publish.trackBatch?.(created.map(job=>job.taskId));
       const remaining=confirmIds.filter(id=>!created.some(j=>j.accountId===id));
-      updateState({jobs:[...created,...state.jobs].slice(0,50),selected:remaining,unverified:[...unverified]});
+      updateState({missing,jobs:[...created,...state.jobs].slice(0,50),selected:remaining,unverified:[...unverified]});
       if (failures.length) {
         setConfirmIds(remaining);setChecks({});setReviewAck({});
         setError("已创建 "+created.length+" 个任务。其余账号请先核对平台和发布记录，再重新检查。"+failures.join(" / "));
@@ -639,8 +642,10 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
       (state.timed||!state.jobs.some(job=>job.accountId===a.id&&job.fingerprint===checks[a.id].report.fingerprint)) && canAuthorizeReport(checks[a.id].report,a.id,reviewAck));
   const compose = stage==="compose";
   const cover = source.cover || source.files[0];
-  const checkedCopies=new Set<string>();
-  const pendingReview=targetAccounts.filter(a=>checks[a.id]?.report.rows.some(r=>r.review.length)&&!reviewAck[a.id]).length;
+  const checkedCopies=new Map<string,string>();
+  const pendingReview=targetAccounts.filter(a=>
+    (checks[a.id]?.report.rows.some(r=>r.review.length&&!r.blocked.length)&&!reviewAck[a.id]) ||
+    (state.unverified?.includes(a.id)&&!reviewAck["receipt:"+a.id])).length;
   const blockedCount=targetAccounts.filter(a=>checks[a.id]?.report.rows.some(r=>r.blocked.length)||plans.get(a.id)?.error||
     (!state.timed && state.jobs.some(j=>j.accountId===a.id && j.fingerprint===checks[a.id]?.report.fingerprint))).length;
   const mediaInfo = isVideo(cover) ? "视频" + (metadata.file===cover ? " · "+durationLabel(metadata.duration) : "") :
@@ -750,7 +755,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
             {!workspace && filled && <button className="bc-link" onClick={() => setAction({
               title: "新建帖子？", detail: "当前原稿和各平台版本将被清空，已提交的任务不受影响。", label: "清空并新建",
               run: () => {
-                updateState(createGroupState(activeAccounts,{jobs:state.jobs}));
+                updateState(createGroupState(activeAccounts,{jobs:state.jobs,missing:state.missing}));
                 choose(""); setError(""); setPreviewRegion("all"); setChecks({}); setReviewAck({});
               }
             })}>新建帖子</button>}
@@ -826,7 +831,8 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     {stage==="log" && <>
       {webNotice && <div className="bc-log-row" role="status">{webNotice}</div>}
       {insights?.scheduleId&&!scheduled.some(p=>p.id===insights.scheduleId)&&<p role="status">原排期已执行或移除，请核对发布任务。</p>}
-      <Records publish={publish} insights={insights} navigation={navigation} log={log}
+      <Records missing={Object.values(groupStates).flatMap(g=>g.missing??[])}
+        account={id=>navigation?.account(id)} publish={publish} insights={insights} navigation={navigation} log={log}
         web={j=>{
           const a=accounts.find(a=>a.id===j.post.accountIds[0]);
           const label=[a?.platformName||j.platform,j.handle,a?.browser?.identity].filter(Boolean).join(" · ");
@@ -922,7 +928,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         {checking ? <div className="bc-checking">正在检查发布环境和账号…<span/></div> : <>
           <div className="bc-confirm-summary">
             <b>{confirmedPersonas} 个人设 · {targetAccounts.length} 个账号</b>
-            {targetAccounts.length===Object.keys(checks).length && !scopeChanged && <span role="status">无法发布 {blockedCount} · 待核对身份 {pendingReview}</span>}
+            {targetAccounts.length===Object.keys(checks).length && !scopeChanged && <span role="status">无法发布 {blockedCount} · 待本人核对 {pendingReview}</span>}
             <span>{timeLabel}</span>
           </div>
           {confirmIds.length !== targetAccounts.length && <div role="alert" className="bc-alert">账号已变更，请重新选择发布范围。</div>}
@@ -936,11 +942,12 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
             const rows = entry?.report.rows ?? [];
             const blocked = rows.flatMap(row=>row.blocked);
             const reviews = rows.flatMap(row=>row.review);
-            const duplicate = entry && state.jobs.some(job=>job.accountId===id && job.fingerprint===entry.report.fingerprint);
+            const duplicate = !state.timed && entry && state.jobs.some(job=>job.accountId===id && job.fingerprint===entry.report.fingerprint);
             const signature=entry && JSON.stringify([entry.post.title,entry.post.body,entry.post.files]);
-            const repeat=!!signature && checkedCopies.has(signature);
-            if(signature)checkedCopies.add(signature);
+            const repeat=signature && checkedCopies.get(signature);
+            if(signature && !repeat)checkedCopies.set(signature,account.handle);
             const draft=draftFor(state,id);
+            const caption=(entry?.post.title||entry?.post.body||"").trim().split("\n")[0];
             const note=platformWarning(draft,account.platform);
             const custom=state.customized[id];
             return <section key={id} className="bc-check-row">
@@ -973,8 +980,8 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
               {duplicate && <small className="warning">相同版本已提交</small>}
               {entry && <>
                 {note && <small className="warning">{note}</small>}
-                <details className="bc-copy" open={!repeat || custom || blocked.length>0}>
-                <summary>{repeat?"与前面成稿相同 · 查看全文":"查看成稿"} · {entry.post.files.length} 份素材</summary>
+                <details className="bc-copy" open={!!custom || blocked.length>0 || !!note || !!plan?.error || (targetAccounts.length===1)}>
+                <summary>{repeat?"与 "+repeat+" 成稿相同 · 查看全文":custom?"核对版本差异":"查看成稿 · "+Array.from(caption).slice(0,32).join("")} · {entry.post.files.length} 份素材</summary>
                 {!!entry.post.files.length && <div className="bc-mini">{entry.post.files.map((file,i)=>
                   <MediaThumb key={i} file={file} publish={publish}/>)}</div>}
                 {custom ? <details><summary>查看完整文案</summary><div className="bc-final">{[entry.post.title,entry.post.body].filter(Boolean).join("\n")}</div></details>
@@ -993,7 +1000,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                     onChange={e=>setReviewAck({...reviewAck,[id]:e.target.checked})}/>
                   {chosenBrowser(account)?"我会在网页核对身份并亲自发布":"我已核对登录身份和待确认项"}
                 </label>}
-                {!duplicate && !plan?.error && !reviews.length && canAuthorizeReport(entry.report,id,reviewAck) && <small className="ok">检查通过</small>}
+                {!duplicate && !note && !plan?.error && !reviews.length && canAuthorizeReport(entry.report,id,reviewAck) && <small className="ok">检查通过</small>}
               </>}
             </section>;
           })}
