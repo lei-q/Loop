@@ -113,7 +113,8 @@ def exercise(browser, folder):
     p.add_init_script("localStorage.setItem('loop.phone-display','embedded')")
     p.goto(url+"/?mock&frame=windows&ws=62021:synthetic")
     def click(text):
-        p.get_by_text(text,exact=True).first.click()
+        matches=p.locator("button:visible").filter(has_text=text)
+        matches.first.click()
     def button(text):
         return p.get_by_role("button",name=text,exact=True)
     def label(text):
@@ -125,6 +126,8 @@ def exercise(browser, folder):
         if action=="导出本段": click("段落操作")
         with p.expect_download(timeout=25000) as info:
             click(action)
+            if action=="导出成片":
+                p.get_by_role("dialog", name="导出设置").get_by_text("开始导出", exact=True).click()
         file=folder/(name+Path(info.value.suggested_filename).suffix)
         info.value.save_as(file)
         report=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_format","-of","json",file]))
@@ -317,7 +320,11 @@ def exercise(browser, folder):
         button("激光笔").click()
         p.mouse.click(box["x"]+box["width"]*.5,box["y"]+box["height"]*.5)
         p.wait_for_timeout(900)
+        assert label("本段提词").evaluate("e=>e.scrollTop")==0
+        button("滚动").click()
+        p.wait_for_timeout(900)
         assert label("本段提词").evaluate("e=>e.scrollTop")>0
+        button("停滚").click()
         shot("live")
         click("暂停")
         expect(button("继续录制")).to_be_enabled()
@@ -787,6 +794,15 @@ def exercise(browser, folder):
         click("结束录制")
         expect(button("导出成片")).to_be_enabled()
         capture("orientation","导出成片")
+        click("AI 智能初剪")
+        ai=p.get_by_role("dialog",name="AI智能初剪")
+        expect(ai).to_be_visible()
+        with p.expect_download(timeout=10000) as ai_download:
+            ai.get_by_text("导出分析文件",exact=True).click()
+        ai_file=folder/"ai-analysis.json"
+        ai_download.value.save_as(ai_file)
+        assert json.loads(ai_file.read_text(encoding="utf-8"))["format"]=="loop-recording-ai-edit-v1"
+        ai.get_by_text("关闭",exact=True).click()
         click("选择屏幕或窗口")
         camera.click()
         p.locator(".rec-source").filter(has_text="手机麦克风").click()

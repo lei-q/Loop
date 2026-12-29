@@ -169,19 +169,7 @@ pub fn set(
             .holders
             .release(phone, who)
             .map_err(|h| h.message())?;
-        engine.orch.takeover(phone).release();
-        // Handing back clears any「只能由你」freeze the user just handled on that phone.
-        engine
-            .store
-            .resolve_human_asks(phone)
-            .map_err(|e| format!("{e:#}"))?;
-        // Releasing a phone is the hand-off point for a run that was waiting on
-        // this phone.  Kick the scheduler immediately instead of waiting for
-        // the next periodic tick.
-        engine
-            .orch
-            .tick(loop_core::runlog::now_ms())
-            .map_err(|e| format!("{e:#}"))?;
+        engine.orch.hand_back(phone).map_err(|e| format!("{e:#}"))?;
     }
     announce(engine, phone);
     Ok(())

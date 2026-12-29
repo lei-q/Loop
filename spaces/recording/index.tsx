@@ -45,6 +45,8 @@ import { Stage, Glyph } from "./Stage";
 import { Annotations } from "./Annotations";
 import { framedAspect } from "./PhoneFrame";
 import { SizeDialog, SizeButton, QualityPicker } from "./CanvasSize";
+import { AITrimDialog, type Candidate } from "./AITrimDialog";
+import { ExportDialog, exportSources } from "./ExportDialog";
 import { Timeline } from "./Timeline";
 import "./style.css";
 
@@ -142,6 +144,8 @@ function Studio({
   const [frame, setFrame] = useState<Awaited<ReturnType<typeof still>>>();
   const [trim, range] = useState<[number, number]>([0, 0]);
   const [sizing, setSizing] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [monitoring, monitor] = useState(true);
   const [focus, focusLayer] = useState<Picture>();
   const [split, setSplit] = useState<number>();
@@ -156,6 +160,7 @@ function Studio({
   const canvas = useRef<HTMLCanvasElement>(null);
   const previewInk = useRef<Ink[]>([]);
   const capture = useRef<ReturnType<typeof begin> | null>(null);
+  const finishOnLeave = useRef<() => Promise<void>>(async () => {});
   const intent = useRef<Intent | null>(null);
   const running = useRef<AbortController | null>(null);
   const restore = useRef<(() => Promise<void>) | null>(null);
@@ -216,14 +221,20 @@ function Studio({
   async function share(region: boolean) {
     warn("");
     tell("");
-    if ((await input.toggle("desktop")) && region) {
+    if (await input.toggle("desktop")) {
+      if (!region) return;
       openedForCrop.current = true;
       selectArea(true);
     }
   }
   function closeCrop(r?: Rect) {
-    if (r) area(r);
-    else if (openedForCrop.current && input.tracks.desktop) void input.toggle("desktop");
+    if (r) {
+      area(r);
+      void input.setOverlay?.(r);
+    }
+    else if (openedForCrop.current && input.tracks.desktop) {
+      void input.toggle("desktop");
+    }
     openedForCrop.current = false;
     selectArea(false);
   }
@@ -309,6 +320,50 @@ function Studio({
       setMode("idle");
     }
   }
+  async function removeAI(ids: string[]) {
+    const base = latest.current;
+    const scenes = base.scenes.filter((item) => !ids.includes(item.id));
+    const nextScenes = scenes.length ? scenes : [blank()];
+    const next = {
+      ...base,
+      scenes: nextScenes,
+      current: ids.includes(base.current) ? nextScenes[0].id : base.current,
+    };
+    saving.current = true;
+    setMode("save");
+    try {
+      await store(base, next);
+      apply(next);
+      editing(false);
+      keep(undefined);
+      tell("已删除 " + ids.length + " 个候选错误段落");
+      setAiOpen(false);
+    } catch (e) {
+      warn(message(e));
+    } finally {
+      saving.current = false;
+      setMode("idle");
+    }
+  }
+  function exportAIReport(candidates: Candidate[]) {
+    const report = {
+      format: "loop-recording-ai-edit-v1",
+      generatedAt: new Date().toISOString(),
+      project: project.name,
+      quality: project.quality,
+      scenes: project.scenes.map((item, index) => ({
+        id: item.id,
+        index,
+        title: item.title,
+        script: item.script,
+        duration: item.take ? duration(item.take.clips) : 0,
+        sources: item.take ? Array.from(new Set(item.take.clips.flatMap((clip) => clip.sources))) : [],
+        clips: item.take?.clips.map((clip) => ({ id: clip.id, from: clip.from, to: clip.to, marks: clip.marks, cuts: clip.cuts })) || [],
+      })),
+      candidates,
+    };
+    void download(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }), `${project.name || "录制"}-AI初剪分析.json`);
+  }
   function patch(data: Partial<Scene>) {
     change({ scenes: replaceScene(latest.current, scene.id, data).scenes });
     if ("previous" in data) {
@@ -322,16 +377,25 @@ function Studio({
   // the recorder's tracks, timed edits, or default output source.
   const directing = monitoring && !edit;
   const liveMix = oriented(project.mix, input.angles, liveKeys);
+  function directorMain(mix: Mix, main?: Picture) {
+    if (!main) return mix;
+    return {
+      ...mix,
+      main,
+      pip: [],
+      views: { ...mix.views, [main]: { ...view(mix, main), size: 1, mainPos: { x: 0.5, y: 0.5 } } },
+    };
+  }
   const previewMix = edit
     ? currentMix
     : directing
-      ? { ...oriented(project.mix, input.angles, liveKeys, true), main: watching, pip: [] }
+      ? directorMain(oriented(project.mix, input.angles, liveKeys, true), watching)
       : liveMix;
   const angles = useRef(input.angles);
   angles.current = input.angles;
   function recordingMix(mix: Mix, asDirector = monitoring) {
     const orientedMix = oriented(mix, angles.current, selected, asDirector);
-    return asDirector ? { ...orientedMix, main: selected[0], pip: [] } : orientedMix;
+    return asDirector ? directorMain(orientedMix, selected[0]) : orientedMix;
   }
   function recordLayout(mix: Mix, asDirector = monitoring) {
     const writer = capture.current;
@@ -441,6 +505,8 @@ function Studio({
     window.addEventListener("beforeunload", guard);
     return () => {
       mounted.current = false;
+      if (capture.current) void finishOnLeave.current();
+      else void commit(latest.current).catch(() => {});
       running.current?.abort();
       window.removeEventListener("beforeunload", guard);
       if (restore.current) void restore.current().catch(() => {});
@@ -449,12 +515,8 @@ function Studio({
   useEffect(() => {
     const hide = () => {
       if (!document.hidden) return;
-      if (capture.current) void finish(true);
+      // Losing focus is expected while demonstrating another desktop window.
       running.current?.abort();
-      input.release();
-      openedForCrop.current = false;
-      selectArea(false);
-      warn("窗口已隐藏，采集已关闭。重新连接来源后可以继续。");
     };
     document.addEventListener("visibilitychange", hide);
     return () => document.removeEventListener("visibilitychange", hide);
@@ -527,6 +589,7 @@ function Studio({
       setPosition(0);
     }
   }
+  finishOnLeave.current = () => finish(true);
 
   async function start(retake = retakeAt !== undefined, at = retakeAt ?? 0) {
     if (locked || capture.current || running.current || saving.current) return;
@@ -685,7 +748,22 @@ function Studio({
       setMode("idle");
     }
   }
-  async function play(exporting = false, all = false, from = 0) {
+  async function fastExport(source: Picture) {
+    if (locked) return;
+    const clip = recorded.flatMap((item) => item.take?.clips || []).find((item) => item.sources.includes(source));
+    if (!clip) {
+      warn("没有找到可直接导出的原始素材");
+      return;
+    }
+    try {
+      const file = (await material(clip.id))[source];
+      if (!file?.size) throw Error("未找到该来源的原始素材");
+      await download(file, `${project.name || "录制"}-${titleOf(source, clip.names || {})}-原片`);
+    } catch (e) {
+      warn(message(e));
+    }
+  }
+  async function play(exporting = false, all = false, from = 0, exportMix?: Mix) {
     if (!idle || running.current) return;
     let takes: Take[] = all ? recorded.map((s) => s.take!) : take ? [take] : [];
     if (!takes.length || !canvas.current) return;
@@ -706,7 +784,11 @@ function Studio({
         takes,
         signal: controller.signal,
         exporting,
-        mix: exporting ? undefined : sceneMix,
+        mix: exporting ? (exportMix ? () => exportMix : undefined) : sceneMix,
+        sourceKeys:
+          exporting && exportMix
+            ? pictures([exportMix.main, ...exportMix.pip].filter((key): key is Picture => !!key))
+            : undefined,
         progress: (ms) => {
           setPosition(ms + from);
           if (!exporting) seek(ms + from);
@@ -923,13 +1005,32 @@ function Studio({
               </option>
             ))}
           </select>
-          <button className="btn pri" disabled={locked || !recorded.length} onClick={() => void play(true, true)}>
+          <button className="btn" disabled={locked || !recorded.length} onClick={() => setAiOpen(true)}>
+            AI 智能初剪
+          </button>
+          <button className="btn pri" disabled={locked || !recorded.length} onClick={() => setExportOpen(true)}>
             <Glyph path="M12 16V3M7 8l5-5 5 5M4 15v5h16v-5" size={16} />
             导出成片
           </button>
         </div>
       </header>
       {sizing && <SizeDialog quality={q} close={() => setSizing(false)} apply={(quality) => change({ quality })} />}
+      {aiOpen && (
+        <AITrimDialog project={project} close={() => setAiOpen(false)} remove={removeAI} report={exportAIReport} />
+      )}
+      {exportOpen && recorded.length > 0 && (
+        <ExportDialog
+          sources={exportSources(recorded.flatMap((item) => item.take?.clips.flatMap((clip) => clip.sources) || []))}
+          names={Object.assign({}, ...recorded.flatMap((item) => item.take?.clips.map((clip) => clip.names || {}) || []))}
+          mix={project.mix}
+          close={() => setExportOpen(false)}
+          fast={(source) => void fastExport(source)}
+          start={(exportMix) => {
+            setExportOpen(false);
+            void play(true, true, 0, exportMix);
+          }}
+        />
+      )}
       {(dirty || error || notice || result || retakeAt !== undefined) && (
         <div className="rec-row rec-feedback" role={dirty || error ? "alert" : "status"}>
           <span>
@@ -1170,7 +1271,7 @@ function Studio({
                 playing={playing}
                 share={share}
               />
-              {!edit && !compact && mode !== "export" && controls.keys.length > 1 && (
+              {!compact && mode !== "export" && controls.keys.length > 1 && (!edit || !!frame) && (
                 <Monitors
                   {...controls}
                   frames={() => displayFrames}
@@ -1185,6 +1286,7 @@ function Studio({
                   selected={selected}
                   toggleRecording={toggleRecording}
                   recording={active}
+                  readOnly={edit}
                 />
               )}
             </div>

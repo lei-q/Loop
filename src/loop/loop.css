@@ -508,8 +508,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
   .pip-id .pip-state ~ span { display:none; }
 }
 /* square line-icon button (画中画 header: 声音 / 关闭) */
-.ibtn { width: var(--icon-button-size); height: var(--icon-button-size); flex: none; border-radius: var(--radius-control-sm); display: grid; place-items: center; color: var(--fg3); background: none; border: 0; cursor: pointer; }
-.ibtn:hover { background: var(--panel3); color: var(--fg); }
+.ibtn { width: var(--icon-button-size); height: var(--icon-button-size); flex: none; padding: 0; border-radius: var(--radius-control-sm); display: grid; place-items: center; color: var(--fg3); background: none; border: 0; cursor: pointer; }
+.ibtn:where(:not(:disabled)):hover { background: var(--panel3); color: var(--fg); }
+.ibtn:focus-visible { outline: 2px solid var(--fg2); outline-offset: -2px; }
 .ibtn.on { color: var(--mint); background: color-mix(in srgb, var(--mint) 12%, transparent); }
 .ibtn.wait { opacity: .5; cursor: progress; }
 .pip .ft { container:phone-tools / inline-size; margin-top: 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
@@ -675,15 +676,16 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 /* 对话 (prototype .cv / .cl / .cc / .cr) */
 .cv { display: grid; grid-template-columns: 260px 1fr 300px; height: calc(100vh - 44px); }
 .cl, .cr { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; background: var(--sidebar-bg); border-radius: var(--card-radius); }
-.cl .lead { margin: 0; padding: var(--space-3) var(--space-4); display: flex; align-items: center; gap: var(--space-3); }
+.cl { --thread-inset:var(--space-3); position:relative; }
+.cl .lead { margin: 0; padding: var(--space-3) var(--thread-inset); display: flex; align-items: center; gap: var(--space-2); }
 .cl .lead .ava { width: 36px; height: 36px; border-radius: 10px; background: var(--fg); color: var(--bg); display: grid; place-items: center; }
 .cl .lead .t1 { font-size: 14px; font-weight: 500; } .cl .lead .t2 { font-size: var(--text-xs); color: var(--fg3); }
 .cl .lead-copy { min-width: 0; flex: 1; }
 .thread-sidebar-toggle { flex: none; }
 .cv .cl[hidden] { display:none; }
-.cl-list { flex: 1; padding: var(--space-1) var(--space-3) var(--space-4); overflow: auto; }
+.cl-list { flex:1 1 auto; min-height:0; padding:0 var(--thread-inset) var(--space-4); overflow:auto; }
 .gh2 { padding: 14px 8px 6px; font-size: var(--text-xs); color: var(--fg3); display: flex; align-items: center; }
-.thread-search { width: 100%; margin: 0 0 var(--space-1); padding: 6px var(--space-2); border-radius: var(--radius-control); font-size: var(--text-control); background: var(--bg); }
+.thread-search { width:100%; min-width:0; height:var(--control-height); margin:0; padding:0 var(--space-2); border-radius:var(--radius-control); font-size:var(--text-control); background:var(--bg); }
 .thread-group-label { margin: 12px 10px 4px; color: var(--fg4); font-size: var(--text-xs); letter-spacing: .04em; }
 .thread-empty { padding: 12px 10px; color: var(--fg3); font-size: var(--text-xs); }
 .project-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; background: transparent; color: var(--fg); text-align: left; border-radius: 8px; cursor: pointer; font-size: var(--text-sm); }

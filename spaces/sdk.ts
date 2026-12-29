@@ -75,6 +75,7 @@ export interface ScheduledCopy {
   publishZone: string;
 }
 export interface ScheduledPost {
+  distribution?: Distribution;
   browser?:boolean;
   publishZone?: string | null;
   id: string;
@@ -226,6 +227,10 @@ export interface SpaceProps {
     addPhone(): void;
     open(id: string, source: "front" | "back" | "screen" | "mic", signal: AbortSignal, onOrientation?: (degrees: number) => void): Promise<MediaStream>;
     save(file: Blob, name: string): Promise<string | null>;
+    regionOverlay?(): Promise<{
+      set(rect: { x: number; y: number; w: number; h: number }): Promise<void>;
+      close(): Promise<void>;
+    }>;
     protect?(): Promise<() => Promise<void>>;
     float?(): Promise<() => Promise<void>>;
   };
@@ -285,7 +290,7 @@ export interface SpaceProps {
     run(skillId: string, phoneId: string, accountId: string, params: Record<string, string>): Promise<string>;
   };
   tasks?: { routines?: import("react").ReactNode; create(skill?: string, kind?: "rep" | "pub"): void };
-  navigation?: { calendarItem(item:CalItem):void; account(id: string, tab?: string, title?:string): void; previewPhone(id: string): void };
+  navigation?: { distribution?(id:string):void; calendarItem(item:CalItem):void; account(id: string, tab?: string, title?:string): void; previewPhone(id: string): void };
   accounts?: readonly SpaceAccount[];
   browserAccounts?: readonly SpaceAccount[];
   addAccount?: () => void;
@@ -303,6 +308,7 @@ export interface SpaceProps {
     configure(settings: MonitorSettings): Promise<MonitorPlan>;
   };
   adapt?: {
+    rewrite?(input:{platform:string;title:string;body:string;tags:string}):Promise<{title:string;body:string;reason:string}>;
     sourceAccountId?:string;
     sourceRevision?:number;
     workId?:string;
@@ -315,7 +321,7 @@ export interface SpaceProps {
     browserResults?:readonly BrowserResult[];
     recoverLink?(task:string,url?:string):Promise<void>;
     browserAction?(task:string, action:"prepare"|"fill"|"done"|"cancel"):Promise<string|void>;
-    receipts?:readonly (PostReceipt&{label:string;submittedAt:number;fingerprint:string})[];
+    receipts?:readonly (PostReceipt&{distribution?:Distribution;platform?:string;label:string;submittedAt:number;fingerprint:string})[];
     pickMedia(): Promise<string[]>;
     preview?(path:string):Promise<string>;
     planTime(value: string, zone?: string): PublishTime;

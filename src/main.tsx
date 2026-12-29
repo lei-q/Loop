@@ -7,6 +7,7 @@ import { surfaceFailed } from "./loop/desktop/bridge";
 import { CanvasWindow } from "./loop/desktop/CanvasPanel";
 import { PhoneWindow } from "./loop/ui/PhoneWindow";
 import { LoginBar } from "./loop/ui/WindowControls";
+import { RecordingOverlay } from "./RecordingOverlay";
 
 // The old multi-device wall stays as a developer page (设置 → 开发者). Loaded only when used:
 // its stylesheet has generic class names (.msg, .card…) that would restyle Loop's pages.
@@ -43,6 +44,10 @@ async function start() {
   }
   if (isTauri() && getCurrentWindow().label.startsWith("phone-pip-")) {
     ReactDOM.createRoot(document.getElementById("root")!, { onUncaughtError: surfaceFailed }).render(<PhoneWindow />);
+    return;
+  }
+  if (isTauri() && (getCurrentWindow().label === "recording-region-overlay" || location.search.includes("recording-overlay"))) {
+    ReactDOM.createRoot(document.getElementById("root")!).render(<RecordingOverlay />);
     return;
   }
   if (location.search.includes("visual-lab") || location.search.includes("visual-final")) {

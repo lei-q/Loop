@@ -3,6 +3,8 @@ import type { SpaceProps } from "../sdk";
 import { pictures, sounds, labels, titleOf, type Picture, type Titles, type Mix, type Source } from "./model";
 import { preview, stop, type Tracks } from "./media";
 import type { Frames } from "./drawing";
+import { FramePicker } from "./PhoneFrame";
+import { setView, view, type Shape } from "./model";
 
 export type Bridge = NonNullable<SpaceProps["recording"]>;
 type Key = Exclude<Source, "system">;
@@ -13,6 +15,7 @@ type Input = {
   video?: HTMLVideoElement;
   controller: AbortController;
   restore?: () => Promise<void>;
+  overlay?: Awaited<ReturnType<NonNullable<Bridge["regionOverlay"]>>>;
 };
 
 export function useInputs(
@@ -44,6 +47,7 @@ export function useInputs(
     stop(entry.stream);
     if (entry.video) entry.video.srcObject = null;
     if (entry.restore) void entry.restore().catch(() => fault("未能恢复窗口捕获设置，请重新打开 LOOP"));
+    if (entry.overlay) void entry.overlay.close().catch(() => {});
     if (alive.current) setInputs({ ...current.current });
   }
   function release() {
@@ -115,7 +119,8 @@ export function useInputs(
       const video = stream.getVideoTracks().length ? await preview(stream) : undefined;
       signal.throwIfAborted();
       if (stream.getTracks().some((t) => t.readyState === "ended")) throw Error("已断开，请重新连接");
-      current.current[key] = { stream, video, controller, restore, title: name, front };
+      const overlay = key === "desktop" && bridge.regionOverlay ? await bridge.regionOverlay().catch(() => undefined) : undefined;
+      current.current[key] = { stream, video, controller, restore, overlay, title: name, front };
       stream.getTracks().forEach(
         (t) =>
           (t.onended = () => {
@@ -176,6 +181,7 @@ export function useInputs(
     busy,
     frames,
     tracks,
+    setOverlay: (rect: { x: number; y: number; w: number; h: number }) => current.current.desktop?.overlay?.set(rect),
     toggle,
     release,
   };
@@ -204,6 +210,62 @@ function Meter({ track }: { track: MediaStreamTrack }) {
 }
 
 type Adjust = { mix: Mix; update: (patch: Partial<Mix>) => void };
+
+function SourceStyle({ source, mix, update }: { source: Picture; mix: Mix; update: (patch: Partial<Mix>) => void }) {
+  const current = view(mix, source);
+  const size = Math.round((current.freeSize ?? current.size ?? current.scale ?? 0.29) * 100);
+  const change = (patch: Partial<typeof current>) => update(setView(mix, source, patch));
+  const move = (x: number, y: number) =>
+    change({ pos: { x, y }, mainPos: { x, y } });
+  return (
+    <details className="rec-source-style">
+      <summary>画面设置</summary>
+      <label className="rec-row">
+        形状
+        <select value={current.shape} onChange={(e) => change({ shape: e.target.value as Shape })}>
+          {(["原比例", "圆角", "圆形", "方形", "竖屏", "横屏"] as Shape[]).map((shape) => (
+            <option key={shape}>{shape}</option>
+          ))}
+        </select>
+      </label>
+      <label className="rec-row">
+        大小 {size}%
+        <input
+          type="range"
+          min={10}
+          max={300}
+          value={size}
+          onChange={(e) => {
+            const value = +e.target.value / 100;
+            change({ size: value, scale: value, freeSize: value });
+          }}
+        />
+      </label>
+      <div className="rec-row">
+        <button className="btn sm" onClick={() => change({ turn: (current.turn + 90) % 360 })}>
+          旋转 {current.turn}°
+        </button>
+        <button className="btn sm" aria-pressed={current.mirror} onClick={() => change({ mirror: !current.mirror })}>
+          镜像
+        </button>
+      </div>
+      <div className="rec-position-setting">
+        <span>位置</span>
+        <div className="rec-position-pad" role="group" aria-label="画面位置">
+          {([[0, 0, "左上"], [0.5, 0, "上"], [1, 0, "右上"], [0, 0.5, "左"], [0.5, 0.5, "居中"], [1, 0.5, "右"], [0, 1, "左下"], [0.5, 1, "下"], [1, 1, "右下"]] as [number, number, string][]).map(([x, y, label]) => (
+            <button key={label} className="btn sm" type="button" aria-label={`画面位置 ${label}`} onClick={() => move(x, y)}>
+              {label === "居中" ? "·" : label.replace("左", "←").replace("右", "→").replace("上", "↑").replace("下", "↓")}
+            </button>
+          ))}
+        </div>
+      </div>
+      {source.startsWith("camera") || source.startsWith("phone") ? (
+        <FramePicker value={current.phoneFrame} change={(phoneFrame) => change({ phoneFrame })} />
+      ) : null}
+    </details>
+  );
+}
+
 export function Mixer({
   mix,
   update,
@@ -282,6 +344,7 @@ export function Sources({
           <div className="rec-note">
             {area} · {i.tracks.system ? "含系统声音" : "无系统声音"}
           </div>
+          <SourceStyle source="desktop" {...adjust} />
           {!locked && (
             <div className="rec-row">
               <button className="btn sm" disabled={!!i.busy} onClick={crop}>
@@ -326,7 +389,10 @@ export function Sources({
       {(!locked || phoneUsed) && <h3>手机机位</h3>}
       {connected.map((k) => (
         <div className="rec-attached" key={k}>
-          <span title={i.names[k]}>{i.names[k]}</span>
+          <div className="rec-source-name">
+            <span title={i.names[k]}>{i.names[k]}</span>
+            <SourceStyle source={k} {...adjust} />
+          </div>
           {!locked && (
             <button
               className="btn sm gh"

@@ -516,19 +516,19 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
           </>}
           {threadSidebar && sidebarToggle}
         </div>
-        <div className="cl-list" onScroll={e => e.currentTarget.querySelector<HTMLElement>(".thread-menu:popover-open")?.hidePopover()}>
-          <div className="thread-toolbar">
-            <div className="topic-tools">
-              <button className="btn sm" onClick={()=>startTopic()}><Icon name="plus" size={14}/>新话题</button>
-              <button className="btn sm gh" onClick={()=>setProjectSheet(true)}><Icon name="folder" size={14}/>新建项目</button>
-            </div>
-            <div className="thread-switch" role="group" aria-label="会话视图">
-              <button aria-pressed={!flat} onClick={()=>changeView("project")}>项目</button>
-              <button aria-pressed={timeline&&!archive} title="按最近消息时间排序" onClick={()=>changeView("time")}>时间</button>
-              <button aria-pressed={archive} onClick={()=>changeView("archive")}>已归档</button>
-            </div>
-            {(threads.length>0 || threadQuery) && <input className="thread-search" type="search" value={threadQuery} onChange={e=>setThreadQuery(e.target.value)} placeholder={archive?"搜索已归档话题":"搜索项目和话题"} aria-label="搜索话题"/>}
+        <div className="thread-toolbar">
+          <div className="topic-tools">
+            <button className="btn sm" onClick={()=>startTopic()}><Icon name="plus" size={14}/>新话题</button>
+            <button className="btn sm gh" onClick={()=>setProjectSheet(true)}><Icon name="folder" size={14}/>新建项目</button>
           </div>
+          <div className="thread-switch" role="group" aria-label="会话视图">
+            <button aria-pressed={!flat} onClick={()=>changeView("project")}>项目</button>
+            <button aria-pressed={timeline&&!archive} title="按最近消息时间排序" onClick={()=>changeView("time")}>时间</button>
+            <button aria-pressed={archive} onClick={()=>changeView("archive")}>已归档</button>
+          </div>
+          {(threads.length>0 || threadQuery) && <input className="thread-search" type="search" value={threadQuery} onChange={e=>setThreadQuery(e.target.value)} placeholder={archive?"搜索已归档话题":"搜索项目和话题"} aria-label="搜索话题"/>}
+        </div>
+        <div className="cl-list" onScroll={e => e.currentTarget.querySelector<HTMLElement>(".thread-menu:popover-open")?.hidePopover()}>
           {listError ? <div role="alert" className="thread-empty">列表更新失败 <button className="plain" onClick={loadThreads}>重试</button></div>
             : !loaded && <div role="status" className="thread-empty">正在读取话题…</div>}
           {!flat && folders.length>1 && !query && <div className="folder-controls"><span>项目</span><button className="plain" aria-pressed={sorting} onClick={()=>setSorting(!sorting)}>{sorting?"完成排序":"调整顺序"}</button></div>}
@@ -552,10 +552,16 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
                   <Icon name={open?"chevronDown":"arrowRight"} size={13}/>{id&&<Icon name="folder" size={15}/>}
                   <span className="project-name">{name}</span><span className="project-count">{items.length}</span>
                 </button>
-                {sorting&&id&&!query?<>{([-1,1] as const).map(step=><button key={step} className="folder-action" aria-label={(step<0?"上移":"下移")+name} disabled={i+step<0||i+step>=folders.length} onClick={()=>reorder(i,i+step)}><Icon name={step<0?"chevronUp":"chevronDown"} size={16}/></button>)}</>:
+                {sorting&&id&&!query?<>{([-1,1] as const).map(step=>{
+                  const label=(step<0?"上移":"下移")+name;
+                  return <button key={step} className="ibtn folder-action" aria-label={label} title={label}
+                    disabled={i+step<0||i+step>=folders.length} onClick={()=>reorder(i,i+step)}>
+                    <Icon name={step<0?"chevronUp":"chevronDown"} size={16}/>
+                  </button>;
+                })}</>:
                 id&&<>
-                  <button className="folder-action" title={"在「"+name+"」中新建话题"} onClick={()=>startTopic(id)}><Icon name="plus" size={16}/></button>
-                  <button className="folder-action project-delete" title={"删除项目「"+name+"」"} disabled={moving} onClick={()=>setDelProject({id,name})}><Icon name="trash" size={15}/></button>
+                  <button className="ibtn folder-action" title={"在「"+name+"」中新建话题"} aria-label={"在「"+name+"」中新建话题"} onClick={()=>startTopic(id)}><Icon name="plus" size={16}/></button>
+                  <button className="ibtn folder-action project-delete" title={"删除项目「"+name+"」"} aria-label={"删除项目「"+name+"」"} disabled={moving} onClick={()=>setDelProject({id,name})}><Icon name="trash" size={16}/></button>
                 </>}
               </div>
               {open && items.length>0 && <div className="thread-children">{items.map(row)}</div>}

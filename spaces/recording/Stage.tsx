@@ -201,7 +201,9 @@ export function Stage(p: Props) {
         // Keep the opposite corner stationary and preserve the displayed aspect.
         const anchorX = left ? x + w : x,
           anchorY = top ? y + h : y;
-        const limit = Math.min((left ? anchorX : 1 - anchorX) / w, (top ? anchorY : 1 - anchorY) / h);
+        // The canvas is a viewport. Let the layer grow beyond it and rely on
+        // the canvas clip to hide the overflow.
+        const limit = 3 / Math.max(w, h);
         const ratio = canvas.current!.width / canvas.current!.height;
         const projected =
           ((left ? -dx : dx) * w * ratio * ratio + (top ? -dy : dy) * h) / (w * w * ratio * ratio + h * h);
@@ -214,7 +216,10 @@ export function Stage(p: Props) {
         x += dx;
         y += dy;
       }
-      const relative = { x: w >= 0.99999 ? 0.5 : clamp(x / (1 - w)), y: h >= 0.99999 ? 0.5 : clamp(y / (1 - h)) };
+      const relative = {
+        x: Math.abs(1 - w) < 0.00001 ? 0.5 : clamp(x / (1 - w)),
+        y: Math.abs(1 - h) < 0.00001 ? 0.5 : clamp(y / (1 - h)),
+      };
       const size = Math.max(w, h);
       p.update(
         setView(

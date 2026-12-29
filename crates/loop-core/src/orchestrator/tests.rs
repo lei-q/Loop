@@ -213,6 +213,54 @@ async fn takeover_interrupts_and_holds_the_queue() {
     tick_until(&e.orch, move || status(&store, &slow) == "done").await;
 }
 
+#[tokio::test]
+async fn hand_back_from_ui_thread_wakes_executor_without_a_runtime() {
+    let mut e = env(("00:00", "00:00"));
+    Arc::get_mut(&mut e.orch).unwrap().cfg.tick = Duration::from_secs(60);
+    e.orch.takeover("B").take();
+    let run = e.orch
+        .enqueue(None, "a1", "B", "t.quick", PRIO_HUMAN, 0)
+        .unwrap();
+    e.store.conn()
+        .execute("UPDATE run SET status='waiting' WHERE id=?1", [&run])
+        .unwrap();
+    e.store.conn().execute(
+        "INSERT INTO ask(id, kind, phone_id, run_id, title) VALUES ('check', 'verify', 'B', ?1, '验证')",
+        [&run],
+    ).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let executor = e.orch.clone().serve_executor(stop.clone());
+    tokio::pin!(executor);
+    // Poll through the first pass with the phone still held.
+    tokio::select! {
+        biased;
+        result = &mut executor => panic!("executor stopped early: {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    let orch = e.orch.clone();
+    std::thread::spawn(move || {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        orch.hand_back("B").unwrap();
+    })
+    .join()
+    .unwrap();
+    assert!(!e.orch.takeover("B").is_held());
+    assert_eq!(status(&e.store, &run), "queued");
+    tokio::select! {
+        result = &mut executor => panic!("executor stopped early: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("executor did not wake"),
+        _ = async {
+            while status(&e.store, &run) != "done" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } => {}
+    }
+    stop.store(true, Ordering::SeqCst);
+    e.orch.wake_executor.notify_one();
+    executor.await.unwrap();
+}
+
 // UTC 17:00 is 01:00 the next day on the fixture phone (Asia/Shanghai).
 const SHANGHAI_ONE_AM: i64 = 17 * 3_600_000;
 

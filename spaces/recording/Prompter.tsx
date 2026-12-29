@@ -38,7 +38,9 @@ export function Prompter({
   useEffect(() => {
     if (active && box.current && !resume.current) box.current.scrollTop = 0;
     if (active) resume.current = false;
-    scroll(active);
+    // Scrolling is an explicit prompter action. Starting a recording must not
+    // unexpectedly move the script while the user is still preparing.
+    scroll(false);
   }, [active]);
   useEffect(() => {
     const el = box.current;

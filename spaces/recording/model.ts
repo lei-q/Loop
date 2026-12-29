@@ -65,7 +65,9 @@ export function oriented(mix: Mix, angles: Partial<Record<Picture, number>>, key
     const automatic = angles[key] ?? 0;
     const manual = v.manual ?? (v.turn !== 0 && v.automatic === undefined);
     const orientation = { phoneFrame: v.phoneFrame, automatic, manual, turn: manual ? v.turn : automatic };
-    views[key] = { ...(monitor ? view(initialMix, key) : v), ...orientation };
+    // Director mode changes which source is on air, while the source's shape,
+    // mirror and phone frame remain part of its reusable style.
+    views[key] = { ...v, ...orientation };
   }
   return { ...mix, views };
 }

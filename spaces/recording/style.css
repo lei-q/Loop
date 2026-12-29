@@ -1372,6 +1372,81 @@
 .rec-attached {
   justify-content: space-between;
 }
+.rec-source-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.rec-source-style {
+  width: 100%;
+  margin-top: 4px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+.rec-source-style summary {
+  cursor: pointer;
+  color: var(--fg2);
+  font-size: var(--text-xs);
+}
+.rec-source-style .rec-row {
+  margin-top: 5px;
+  font-size: var(--text-xs);
+}
+.rec-source-style input[type="range"] {
+  min-width: 0;
+  flex: 1;
+}
+.rec-position-setting {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: var(--text-xs);
+}
+.rec-position-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 28px);
+  gap: 2px;
+}
+.rec-position-pad .btn {
+  min-height: 24px;
+  padding: 0;
+}
+.rec-export-dialog,
+.rec-ai-dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-height: min(720px, calc(100vh - 32px));
+  overflow: auto;
+}
+.rec-export-dialog fieldset {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control-sm);
+  padding: 8px;
+  margin: 10px 0;
+}
+.rec-export-dialog legend {
+  color: var(--fg2);
+  font-size: var(--text-xs);
+}
+.rec-dialog-actions {
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+.rec-ai-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.rec-ai-item span {
+  display: grid;
+  gap: 3px;
+}
+.rec-ai-item small {
+  color: var(--fg2);
+}
 .rec-attached span {
   color: var(--mint);
 }

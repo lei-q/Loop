@@ -9,7 +9,7 @@ import { analyzeAccount, type ReviewRequest } from "../operations/review";
 import { interpretDecision } from "../skills/decision";
 import { aliases, type AliasesRequest } from "../reflection/aliases";
 import { businessDraft, type BusinessDraft } from "../operations/business";
-import { caption, type CaptionRequest } from "../publishing/caption";
+import { caption, type CaptionRequest, rewriteForPlatform, type RewriteRequest } from "../publishing/caption";
 import { chat, type ChatRequest } from "../planner/chat";
 import { dream, type DreamRequest } from "../reflection/dream";
 import { summarize, type SummaryRequest } from "../reflection/summary";
@@ -65,6 +65,7 @@ export function handlers(router: Router): Record<string, Handler> {
     errand_playbook: (p: ErrandPlaybookRequest) => errandPlaybook(router, p),
     reply: (p: ReplyRequest) => reply(router, p),
     business_draft: (p: BusinessDraft) => businessDraft(router, p),
+    broadcast_rewrite: (p: RewriteRequest) => rewriteForPlatform(router,p),
     caption: (p: CaptionRequest) => caption(router, p),
     phone_decision: (p) => interpretDecision(router, p),
     chat: async (p: ChatRequest) => {

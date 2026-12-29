@@ -6,7 +6,7 @@ export type IconName =
   | "mic" | "pin" | "popOut" | "moon" | "grip" | "send"
   | "browser" | "home" | "today" | "account" | "chat" | "apps" | "phone" | "settings" | "billing"
   | "model" | "skills" | "mcp" | "plugin" | "hook" | "mobile" | "devices" | "shield" | "update"
-  | "plus" | "close" | "chevronDown" | "chevronUp" | "arrowRight" | "arrowLeft" | "refresh"
+  | "plus" | "close" | "more" | "chevronDown" | "chevronUp" | "arrowRight" | "arrowLeft" | "refresh"
   | "trash" | "folder" | "panelLeft" | "panelRight" | "file" | "image" | "upload" | "download" | "edit" | "play" | "clock"
   | "qr" | "target" | "arrowDown" | "stop"
   | "database" | "spark" | "link" | "check" | "warning" | "search" | "info";
@@ -48,6 +48,7 @@ const paths: Record<IconName, React.ReactNode> = {
   restore: <><rect x="3.5" y="6.5" width="10" height="10" rx="1.25" /><path d="M6.5 6.5V5A1.5 1.5 0 0 1 8 3.5h7A1.5 1.5 0 0 1 16.5 5v7a1.5 1.5 0 0 1-1.5 1.5h-1.5" /></>,
   close: <><path d="m5 5 10 10M15 5 5 15" /></>,
   chevronDown: <path d="m5 7.5 5 5 5-5" />,
+  more: <path strokeWidth="3" d="M4 10h.01M10 10h.01M16 10h.01" />,
   chevronUp: <path d="m5 12.5 5-5 5 5" />,
   arrowRight: <><path d="M3.5 10h12" /><path d="m11 5.5 4.5 4.5-4.5 4.5" /></>,
   arrowLeft: <><path d="M16.5 10h-12" /><path d="m9 5.5-4.5 4.5 4.5 4.5" /></>,

@@ -4,6 +4,7 @@ import {
   duration,
   sounds,
   pictures,
+  isPicture,
   layoutAt,
   layout,
   type Cut,
@@ -15,6 +16,7 @@ import {
   type Source,
   type Take,
   type Ink,
+  type Picture,
 } from "./model";
 
 export function stop(stream?: MediaStream) {
@@ -205,13 +207,29 @@ type RenderOptions = {
   exporting: boolean;
   progress: (ms: number) => void;
   mix?: () => Mix;
+  sourceKeys?: Picture[];
 };
 
-export async function render({ signal, canvas, quality, takes, exporting, progress, mix }: RenderOptions) {
+export async function render({ signal, canvas, quality, takes, exporting, progress, mix, sourceKeys }: RenderOptions) {
   const audio = new AudioContext();
   const dest = audio.createMediaStreamDestination();
   const output = exporting ? dest : audio.destination;
-  const items = takes.flatMap((t) => t.clips.map((clip) => ({ clip, mix: t.mix })));
+  const items = takes.flatMap((t) =>
+    t.clips.map((clip) => ({
+      clip: sourceKeys
+        ? {
+            ...clip,
+            sources: clip.sources.filter((source) => {
+              if (!isPicture(source)) return true;
+              const available = pictures(clip.sources);
+              const chosen = available.filter((key) => sourceKeys.includes(key));
+              return chosen.length ? chosen.includes(source) : available[0] === source;
+            }),
+          }
+        : clip,
+      mix: t.mix,
+    })),
+  );
   const hasAudio = items.some((i) => i.clip.sources.some((k) => sounds.some((s) => s === k)));
   let stream: MediaStream | undefined, finish: (() => Promise<Blob>) | undefined;
   let failed = false,

@@ -26,13 +26,13 @@ export function ThreadRow({ thread: t, current, unread, state, detail, flat, bus
       </span>
     </button>
     {unread && <span className="ur" aria-label="有新回复"/>}
-    <button className="thread-more" title="更多操作" aria-label={t.title + "的更多操作"}
+    <button className="ibtn thread-more" title="更多操作" aria-label={t.title + "的更多操作"}
       disabled={busy} popoverTarget={menuId} onClick={e => {
         const rect = e.currentTarget.getBoundingClientRect();
         const panel = menu.current!;
         panel.style.left = Math.min(rect.right + 4, window.innerWidth - 156) + "px";
         panel.style.top = Math.max(4, Math.min(rect.top, window.innerHeight - 130)) + "px";
-      }}>•••</button>
+      }}><Icon name="more" size={16}/></button>
     <div id={menuId} ref={menu} className="thread-menu" popover="auto"
       onClick={() => menu.current?.hidePopover()}>
       {!t.archived && <button onClick={() => change("pinned")}><Icon name="pin" size={15}/>{t.pinned ? "取消置顶" : "置顶"}</button>}

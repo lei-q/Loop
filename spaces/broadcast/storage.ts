@@ -1,12 +1,15 @@
-import type { PostReceipt } from '../sdk';
+import type { Distribution, PostReceipt } from '../sdk';
 import type { Draft } from './adapt';
 
-export type Delivery = PostReceipt & { label: string; submittedAt: number; fingerprint: string };
+export type Delivery = PostReceipt & { distribution?:Distribution; platform?:string; label: string; submittedAt: number; fingerprint: string };
 export type GroupState = {
   distributionId?: string;
   unverified?: string[];
   sourceThread?:string; sourceContent?:string;
   origin?: string; adapted?: boolean; source: Draft; drafts: Record<string, Draft>;
+  // An independent copy is only reviewed against one specific revision of the source.
+  basedOn?: Record<string,string>;
+  undo?: Record<string,{draft:Draft; customized:boolean; basedOn?:string}>;
   customized: Record<string, boolean>; selected: string[]; time: string; timed: boolean; jobs: Delivery[];
 };
 export type Groups = Record<string, GroupState>;
@@ -61,8 +64,9 @@ function sameDraft(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
   if (Array.isArray(left) !== Array.isArray(right)) return false;
-  const entries = Object.entries(left);
-  return entries.length === Object.keys(right).length && entries.every(([key,value]) =>
+  // Optional properties with undefined values disappear on JSON/SQLite round trips.
+  const entries = Object.entries(left).filter(([,value]) => value !== undefined);
+  return entries.length === Object.values(right).filter(value => value !== undefined).length && entries.every(([key,value]) =>
     Object.prototype.hasOwnProperty.call(right,key) && sameDraft(value, (right as Record<string,unknown>)[key]));
 }
 function hasContent(group: GroupState) {

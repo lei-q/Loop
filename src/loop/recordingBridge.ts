@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { currentMonitor, getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { SpaceProps } from "../../spaces/sdk";
 import { wsUrl } from "../lib/api";
 import { DeviceStream } from "../lib/stream";
@@ -147,6 +148,38 @@ async function float() {
   }
 }
 
+async function regionOverlay() {
+  const monitor = await currentMonitor();
+  if (!monitor)
+    return {
+      async set() {},
+      async close() {},
+    };
+  const win = new WebviewWindow("recording-region-overlay", {
+    url: "?recording-overlay",
+    x: monitor.position.x,
+    y: monitor.position.y,
+    width: monitor.size.width,
+    height: monitor.size.height,
+    transparent: true,
+    decorations: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    focus: false,
+    resizable: false,
+  });
+  await win.setIgnoreCursorEvents(true);
+  await win.setContentProtected(true);
+  return {
+    async set(rect: { x: number; y: number; w: number; h: number }) {
+      await win.emit("recording-overlay-rect", rect);
+    },
+    async close() {
+      await win.close().catch(() => {});
+    },
+  };
+}
+
 export function recordingBridge(ctx: Ctx): Bridge {
   const local = ctx.phones.filter((p) => !p.cloud && p.serial);
   return {
@@ -161,6 +194,7 @@ export function recordingBridge(ctx: Ctx): Bridge {
     },
     ...(isTauri() && {
       float,
+      regionOverlay,
       async protect() {
         const win = getCurrentWindow();
         await win.setContentProtected(true);

@@ -551,11 +551,14 @@ const handlers: Record<string, (a: any) => any> = {
       mockSay(task.phoneId ? "errand" : "computer-task", task);
     }
   },
+  loop_broadcast_rewrite: ({input}: {input:{platform:string;title:string;body:string}}) => ({
+    title:input.title, body:"【"+input.platform+" 演示改写】\n"+input.body, reason:"模拟生成，仅供核对操作流程",
+  }),
   loop_scheduled_posts: () => structuredClone(scheduledPosts),
   loop_schedule_posts: ({copies}: {copies: import("../../spaces/sdk").ScheduledCopy[]}) => {
     if (copies.some(c => !(c.plannedAt > Date.now()))) throw Error("发布时间已过");
     scheduledPosts.push(...copies.map(({post, plannedAt, publishZone},i)=>({
-      id:"mock-"+Date.now()+"-"+i, accountId:post.accountIds[0], plannedAt, publishZone, title:post.title||post.body.slice(0,40), error:null,
+      distribution:post.distribution, id:"mock-"+Date.now()+"-"+i, accountId:post.accountIds[0], plannedAt, publishZone, title:post.title||post.body.slice(0,40), error:null,
     })));
   },
   loop_cancel_scheduled_post: ({id}) => {scheduledPosts=scheduledPosts.filter(p=>p.id!==id)},

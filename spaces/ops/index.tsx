@@ -34,7 +34,8 @@ export default function Operations(props: SpaceProps) {
 function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["browserAccounts"]; ctx: Ops; name: string; tab?: string; tick: number }) {
   const { accounts } = ctx;
   const legacy: Record<string, string> = { acct: "accounts", ct: "overview", strategy: "overview", review: "overview", cal: "plan", tpl: "automation", live: "attention" };
-  const requested = legacy[tab ?? ""] ?? tab ?? "overview";
+  const original = tab?.startsWith("content:") ? tab.slice(8) : undefined;
+  const requested = original ? "content" : legacy[tab ?? ""] ?? tab ?? "overview";
   const valid = ["overview","accounts","content","monitor","plan","automation","attention"].includes(requested);
   const [t, nav] = useViewState("ops.tab", valid ? requested : "overview");
   const [skills, setSkills] = useState<SkillCard[]>([]);
@@ -71,7 +72,7 @@ function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["br
           <BrowserOverview accounts={browser} open={ctx.navigation.account}/>}
         {t==="overview"&&<Dashboard ctx={ctx} skills={skills} live={live} tick={tick} onOpen={nav} browser={browser}/>}
         {t === "monitor" && <Monitoring ctx={ctx} accounts={accounts} skills={skills} />}
-        {parent === "accounts" && <Comparison ctx={ctx} tick={tick} extra={extra} content={t === "content"} nav={nav}/>}
+        {parent === "accounts" && <Comparison original={original} ctx={ctx} tick={tick} extra={extra} content={t === "content"} nav={nav}/>}
         {t==="accounts" && accounts.length>0 && browser.length>0 && <BrowserOverview accounts={browser} open={ctx.navigation.account}/>}
         {t === "plan" && <Calendar ctx={ctx} accounts={accounts} tick={tick} />}
         {t === "automation" && <>{ctx.tasks.routines}<details className="ops-more"><summary>单项流程与成功率</summary><WorkflowView ctx={ctx} skills={skills} /></details></>}
@@ -294,7 +295,8 @@ function MonitorEditor({ ctx, a, plan, busy, setBusy, close }: {
 
 type CompareLens = "all" | "platform" | "persona" | "region" | "topic";
 
-function Comparison({ ctx, tick, extra, content, nav }: {
+function Comparison({ ctx, tick, extra, content, nav, original }: {
+  original?: string;
   ctx: Ops; tick: number; extra: readonly AccountView[]; content: boolean; nav: (tab: string) => void;
 }) {
   const [lens, setLens] = useViewState<CompareLens>("ops.lens","all");
@@ -313,7 +315,7 @@ function Comparison({ ctx, tick, extra, content, nav }: {
         return <button key={k} className={active ? "on" : ""} aria-pressed={active} onClick={() => switchLens(k)}>{lenses[k]}</button>;
       })}
     </div>
-    {content ? <ContentComparison analytics={ctx.analytics} accounts={[...ctx.accounts, ...extra]} tick={tick}/>
+    {content ? <ContentComparison original={original} analytics={ctx.analytics} accounts={[...ctx.accounts, ...extra]} tick={tick}/>
       : <AccountStrategies ctx={ctx} accounts={ctx.accounts} lens={lens} selected={selected} setSelected={setSelected}/>}
   </section>;
 }

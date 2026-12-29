@@ -17,11 +17,11 @@ function byKey(rows: DistributionCopy[], key: (copy: DistributionCopy) => string
   return groups;
 }
 
-function originals(rows: DistributionCopy[]) {
+function originals(rows: DistributionCopy[], requested?:string) {
   const sorted = [...rows].sort((a,b) => b.submittedAt - a.submittedAt);
   return [...byKey(sorted, row => row.original.id)].flatMap(([id, copies]) => {
     const platforms = byKey(copies, row => row.platform);
-    if (platforms.size < 2) return [];
+    if (platforms.size < 2 && id !== requested) return [];
     return [{ id, title: copies[0].original.title || "未命名原稿", at: copies[0].submittedAt, platforms }];
   });
 }
@@ -39,28 +39,34 @@ function summarize(copies: DistributionCopy[], metric: Metric) {
   return { copies, values, count, amount: count ? values[metric] : null };
 }
 
-export function ContentComparison({ analytics, accounts, tick }: {
+export function ContentComparison({ analytics, accounts, tick, original }: {
+  original?:string;
   analytics: NonNullable<SpaceProps["analytics"]>; accounts: readonly SpaceAccount[]; tick: number;
 }) {
   const [groups, setGroups] = useState<ReturnType<typeof originals>>();
   const [failed, setFailed] = useState(false);
   const [retry, refresh] = useState(0);
-  const [selected, select] = useViewState("ops.original", "");
+  const [selected, select] = useViewState("ops.original", original ?? "");
   const [metric, choose] = useViewState<Metric>("ops.content.metric", "all");
   useEffect(() => {
     if (!analytics.distributions) return;
     let current = true;
     analytics.distributions().then(rows => {
-      if (current) { setGroups(originals(rows)); setFailed(false); }
+      if (current) { setGroups(originals(rows,original)); setFailed(false); }
     }).catch(() => { if (current) setFailed(true); });
     return () => { current = false; };
-  }, [tick, retry]);
+  }, [tick, retry, original]);
 
   if (!analytics.distributions) return <div className="ops-muted">当前版本不支持读取分发记录</div>;
   if (failed) return <div className="ops-empty">分发记录读取失败
     <button className="btn sm" onClick={() => { setFailed(false); refresh(retry + 1); }}>重试</button>
   </div>;
   if (!groups) return <div className="ops-muted">正在读取分发记录…</div>;
+  if (selected && selected===original && !groups.some(g=>g.id===selected)) return <div className="ops-empty">
+    尚未收到这篇原稿的发布数据，请核对发布记录。
+    <button className="btn sm" onClick={()=>refresh(n=>n+1)}>刷新</button>
+    <button className="btn sm" onClick={()=>select("")}>查看其他原稿</button>
+  </div>;
   const current = groups.find(g => g.id === selected) ?? groups[0];
   if (!current) return <div className="ops-panel ops-empty">
     同一篇原稿通过「分发」提交到至少两个平台后，这里会自动显示对比图。

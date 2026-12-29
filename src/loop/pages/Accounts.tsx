@@ -74,7 +74,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
             {xs.map((x) => (
               <button key={x.id} className={`a ${x.id === cur ? "on" : ""}`} onClick={() => ctx.go({ page: "acct", id: x.id, tab: t,...scope })}>
                 <Avatar a={x}/>
-                <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 13 }}>{x.handle}</div><div className="dim" style={{ fontSize: "var(--text-xs)" }}>{[x.followers!=null?fans(x.followers)+" 粉丝":"",web?.bindings.some(b=>b.accountId===x.id&&b.valid)?"浏览器":""].filter(Boolean).join(" · ")}</div></div>
+                <div className="account-label"><div title={x.handle}>{x.handle}</div><div className="dim" style={{ fontSize: "var(--text-xs)" }}>{[x.followers!=null?fans(x.followers)+" 粉丝":"",web?.bindings.some(b=>b.accountId===x.id&&b.valid)?"浏览器":""].filter(Boolean).join(" · ")}</div></div>
                 {x.needsYou > 0 && <span className="badge">{x.needsYou}</span>}
               </button>
             ))}
@@ -84,7 +84,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
         {independent.map(b=>{
           const [first]=sampleMetrics(b.samples[0]);
           return <button key={b.id} className={"a "+(standalone?.id===b.id?"on":"")} onClick={()=>ctx.go({page:"acct",id:b.id})}>
-            <AppIcon id={b.platform} size={30}/><div><div>{b.handle}</div><small className="dim">{platformName(b.platform)} · {first?first.join(" "):"仅浏览器"}</small></div>
+            <AppIcon id={b.platform} size={30}/><div className="account-label"><div title={b.handle}>{b.handle}</div><small className="dim">{platformName(b.platform)} · {first?first.join(" "):"仅浏览器"}</small></div>
           </button>;
         })}
 
@@ -101,9 +101,25 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
         </>:!a || !d ? <div className="dim">选一个账号</div> : (
           <>
             <div className="row2">
-              <label className="avatar-pick" title="更换本机头像"><Avatar a={a} size={44} showPlatform={false}/><input hidden type="file" accept="image/png,image/webp,image/jpeg" onChange={e=>{const f=e.target.files?.[0];if(f)void changeAvatar(a.id,f).catch(()=>ctx.toast("头像保存失败",true));e.target.value=""}}/></label>
-              <div><h2 className="h2"><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="account-device-meta dim"><button className="plain" onClick={()=>ctx.go({page:"apps",id:a.platform,accountId:a.id})}><AppIcon id={a.platform} size={22}/></button><span aria-hidden="true">/</span><button className="plain" title="查看手机与投屏" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>手机 {phone?.name ?? a.phoneId}</button><span aria-hidden="true">·</span><span>{ctx.taken.includes(a.phoneId) ? "接管中" : connection}</span></div></div>
-              {t==="ov" && <button className="plain profile-refresh" disabled={profileBusy} title={a.profileStatus === "error" ? (a.profileError || "更新账号资料") : "更新平台头像和简介"} aria-label="更新平台头像和简介" onClick={refreshProfile}><Icon name="refresh" size={16}/></button>}
+              <div className="account-heading">
+                <label className="avatar-pick" title="更换本机头像"><Avatar a={a} size={44} showPlatform={false}/><input hidden type="file" accept="image/png,image/webp,image/jpeg" onChange={e=>{const f=e.target.files?.[0];if(f)void changeAvatar(a.id,f).catch(()=>ctx.toast("头像保存失败",true));e.target.value=""}}/></label>
+                <div className="account-identity">
+                  <div className="account-title">
+                    <h2 className="h2"><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2>
+                    {t==="ov" && <button type="button" className="ibtn profile-refresh" disabled={profileBusy} aria-busy={profileBusy}
+                      title={profileBusy ? "正在更新账号资料" : a.profileStatus === "error" ? (a.profileError || "更新账号资料") : "更新平台头像和简介"}
+                      aria-label="更新平台头像和简介" onClick={refreshProfile}><Icon name="refresh" size={16}/></button>}
+                  </div>
+                  <div className="account-device-meta dim">
+                    <button className="ibtn account-platform" aria-label={platformName(a.platform)} title={"查看"+platformName(a.platform)+"绑定关系"}
+                      onClick={()=>ctx.go({page:"apps",id:a.platform,accountId:a.id})}><AppIcon id={a.platform} size={22}/></button>
+                    <span aria-hidden="true">/</span>
+                    <button className="plain" title="查看手机与投屏" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>手机 {phone?.name ?? a.phoneId}</button>
+                    <span aria-hidden="true">·</span>
+                    <span>{ctx.taken.includes(a.phoneId) ? "接管中" : connection}</span>
+                  </div>
+                </div>
+              </div>
               {t!=="jobs" && <div className="account-tools">
               {phone&&<button className="btn sm" onClick={()=>ctx.pip(phone.id)}>查看画面</button>}
               {a.status !== "ok" && a.status !== "new" && <span className={`st ${a.status}`}>{a.statusNote?.replace("接管中","建议关注评论") || STATUS[a.status]}</span>}

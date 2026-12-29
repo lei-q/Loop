@@ -20,6 +20,7 @@ pub struct CopyRequest {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scheduled {
+    pub distribution: Option<super::Distribution>,
     pub browser: bool,
     pub publish_zone: Option<String>,
     pub id: String,
@@ -92,7 +93,7 @@ pub fn schedule(
 
 pub fn list(store: &Store) -> Result<Vec<Scheduled>> {
     let c = store.conn();
-    let mut stmt=c.prepare("SELECT id,account_id,planned_at,coalesce(nullif(json_extract(post,'$.title'),''),substr(json_extract(post,'$.body'),1,40)),error,publish_zone,json_extract(post,'$.browserBinding') IS NOT NULL FROM broadcast_queue ORDER BY planned_at,rowid")?;
+    let mut stmt=c.prepare("SELECT id,account_id,planned_at,coalesce(nullif(json_extract(post,'$.title'),''),substr(json_extract(post,'$.body'),1,40)),error,publish_zone,json_extract(post,'$.browserBinding') IS NOT NULL,json_extract(post,'$.distribution') FROM broadcast_queue ORDER BY planned_at,rowid")?;
     Ok(stmt
         .query_map([], |r| {
             Ok(Scheduled {
@@ -103,6 +104,7 @@ pub fn list(store: &Store) -> Result<Vec<Scheduled>> {
                 error: r.get(4)?,
                 publish_zone: r.get(5)?,
                 browser: r.get(6)?,
+                distribution: r.get::<_, Option<String>>(7)?.and_then(|raw| serde_json::from_str(&raw).ok()),
             })
         })?
         .collect::<rusqlite::Result<_>>()?)

@@ -142,6 +142,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   if(capabilities.includes("adapt")){
     const approved=ctx.today?.cycle?.work.filter(w=>w.state==="approved")??[];
     props.adapt={
+      rewrite: input => invoke("loop_broadcast_rewrite", { input }),
       sourceAccountId:ctx.nav.sourceAccountId,
       sourceRevision:ctx.nav.sourceRevision,
       workId:ctx.nav.workId,
@@ -213,6 +214,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   if (capabilities.includes("skills")) props.skills = { list: () => loop.skills(id), run: loop.runSkillNow };
   if (capabilities.includes("tasks")) props.tasks = { create: ctx.newTask, routines: id==="ops"?<RoutineTable ctx={ctx}/>:undefined };
   if (capabilities.includes("navigation")) props.navigation = {
+    distribution:ctx.installed.includes("ops") ? id=>ctx.go({page:"space",id:"ops",tab:"content:"+id}) : undefined,
     calendarItem:item=>ctx.go({page:"today",focus:"progress",task:{kind:item.targetKind??"content",id:item.targetId??"",item}}),
     account: (id, tab, title) => ctx.go({ page: "acct", id, tab, focus:title?"post:"+title:undefined }), previewPhone: ctx.pip,
   };
@@ -262,7 +264,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
     async schedule(copies,origin) { await loop.schedulePosts(copies,origin); ctx.refresh(); },
     async cancelSchedule(id) { await loop.cancelScheduledPost(id); ctx.refresh(); },
     receipts:ctx.today?.cycle?.work.filter(w=>w.taskId&&w.threadId).map(w=>({
-      accountId:w.accountId,threadId:w.threadId,taskId:w.taskId!,label:[w.handle,w.title||w.topic].join(" · "),submittedAt:w.submittedAt??w.updatedAt,fingerprint:"",
+      distribution:w.distribution,platform:w.platform,accountId:w.accountId,threadId:w.threadId,taskId:w.taskId!,label:[w.handle,w.title||w.topic].join(" · "),submittedAt:w.submittedAt??w.updatedAt,fingerprint:"",
     })),
     async status(receipt){
       const result=await publish.status(receipt);

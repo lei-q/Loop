@@ -462,6 +462,7 @@ type MonitorProps = Pick<Props, "keys" | "names" | "mix" | "update" | "locked" |
     setSplit: (n?: number) => void;
     canvas: RefObject<HTMLCanvasElement | null>;
     drop: (key: Picture, p: Point) => void;
+    readOnly?: boolean;
   };
 export function Monitors({
   keys,
@@ -477,6 +478,7 @@ export function Monitors({
   canvas,
   drop,
   focusLayer,
+  readOnly = false,
   ...selection
 }: MonitorProps) {
   const active = program(mix, keys);
@@ -488,7 +490,7 @@ export function Monitors({
   const [space, resize] = useState({ width: 180, height: 360 });
 
   const { ghost, handlers, suppress } = useSourceDrag(canvas, drop);
-  const canDrop = !locked && (!selection.selectionLocked || selection.recording);
+  const canDrop = !readOnly && !locked && (!selection.selectionLocked || selection.recording);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) =>
       resize({ width: entry.contentRect.width, height: entry.contentRect.height }),
@@ -552,11 +554,11 @@ export function Monitors({
       <div
         className={"rec-feeds " + (monitoring ? "rec-monitors" : "rec-shelf")}
         role="group"
-        aria-label={monitoring ? "导播监看" : "画布素材"}
+        aria-label={readOnly ? "多路原始素材" : monitoring ? "导播监看" : "画布素材"}
         style={{ width: "clamp(126px," + (100 - portion * 100) + "%,max(126px,100% - 255px))" }}
       >
         <div className="rec-monitor-label">
-          {monitoring ? (canDrop ? "点击切换 · 拖入画中画" : "点击切换") : "拖入画布 · 点击增减"}
+          {readOnly ? "多路原始素材 · 同时查看" : monitoring ? (canDrop ? "点击切换 · 拖入画中画" : "点击切换") : "拖入画布 · 点击增减"}
         </div>
         <div className="rec-source-grid" ref={grid} style={{ minHeight: Math.ceil(count / columns) * 106 }}>
           <FeedGroup
@@ -576,14 +578,14 @@ export function Monitors({
                 <div key={k} className="rec-source-tile">
                   <button
                     type="button"
-                    disabled={locked}
+                    disabled={locked || readOnly}
                     {...handlers(k, canDrop)}
-                    aria-label={(monitoring ? "监看" : added ? "移出画布" : "加入画布") + title}
+                    aria-label={(readOnly ? "查看" : monitoring ? "监看" : added ? "移出画布" : "加入画布") + title}
                     onClick={(e) => {
                       if (!e.detail || !suppress.current) toggle();
                     }}
                     title={
-                      (monitoring ? "切换到" : added ? "移出画布 · " : "加入画布 · ") +
+                      (readOnly ? "查看 " : monitoring ? "切换到" : added ? "移出画布 · " : "加入画布 · ") +
                       title +
                       (canDrop ? " · 可拖入画布" : "")
                     }
@@ -598,9 +600,9 @@ export function Monitors({
                       <kbd>{keys.indexOf(k) + 1}</kbd>
                       <span>{title}</span>
                     </span>
-                    {!monitoring && <span className="rec-layer-status">{added ? "− 移出画布" : "＋ 加入画布"}</span>}
+                    {!monitoring && !readOnly && <span className="rec-layer-status">{added ? "− 移出画布" : "＋ 加入画布"}</span>}
                   </button>
-                  {monitoring && <RecordChoice {...selection} source={k} name={title} />}
+                  {monitoring && !readOnly && <RecordChoice {...selection} source={k} name={title} />}
                 </div>
               );
               return { tile, aspect: ratio(k) };
