@@ -79,6 +79,18 @@ fn note_title(n: &Node) -> Option<&str> {
     Some(desc.split_once(",来自")?.0)
 }
 
+fn verified_handle(reason: &str) -> Option<String> {
+    for marker in ["当前账号为「", "显示昵称 「", "显示昵称「"] {
+        if let Some((_, rest)) = reason.split_once(marker) {
+            if let Some((name, _)) = rest.split_once('」') {
+                let name = name.trim();
+                if !name.is_empty() { return Some(name.to_string()); }
+            }
+        }
+    }
+    None
+}
+
 fn results(
     skill: &str,
     tree: &UiTree,
@@ -280,12 +292,19 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                     } else {
                         AskKind::Verify
                     };
-                    let ask_id = self.log.ask(
-                        &self.opts.phone_id,
-                        kind,
-                        &format!("请核对{}页面", platform.name),
-                        &reason,
-                        None,
+                    let title = format!("请核对{}页面", platform.name);
+                    let mut details = json!({});
+                    if id.ends_with(".profile_sync") && (reason.contains("身份不符") || reason.contains("身份不一致")) {
+                        details["issue"] = json!("identity_mismatch");
+                        if let Some(name) = verified_handle(&reason) {
+                            details["verifiedHandle"] = json!(name);
+                        }
+                        if let Some(expected) = handle.as_deref() {
+                            details["expectedHandle"] = json!(expected);
+                        }
+                    }
+                    let ask_id = self.log.ask_with_details(
+                        &self.opts.phone_id, kind, &title, &reason, None, &details,
                     )?;
                     return Ok(Outcome::Waiting {
                         ask_id,

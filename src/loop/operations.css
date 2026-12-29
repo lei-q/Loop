@@ -153,10 +153,10 @@
 .review-full { margin:10px 0 0; color:var(--fg2); line-height:1.6; }
 .ops-review.has-alert { border-color:color-mix(in srgb,var(--red) 35%,var(--line)); background:var(--gradient-danger); }
 .ops-review.has-alert .review-heading > svg, .ops-review .down { color:var(--red); }
-.today-conclusion-band { display:grid; gap:14px; margin-top:16px; padding:14px; border:1px solid var(--line); border-radius:14px; background:var(--panel); }
+.today-conclusion-band { grid-column:1/-1; display:grid; gap:var(--row-gap); padding:var(--space-4); border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); }
 .today-conclusion-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
-.conclusion-metric,.conclusion-rate { min-width:0; min-height:72px; padding:10px 12px; border-radius:10px; background:var(--panel2); text-align:left; }
-.conclusion-metric { display:grid; grid-template-columns:1fr auto; gap:1px 8px; border:1px solid transparent; color:var(--fg); cursor:pointer; }
+.conclusion-metric,.conclusion-rate { display:grid; grid-template-columns:1fr auto; gap:1px 8px; min-width:0; min-height:72px; padding:10px 12px; border:1px solid transparent; border-radius:10px; background:var(--panel2); text-align:left; color:var(--fg); }
+.conclusion-metric { cursor:pointer; }
 .conclusion-metric:hover { border-color:var(--line2); background:var(--panel3); }
 .conclusion-metric:focus-visible { outline:2px solid var(--fg3); outline-offset:2px; }
 .conclusion-metric small,.conclusion-rate small { color:var(--fg3); font-size:var(--text-xs); }
@@ -166,8 +166,6 @@
 .conclusion-metric.failed strong { color:var(--red); }
 .conclusion-metric.attention { background:var(--orange-soft); }
 .conclusion-metric.attention strong { color:var(--orange); }
-.conclusion-rate { display:grid; grid-template-columns:1fr auto; gap:1px 8px; }
-.conclusion-rate strong { color:var(--fg); }
 .execution-timeline { min-width:0; padding-top:2px; }
 .execution-timeline-head { display:flex; align-items:center; gap:12px; margin-bottom:9px; }
 .execution-timeline-head > div { display:flex; align-items:baseline; gap:8px; min-width:0; }
@@ -176,7 +174,7 @@
 .execution-timeline-head .plain { margin-left:auto; }
 .execution-track { position:relative; height:54px; margin:0 4px; border-top:1px solid var(--line2); }
 .execution-track::before { content:""; position:absolute; top:-1px; left:0; right:0; height:3px; background:linear-gradient(90deg,var(--panel3),var(--panel2)); border-radius:4px; }
-.execution-now { position:absolute; top:-5px; bottom:8px; left:100%; width:1.5px; background:var(--orange); box-shadow:0 0 8px color-mix(in srgb,var(--orange) 45%,transparent); }
+.execution-now { position:absolute; top:-5px; bottom:var(--space-4); left:100%; width:1.5px; background:var(--orange); box-shadow:0 0 8px color-mix(in srgb,var(--orange) 45%,transparent); }
 .execution-marker { position:absolute; top:-8px; transform:translateX(-50%); display:grid; justify-items:center; gap:5px; padding:0; border:0; background:transparent; color:var(--fg3); cursor:pointer; }
 .execution-marker i { width:11px; height:11px; border:3px solid var(--panel); border-radius:50%; background:var(--mint); box-shadow:0 0 0 1px color-mix(in srgb,var(--mint) 55%,var(--line)); }
 .execution-marker.failed i { background:var(--red); box-shadow:0 0 0 1px color-mix(in srgb,var(--red) 55%,var(--line)); }
@@ -220,9 +218,10 @@
 .ask-compact h3 { margin:4px 0 0; font-size:14px; line-height:1.4; font-weight:550; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ask-compact-summary { margin:4px 0 0; color:var(--fg2); font-size:var(--text-sm); line-height:1.45; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 .ask-compact-note { display:block; margin-top:4px; color:var(--amber); font-size:var(--text-xs); }
-@media (max-width:700px) {
+@container today (max-width:600px) {
   .today-conclusion-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .conclusion-rate { grid-column:1/-1; }
+}
+@media (max-width:700px) {
   .inbox-item.ask-compact { grid-template-columns:minmax(0,1fr); gap:10px; }
   .inbox-item.ask-compact .op-actions { justify-content:flex-start; max-width:none; }
   .execution-track { margin-inline:0; }

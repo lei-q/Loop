@@ -377,10 +377,58 @@ impl<'s> RunLog<'s> {
         body: &str,
         shot: Option<&[u8]>,
     ) -> Result<String> {
+        self.ask_with_details(phone_id, kind, title, body, shot, &serde_json::json!({}))
+    }
+
+    /// Open one durable human request. Details are also used to collapse repeated
+    /// requests for the same blocked condition, while keeping the first request ID
+    /// stable for all surfaces.
+    pub fn ask_with_details(
+        &self,
+        phone_id: &str,
+        kind: AskKind,
+        title: &str,
+        body: &str,
+        shot: Option<&[u8]>,
+        details: &serde_json::Value,
+    ) -> Result<String> {
+        let existing: Option<String> = if details.get("issue").and_then(|v| v.as_str()) == Some("identity_mismatch") {
+            self.store.conn().query_row(
+                "SELECT id FROM ask WHERE status='open' AND phone_id=?1 AND account_id IS ?2
+                 AND kind=?3 AND (json_extract(payload,'$.issue')='identity_mismatch' OR body LIKE '%身份不符%' OR body LIKE '%不一致%')
+                 ORDER BY created_at LIMIT 1",
+                params![phone_id, self.account_id, kind.as_str()],
+                |r| r.get(0),
+            ).optional()?
+        } else {
+            self.store.conn().query_row(
+                "SELECT id FROM ask WHERE status='open' AND run_id=?1 AND kind=?2 AND title=?3
+                 ORDER BY created_at LIMIT 1",
+                params![self.run_id, kind.as_str(), title],
+                |r| r.get(0),
+            ).optional()?
+        };
+        if let Some(id) = existing {
+            let mut payload = details.clone();
+            if !payload.is_object() { payload = serde_json::json!({}); }
+            if let Some(path) = shot.and_then(|png| self.save_named(&format!("ask-{id}.png"), png)) {
+                payload["shot"] = serde_json::json!(path);
+                payload["shotAt"] = serde_json::json!(now_ms());
+            }
+            self.store.conn().execute(
+                "UPDATE ask SET body=?2, payload=json_patch(payload, ?3) WHERE id=?1 AND status='open'",
+                params![id, body, payload.to_string()],
+            )?;
+            return Ok(id);
+        }
         let id = new_id("ask");
         let mut payload = serde_json::json!({});
+        if let Some(obj) = details.as_object() {
+            for (key, value) in obj { payload[key] = value.clone(); }
+        }
         if let Some(path) = shot.and_then(|png| self.save_named(&format!("ask-{id}.png"), png)) {
-            payload = serde_json::json!({ "shot": path, "shotAt": now_ms() });
+            payload["shot"] = serde_json::json!(path);
+            payload["shotAt"] = serde_json::json!(now_ms());
         }
         self.store.conn().execute(
             "INSERT INTO ask(id, kind, account_id, phone_id, run_id, title, body, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -994,6 +1042,11 @@ mod tests {
             .query_row("SELECT payload FROM ask WHERE id=?1", [&id2], |r| r.get(0))
             .unwrap();
         assert_eq!(none, "{}");
+        let same = log.ask("B", AskKind::Login, "same", "first", None).unwrap();
+        let same_again = log.ask("B", AskKind::Login, "same", "updated", None).unwrap();
+        assert_eq!(same, same_again);
+        let body: String = s.conn().query_row("SELECT body FROM ask WHERE id=?1", [&same], |r| r.get(0)).unwrap();
+        assert_eq!(body, "updated");
         let log2 = RunLog::start(
             &s,
             NewRun {

@@ -108,10 +108,9 @@ function ExecutionTimeline({ctx, runs}:{ctx:Ctx; runs:RunView[]}) {
 }
 
 function TodayConclusionBand({ctx,data,pending}:{ctx:Ctx;data:TodayView;pending:number}) {
-  const done=data.done24h??0;
-  const failed=data.failed24h??0;
-  const total=done+failed;
-  const rate=total?Math.round(done/total*100):null;
+  const {done24h:done,failed24h:failed}=data;
+  const total=done!=null && failed!=null ? done+failed : null;
+  const rate=total && done!=null ? Math.round(done/total*100) : null;
   const openPending=()=>{
     ctx.go({page:"today",focus:"participate"});
     requestAnimationFrame(()=>document.querySelector<HTMLElement>("#participate [data-row]")?.focus({preventScroll:true}));
@@ -119,10 +118,10 @@ function TodayConclusionBand({ctx,data,pending}:{ctx:Ctx;data:TodayView;pending:
   return <section className="today-conclusion-band" aria-label="今天结论">
     <div className="today-conclusion-metrics">
       <button className="conclusion-metric done" onClick={()=>ctx.go({page:"today",focus:"progress",reviewResult:"done"})}>
-        <small>已完成</small><strong>{done.toLocaleString()}</strong><span>过去 24 小时</span>
+        <small>已完成</small><strong>{done?.toLocaleString()??"—"}</strong><span>过去 24 小时</span>
       </button>
       <button className={`conclusion-metric ${failed?"failed":""}`} onClick={()=>ctx.go({page:"today",focus:"progress",reviewResult:"failed"})}>
-        <small>失败</small><strong>{failed.toLocaleString()}</strong><span>需要核对</span>
+        <small>失败</small><strong>{failed?.toLocaleString()??"—"}</strong><span>需要核对</span>
       </button>
       <button className={`conclusion-metric ${pending?"attention":""}`} onClick={openPending}>
         <small>待处理</small><strong>{pending.toLocaleString()}</strong><span>等你决定</span>
@@ -191,6 +190,10 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
   const memory=payload.memoryId;
   const proposal=payload.proposal;
   const job=payload.job_id;
+  const body=a.body??"";
+  const verifiedFromBody=body.match(/当前账号为「([^」]+)」|显示昵称\s*「([^」]+)」/);
+  const verifiedHandle=typeof payload.verifiedHandle === "string" ? payload.verifiedHandle.trim() : (verifiedFromBody?.[1] ?? verifiedFromBody?.[2] ?? "").trim();
+  const identityMismatch=payload.issue === "identity_mismatch" || body.includes("身份不符") || body.includes("身份不一致") || body.includes("不一致");
   const account=ctx.today?.accounts.find(x=>x.id===a.accountId);
   const act=async(fn:()=>Promise<unknown>)=>{
     if(busy) return;
@@ -220,6 +223,18 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
     else throw new Error("请在原工作中确认此建议");
     await loop.closeAsk(a.id,true);
   };
+  const skipAsk=()=>act(async()=>{
+    await loop.closeAsk(a.id,false);
+    ctx.toast("已跳过这次核对");
+  });
+  const updateHandle=()=>{
+    if (!account || !verifiedHandle || verifiedHandle===account.handle || !confirm(`把账号名更新为「${verifiedHandle}」？`)) return;
+    void act(async()=>{
+      await loop.renameAccount(account.id,verifiedHandle);
+      await loop.closeAsk(a.id,false);
+      ctx.toast(`已更新账号名 · ${verifiedHandle}`);
+    });
+  };
   const stateLabel=needsDevice?"需要处理":a.kind==="suggest"?"建议":"待确认";
   return <article className="inbox-item ask-compact" data-risk={needsDevice}>
     {payload.shot && <AskShot ask={a}/>}
@@ -230,6 +245,7 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
     </div>
     <div className="op-actions">
       {later ? <button className="btn sm" onClick={()=>setLater(false)}>继续处理</button> : <>
+      {identityMismatch && account && verifiedHandle && verifiedHandle!==account.handle && <button className="btn sm pri" disabled={busy} onClick={updateHandle}>更新账号名为「{verifiedHandle}」</button>}
       {decision ? <>
         {takeover}
         {payload.options.map((label:string)=><button key={label} className="btn sm" disabled={busy}
@@ -263,6 +279,7 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
       </>}
       <button className="btn sm gh" onClick={()=>talk()}>讨论</button>
       <button className="btn sm gh" onClick={()=>setLater(true)}>稍后</button>
+      {!decision && !failurePause && !memory && !job && <button className="btn sm gh" disabled={busy} onClick={skipAsk}>跳过这次</button>}
       </>}
     </div>
   </article>
@@ -562,12 +579,14 @@ function TodayLoaded({ctx,data,tick,records,mood}:{ctx:Ctx;data:TodayView;tick:n
       {!records && categories.length>0 && <nav className="triage" aria-label="按待办类型筛选">
         {[{name:"全部",n:pending},...categories].map(({name,n})=><button key={name} aria-pressed={selected===name} onClick={()=>{
           choose(name);
-          document.getElementById("participate")?.scrollTo(0,0);
+          const list=document.getElementById("participate");
+          list?.scrollTo(0,0);
+          if(list?.parentElement?.scrollTop) list.scrollIntoView({block:"start"});
         }}>{name} <b>{n}</b></button>)}
       </nav>}
-      {!records && <TodayConclusionBand ctx={ctx} data={data} pending={pending}/>}
     </header>
     <div className={clear ? "desk inbox-clear" : "desk"}>
+    {!records && <TodayConclusionBand ctx={ctx} data={data} pending={pending}/>}
     <div className="day-column" id="participate" hidden={records} tabIndex={-1}>
       {selected==="全部" && marked.length>0 && <section className="card op-block"><h2>手机留给电脑 · {marked.length}</h2>
         {marked.map(row=><div className="row2" key={row.id}>
