@@ -11,8 +11,8 @@ import { CloudScreen } from "./CloudScreen";
  */
 export function Screen(props: { serial: string; interactive?: boolean; thumb?: number; cloud?: string | null; quality?: string; onHelp?: () => void; onOffline?: (off: boolean) => void }) {
   // Cloud phones show their big screen over WebRTC; thumbnails use the adb tunnel like any phone.
-  if (props.cloud && !props.thumb) return <CloudScreen code={props.cloud} interactive={props.interactive} quality={props.quality} onOffline={props.onOffline} />;
-  return <AdbScreen {...props} />;
+  if (props.cloud && !props.thumb) return <CloudScreen key={props.cloud} preview={<AdbScreen key={props.serial} serial={props.serial} thumb={3000} />} code={props.cloud} interactive={props.interactive} quality={props.quality} onOffline={props.onOffline} />;
+  return <AdbScreen key={props.serial} {...props} />;
 }
 
 function AdbScreen({ serial, interactive = false, thumb = 0, onHelp, onOffline }: { serial: string; interactive?: boolean; thumb?: number; onHelp?: () => void; onOffline?: (off: boolean) => void }) {
@@ -21,7 +21,7 @@ function AdbScreen({ serial, interactive = false, thumb = 0, onHelp, onOffline }
   const [msg, setMsg] = useState<string | undefined>();
   const [slow, setSlow] = useState(false);
   const [dark, setDark] = useState(false);
-  useEffect(() => { if (state !== "connecting") onOffline?.(state === "off"); }, [onOffline, state]);
+  useEffect(() => { onOffline?.(state === "off"); }, [onOffline, state]);
   const down = useRef(false);
   useEffect(() => {
     if (!ref.current) return;

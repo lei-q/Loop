@@ -9,6 +9,7 @@ mod business;
 mod cleanup;
 mod codex_setup;
 mod commands;
+mod recording;
 mod computer_task_cmds;
 mod creative;
 mod cycle_cmds;
@@ -51,6 +52,7 @@ mod exchange;
 mod tray;
 mod updates;
 mod wake_run;
+mod window_frame;
 
 use anyhow::Context;
 use commands::AppState;
@@ -76,8 +78,12 @@ pub fn run() {
     }
     logger.init();
 
+    let mut context = tauri::generate_context!();
+    window_frame::configure(context.config_mut());
+
     tauri::Builder::default()
         .manage(desktop_voice::Dictation::default())
+        .manage(recording::RecordingSave::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -288,11 +294,8 @@ pub fn run() {
             }
         })
         .on_window_event(|window, event| {
-            // A floating surface can close without stopping shared services.
-            if window.label().starts_with("phone-pip-")
-                || window.label().starts_with("canvas-")
-                || window.label().starts_with("reader-")
-            {
+            // Only the main window owns tray behaviour and shared services.
+            if window.label() != "main" {
                 return;
             }
             // Closing the window keeps Loop working in the tray; 退出 is in the tray menu.
@@ -346,6 +349,9 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             native_mirror::native_mirror_stop,
             commands::server_config,
+            recording::recording_save,
+            recording::recording_chunk,
+            recording::recording_finish,
             commands::list_devices,
             commands::save_device_meta,
             commands::forget_device,
@@ -381,6 +387,8 @@ pub fn run() {
             phone_task_cmds::loop_errand_stop,
             phone_task_cmds::loop_errand_save_skill,
             loop_cmds::loop_today,
+            loop_cmds::loop_weekly_review,
+            loop_cmds::loop_desktop_bookmark,
             loop_cmds::loop_phones,
             loop_cmds::loop_sma_specs,
             loop_cmds::loop_accounts,
@@ -503,6 +511,7 @@ pub fn run() {
             loop_cmds::loop_project_update,
             loop_cmds::loop_project_delete,
             loop_cmds::loop_thread_project,
+            loop_cmds::loop_thread_flag,
             loop_cmds::loop_resolve_goal,
             loop_cmds::loop_messages,
             loop_cmds::loop_new_thread,
@@ -655,7 +664,7 @@ pub fn run() {
             updates::loop_update_now,
             updates::loop_update_state,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {

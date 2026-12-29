@@ -7,6 +7,7 @@ import { getTransport, tauriTransport } from "../transport";
 import { DiagnosticCard } from "./settings/DiagnosticCard";
 import { ExperienceCard } from "./settings/ExperienceCard";
 import { General } from "./settings/General";
+import { Sounds } from "./settings/Sounds";
 import { CodexRuntime } from "../ui/CodexRuntime";
 import { Skills } from "./settings/Skills";
 import { needsReview } from "./settings/skillUsage";
@@ -25,12 +26,14 @@ import { SectionHead, Toggle } from "../ui/kit";
 /** The sections of 设置, grouped by the decision the user is making. */
 const TABS = [
   { id: "home", label: "个人与界面", icon: "home", group: "账户与界面" },
+  { id: "sounds", label: "提示音", icon: "soundOn", group: "账户与界面" },
   { id: "billing", label: "账号与用量", icon: "billing", group: "账户与界面" },
   { id: "general", label: "模型与连接", icon: "model", group: "AI 工作区" },
   { id: "skills", label: "技能", icon: "skills", group: "AI 工作区" },
-  { id: "mcp", label: "MCP 服务", icon: "mcp", group: "AI 工作区" },
-  { id: "plugins", label: "插件", icon: "plugin", group: "AI 工作区" },
-  { id: "hooks", label: "Hooks", icon: "hook", group: "AI 工作区" },
+  { id:"diagnostics", label:"运行环境与诊断", icon:"devices", group:"高级设置" },
+  { id: "mcp", label: "MCP 服务", icon: "mcp", group: "高级设置" },
+  { id: "plugins", label: "插件", icon: "plugin", group: "高级设置" },
+  { id: "hooks", label: "Hooks", icon: "hook", group: "高级设置" },
   { id: "mobile", label: "手机遥控与配对", icon: "mobile", group: "手机与服务" },
   { id: "env", label: "设备与云机", icon: "devices", group: "手机与服务" },
   { id: "feishu", label: "飞书收录", icon: "link", group: "手机与服务" },
@@ -41,7 +44,7 @@ type TabId = (typeof TABS)[number]["id"];
 const KEY = "loop-set-tab";
 const visible = (id: TabId) => id !== "cleanup" || getTransport() === tauriTransport;
 const valid = (t?: string | null): t is TabId => TABS.some((x) => x.id === t && visible(x.id));
-const NAV_GROUPS = ["账户与界面", "AI 工作区", "手机与服务", "维护"] as const;
+const NAV_GROUPS = ["账户与界面", "AI 工作区", "手机与服务", "高级设置", "维护"] as const;
 
 /**
  * 设置: a list of sections on the left, the chosen one filling the rest. Models, cloud-phone keys,
@@ -106,14 +109,6 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
               </div>
             </div>
           </section>
-          <CodexRuntime />
-          <ExperienceCard />
-          <DiagnosticCard />
-          {idleCount > 0 && <div className="sk-reminder">
-            <Icon name="skills" size={17} />
-            <span>{idleCount} 个已开启的技能连续 30 天未调用</span>
-            <button className="btn sm" onClick={() => pick("skills", true)}>查看并整理</button>
-          </div>}
           <section className="card set-card" aria-labelledby="appearance-title">
             <h3 className="h4" id="appearance-title">界面</h3>
             <div className="set-preference">
@@ -141,7 +136,15 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
               </div>
             </div>
           </section>
+          <ExperienceCard />
+          {idleCount > 0 && <div className="sk-reminder">
+            <Icon name="skills" size={17} />
+            <span>{idleCount} 个已开启的技能连续 30 天未调用</span>
+            <button className="btn sm" onClick={() => pick("skills", true)}>查看并整理</button>
+          </div>}
         </>}
+        {cur === "diagnostics" && <><CodexRuntime /><DiagnosticCard /></>}
+        {cur === "sounds" && <Sounds />}
         {cur === "billing" && <Billing ctx={ctx} />}
         {cur === "feishu" && <Feishu ctx={ctx} />}
         {cur === "general" && <General ctx={ctx} />}

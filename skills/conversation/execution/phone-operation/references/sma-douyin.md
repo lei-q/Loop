@@ -9,3 +9,5 @@
 | 抖音发布图文 | `douyin/douyin_image_publisher` | body、files | title | 发布 | image |
 | 抖音楼中楼评论 | `douyin/douyin_nested_comment` | target_url_list、comment_match_keywords、text |  | 评论 | 最多回复一次。 |
 | 抖音发布视频 | `douyin/douyin_post_publisher` | body、files | title | 发布 | video |
+| 抖音关键词养号 | `douyin/douyin_keyword_nurturing` | search_keywords、run_seconds | search_action_prob |  | 关键词入口不互动。需点赞时改用点赞养号入口，可同时传关键词。概率无法限定只赞相关内容、最低赞数或精确次数，有限定时用 smaGap 说明缺口，不得改成随机点赞。 从抖音推荐页开始。search_keywords 每行一词，有词默认每轮 50% 搜索，无词不搜索。回执区分实际提交搜索和浏览轮数，不关注、不收藏。 复用脚本 douyin/douyin_nurturing |
+| 抖音点赞养号 | `douyin/douyin_like_nurturing` | run_seconds | like_action_prob、search_action_prob、search_keywords | 点赞 | 关键词入口不互动。需点赞时改用点赞养号入口，可同时传关键词。概率无法限定只赞相关内容、最低赞数或精确次数，有限定时用 smaGap 说明缺口，不得改成随机点赞。 从抖音推荐页开始。search_keywords 每行一词，有词默认每轮 50% 搜索，无词不搜索。回执区分实际提交搜索和浏览轮数，不关注、不收藏。 须明确允许点赞，默认概率 10%，推荐流与搜索结果均可能双击。回执仅证明双击。 复用脚本 douyin/douyin_nurturing |

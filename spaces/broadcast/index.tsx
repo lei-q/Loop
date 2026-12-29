@@ -33,7 +33,7 @@ function PublishedLink({row, recover}:{row:import("../sdk").BrowserResult; recov
   </div>
 }
 type CheckEntry = { scope:string; post: Post; report: PostCheck };
-const labels: Record<string, string> = { running: "已提交 · 执行中", asking: "等待回复", need_you: "需要接管", paused: "已暂停", done: "任务完成 · 待验证", failed: "任务失败", stopped: "已停止" };
+const labels: Record<string, string> = { running: "任务已创建 · 执行中", asking: "等待回复", need_you: "需要接管", paused: "已暂停", done: "执行完成 · 待核实公开", failed: "执行失败 · 先核对平台记录", stopped: "已停止" };
 const emptyDraft = (): Draft => ({ title: "", body: "", tags: "", files: [], cover: "" });
 const accountLabel = (a: SpaceAccount) => `${a.platformName} · ${a.handle}（${a.phone}）`;
 const isVideo = (file?: string) => !!file && /\.(mov|mp4|webm)$/i.test(file);
@@ -86,7 +86,7 @@ function createGroupState(accounts: SpaceAccount[], old?: Partial<GroupState>): 
   for (const account of accounts) if (!drafts[account.id]) drafts[account.id] = old?.adapted?adaptDraft(source,account.platform):{ ...source, files: [...source.files] };
   const distributionId = old?.distributionId ?? (old?.origin ? "approved:" + old.origin
     : old?.sourceContent ? "content:" + old.sourceContent : crypto.randomUUID());
-  return { distributionId, sourceThread:old?.sourceThread,sourceContent:old?.sourceContent,origin:old?.origin, adapted:old?.adapted, source, drafts, customized: { ...(old?.customized || {}) }, selected: old?.selected || [], time: old?.time || "", timed: !!old?.timed, jobs: old?.jobs || [] };
+  return { distributionId, unverified:old?.unverified, sourceThread:old?.sourceThread,sourceContent:old?.sourceContent,origin:old?.origin, adapted:old?.adapted, source, drafts, customized: { ...(old?.customized || {}) }, selected: old?.selected || [], time: old?.time || "", timed: !!old?.timed, jobs: old?.jobs || [] };
 }
 function RegionTag({ region }: { region: "cn" | "gl" }) { return <span className={`bc-region ${region}`}>{region === "gl" ? "海外" : "国内"}</span>; }
 function PlatformMark({account:a}:{account:SpaceAccount}) {
@@ -152,13 +152,15 @@ function GrowingTextarea({ value, onChange, rows = 5, ...props }: GrowingTextare
   },[]);
   return <textarea {...props} ref={ref} rows={rows} value={value} onChange={(event) => { onChange(event.target.value); requestAnimationFrame(resize); }} />;
 }
-function DraftPreview({ account, draft, publish, expanded = false }: { account: SpaceAccount; draft: Draft; publish: Publisher; expanded?: boolean }) {
+function DraftPreview({ account, draft, publish, expanded, index, setIndex }: {
+  account: SpaceAccount; draft: Draft; publish: Publisher; expanded: boolean;
+  index: number; setIndex: (next: number) => void;
+}) {
   const [surface, ratio] = formatFor(account.platform, draft);
   const files = postFiles(draft);
-  const [index, setIndex] = useState(0);
   const [duration, setDuration] = useState(0);
   const file = files[index] || files[0];
-  useEffect(()=>setIndex(0), [draft.cover, draft.files.join("\n")]);
+  const stripStart = Math.floor(index / 5) * 5;
   useEffect(()=>setDuration(0), [file]);
   const handle = account.handle.replace(/^@/,"");
   const avatar = <span className="bc-avatar">{account.avatar ? <img src={account.avatar} alt=""/> : handle.slice(0,1).toUpperCase()}</span>;
@@ -195,6 +197,17 @@ function DraftPreview({ account, draft, publish, expanded = false }: { account: 
         surface==="timeline" ? <>{user}{copy}{media}{actions}</> : <>{user}{media}{actions}{copy}</>}
     </div>
     {expanded && file && ["note","video","reel"].includes(surface) && caption(surface==="reel")}
+    {!expanded && file && files.length > 1 && <div className="bc-strip bc-post-strip">
+      {files.slice(stripStart,stripStart+5).map((src,i)=>{
+        const position = stripStart+i;
+        return <button key={position} type="button" aria-label={"查看第 "+(position+1)+" 份素材"}
+          aria-pressed={index===position} onClick={()=>setIndex(position)}>
+          <MediaThumb file={src} publish={publish} lazy/>
+        </button>;
+      })}
+    </div>}
+    {!expanded && file && (surface==="note" || surface==="video") && (draft.title && body || draft.tags) &&
+      <div className="bc-caption bc-post-description">{draft.title && body}{draft.tags && <span> {draft.tags}</span>}</div>}
   </div>;
 }
 
@@ -204,6 +217,7 @@ function postFiles(draft: Draft) {
 function DeliveryRow({ job, publish }: { job: Delivery; publish: Publisher }) {
   const [status, setStatus] = useState<Awaited<ReturnType<Publisher["status"]>>>();
   const [error, setError] = useState("");
+  const [attempt,retry]=useState(0);
   useEffect(() => {
     let cancelled = false; let timer: number | undefined;
     const update = async () => {
@@ -216,8 +230,11 @@ function DeliveryRow({ job, publish }: { job: Delivery; publish: Publisher }) {
     };
     void update();
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [job, publish]);
-  return <div className="bc-log-row"><div><b>{job.label}</b><small className={status?.state === "failed" ? "error" : ""}>{error || (status?.detail?.startsWith("已核实公开") ? status.detail : status ? labels[status.state] : "读取状态中…")}</small></div><button className="btn sm" onClick={() => publish.openThread(job.threadId)}>查看对话</button></div>;
+  }, [job, publish, attempt]);
+  return <div className="bc-log-row"><div><b>{job.label}</b><small className={status?.state === "failed" ? "error" : ""}>{error ? "状态读取失败，请先核对平台记录" : status?.detail?.startsWith("已核实公开") || status?.detail?.startsWith("已提交 · 待核实") ? status.detail : status ? labels[status.state] : "读取状态中…"}</small>
+    {error&&<details><summary>查看原因</summary>{error}</details>}</div>
+    {error&&<button className="btn sm" onClick={()=>retry(n=>n+1)}>重试读取</button>}
+    <button className="btn sm" onClick={() => publish.openThread(job.threadId)}>查看对话</button></div>;
 }
 function MediaGallery({draft, publish, onChange, pick}: {
   draft: Draft; publish: Publisher; onChange:(patch:Partial<Draft>)=>void; pick:()=>void;
@@ -309,6 +326,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const [editing, setEditing] = useState<SpaceAccount | null>(null);
   const [stage, setStage] = useViewState<"compose"|"log"|"drafts">("stage",tab==="log"?"log":tab==="drafts"?"drafts":"compose");
   const [expandedAccount, setExpandedAccount] = useState<SpaceAccount | null>(null);
+  const [previewPositions, setPreviewPositions] = useState<Record<string, { sequence:string; index:number }>>({});
   const [previewRegion, setPreviewRegion] = useState<"all"|"gl"|"cn"|"need">("all");
   const [action, setAction] = useState<{title: string; detail: string; label: string; run: () => void} | null>(null);
   const actionDialog = useRef<HTMLDialogElement>(null);
@@ -426,7 +444,8 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     ["all","全部",shown], ["gl","海外",shown.filter(a=>a.region==="gl")],
     ["cn","国内",shown.filter(a=>a.region==="cn")], ["need","待检查",shown.filter(needsCheck)]
   ] as const;
-  const previewShown = filters.find(([id])=>id===previewRegion)![2];
+  const single=filled && selected.length===1 && state.selected.length===1;
+  const previewShown = single ? shown : filters.find(([id])=>id===previewRegion)![2];
   const timeLabel = state.timed ? state.time.replace("T", " ") + "（各账号当地时间）" : "确认后尽快执行";
   const plans = new Map(state.timed && publish && confirmIds.length ? selectedAccounts.map(a =>
     [a.id, publish.planTime(state.time, a.publishZone)] as const) : []);
@@ -517,7 +536,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     void runChecks(selected);
   };
   const submit = async () => {
-    if (!publish || confirmIds.length !== targetAccounts.length || !targetAccounts.length || checking || busy || !confirm.current?.open) return;
+    if (!publish || !readyToSubmit || confirmIds.length !== targetAccounts.length || !targetAccounts.length || checking || busy || !confirm.current?.open) return;
     const entries = targetAccounts.map((a) => ({ account: a, entry: checks[a.id] })).filter((x): x is { account: SpaceAccount; entry: CheckEntry } => !!x.entry);
     if(entries.some(({entry})=>entry.scope!==scopeKey(confirmIds))){
       setChecks({});setReviewAck({});setError("账号、原稿或时间已变化，请重新检查");return;
@@ -540,15 +559,33 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         confirm.current?.close(); setStage("log");
         return;
       }
+      const unverified=new Set(state.unverified);
       for (const { account, entry } of entries) {
-        const duplicate = state.jobs.some((job) => job.accountId === account.id && job.fingerprint === entry.report.fingerprint);
-        if (duplicate) { failures.push(`${accountLabel(account)} 已提交过相同版本`); continue; }
-        try { const receipts = await publish.submit(entry.post, entry.report.fingerprint,state.origin); created.push(...receipts.map((receipt) => ({ ...receipt, label: accountLabel(account), submittedAt: Date.now(), fingerprint: entry.report.fingerprint }))); }
-        catch (e) { failures.push(`${accountLabel(account)}：${String(e)}`); }
+        if (state.jobs.some(job=>job.accountId===account.id && job.fingerprint===entry.report.fingerprint)) {
+          failures.push(accountLabel(account)+" 已有同版任务");
+          continue;
+        }
+        try {
+          const receipts=await publish.submit(entry.post,entry.report.fingerprint,state.origin);
+          if(!receipts.some(r=>r.accountId===account.id && r.taskId))throw Error("没有收到该账号的任务回执");
+          unverified.delete(account.id);
+          created.push(...receipts.map(receipt=>({...receipt,label:accountLabel(account),submittedAt:Date.now(),fingerprint:entry.report.fingerprint})));
+        } catch(e){
+          unverified.add(account.id);
+          failures.push(accountLabel(account)+" · "+String(e));
+        }
       }
-      if (created.length) updateState({ jobs: [...created, ...state.jobs].slice(0, 50) });
-      if (failures.length) setError(`部分账号未提交：${failures.join("；")}`); else toast("已按选择的发布方式创建任务，请到发布记录核实结果");
-      if (!failures.length) { updateState({ selected: [] }); confirm.current?.close(); setStage("log"); }
+      if (created.length > 1) publish.trackBatch?.(created.map(job=>job.taskId));
+      const remaining=confirmIds.filter(id=>!created.some(j=>j.accountId===id));
+      updateState({jobs:[...created,...state.jobs].slice(0,50),selected:remaining,unverified:[...unverified]});
+      if (failures.length) {
+        setConfirmIds(remaining);setChecks({});setReviewAck({});
+        setError("已创建 "+created.length+" 个任务。其余账号请先核对平台和发布记录，再重新检查。"+failures.join(" / "));
+      } else {
+        toast("已创建发布任务，请到发布记录核实结果");
+        confirm.current?.close();
+        setStage("log");
+      }
     } catch(e) { setError(String(e)); }
     finally { setBusy(false); }
   };
@@ -569,7 +606,9 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const scopeChanged=targetAccounts.some(a=>checks[a.id]&&checks[a.id].scope!==scopeKey(confirmIds));
   const readyToSubmit = !scopeChanged && targetAccounts.length > 0 && targetAccounts.length === confirmIds.length &&
     targetAccounts.length === Object.keys(checks).length && targetAccounts.every(a=>
-      (!state.timed || plans.get(a.id)?.plannedAt) && !blockedReason(a) && checks[a.id] && canAuthorizeReport(checks[a.id].report,a.id,reviewAck));
+      (!state.unverified?.includes(a.id)||reviewAck["receipt:"+a.id]) &&
+      (!state.timed || plans.get(a.id)?.plannedAt) && !blockedReason(a) && checks[a.id] &&
+      (state.timed||!state.jobs.some(job=>job.accountId===a.id&&job.fingerprint===checks[a.id].report.fingerprint)) && canAuthorizeReport(checks[a.id].report,a.id,reviewAck));
   const compose = stage==="compose";
   const cover = source.cover || source.files[0];
   const mediaInfo = isVideo(cover) ? "视频" + (metadata.file===cover ? " · "+durationLabel(metadata.duration) : "") :
@@ -578,6 +617,14 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   if(requested&&!workspace && stage==="compose")return <div className="page" role="status">{error||"正在核对审核稿版本…"}</div>;
   if(entryId&&!entryAccount)return <div className="page" role="alert">来源账号不可用，请返回重新选择账号。</div>;
   const others=entryAccount?available.filter(a=>groupKey(a)===activeGroupId&&!selected.includes(a.id)).length:0;
+  // The card and its enlarged view share one cursor. A new cover or media order starts at the cover.
+  const preview = (account: SpaceAccount, draft: Draft, expanded = false) => {
+    const sequence = JSON.stringify([key, draft.cover, draft.files]);
+    const current = previewPositions[account.id];
+    return <DraftPreview publish={publish} account={account} draft={draft} expanded={expanded}
+      index={current?.sequence === sequence ? current.index : 0}
+      setIndex={index=>setPreviewPositions(previous=>({...previous, [account.id]:{sequence,index}}))}/>;
+  };
   return <div className="bc-space" data-chat-context data-chat-context-key={"broadcast:"+key}
     data-chat-context-title={state.source.title || "分发原稿"}
     data-chat-context-evidence={[state.source.title, state.source.body, state.source.tags, state.source.files.map(file=>file.split(/[\\/]/).pop()).join("、")].filter(Boolean).join("\n")}>
@@ -609,24 +656,26 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
           <option value="now">尽快发布</option><option value="timed">定时发布 · 各账号当地时间</option>
         </select>
         {state.timed && <input type="datetime-local" aria-label="定时发布时间" value={state.time} onChange={e=>{updateState({time:e.target.value});setError("")}}/>}
-        <button className="btn primary" disabled={!canSubmit} onClick={openConfirm}><Icon name="send"/>检查并发布 · {selected.length}</button>
+        <button className="btn primary" disabled={!canSubmit} onClick={openConfirm}><Icon name="send"/>核对发布 · {selected.length}</button>
       </div>}
     </header>
     {error && <p role="alert" className="bc-error">{error}</p>}
     {compose && <>
       <div className="bc-toolbar">
-        <div className="bc-tabs" aria-label="平台预览筛选">
+        {single?<span className="bc-single-summary">
+          {selectedAccounts[0].platformName} · {chosenBrowser(selectedAccounts[0])?"浏览器 · 在网页确认发布":"手机 "+selectedAccounts[0].phone} · {timeLabel}
+        </span>:<div className="bc-tabs" aria-label="平台预览筛选">
           {filters.map(([id,label,items])=><button key={id} aria-pressed={previewRegion===id} onClick={()=>setPreviewRegion(id)}>
             {(id==="gl" || id==="cn") && <i className={id}/>}{label}<span>{items.length}</span>
           </button>)}
-        </div>
+        </div>}
         <div className="bc-tools">
           <button className="bc-link" onClick={openScope}><Icon name="scope" size={15}/>发布范围 · {selected.length}</button>
-          <div className="bc-switch">
+          {!single&&<div className="bc-switch">
             <button aria-label="网格视图" aria-pressed={!listView} onClick={()=>setListView(false)}><Icon name="grid"/></button>
             <button aria-label="列表视图" aria-pressed={listView} onClick={()=>setListView(true)}><Icon name="list"/></button>
-          </div>
-          <button className="btn bc-preview-button" disabled={!activeAccounts.length || !filled} onClick={()=>{if(selected.length && selected.length===state.selected.length) applyVariants(); else {openScope();setPreviewAfterScope(true)}}}><Icon name="spark" size={15}/>一键预览</button>
+          </div>}
+          {(!single||!state.adapted&&!state.customized[selected[0]])&&<button className="btn bc-preview-button" disabled={!activeAccounts.length || !filled} onClick={()=>{if(selected.length && selected.length===state.selected.length) applyVariants(); else {openScope();setPreviewAfterScope(true)}}}><Icon name="spark" size={15}/>{single?"按平台适配":"一键预览"}</button>}
         </div>
       </div>
       {entryAccount && !workspace && blockedReason(entryAccount) && <p className="bc-error">{blockedReason(entryAccount)}</p>}
@@ -667,11 +716,11 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         </aside>}
         <section className="bc-wall">
           {!previewShown.length && <div className="bc-empty">{!activeAccounts.length?"暂无可用账号":previewRegion==="need"?"没有待检查的账号":"暂无匹配账号"}</div>}
-          <div className={listView || !filled ? "bc-list" : "bc-grid"}>{previewShown.map(account=>{
+          <div className={single?"bc-grid bc-single":listView || !filled ? "bc-list" : "bc-grid"}>{previewShown.map(account=>{
             const draft = draftFor(state,account.id);
             const [,ratio,type] = formatFor(account.platform,draft);
             const warning = needsCheck(account);
-            const compact = listView || !filled;
+            const compact = !single && (listView || !filled);
             return <article key={account.id} className={"bc-card"+(warning?" warning":"")}>
               <div className="bc-card-head">
                 <PlatformMark account={account}/>
@@ -684,7 +733,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 {draft.files[0] && <MediaThumb file={draft.cover||draft.files[0]} publish={publish}/>}
                 <span>{draft.title || draft.body}</span>
               </button> : <div className="bc-surface" onClick={e=>{if(!(e.target as Element).closest("button"))openExpanded(account)}}>
-                <DraftPreview publish={publish} account={account} draft={draft}/>
+                {preview(account,draft)}
               </div>}
               <div className="bc-card-foot">
                 {(account.browser||routes[account.id]) && <select aria-label={account.handle+"发布方式"} disabled={account.browser?.standalone} value={account.browser?.standalone?account.browser.id:routes[account.id]??"auto"} onChange={e=>{
@@ -794,7 +843,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     </dialog>
     <dialog ref={previewDialog} className="bc-dialog bc-preview-dialog" onClose={() => setExpandedAccount(null)}>
       <div className="bc-dialog-top"><div><h2>{expandedAccount ? `${expandedAccount.platformName} · 平台成稿` : "平台成稿"}</h2></div><button className="icon" aria-label="关闭预览" onClick={() => previewDialog.current?.close()}><Icon name="close" size={17}/></button></div>
-      <div className="bc-dialog-body bc-expanded-preview">{expandedAccount && <DraftPreview expanded publish={publish} account={expandedAccount} draft={draftFor(state, expandedAccount.id)}/>}</div>
+      <div className="bc-dialog-body bc-expanded-preview">{expandedAccount && preview(expandedAccount,draftFor(state,expandedAccount.id),true)}</div>
       <div className="bc-dialog-foot"><button className="btn" onClick={() => previewDialog.current?.close()}>关闭</button>{expandedAccount && <button className="btn primary" onClick={() => { const account = expandedAccount; previewDialog.current?.close(); openEdit(account); }}>微调</button>}</div>
     </dialog>
     <dialog ref={scopeDialog} className="bc-dialog bc-scope-dialog">
@@ -886,6 +935,11 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 {!!entry.post.files.length && <div className="bc-mini">{entry.post.files.map((file,i)=>
                   <MediaThumb key={i} file={file} publish={publish}/>)}</div>}
                 <div className="bc-final">{[entry.post.title,entry.post.body].filter(Boolean).join("\n")}</div>
+                {state.unverified?.includes(id)&&<label className="bc-review bc-receipt-check">
+                  <input type="checkbox" disabled={busy} checked={!!reviewAck["receipt:"+id]}
+                    onChange={e=>setReviewAck({...reviewAck,["receipt:"+id]:e.target.checked})}/>
+                  上次提交结果未知。我已核对平台和任务记录，确认没有提交或排期
+                </label>}
                 {blocked.map((reason,i)=><small className="error" key={i}>无法发布 · {reason}</small>)}
                 {reviews.map((reason,i)=><small className="warning" key={i}>{reason}</small>)}
                 {blocked.length===0 && reviews.length>0 && <label className="bc-review">
@@ -904,7 +958,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         <button className="btn" disabled={busy} onClick={()=>confirm.current?.close()}>返回修改</button>
         <button className="btn" disabled={busy || !confirmIds.length || checking} onClick={()=>void runChecks(confirmIds)}>重新检查</button>
         <button className="btn primary" disabled={busy || checking || !readyToSubmit} onClick={()=>void submit()}>
-          {busy ? "提交中…" : (state.timed?"确认定时发布":"确认发布")+" · "+targetAccounts.length}
+          {busy ? "提交中…" : (state.timed?"确认定时发布到 ":targetAccounts.every(a=>!!chosenBrowser(a))?"确认准备网页发布 · ":"确认发布到 ")+targetAccounts.length+" 个账号"}
         </button>
       </div>
     </dialog>
@@ -914,7 +968,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         <button className="icon" aria-label="关闭微调" onClick={()=>editorDialog.current?.close()}><Icon name="close" size={17}/></button>
       </div>
       <div className="bc-editor-layout">
-        <DraftPreview publish={publish} account={editing} draft={draftEdit}/>
+        {preview(editing,draftEdit)}
         <div className="bc-form">
           <label>标题<GrowingTextarea rows={1} value={draftEdit.title} onChange={title=>setDraftEdit({...draftEdit,title})}/></label>
           <label>正文<GrowingTextarea value={draftEdit.body} onChange={body=>setDraftEdit({...draftEdit,body})}/></label>

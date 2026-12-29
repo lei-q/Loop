@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { LogicalPosition, LogicalSize } from "@tauri-apps/api/dpi";
 import {
@@ -11,8 +11,10 @@ import {
   type Monitor,
 } from "@tauri-apps/api/window";
 import { edges, type Bounds, type Edge } from "../ui/pipGeometry";
+import { observePhone } from "../ui/measurePhone";
 import {
   canFold,
+  fitPhone,
   hoverDelay,
   inPoints,
   keyOf,
@@ -29,6 +31,7 @@ import {
   type Area,
   type Layout,
   type Panel,
+  type PhoneFit,
   type Point,
 } from "./layout";
 import { resetEvent, surfaceFailed, surfacePainted } from "./bridge";
@@ -83,6 +86,8 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
   const [leaving, setLeaving] = useState(false);
   const [dragging, setDragging] = useState(false);
   const last = useRef<Layout | undefined>(undefined);
+  const content = useRef<HTMLDivElement>(null);
+  const phoneFit = useRef<PhoneFit | undefined>(undefined);
   const active = useRef(false);
   const timer = useRef(0);
   const exit = useRef(0);
@@ -191,7 +196,7 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
       const { areas, fallback } = await screens();
       if (dead) return;
       const saved = reset ? null : readLayout(localStorage.getItem(keyOf(panel)));
-      const next = restore(panel, saved, areas, fallback, Number(localStorage.getItem("loop.pip.height")));
+      const next = restore(panel, saved, areas, fallback, Number(localStorage.getItem("loop.pip.height")), phoneFit.current);
       if (reset) cancel();
       applied.current = null;
       await place(next, Boolean(saved?.side && !blocked.current && !reveal), true);
@@ -227,6 +232,22 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
     };
   }, [panel, place, show]);
   const loaded = !!layout;
+  useLayoutEffect(() => {
+    if (panel !== "phone" || !loaded || folded || dragging) return;
+    const phone = content.current?.querySelector<HTMLElement>(".pip");
+    if (!phone) return;
+    return observePhone(phone, ({ aspect, insetX, insetY }) => {
+      const current = last.current;
+      if (!current || gesture.current) return;
+      const zoom = native() && !mac ? devicePixelRatio / current.area.scale : 1;
+      const fit = { aspect, insetX: insetX * zoom, insetY: insetY * zoom };
+      phoneFit.current = fit;
+      const next = fitPhone(current, fit);
+      if (Number.isFinite(next.height) && (next.height !== current.height || next.width !== current.width)) {
+        void place(next, false, true).catch(error.current);
+      }
+    });
+  }, [panel, loaded, folded, dragging, place]);
   useEffect(() => {
     if (loaded && native()) surfacePainted();
   }, [loaded]);
@@ -305,8 +326,8 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
         ? { x: start.width / 2, y: Math.min(start.height / 2, 32 * start.area.scale) }
         : { x: origin.x - start.x, y: origin.y - start.y };
       const next = g.edge
-        ? resize(panel, start, g.edge, cursor.x - origin.x, cursor.y - origin.y)
-        : movePanel(panel, start, grab, cursor, screenFor(cursor, areas, start.area), !g.fromTab);
+        ? resize(panel, start, g.edge, cursor.x - origin.x, cursor.y - origin.y, phoneFit.current)
+        : movePanel(panel, start, grab, cursor, screenFor(cursor, areas, start.area), !g.fromTab, phoneFit.current);
       await place(next, false, done);
       if (done && gesture.current === g) {
         gesture.current = null;
@@ -375,7 +396,7 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
       onDoubleClick={(e) => {
         const target = e.target as HTMLElement;
         if (panel !== "phone" || folded || !target.closest(".hd") || target.closest(interactive)) return;
-        change(restorePhoneSize(layout));
+        change(restorePhoneSize(layout, phoneFit.current));
       }}
       onPointerEnter={() => {
         cancel();
@@ -396,7 +417,7 @@ export function Surface({ panel, tone, busy = false, reveal, status, children, o
         if (!document.querySelector('[data-panel="' + panel + '"]:hover')) schedule();
       }}
     >
-      <div className="surface-content" inert={folded}>
+      <div ref={content} className="surface-content" inert={folded}>
         {children(controls)}
         {edges.map((edge) => (
           <span

@@ -305,7 +305,7 @@ impl Session {
 }
 
 pub struct SessionManager {
-    server_jar: PathBuf,
+    pub(crate) server_jar: PathBuf,
     pub options: Mutex<MirrorOptions>,
     /// Per-phone overrides of `options` (投屏清晰度).
     per_device: Mutex<HashMap<String, MirrorOptions>>,

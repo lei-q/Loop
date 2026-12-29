@@ -133,11 +133,15 @@ def run(browser, url):
 
     for state in ["none", "offline", "unauth"]:
         visit("&first&signedIn&devices=" + state)
+        page.get_by_text("安排日常运营",exact=True).click()
+        click("开始连接手机")
         page.wait_for_selector(".pick")
         assert page.get_by_role("button", name="连接手机", exact=True).is_disabled()
         fits()
 
     visit("&first&signedIn&keys=0")
+    page.get_by_text("安排日常运营",exact=True).click()
+    click("开始连接手机")
     for way in ["Wi-Fi", "云手机", "USB 数据线"]:
         click(way)
         fits()
@@ -146,11 +150,14 @@ def run(browser, url):
     page.wait_for_function("document.querySelector('.fr-stage canvas')?.height === 800")
     assert not page.locator(".app-marks [aria-pressed=true]").count()
     assert not page.evaluate("calls.some(([cmd]) => ['loop_phone_apps','loop_login_apps','loop_social_app'].includes(cmd))")
-    for width, height in [minimum, (1440, 900), (1920, 1080), (1600, 800), minimum]:
+    for width, height in [minimum, (1440, 900), (1920, 1080), (3440, 1440), (1440, 2160), (1600, 800), minimum]:
         page.set_viewport_size(dict(width=width, height=height))
         fits()
         rect = page.locator(".fr-stage canvas").bounding_box()
         assert rect["x"] > width / 2 and abs(rect["width"] / rect["height"] - 0.45) < 0.002
+        phone = page.locator(".fr-stage .phone").bounding_box()
+        nav = page.locator(".fr-stage .navbar").bounding_box()
+        assert abs(nav["y"] - phone["y"] - phone["height"] - 12) < 1, (phone, nav)
     page.locator(".fr-stage canvas").click()
     page.get_by_title("主页", exact=True).click()
     click("小红书")
@@ -171,6 +178,8 @@ def run(browser, url):
     fits()
 
     visit("&first&signedIn&noStore")
+    page.get_by_text("安排日常运营",exact=True).click()
+    click("开始连接手机")
     click("连接手机")
     click("抖音")
     click("去商店安装")

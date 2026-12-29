@@ -817,6 +817,7 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
     if let Resolve { task, published } = &action {
         ensure!(owner(state) == user, "当前 LOOP 用户已变更");
         db::resolve(store, &user, task, *published)?;
+        crate::phone_task_cmds::refresh(&state.engine.bus, store, task);
         if *published
             && let Some(b) = lock.browser.as_mut().filter(|b| b.owner == user)
             && let Some(row) = db::results(store, &user)?

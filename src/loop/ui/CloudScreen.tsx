@@ -4,7 +4,13 @@ import "@vmaos/webrtc-sdk/styles.css";
 import { loop } from "../api";
 
 type Sdk = import("@vmaos/webrtc-sdk").WebRtcSdk;
-export type CloudState = "connecting" | "live" | "off";
+type Viewer = {
+  slot: HTMLDivElement;
+  interactive: boolean;
+  quality?: string;
+  update: (state: CloudState, message?: string) => void;
+};
+export type CloudState = "connecting" | "live" | "off" | "shared";
 
 /**
  * One WebRTC connection per cloud phone for the whole app (like lib/hub for scrcpy phones).
@@ -18,8 +24,11 @@ class CloudConn {
   sdk: Sdk | null = null;
   state: CloudState = "connecting";
   msg?: string;
-  private subs = new Set<(s: CloudState, m?: string) => void>();
-  private viewers = 0;
+  private viewers = new Set<Viewer>();
+  private owner?: Viewer;
+  private monitor?: ReturnType<typeof setInterval>;
+  private waitingSince = 0;
+  private loaded = false;
   private interactive = false;
   private idle: ReturnType<typeof setTimeout> | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
@@ -30,19 +39,39 @@ class CloudConn {
 
   constructor(private code: string, private onClose: () => void) {
     this.host.style.cssText = "width:100%;height:100%;position:relative";
-    // Tickets are single-use: start a moment later so a mount that is undone at once
-    // (React StrictMode, fast page switches) never spends one.
-    setTimeout(() => this.viewers > 0 && this.connect(), 300);
   }
 
   private set(s: CloudState, m?: string) {
     this.state = s;
     this.msg = m;
-    this.subs.forEach((f) => f(s, m));
+    this.applyInteractive();
+    this.owner?.update(s, m);
   }
 
+  // A signalling handshake doesn't guarantee the player has a picture.
+  private checkPicture = () => {
+    if (!this.owner?.slot.isConnected || document.hidden || !this.sdk) return;
+    const video = this.host.querySelector("video");
+    if (video?.paused && video.srcObject) void video.play().catch(() => {});
+    const canvas = this.host.querySelector("canvas.webrtc-remote-view");
+    const ready = video
+      ? video.readyState >= 2 && !video.paused && video.videoWidth && video.videoHeight
+      : canvas && this.loaded;
+    if (ready) {
+      this.waitingSince = 0;
+      if (this.state !== "live") {
+        this.attempt = 0;
+        this.set("live");
+      }
+    } else {
+      if (this.state === "live") this.set("connecting");
+      this.waitingSince ||= Date.now();
+      if (Date.now() - this.waitingSince > 15000) this.lost("云机画面加载超时");
+    }
+  };
+
   private async connect() {
-    if (this.closed || this.starting) return;
+    if (!this.owner || this.closed || this.starting) return;
     this.starting = true;
     this.set("connecting");
     try {
@@ -67,10 +96,13 @@ class CloudConn {
         remoteViewBackgroundColor: "#000",
       });
       this.sdk = sdk;
-      const live = () => { if (this.sdk === sdk) { this.attempt = 0; this.set("live"); } };
+      this.waitingSince = Date.now();
       const lost = (why: string) => { if (this.sdk === sdk) this.lost(why); };
-      sdk.on(WebRtcSdk.EVENTS.CONNECTED, live);
-      sdk.on(WebRtcSdk.EVENTS.LOADED_SUCCESS, live);
+      sdk.on(WebRtcSdk.EVENTS.LOADED_SUCCESS, () => {
+        if (this.sdk !== sdk) return;
+        this.loaded = true;
+        this.checkPicture();
+      });
       sdk.on(WebRtcSdk.EVENTS.ERROR, (e: any) => lost(`${e?.message ?? e?.description ?? "连接出错"}${e?.code ? `（${e.code}）` : ""}`));
       sdk.on(WebRtcSdk.EVENTS.STOP_CONNECT, (e: any) => lost(`连接已断开${e?.code ? `（${e.code}）` : ""}`));
       sdk.on(WebRtcSdk.EVENTS.LOADED_FAILURE, () => lost("画面加载失败"));
@@ -88,8 +120,9 @@ class CloudConn {
   /** Dropped: reconnect with backoff (2 s, 4 s, … up to 30 s), with a fresh ticket. */
   private lost(why: string) {
     if (this.closed) return;
+    this.destroySdk();
     this.set("off", why);
-    if (this.retry) return;
+    if (!this.owner || this.retry) return;
     const wait = Math.min(30_000, 2000 * 2 ** this.attempt++);
     this.retry = setTimeout(() => { this.retry = null; this.connect(); }, wait);
   }
@@ -115,33 +148,57 @@ class CloudConn {
     this.applyInteractive();
   }
   private applyInteractive() {
-    this.host.style.pointerEvents = this.interactive ? "auto" : "none";
-    try { this.interactive ? this.sdk?.openIMEKeyboard() : this.sdk?.closeIMEKeyboard(); } catch { /* not ready yet */ }
+    const enabled = this.interactive && this.state === "live";
+    this.host.style.pointerEvents = enabled ? "auto" : "none";
+    try { enabled ? this.sdk?.openIMEKeyboard() : this.sdk?.closeIMEKeyboard(); } catch { /* not ready yet */ }
   }
 
-  subscribe(f: (s: CloudState, m?: string) => void) {
-    this.subs.add(f);
-    f(this.state, this.msg);
-    return () => { this.subs.delete(f); };
+  configure(view: Viewer) {
+    if (this.owner !== view) return;
+    this.setQuality(view.quality);
+    this.setInteractive(view.interactive);
   }
 
-  attach() {
-    this.viewers++;
+  private show(view: Viewer) {
+    this.owner?.update("shared");
+    this.owner = view;
+    view.slot.appendChild(this.host);
+    this.configure(view);
+    this.waitingSince = 0;
+    this.checkPicture();
+    view.update(this.state, this.msg);
+    // Defer single-use tickets, but re-arm on every return to an idle connection.
+    if (!this.sdk && !this.starting && !this.retry) {
+      this.retry = setTimeout(() => { this.retry = null; void this.connect(); }, 300);
+    }
+    this.monitor ??= setInterval(this.checkPicture, 500);
+  }
+
+  attach(view: Viewer) {
     if (this.idle) clearTimeout(this.idle);
     this.idle = null;
-  }
-  detach() {
-    this.viewers = Math.max(0, this.viewers - 1);
-    if (this.viewers === 0) {
-      // Not shown anywhere: keep the link for a while so the next view is instant.
-      if (this.host.parentElement) this.host.remove();
+    this.viewers.add(view);
+    this.show(view);
+    return () => {
+      this.viewers.delete(view);
+      if (this.owner !== view) return;
+      this.owner = undefined;
+      const previous = Array.from(this.viewers).pop();
+      if (previous) return this.show(previous);
+      clearInterval(this.monitor);
+      this.monitor = undefined;
+      if (this.retry) clearTimeout(this.retry);
+      this.retry = null;
+      this.setInteractive(false);
+      this.host.remove();
       this.idle = setTimeout(() => this.close(), 10 * 60_000);
-    }
+    };
   }
 
   private destroySdk() {
     const s = this.sdk;
     this.sdk = null;
+    this.loaded = false;
     try { s?.destroy(); } catch { /* already gone */ }
   }
 
@@ -174,24 +231,28 @@ export function cloudSdk(code: string | null | undefined) {
  * Live screen of a vmaos cloud phone. Shares the phone's one connection; `interactive` = the
  * user has taken over (touch and keyboard go to the phone), otherwise it is a picture only.
  */
-export function CloudScreen({ code, interactive = false, quality, onOffline }: { code: string; interactive?: boolean; quality?: string; onOffline?: (off: boolean) => void }) {
+export function CloudScreen({ code, interactive = false, quality, onOffline, preview }: { code: string; preview?: React.ReactNode; interactive?: boolean; quality?: string; onOffline?: (off: boolean) => void }) {
   const slot = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<CloudState>("connecting");
-  useEffect(() => { if (state !== "connecting") onOffline?.(state === "off"); }, [onOffline, state]);
+  useEffect(() => { onOffline?.(state === "off"); }, [onOffline, state]);
   const [msg, setMsg] = useState<string>();
+  const viewer = useRef<Viewer | null>(null);
   useEffect(() => {
-    const c = cloudConn(code);
-    c.attach();
-    // Only one screen shows the live view at a time: the newest one takes it.
-    slot.current?.appendChild(c.host);
-    const un = c.subscribe((s, m) => { setState(s); setMsg(m); });
-    return () => { un(); c.detach(); };
+    if (!slot.current) return;
+    const view: Viewer = { slot: slot.current, interactive: false, update: (s, m) => { setState(s); setMsg(m); } };
+    viewer.current = view;
+    const detach = cloudConn(code).attach(view);
+    return () => { viewer.current = null; detach(); };
   }, [code]);
+  useEffect(() => {
+    const view = viewer.current;
+    if (view) cloudConn(code).configure(Object.assign(view, { quality, interactive }));
+  }, [code, quality, interactive]);
   // The player draws the phone in its own shape: read it off the video, so that the frame is that shape and nothing is cut or barred.
   useEffect(() => {
     let w = 0, h = 0;
     const t = setInterval(() => {
-      const v = cloudConn(code).host.querySelector("video");
+      const v = slot.current?.querySelector("video");
       if (v && v.videoWidth && (v.videoWidth !== w || v.videoHeight !== h)) {
         [w, h] = [v.videoWidth, v.videoHeight];
         applyShape(slot.current?.parentElement ?? null, w, h);
@@ -199,22 +260,18 @@ export function CloudScreen({ code, interactive = false, quality, onOffline }: {
     }, 1000);
     return () => clearInterval(t);
   }, [code]);
-  useEffect(() => { cloudConn(code).setQuality(quality); }, [code, quality]);
-  useEffect(() => {
-    if (!interactive) return;
-    const c = cloudConn(code);
-    c.setInteractive(true);
-    return () => c.setInteractive(false);
-  }, [code, interactive]);
   return (
     <>
-      <div ref={slot} className="cloud-screen" style={{ position: "absolute", inset: 0 }} />
+      <div ref={slot} className="cloud-screen" style={{ position: "absolute", inset: 0, opacity: state === "live" ? 1 : 0 }} />
       {state !== "live" && (
-        <div className="scr-st" title={msg}>
-          <span>{state === "connecting" ? "连接云机…" : "云机断开，正在重连"}</span>
-          {msg && <small>{msg.slice(0, 60)}</small>}
-          {state === "off" && <span role="button" tabIndex={0} className="btn sm" onClick={() => cloudConn(code).reconnect()}>立即重连</span>}
-        </div>
+        <>
+          {preview}
+          <div className="scr-st" title={msg} style={preview ? { top: "auto", bottom: 0 } : undefined}>
+            <span>{state === "shared" ? "仅预览，主画面在另一窗口" : state === "connecting" ? "连接云机…" : "云机断开，正在重连"}</span>
+            {msg && <small>{msg.slice(0, 60)}</small>}
+            {state === "off" && <span role="button" tabIndex={0} className="btn sm" onClick={() => cloudConn(code).reconnect()}>立即重连</span>}
+          </div>
+        </>
       )}
     </>
   );

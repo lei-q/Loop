@@ -7,6 +7,7 @@ import type { SpaceProps } from "../../spaces/sdk";
 import type { Ctx } from "./LoopApp";
 import { invoke } from "./transport";
 import { changeDraft } from "./ui/fileDraft";
+import { documentFrame } from "./windowFrame";
 
 type Api = NonNullable<SpaceProps["creative"]>;
 export function readerApi(toast: SpaceProps["toast"]): Pick<Api, "video" | "read" | "photo" | "translate" | "items" | "open"> {
@@ -56,6 +57,7 @@ async function createReader(id: number) {
     }
     return await new Promise<boolean>((resolve) => {
       const win = new WebviewWindow(label, {
+        ...documentFrame,
         url: "index.html",
         title: "创意阅读 · Loop",
         visible: false,

@@ -99,6 +99,6 @@ def verify(p,url):
     print("PASS phone preview, takeover, recovery, health and notification scope")
 if __name__=="__main__":
     with sync_playwright() as pw:
-        b=pw.chromium.launch()
+        b=pw.chromium.launch(channel="msedge" if sys.platform=="win32" else None)
         try:verify(b.new_page(viewport={"width":1440,"height":900}),sys.argv[1])
         finally:b.close()

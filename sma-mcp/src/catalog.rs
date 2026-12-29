@@ -81,6 +81,9 @@ pub fn search(platform: &str, intent: &str) -> Vec<Value> {
         .map(|s| s.spec())
         .filter(|s| {
             intent.is_empty()
+                || (s.kind == "nurture"
+                    && matches!(s.flow.as_str(), "DouyinNurturing" | "XHSNurturing")
+                    && matches!(intent.as_str(), "关键词" | "搜索" | "search" | "keyword" | "关键词养号"))
                 || format!("{} {} {} {}", s.id, s.title, s.intent, s.kind)
                     .to_lowercase()
                     .contains(&intent)
@@ -140,9 +143,18 @@ pub fn chat_spec(script: Script) -> Value {
         if script == Script::Comment {
             notes.push("先点赞再评论，需同时授权。提供单条规范抖音链接和不超过 200 字的单行评论。");
         }
+        if s.kind == "nurture" && matches!(s.flow.as_str(), "DouyinNurturing" | "XHSNurturing") {
+            notes.push("关键词入口不互动。需点赞时改用点赞养号入口，可同时传关键词。概率无法限定只赞相关内容、最低赞数或精确次数，有限定时用 smaGap 说明缺口，不得改成随机点赞。");
+        }
+        if s.flow == "DouyinNurturing" && !s.browse {
+            notes.push("从抖音推荐页开始。search_keywords 每行一词，有词默认每轮 50% 搜索，无词不搜索。回执区分实际提交搜索和浏览轮数，不关注、不收藏。");
+            if s.gates.iter().any(|g| g == "点赞") {
+                notes.push("须明确允许点赞，默认概率 10%，推荐流与搜索结果均可能双击。回执仅证明双击。");
+            }
+        }
         if s.flow == "XHSNurturing" {
             notes.push("未指定时，有关键词的搜索概率为 50%，无关键词为 0。热门采集可能覆盖搜索概率。搜索后仍会浏览列表，概率不保证次数或结果。");
-            notes.push("点赞和收藏须分别获得授权，只浏览时互动概率全部设 0。only_follow_page 开启时不执行关键词搜索，follow_action_prob 未验证可实际关注作者。");
+            notes.push("点赞须明确授权，收藏和关注概率须设 0。only_follow_page 开启时不执行关键词搜索。score_threshold 是 CES 阈值，不能筛选点赞数。");
             if s.gates.iter().any(|g| g == "点赞") {
                 notes.push("省略点赞概率时默认 15%。");
             }
@@ -270,7 +282,8 @@ impl Request {
         let p = &self.params;
         let spec = self.script.spec();
         let required_gates = spec.gates.join("、");
-        let browse_like = spec.browse && p.business.get("like_action_prob").is_some();
+        let browse_like = spec.browse && !matches!(self.script, Script::DouyinBrowse | Script::Browse)
+            && p.business.get("like_action_prob").is_some();
         ensure!(
             (browse_like && self.allow.iter().any(|gate| gate == "点赞"))
                 || (self.allow.len() == spec.gates.len()
@@ -751,6 +764,29 @@ mod tests {
         full.validate().unwrap();
     }
 
+    #[test]
+    fn douyin_modes_check_keyword_and_consent() {
+        for intent in ["搜索", "关键词", "养号", "search"] {
+            let matches = search("抖音", intent);
+            assert!(matches.iter().any(|s| s["id"] == Script::DouyinKeyword.id()));
+            assert!(matches.iter().any(|s| s["id"] == Script::DouyinLike.id()));
+        }
+        let mut args = json!({"script":Script::DouyinKeyword, "params":{"run_seconds":1200,
+            "search_keywords":"潮玩","search_action_prob":80},"account":"a","_thread":"t"});
+        let valid = |args: &Value| serde_json::from_value::<Request>(args.clone()).unwrap().validate().is_ok();
+        assert!(valid(&args));
+        args["params"]["like_action_prob"] = json!(15);
+        assert!(!valid(&args));
+        args["script"] = json!(Script::DouyinLike);
+        assert!(!valid(&args));
+        args["allow"] = json!(["点赞"]);
+        assert!(valid(&args));
+        args["params"]["collect_action_prob"] = json!(10);
+        assert!(!valid(&args));
+        args["params"].as_object_mut().unwrap().remove("collect_action_prob");
+        args["params"].as_object_mut().unwrap().remove("search_keywords");
+        assert!(!valid(&args));
+    }
     #[test]
     fn rejects_unknown_script_or_runtime_arguments() {
         let mut a = json!({"script":"xhs/base/xhs_ces_nurturing","params":{"run_seconds":30},"account":"a","_thread":"t"});

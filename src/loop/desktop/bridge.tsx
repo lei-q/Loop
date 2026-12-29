@@ -3,6 +3,7 @@ import { emitTo, TauriEvent } from "@tauri-apps/api/event";
 import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { titles, type Panel } from "./layout";
+import { frameless } from "../windowFrame";
 
 type Envelope<A> = { type: "failed"; reason: string } | { type: "ready" | "visible" } | { type: "action"; action: A };
 const stateEvent = "loop://surface-state";
@@ -105,7 +106,7 @@ export function WindowHost<S, A>(props: Props<S, A>) {
         ...origin,
         width: 100,
         height: 100,
-        decorations: false,
+        ...frameless,
         resizable: false,
         maximizable: false,
         minimizable: false,

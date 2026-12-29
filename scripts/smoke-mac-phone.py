@@ -72,20 +72,31 @@ def run(p, url):
         p.mouse.up()
         p.wait_for_timeout(100)
 
-    assert frame() == dict(x=3104, y=440, width=256, height=640), frame()
+    # The native host reports AppKit points. The test viewport stays 256 wide
+    # so the actual header and two rows of buttons are constant during drag.
+    p.evaluate("""async () => {
+      const {applyShape} = await import('/src/lib/hub.ts');
+      applyShape(document.querySelector('.pip .scr'), 1080, 1920);
+    }""")
+    p.wait_for_function("window.frameLog.height < 600")
+    initial = frame()
+    assert initial["x"] == 3104 and initial["width"] == 256, initial
+    assert 575 <= initial["height"] <= 590 and initial["y"] + initial["height"] <= 1080, initial
     drag(".pip-id", -65, -75)
     moved = frame()
-    assert abs(moved["x"]-3039) <= 1 and abs(moved["y"]-365) <= 1, moved
+    assert abs(moved["x"]-3039) <= 1 and abs(moved["y"]-initial["y"]+75) <= 1, moved
     for _ in range(2):
         drag("[data-resize=nw]", -40, -100)
         large = frame()
-        assert large["height"] == 740 and large["width"] == 296, large
-        assert large["x"]+40 == moved["x"] and large["y"]+100 == moved["y"], large
+        assert large["width"] > moved["width"], large
+        assert abs(large["height"]-moved["height"]-(large["width"]-moved["width"])*16/9) <= 1
+        assert large["x"]+large["width"] == moved["x"]+moved["width"], large
+        assert large["y"]+large["height"] == moved["y"]+moved["height"], large
         drag("[data-resize=nw]", 40, 100)
         assert frame() == moved, frame()
     p.locator(".pip-id").dblclick()
     expect(p.locator(".pip")).to_be_visible()
-    assert frame()["height"] == 830 and frame()["width"] == 332, frame()
+    assert frame()["width"] == 332 and abs(frame()["height"]-initial["height"]-76*16/9) <= 1, frame()
     # Headless WebKit reports zero screen coordinates. Now simulate a real
     # window following the mouse, where client coordinates remain stationary.
     p.evaluate("""() => {
@@ -113,7 +124,7 @@ def run(p, url):
     assert abs(frame()["x"]-docked["x"]+2100) <= 1 and frame()["width"] == 332, frame()
     assert p.evaluate("JSON.parse(localStorage.getItem('loop.desktop.layout.phone')).area.name") == "Retina"
     drag("[data-resize=w]", 20, 0)
-    assert frame()["width"] == 312 and frame()["height"] == 780, frame()
+    assert frame()["width"] == 312 and abs(frame()["height"]-initial["height"]-56*16/9) <= 1, frame()
     assert p.evaluate("nativeDrags") == 0
     assert p.evaluate("cursorReads") == 0
     assert not errors, errors

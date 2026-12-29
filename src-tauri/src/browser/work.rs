@@ -204,6 +204,12 @@ impl Work {
         ensure!(n == 1, "任务状态已变化，请刷新后核实");
         tx.commit()?;
         drop(c);
+        if matches!(next, "running" | "waiting" | "done" | "failed") {
+            state.engine.bus.emit(
+                "web-task",
+                json!({"id":self.id, "threadId":self.thread, "status":next, "revision":self.revision+1}),
+            );
+        }
         state.engine.bus.emit("changed", ());
         Ok(())
     }

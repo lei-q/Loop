@@ -6,7 +6,7 @@ import {AppIcon,platformName} from "../ui/Platform";
 import {Sheet} from "../ui/Sheet";
 import {LoginPanel} from "./LoginPanel";
 import "./browsers.css";
-import {WebTaskForm, ResearchForm} from "../ui/WebWork";
+import {WebTaskForm} from "../ui/WebWork";
 
 type Run = (fn:()=>Promise<string|void>)=>void;
 const colors:Record<string,string>={
@@ -65,7 +65,7 @@ export function Browsers({ctx,focus,accountId,query="",onDismiss,adding}:{adding
   const close=()=>{
     if(busy)return;
     select("");setNotice("");setConfirm("");setNetwork(false);
-    if(onDismiss)onDismiss(); else if(focus)ctx.go({page:"browser"});
+    if(onDismiss)onDismiss(); else if(focus)ctx.go({page:"browser",tab:ctx.nav.tab==="analyze"?"analyze":undefined});
   };
   const panel=network||!!(active?.global&&!data.proxy&&!binding);
   return <div className="web-env">
@@ -77,7 +77,14 @@ export function Browsers({ctx,focus,accountId,query="",onDismiss,adding}:{adding
       <button className="btn sm" onClick={()=>setNetwork(true)}>网络设置 · {data.proxy?"海外代理已配置":"海外待配置"}</button>
       <button className="btn gh sm" onClick={ctx.refresh}>刷新列表</button>
     </div>
-    {data.installed && <ResearchForm ctx={ctx}/>}
+    {ctx.nav.tab==="analyze"&&<div className="card op-block">
+      <b>分析已有账号</b>
+      <p>{online.length?"打开账号读取创作者数据，核对采集时间和指标。":"选择平台，登录并核对身份，再读取创作者数据。添加账号不会自动发布。"}</p>
+      <div className="row2">
+        <button className="plain" onClick={()=>ctx.go({page:"first",tab:"read"})}>返回选择目标</button>
+        {!!online.length&&ctx.installed.includes("ops")&&<button className="btn sm" onClick={()=>ctx.go({page:"space",id:"ops"})}>查看运营数据</button>}
+      </div>
+    </div>}
     {!data.installed && <p role="alert">未找到 Chrome 或 Edge。安装后请刷新，手机任务不受影响。</p>}
     {!sections.length&&<p className="dim">没有匹配的平台或账号，请更换筛选条件。</p>}
     {sections.map(({label,rows})=><section key={label} className="web-collection" aria-label={label}>

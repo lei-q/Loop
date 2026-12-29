@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   canFold,
+  fitPhone,
   hoverDelay,
   inPoints,
   leaveDelay,
@@ -21,6 +22,40 @@ const left = { name: "left", x: -2560, y: -60, width: 2560, height: 1400, scale:
 const areas = [main, left];
 const start = restore("phone", null, areas, main);
 const grab = { x: 80, y: 30 };
+
+test("phone fits the live picture, controls and saved width rather than the previous height", () => {
+  const fit = { aspect: 9 / 16, insetX: 36, insetY: 153 };
+  const watch = fitPhone({ ...start, width: 416, height: 1040 }, fit);
+  assert.equal(watch.height, 829);
+  const taken = fitPhone(watch, { ...fit, insetY: 203 });
+  assert.equal(taken.height, 879);
+  assert.equal(taken.width, watch.width);
+  const landscape = fitPhone(taken, { ...fit, aspect: 16 / 9 });
+  assert.equal(landscape.height, 367);
+  assert.equal(restore("phone", landscape, areas, main).width, 416);
+  assert.equal(restore("phone", landscape, areas, main, undefined, fit).height, watch.height);
+  assert.equal(restorePhoneSize(landscape, fit).width, 332);
+  const bottom = fitPhone({ ...landscape, side: "bottom" }, fit);
+  assert.equal(bottom.y + bottom.height, main.y + main.height);
+  const short = fitPhone({ ...taken, area: { ...main, height: 640 } }, fit);
+  assert.equal(short.height, 640);
+  assert.ok(short.width < watch.width);
+  assert.equal(fitPhone({ ...short, area: main }, fit).width, watch.width);
+  assert.equal(short.y, main.y);
+});
+
+test("a measured phone scales its picture only and keeps the opposite corner on a second monitor", () => {
+  const fit = { aspect: 0.5, insetX: 36, insetY: 164 };
+  const view = fitPhone(start, fit);
+  const moved = movePanel("phone", view, grab, { x: -1520, y: 210 }, left, false, fit);
+  assert.equal(moved.width, 498);
+  assert.equal(moved.height, view.height * 1.5);
+  const next = resize("phone", moved, "nw", -30, -60, fit);
+  assert.equal(next.height, moved.height + 60);
+  assert.equal(next.x + next.width, moved.x + moved.width);
+  assert.equal(next.y + next.height, moved.y + moved.height);
+  assert.deepEqual(resize("phone", next, "nw", 30, 60, fit), moved);
+});
 
 test("Mac window points survive switching scales and reopening an old Retina layout", () => {
   const retina = { name: "Mac", x: 0, y: 48, width: 2880, height: 1752, scale: 2 };

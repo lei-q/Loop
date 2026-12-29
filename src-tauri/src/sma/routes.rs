@@ -62,7 +62,12 @@ pub(crate) async fn discover(name: &str, args: &Value) -> Result<Value> {
     Ok(result)
 }
 
-/// 查询持久化的用户原话，而非模型提供的引用。用来核对目标与内容。
+fn timed_browse(script: Script) -> bool {
+    script.is_browse()
+        || matches!(script, Script::Keyword | Script::Like | Script::DouyinKeyword | Script::DouyinLike)
+}
+
+/// 查询持久化的用户原话，用来核对目标与内容。
 pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, String)>> {
     let input = loop_core::chat::recent_user_texts(store, tid)?;
     let Some(text) = input.first() else {
@@ -109,7 +114,7 @@ pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, Strin
     }
     if sma::duration_only(text)
         && let Some(prev) = input.get(1)
-        && let Some(script) = sma::goal(prev, None).filter(|s| s.is_browse())
+        && let Some(script) = sma::goal(prev, None).filter(|s| timed_browse(*s))
         && sma::duration(prev).is_none()
     {
         return Ok(Some((script, format!("{prev}，{text}"))));
@@ -151,6 +156,25 @@ pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Opt
         .as_str()
         .and_then(Script::find)
         .ok_or_else(|| anyhow::anyhow!("未登记的 SMA 脚本"))?;
+    if matches!(requested, Script::Like | Script::DouyinLike) {
+        // A search probability does not constrain which posts get double-tapped.
+        static LIMITED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"(?:只|仅)(?:给|对|赞|点)(?:相关|符合|匹配|命中|含有|带有)|相关.{0,12}(?:才|再|就|的).{0,6}(?:点|赞)|",
+                r"(?:赞数?|获赞|点赞量)\s*(?:超过?|过|大于|至少|>=?|≥|达到)\s*\d|",
+                r"\d+\s*(?:个赞以上|赞以上|以上的赞)|(?:点|赞)\s*[一二两三四五六七八九十0-9]+\s*(?:次|个赞|条)"
+            )).unwrap()
+        });
+        let inputs = loop_core::chat::recent_user_texts(&host.store, args["_thread"].as_str().unwrap_or_default())?;
+        let mut text = inputs.first().map_or("", String::as_str);
+        if sma::duration_only(text) || matches!(text.trim(), "重跑" | "重试" | "再试一次" | "继续执行") {
+            text = inputs.get(1).map_or(text, String::as_str);
+        }
+        if LIMITED.is_match(text) {
+            return Ok(Some(json!({"error":"概率点赞无法保证内容相关、赞数门槛或指定次数。请保留原条件，逐条核验后再操作。",
+                "code":"UNSUPPORTED_SCOPE","executed":false,"recoverable":true})));
+        }
+    }
     if requested.is_metrics() {
         let tid = args["_thread"].as_str().unwrap_or_default();
         let input = loop_core::chat::recent_user_texts(&host.store, tid)?;
@@ -182,7 +206,7 @@ pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Opt
             "请按用户原意使用 {}",
             script.id()
         );
-        if script.is_browse()
+        if timed_browse(script)
             && let Some(seconds) = sma::duration(&text)
         {
             ensure!(
@@ -360,6 +384,11 @@ mod tests {
         add("两分钟");
         let (script, _) = original(&store, &t).unwrap().unwrap();
         assert_eq!(script, Script::DouyinBrowse);
+        add("抖音按关键词潮玩养号，不点赞");
+        add("二十分钟");
+        let (script, text) = original(&store, &t).unwrap().unwrap();
+        assert_eq!(script, Script::DouyinKeyword);
+        assert_eq!(sma::duration(&text), Some(1200));
         let mut route = hint(Script::DouyinBrowse);
         route["ready"] = json!(true);
         route["repeating"] = json!(true);
@@ -411,6 +440,13 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        for script in [Script::Like, Script::DouyinLike] {
+            loop_core::chat::add_message(&store, &thread, "user", "只给潮玩相关、赞过 100 的点一个", &Value::Null).unwrap();
+            let args = json!({"_thread":thread,"script":script,"params":{"run_seconds":1200,"like_action_prob":15}});
+            let denied = dispatch(&host, "run_sma", &args).unwrap().unwrap();
+            assert_eq!(denied["executed"], false);
+            assert_eq!(denied["code"], "UNSUPPORTED_SCOPE");
+        }
         loop_core::chat::add_message(&store, &thread, "user", "在抖音搜猫咪", &Value::Null)
             .unwrap();
         assert!(

@@ -7,6 +7,7 @@ def run(page, url):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(url.rstrip("/") + "/?mock")
+    expect(page.locator(".window-controls")).to_have_count(0)
     copy = page.locator(".top-status-copy")
     button = page.locator(".top-status")
     panel = page.locator(".top-popover")
@@ -14,7 +15,6 @@ def run(page, url):
     page.evaluate("""() => {
       if (!window.__mockEmit) throw Error("Only runs with mock data");
       const host = window.__TAURI_INTERNALS__, invoke = host.invoke;
-      host.metadata = {currentWindow:{label:'main'}};
       window.commands = [];
       host.invoke = async (cmd,args) => {
         if (cmd.startsWith("plugin:window|")) { commands.push(cmd); return; }
@@ -86,8 +86,69 @@ def run(page, url):
     print("Top bar smoke passed")
 
 
+def windows_caption(page, url):
+    # Use a mock window for the commands that would minimize or hide the real app.
+    preview = url.rstrip("/") + "/?mock&frame=windows&sma=ready"
+    page.goto(preview)
+    page.locator("#review").wait_for()
+    page.evaluate("""() => {
+      if (!window.__mockEmit) throw Error("Only runs with mock data");
+      const host = window.__TAURI_INTERNALS__, invoke = host.invoke;
+      window.actions = [];
+      window.maximized = false;
+      host.invoke = async (cmd, args) => {
+        if (!cmd.startsWith('plugin:window|')) return invoke(cmd, args);
+        const action = cmd.split('|')[1];
+        if (action === 'is_maximized') return window.maximized;
+        actions.push(action);
+        if (action === 'toggle_maximize') {
+          window.maximized = !window.maximized;
+          window.dispatchEvent(new Event('resize'));
+        }
+      };
+    }""")
+    controls = page.get_by_role("group", name="窗口控制")
+    buttons = controls.get_by_role("button")
+    expect(buttons).to_have_count(3)
+    for width in (1280, 1440, 1920, 1100):
+        page.set_viewport_size({"width": width, "height": 800})
+        for i, rect in enumerate(buttons.evaluate_all("bs => bs.map(b => b.getBoundingClientRect().toJSON())")):
+            assert (rect["x"], rect["y"], rect["width"], rect["height"]) == (width - (3-i)*46, 0, 46, 44)
+        tools = page.locator(".tb-tools")
+        assert tools.evaluate("e => e.scrollWidth === e.clientWidth && e.getBoundingClientRect().right <= innerWidth-138")
+        assert page.locator(".top-command").evaluate("e => Math.abs(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2-innerWidth/2)<1")
+        assert page.locator(".frame").bounding_box()["y"] == 44
+        page.locator(".theme-trigger").click()
+    page.set_viewport_size({"width": 1280, "height": 800})
+    controls.get_by_role("button", name="最大化窗口").click()
+    controls.get_by_role("button", name="还原窗口").click()
+    page.locator(".top-status-copy").dblclick()
+    controls.get_by_role("button", name="还原窗口").press("Enter")
+    controls.get_by_role("button", name="最小化窗口").click()
+    close = controls.get_by_role("button", name="关闭窗口")
+    close.hover()
+    expect(close).to_have_css("background-color", "rgb(196, 43, 28)")
+    close.click()
+    assert page.evaluate("actions") == [
+        "toggle_maximize", "toggle_maximize", "start_dragging", "toggle_maximize",
+        "toggle_maximize", "minimize", "close",
+    ]
+    page.get_by_title("问 Loop", exact=True).click()
+    expect(page.get_by_role("button", name="关闭对话")).to_be_visible()
+    expect(controls).to_be_visible()
+    for suffix in ("&first", "&first&signedIn"):
+        page.goto(preview + suffix)
+        page.locator(".setup").wait_for()
+        expect(controls).to_be_visible()
+        assert page.locator(".setup").evaluate("e => e.scrollHeight <= e.clientHeight")
+        assert page.locator(".setup button:visible").first.bounding_box()["y"] >= 44
+    print("Windows caption, keyboard, drag, themes and onboarding passed")
+
+
 if __name__ == "__main__":
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="msedge")
-        run(browser.new_page(), sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5173")
+        url = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5173"
+        run(browser.new_page(), url)
+        windows_caption(browser.new_page(), url)
         browser.close()

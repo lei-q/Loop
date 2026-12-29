@@ -30,7 +30,12 @@
   --page-top: 24px; --page-bottom: 32px; --page-inline: 28px;
   --space-head-pad: var(--space-3); --space-body-gap: var(--space-3);
   --workspace-gutter: var(--space-4);
+  --workspace-reading: 960px;
+  --workspace-actions: 1440px;
+  --workspace-overview: 1680px;
   --titlebar-height: 44px; --titlebar-padding: var(--space-3);
+  --window-button-width: 46px; --window-controls-width: calc(3 * var(--window-button-width));
+  --window-close-bg: #c42b1c; --window-close-fg: #fff;
   --popover-padding: var(--space-4); --popover-gap: 6px;
   --section-gap: 24px; --section-head-gap: 10px; --column-gap: 16px; --row-gap: 12px; --content-gap: 16px; --page-nav-gap: 20px; --sidebar-gap: 32px;
   --control-height-lg: 36px; --control-height: 32px; --control-height-sm: 26px; --control-height-nav: 38px; --control-height-context: 56px;

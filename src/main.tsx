@@ -6,6 +6,7 @@ import LoopApp from "./loop/LoopApp";
 import { surfaceFailed } from "./loop/desktop/bridge";
 import { CanvasWindow } from "./loop/desktop/CanvasPanel";
 import { PhoneWindow } from "./loop/ui/PhoneWindow";
+import { LoginBar } from "./loop/ui/WindowControls";
 
 // The old multi-device wall stays as a developer page (设置 → 开发者). Loaded only when used:
 // its stylesheet has generic class names (.msg, .card…) that would restyle Loop's pages.
@@ -27,6 +28,10 @@ function NotInTauri() {
 }
 
 async function start() {
+  if (isTauri() && getCurrentWindow().label === "login") {
+    ReactDOM.createRoot(document.getElementById("root")!).render(<LoginBar />);
+    return;
+  }
   if (isTauri() && /^reader-\d+$/.test(getCurrentWindow().label)) {
     const { CreativeWindow } = await import("./loop/CreativeWindow");
     ReactDOM.createRoot(document.getElementById("root")!).render(<CreativeWindow />);

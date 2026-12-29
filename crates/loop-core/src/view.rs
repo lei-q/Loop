@@ -392,6 +392,33 @@ pub fn asks(store: &Store) -> Result<Vec<AskView>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Bookmarks, not approvals. Only IDs of still-open rows are returned.
+pub fn desktop_bookmarks(store: &Store, change: Option<(&str, bool)>) -> Result<Vec<String>> {
+    let c = store.conn();
+    let sql = "SELECT value FROM setting WHERE key='today.desktop.v1'";
+    let mut ids: Vec<String> = c.query_row(sql, [], |r| r.get::<_, String>(0))
+        .optional()?.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+    if ids.is_empty() && change.is_none() { return Ok(ids); }
+    let mut open = c.prepare(
+        "SELECT EXISTS(SELECT 1 FROM ask WHERE id=?1 AND status='open'
+         UNION ALL SELECT 1 FROM draft WHERE id=?1 AND status='pending')"
+    )?;
+    let mut active = Vec::new();
+    for id in ids.drain(..) {
+        if open.query_row([&id], |r| r.get::<_, bool>(0))? { active.push(id); }
+    }
+    if let Some((id, mark)) = change {
+        active.retain(|key| key != id);
+        if mark {
+            anyhow::ensure!(open.query_row([id], |r| r.get::<_, bool>(0))?, "这项工作已处理或移除");
+            active.insert(0, id.to_owned());
+        }
+        c.execute("INSERT OR REPLACE INTO setting(key,value) VALUES ('today.desktop.v1',?1)",
+            [serde_json::to_string(&active)?])?;
+    }
+    Ok(active)
+}
+
 pub fn drafts(store: &Store) -> Result<Vec<DraftView>> {
     let c = store.conn();
     let mut st = c.prepare(
@@ -655,6 +682,20 @@ pub fn set_phone_quality(store: &Store, phone_id: &str, quality: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_bookmarks_never_resolve_or_revive_work() {
+        let s = Store::memory().unwrap();
+        s.conn().execute("INSERT INTO ask(id,kind,title) VALUES('a','confirm','核实')", []).unwrap();
+        assert!(desktop_bookmarks(&s, Some(("missing", true))).is_err());
+        desktop_bookmarks(&s, Some(("a", true))).unwrap();
+        assert_eq!(desktop_bookmarks(&s, Some(("a", true))).unwrap(), ["a"]);
+        assert!(desktop_bookmarks(&s, Some(("a", false))).unwrap().is_empty());
+        assert_eq!(asks(&s).unwrap().len(), 1);
+        desktop_bookmarks(&s, Some(("a", true))).unwrap();
+        close_ask(&s, "a", false).unwrap();
+        assert!(desktop_bookmarks(&s, None).unwrap().is_empty());
+    }
 
     #[test]
     fn views_read_from_the_store() {

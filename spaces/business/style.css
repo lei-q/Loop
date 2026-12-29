@@ -297,8 +297,9 @@
   .trow>div{min-width:0}
   .pcol {overflow:auto}
   .pcol .ph{height:clamp(320px,calc(100% - 64px),572px)}
-  .pcol .phone-fit{flex:1;width:280px;min-height:260px}
-  .pcol .phone{padding:6px}
+  .pcol .phone-fit{box-sizing:content-box;padding:var(--bezel);margin-inline:1px}
+  .pcol .phone{padding:var(--bezel)}
+  .pcol .navbar{flex:none;width:280px;margin-top:10px}
   .pcol .pbot,.pcol .syncbar{flex:none}
   .wx .ms{position:relative;user-select:text}
   .wx .ip textarea.bx{resize:none;border:0}
@@ -371,3 +372,6 @@
   .people .mrow>div,.agenda .mrow>div{overflow:hidden}
   @container(max-width:760px){.people{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
 }
+
+.recipient-check{display:flex;align-items:center;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;overflow-wrap:anywhere;font-size:var(--text-sm);color:var(--fg2);margin:3px 0 6px}
+.recipient-check strong{color:var(--fg);font-weight:600}

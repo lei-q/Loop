@@ -83,9 +83,10 @@
 .fr-guide li { padding: 4px 0; }
 .fr-guide > p { margin-top: auto; padding-top: var(--space-4); border-top: 1px solid var(--line); }
 .fr-stage {
-  min-width: 0; min-height: 0; display: grid; justify-items: center; text-align: center;
-  grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--space-3); overflow-wrap: anywhere;
+  min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; text-align: center;
+  gap: var(--space-3); overflow-wrap: anywhere;
 }
+.fr-stage > :not(.phone-fit) { flex:none; }
 .fr-panel .social-picker { display: grid; margin: 0; gap: var(--space-3); }
 .fr-panel .app-marks { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; }
 .fr-panel .app-marks button {
@@ -127,4 +128,27 @@
   .fr-panel, .fr-fields { gap: var(--space-3); }
   .fr-panel { padding: var(--space-5); }
   .fr-panel .app-marks button { padding-block: 6px; }
+}
+
+.setup .fr-intents{align-self:center;max-width:1060px;max-height:100%}
+.fr-intents .fr-header{grid-template-columns:1fr auto auto}
+.fr-intents .fr-grid{grid-template-columns:minmax(290px,.8fr) minmax(400px,1.45fr)}
+.fr-intents nav{display:flex;flex-direction:column;gap:6px;overflow:auto}
+.fr-intents nav button{display:flex;align-items:center;gap:16px;text-align:left;cursor:pointer;color:var(--fg2);background:transparent;padding:16px;border:0;border-radius:var(--card-radius)}
+.fr-intents nav button:hover{background:var(--panel)}
+.fr-intents nav button[aria-pressed=true]{background:var(--panel2);color:var(--fg)}
+.fr-intents nav b{font-size:var(--text-lg);display:block}
+.fr-intents nav small{display:block;margin-top:5px;color:var(--fg2);font-size:var(--text-sm)}
+.fr-intents .fr-panel{align-self:stretch;justify-content:center;padding:var(--space-7);overflow:auto}
+.fr-intents .fr-panel textarea{flex:1;min-height:142px;resize:none;line-height:1.8;padding:14px}
+.fr-intents .fr-panel [role=status]{font-size:var(--text-sm);color:var(--fg2)}
+.fr-intents blockquote{border-left:3px solid var(--mint);margin:4px 0;padding:8px 14px;font-size:var(--text-lg)}
+.fr-intents .row2{flex-wrap:wrap}
+
+.connect-guide summary{cursor:pointer;color:var(--blue);padding:8px 0}
+.fr-intents .fr-panel{justify-content:safe center}
+@media(max-width:830px){
+  .fr-intents .fr-grid{grid-template-columns:minmax(180px,1fr) minmax(280px,1.7fr)}
+  .fr-intents .fr-panel{padding:16px}
+  .fr-intents nav button{padding:10px}
 }

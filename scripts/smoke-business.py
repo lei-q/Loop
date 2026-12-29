@@ -67,6 +67,11 @@ def run(page, url, options_only=False):
         assert not errors, errors
         return
     expect(ui.locator(".pcol .phone canvas")).to_be_visible()
+    for width,height in [(3440,1440),(1440,2160),(1440,900)]:
+        page.set_viewport_size(dict(width=width,height=height))
+        frame = ui.locator(".pcol .phone").bounding_box()
+        controls = ui.locator(".pcol .pbot").bounding_box()
+        assert abs(controls["y"] - frame["y"] - frame["height"] - 10) < 1, (frame,controls)
     expect(ui.get_by_text("查看手机", exact=True)).to_have_count(0)
     expect(ui.locator(".ahd h2")).to_contain_text("甲客户")
     expect(auto).not_to_be_checked()

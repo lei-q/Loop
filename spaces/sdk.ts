@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
 
 // Transient UI preferences belong to one visit. Never store approvals or submissions here.
 export const ViewState = createContext<Map<string, unknown> | null>(null);
@@ -23,7 +23,7 @@ export interface SpaceManifest {
   order?: number;
   iconPath?: string;
   skillPrefixes?: string[];
-  capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation" | "insights" | "monitor" | "adapt" | "conversation" | "creative")[];
+  capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation" | "insights" | "monitor" | "adapt" | "conversation" | "creative" | "recording")[];
 }
 
 export type BrowserResult = {
@@ -221,9 +221,18 @@ export interface Idea {
 }
 
 export interface SpaceProps {
+  recording?: {
+    phones: {id: string; name: string}[];
+    addPhone(): void;
+    open(id: string, source: "front" | "back" | "screen" | "mic", signal: AbortSignal, onOrientation?: (degrees: number) => void): Promise<MediaStream>;
+    save(file: Blob, name: string): Promise<string | null>;
+    protect?(): Promise<() => Promise<void>>;
+    float?(): Promise<() => Promise<void>>;
+  };
   creative?: {
     received?: { count:number; open():void };
     readerId?: number;
+    readerBar?(brand: ReactNode, modes?: ReactNode, actions?: ReactNode): ReactNode;
     video?<T>(request: {action: string; [key:string]: unknown}): Promise<T>;
     fitReader?(width:number, height:number):void;
     openReader?(id: number): Promise<boolean>;
@@ -238,6 +247,7 @@ export interface SpaceProps {
     settings(): void;
     open(url: string, failed?: () => void): void;
     discuss(items: Idea[]): void;
+    related?(item: Idea): {title:string;open:()=>void}[];
   };
   badge?(count: number): void;
   conversation?: {
@@ -266,7 +276,10 @@ export interface SpaceProps {
   devices?: readonly SpaceDevice[];
   analytics?: { live(): Promise<LiveView[]>; posts(): Promise<PostRow[]>; distributions?(): Promise<DistributionCopy[]> };
   calendar?: (from: number) => Promise<CalItem[]>;
-  comments?: { send(id: string, text?: string): Promise<unknown>; drop(id: string): Promise<unknown> };
+  comments?: {
+    send(id:string, text?:string, source?:LiveComment):Promise<unknown>;
+    drop(id:string, source?:LiveComment):Promise<unknown>;
+  };
   skills?: {
     list(): Promise<SkillCard[]>;
     run(skillId: string, phoneId: string, accountId: string, params: Record<string, string>): Promise<string>;
@@ -277,8 +290,8 @@ export interface SpaceProps {
   browserAccounts?: readonly SpaceAccount[];
   addAccount?: () => void;
   insights?: {
-    submit(accountId:string,key:string,kind:"idea"|"alert"|"strategy",title:string,evidence:string):Promise<void>;
-    today():void;
+    submit(accountId:string,key:string,kind:"idea"|"alert"|"strategy",title:string,evidence:string):Promise<void|{id:string;state:string}>;
+    today(rowId?:string):void;
     verification?:{taskId?:string|null;card:import("react").ReactNode}[];
     scheduleId?:string;
     discuss(accountId:string | string[],title:string,evidence:string):void;
@@ -313,6 +326,8 @@ export interface SpaceProps {
     /** 只读。逐账号展示结果；存在 blocked 时不能提交，review 需人工核对。 */
     check(post: Post): Promise<PostCheck>;
     submit(post: Post, fingerprint: string, origin?:string): Promise<PostReceipt[]>;
+    /** Group the receipts from a single confirmation for one completion notice. */
+    trackBatch?(taskIds: string[]): void;
     status(receipt: PostReceipt): Promise<{ state: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped"; detail: string }>;
     viewPhone?(accountId:string,onReturn:()=>void):void;
     openThread(threadId: string): void;

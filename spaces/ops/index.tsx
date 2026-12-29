@@ -67,11 +67,12 @@ function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["br
           {t === "monitor" && <h2>数据监测</h2>}
           {t === "attention" && <h2>互动动态</h2>}
         </div>}
-        {(t==="accounts"||t==="monitor")&&browser.length>0&&
+        {(t==="monitor"||t==="accounts"&&!accounts.length)&&browser.length>0&&
           <BrowserOverview accounts={browser} open={ctx.navigation.account}/>}
         {t==="overview"&&<Dashboard ctx={ctx} skills={skills} live={live} tick={tick} onOpen={nav} browser={browser}/>}
         {t === "monitor" && <Monitoring ctx={ctx} accounts={accounts} skills={skills} />}
         {parent === "accounts" && <Comparison ctx={ctx} tick={tick} extra={extra} content={t === "content"} nav={nav}/>}
+        {t==="accounts" && accounts.length>0 && browser.length>0 && <BrowserOverview accounts={browser} open={ctx.navigation.account}/>}
         {t === "plan" && <Calendar ctx={ctx} accounts={accounts} tick={tick} />}
         {t === "automation" && <>{ctx.tasks.routines}<details className="ops-more"><summary>单项流程与成功率</summary><WorkflowView ctx={ctx} skills={skills} /></details></>}
         {t === "attention" && <Live ctx={ctx} live={live} accounts={accounts} reload={() => ctx.analytics.live().then(setLive).catch(e => ctx.toast(String(e), true))} />}
@@ -148,9 +149,20 @@ function Dashboard({ ctx, skills, live, tick, onOpen, browser }: {
   const runs = skills.reduce((sum, s) => sum + s.runs30d, 0);
   const ok = skills.reduce((sum, s) => sum + s.ok30d, 0);
   const sorted = [...accounts].sort((a, b) => (b.delta ?? -Infinity) - (a.delta ?? -Infinity));
+  const leader=sorted[0];
+  const positive=sorted.reduce((n,a)=>n+Math.max(0,a.delta??0),0);
+  const measured=sorted.filter(a=>a.delta!=null).length;
+  const growth=leader && (leader.delta??0)>0
+    ? leader.handle+" 近 24 小时新增 "+signed(leader.delta)+"，占增长账号新增合计的 "+(100*leader.delta!/positive).toFixed(1)+"%。"
+    : "";
   return <div className="ops-dashboard">
     <section className="ops-panel ops-performance">
       <Audience accounts={accounts} compare={ctx.analytics.distributions ? () => onOpen("content") : undefined}/>
+      {growth && measured>1 && <div className="ops-observation">
+        <span>{growth} <small>{measured}/{accounts.length} 个账号可比较</small></span>
+        <button className="ops-link" onClick={()=>ctx.insights.discuss([leader.id],"分析 "+leader.handle+" 的增长",
+          growth+"比较基于手机端有记录的账号。"+(leader.statusNote??"")+" 请从已采集作品中找线索，区分已知事实与猜测，并建议下一篇选题。")}>分析增长与选题 →</button>
+      </div>}
       <div className="ops-roster">
         <div className="ops-line ops-labels"><span>账号 · {accounts.length}</span><span>粉丝</span><span>近 24 小时</span><span>近 7 天</span><span>状态</span></div>
         {sorted.slice(0, 6).map(a => <button key={a.id} className="ops-line" onClick={() => ctx.navigation.account(a.id)}>
@@ -310,7 +322,24 @@ function AccountStrategies({ ctx, accounts, lens, selected, setSelected }: {
   ctx: Ops; accounts: readonly AccountView[]; lens: CompareLens; selected: string; setSelected: (v: string) => void;
 }) {
   const [posts, setPosts] = useState<PostRow[]>([]);
-  useEffect(() => { let live=true; ctx.analytics.posts().then(rows=>{if(live)setPosts(rows)}).catch(()=>{});return ()=>{live=false}; }, [ctx.analytics.posts, accounts]);
+  const [sort,sortBy]=useViewState("ops.sort","delta");
+  const [expanded,expand]=useViewState("ops.post","");
+  const [saving,save]=useState(false);
+  const propose=async(post:PostRow,evidence:string)=>{
+    if(saving)return;
+    save(true);
+    try{
+      const id=[post.accountId,post.publishedAt??post.readAt,Array.from(post.title).slice(0,60).join("")].join("/");
+      const work=await ctx.insights.submit(post.accountId,"post."+id,"idea","延伸选题 · "+Array.from(post.title).slice(0,140).join(""),evidence);
+      if(work&&work.state!=="idea"){
+        ctx.toast("这篇作品已有创作记录，可从账号内容中查看");
+        ctx.navigation.account(post.accountId,"content");
+      }else ctx.insights.today(work?.id);
+    } catch(error){ctx.toast(String(error),true)}
+    finally{save(false)}
+  };
+  const [issue,fail]=useState(false);
+  useEffect(() => { let live=true; ctx.analytics.posts().then(rows=>{if(live){setPosts(rows);fail(false)}}).catch(()=>{if(live){setPosts([]);fail(true)}});return ()=>{live=false}; }, [ctx.analytics.posts, accounts]);
   const labelOf = (a: AccountView) => lens === "all" ? "全部账号" : lens === "platform" ? a.platformName
     : lens === "persona" ? (a.personaName || "未设置人设")
     : lens === "region" ? (a.region === "cn" ? "国内" : "海外")
@@ -333,7 +362,9 @@ function AccountStrategies({ ctx, accounts, lens, selected, setSelected }: {
     {lens!=="all" && <div className="ops-group-filter"><button className={selected === "all" ? "on" : ""} onClick={() => setSelected("all")}>全部 {accounts.length}</button>{groups.map(([key, group]) => <button key={key} className={selected === key ? "on" : ""} onClick={() => setSelected(key)}>{group.label} <b>{group.accounts.length}</b></button>)}</div>
     }
     {shown.map(([key, group]) => {
-      const rows = [...group.accounts].sort((a,b) => (b.delta ?? -Infinity) - (a.delta ?? -Infinity));
+      const value=(a:AccountView)=>sort==="score"?engagement(latestPost(a.id)):sort==="ratio"?latestPost(a.id)?.vsUsual:a.delta;
+      const rows = [...group.accounts].sort((a,b) => (value(b) ?? -Infinity) - (value(a) ?? -Infinity));
+      const heading=(key:string,label:string)=><button className="ops-link" aria-pressed={sort===key} onClick={()=>sortBy(key)}>{label}{sort===key?" ↓":""}</button>;
       const max = Math.max(1, ...rows.map(a => engagement(latestPost(a.id)) ?? 0));
       return <section className="ops-panel ops-compare-group" key={key}>
         <div className="ops-panel-head">
@@ -344,28 +375,41 @@ function AccountStrategies({ ctx, accounts, lens, selected, setSelected }: {
             <Icon name="chat"/> 带这组数据讨论
           </button>
         </div>
+        {issue?<p role="alert">暂时无法读取作品数据 <button className="ops-link" onClick={ctx.refresh}>重试</button></p>:null}
         <div className="ops-compare-table">
           <div className="ops-compare-row ops-labels">
-            <span>账号</span><span>粉丝</span><span>近 24 小时</span><span>近 7 天</span>
-            <span title="最近采集作品的点赞、评论和收藏合计">作品互动</span><span>手机 · 区域</span><span>状态</span>
+            <span>账号</span><span>粉丝</span>{heading("delta","近 24 小时")}<span>近 7 天</span>
+            {heading("score","作品互动")}{heading("ratio","相对平时")}<span>手机 · 区域</span><span>状态</span>
           </div>
           {rows.map(a => {
             const post = latestPost(a.id);
             const score = engagement(post);
-            return <div className="ops-compare-row" key={a.id} tabIndex={-1} id={"compare-"+a.id} data-row={a.id}>
+            const evidence=post?[a.handle,a.platformName,post.title,new Date(post.readAt).toLocaleString()+" 采集",
+              "点赞 "+(post.likes??"—")+"、评论 "+(post.comments??"—")+"、收藏 "+(post.saves??"—"),
+              post.vsUsual!=null?"合计为平时的 "+post.vsUsual.toFixed(1)+" 倍":"无历史基准"].join(" · "):"";
+            return <div key={a.id}><div className="ops-compare-row" tabIndex={-1} id={"compare-"+a.id} data-row={a.id}>
               <button className="ops-link" title={a.goal} onClick={() => ctx.navigation.account(a.id)}><Identity a={a}/></button>
               <b>{fans(a.followers)}</b>
               <span className={tone(a.delta)}>{signed(a.delta)}</span>
               <span><Spark data={a.trend}/></span>
-              <span className="ops-score" title={post?.title}>
-                {score == null ? "—" : <>{score.toLocaleString()} {post?.vsUsual != null && <small>平时 ×{post.vsUsual.toFixed(1)}</small>}
+              <span className="ops-score">
+                {score == null || !post ? "—" : <><button className="ops-link" title={post.title+" · 查看依据和下一步"}
+                  aria-expanded={expanded===a.id} onClick={()=>expand(expanded===a.id?"":a.id)}>{score.toLocaleString()} ↗</button>
                   <i><i style={{width: 100 * score / max + "%"}}/></i></>}
               </span>
+              <span>{post?.vsUsual!=null?post.vsUsual.toFixed(1)+" 倍":"—"}</span>
               <button className="ops-link" onClick={() => ctx.navigation.previewPhone(a.phoneId)}>{a.phone} · {a.region === "cn" ? "国内" : "海外"}</button>
               <Status a={a}/>
-            </div>;
+            </div>
+            {post && score!=null && expanded===a.id && <div className="ops-evidence">
+              <span>{evidence}</span>
+              <button className="btn sm" onClick={()=>ctx.insights.discuss([a.id],"讨论《"+post.title+"》",evidence)}>带数据讨论</button>
+              <button className="btn sm" disabled={!post.title||saving} onClick={()=>propose(post,evidence)}>加入今天做选题</button>
+              <small>仅创建建议，需确认后才起草。平台指标口径可能不同，单篇数据无法解释增长原因。</small>
+            </div>}</div>;
           })}
         </div>
+        <small>取最近采集的单篇作品，条长表示赞评藏合计。点互动量查看依据和下一步，点列名按数值降序排列。</small>
       </section>;
     })}
     {!groups.length && <div className="ops-muted">暂无账号</div>}
@@ -386,6 +430,7 @@ function Live({ ctx, live, accounts, reload }: { ctx: Ops; live: LiveView[]; acc
 
 function LiveOne({ ctx, l, reload }: { ctx: Ops; l: LiveView; reload: () => void }) {
   const [edit, setEdit] = useState<Record<string, string>>({});
+  const [original,keep] = useState<Record<string, LiveView["comments"][number]>>({});
   const last = l.series[l.series.length - 1]?.[1];
   const hours = l.publishedAt ? Math.max(0.25, (Date.now() - l.publishedAt) / 3_600_000) : null;
   const pace = last != null && hours && l.median ? (last / hours) / Math.max(l.median / 24, 1 / 24) : null;
@@ -398,8 +443,8 @@ function LiveOne({ ctx, l, reload }: { ctx: Ops; l: LiveView; reload: () => void
   const priority = (text:string) => /报价|价格|多少钱|购买|链接|怎么买|合作|广告|投诉|退款|售后/.test(text);
   const rank = (c:LiveView["comments"][number]) => c.status !== "pending" ? 2 : priority(c.text) ? 0 : 1;
   const ordered = [...l.comments].sort((a,b) => rank(a) - rank(b) || b.at - a.at);
-  const send = async (c:{draftId:string}, text?:string) => { try { await ctx.comments.send(c.draftId, text); ctx.toast(text ? "已按修改稿排队，等待发送" : "已排队，等待发送"); reload(); ctx.refresh(); } catch(e) { ctx.toast(String(e), true); } };
-  return <div><div className="lvh"><span className="pd or" /><b>互动增长</b> · {l.title ? `「${l.title}」` : ""} · {l.handle}{l.publishedAt ? ` · 发布 ${ago(l.publishedAt)}` : ""}<span style={{ flex: 1 }} /><span className="dim">按账号授权回复</span></div><div className="lvg"><div className="card lvm"><h4>互动速度对比</h4><div className="vel"><div><b>{pace ? `×${pace.toFixed(1)}` : "—"}</b><span>互动速度<br />对比平时</span></div>{l.series.length > 1 ? <svg width={W} height={H} viewBox="0 0 300 90">{l.median != null && <line x1={10} x2={W - 10} y1={Y(l.median)} y2={Y(l.median)} stroke="var(--fg3)" strokeDasharray="3 3" />}<path d={l.series.map((p,i) => `${i ? "L" : "M"}${X(p[0])} ${Y(p[1])}`).join("")} fill="none" stroke="var(--orange)" strokeWidth="2" /></svg> : <span className="dim" style={{ fontSize: 12 }}>读到第二次数据后画出走势</span>}</div><div className="kv"><span>赞评藏</span><b>{last ?? "—"}</b></div><div className="kv"><span>等你确认的评论</span><b style={{ color: pending ? "var(--orange)" : undefined }}>{pending} 条</b></div><div className="row2" style={{ marginTop: 10 }}><button className="btn sm" onClick={() => ctx.navigation.previewPhone(l.phoneId)}>看手机</button><button className="btn sm gh" onClick={() => ctx.navigation.account(l.accountId)}>账号详情</button></div></div><div className="card lvc"><h4>评论区 · 最新记录<span>{pending} 条待确认</span></h4>{ordered.map(c => <div key={c.draftId} className="lcm"><div className="q"><b>{c.user || "粉丝"}</b>{c.text}<span className="dim mono" style={{ marginLeft: "auto", fontSize: "var(--text-xs)" }}>{hhmm(c.at)}</span></div>{c.status === "pending" ? <div className="hold">{edit[c.draftId] === undefined ? <div className="dr"><small>Loop 的草稿 · 等你确认</small>{c.reply}</div> : <div className="dr"><small>你的改法</small><input className="tin" style={{ padding: "6px 10px", fontSize: 13 }} value={edit[c.draftId]} onChange={e => setEdit({ ...edit, [c.draftId]: e.target.value })} /></div>}<div className="acts">{edit[c.draftId] === undefined ? <><button className="btn sm pri" onClick={() => send(c)}>通过</button><button className="btn sm" onClick={() => setEdit({ ...edit, [c.draftId]: c.reply })}>改一下</button><button className="btn sm gh" onClick={async () => { try { await ctx.comments.drop(c.draftId); reload(); ctx.refresh(); } catch(e) { ctx.toast(String(e), true); } }}>不回</button></> : <button className="btn sm pri" onClick={() => send(c, edit[c.draftId])}>发送并教它</button>}</div></div> : <div className="rp2"><small>Loop · {c.status === "dropped" ? "没有回" : c.status === "edited" ? "已确认修改稿" : "已确认回复"}</small>{c.status === "dropped" ? "—" : c.reply}</div>}</div>)}</div></div></div>;
+  const send = async (c:LiveView["comments"][number], text?:string) => { try { await ctx.comments.send(c.draftId, text, original[c.draftId]??c); ctx.toast(text ? "已按修改稿排队，等待发送" : "已排队，等待发送"); reload(); ctx.refresh(); } catch(e) { ctx.toast(String(e), true); } };
+  return <div><div className="lvh"><span className="pd or" /><b>互动增长</b> · {l.title ? `「${l.title}」` : ""} · {l.handle}{l.publishedAt ? ` · 发布 ${ago(l.publishedAt)}` : ""}<span style={{ flex: 1 }} /><span className="dim">按账号授权回复</span></div><div className="lvg"><div className="card lvm"><h4>互动速度对比</h4><div className="vel"><div><b>{pace ? `×${pace.toFixed(1)}` : "—"}</b><span>互动速度<br />对比平时</span></div>{l.series.length > 1 ? <svg width={W} height={H} viewBox="0 0 300 90">{l.median != null && <line x1={10} x2={W - 10} y1={Y(l.median)} y2={Y(l.median)} stroke="var(--fg3)" strokeDasharray="3 3" />}<path d={l.series.map((p,i) => `${i ? "L" : "M"}${X(p[0])} ${Y(p[1])}`).join("")} fill="none" stroke="var(--orange)" strokeWidth="2" /></svg> : <span className="dim" style={{ fontSize: 12 }}>读到第二次数据后画出走势</span>}</div><div className="kv"><span>赞评藏</span><b>{last ?? "—"}</b></div><div className="kv"><span>等你确认的评论</span><b style={{ color: pending ? "var(--orange)" : undefined }}>{pending} 条</b></div><div className="row2" style={{ marginTop: 10 }}><button className="btn sm" onClick={() => ctx.navigation.previewPhone(l.phoneId)}>看手机</button><button className="btn sm gh" onClick={() => ctx.navigation.account(l.accountId)}>账号详情</button></div></div><div className="card lvc"><h4>评论区 · 最新记录<span>{pending} 条待确认</span></h4>{ordered.map(c => <div key={c.draftId} className="lcm"><div className="q"><b>{c.user || "粉丝"}</b>{c.text}<span className="dim mono" style={{ marginLeft: "auto", fontSize: "var(--text-xs)" }}>{hhmm(c.at)}</span></div>{c.status === "pending" ? <div className="hold">{edit[c.draftId] === undefined ? <div className="dr"><small>Loop 的草稿 · 等你确认</small>{c.reply}</div> : <div className="dr"><small>你的改法</small><input className="tin" style={{ padding: "6px 10px", fontSize: 13 }} value={edit[c.draftId]} onChange={e => setEdit({ ...edit, [c.draftId]: e.target.value })} /></div>}<div className="acts">{edit[c.draftId] === undefined ? <><button className="btn sm pri" onClick={() => send(c)}>通过</button><button className="btn sm" onClick={() => {keep({...original,[c.draftId]:c});setEdit({ ...edit, [c.draftId]: c.reply })}}>改一下</button><button className="btn sm gh" onClick={async () => { try { await ctx.comments.drop(c.draftId,c); reload(); ctx.refresh(); } catch(e) { ctx.toast(String(e), true); } }}>不回</button></> : <button className="btn sm pri" onClick={() => send(c, edit[c.draftId])}>发送并教它</button>}</div></div> : <div className="rp2"><small>Loop · {c.status === "dropped" ? "没有回" : c.status === "edited" ? "已确认修改稿" : "已确认回复"}</small>{c.status === "dropped" ? "—" : c.reply}</div>}</div>)}</div></div></div>;
 }
 
 const KIND_C: Record<string, string> = { publish: "var(--orange)", reply_comments: "var(--blue)", read_stats: "var(--mint)", warmup: "var(--amber)", morning_check: "var(--violet)" };

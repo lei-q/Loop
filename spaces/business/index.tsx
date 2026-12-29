@@ -647,6 +647,10 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
       </button>)}
     </div>}
     <div className="lb2">{c.screen?(modelBusy===cur?"Loop 正在起草…":ds.edits?.[i]!==undefined?"已编辑":ds.model?"Loop · "+source?.model+(source?.cacheHit?" · 已复用草稿":source?.cachedTokens?" · 缓存命中 "+source.cachedTokens+" tokens":""):answered?"已回复 · 等对方回复":"撰写消息"):"Loop 帮你备好了"+(choices.length>1?" · "+d.k:"")}</div>
+    <div className="recipient-check">
+      <span>{sender} → <b>{c.name}</b> · {c.org}</span>
+      {/(?:[¥￥$]\s*\d|\d+(?:\.\d+)?\s*(?:元|万|%|折|号|日|天内|点前)|保证|承诺|保价|退款|赔付)/.test(text)&&<strong>请核对金额、日期和承诺</strong>}
+    </div>
     <textarea aria-label="回复草稿" rows={3} placeholder={switching?"可以先写，核对会话后再发送…":modelBusy===cur?"Loop 正在根据多轮对话起草…":answered?"可以继续补充…":"输入回复…"} value={text} readOnly={!canBrowse||!!ds.placed} onChange={e=>{stop();invalidateModel();ask(null);changeDraft({request:undefined,edits:{...ds.edits,[i]:e.target.value},problem:undefined,fallback:false})}}/>
     {ds.problem&&modelBusy!==cur?<div className="why2">{ds.problem}{ds.previous?"原稿已保留。":"可以重试或自己写。"}</div>:!answered&&choices.length===1&&<div className="why2">{c.screen&&ds.model&&!ds.edits?"根据当前会话生成，请核对内容。":d.why}</div>}
     {busy==="typing"||busy==="write"||busy==="place"?<div className="acts"><span className="pd"/>{preview?"正在手机上输入…":"正在操作手机，请稍候…"}{preview&&<button className="btn gh sm" onClick={cancel}>取消</button>}</div>:

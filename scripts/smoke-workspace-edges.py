@@ -1,4 +1,4 @@
-"""Check the desktop alignment contract in doc/UI_SPEC.md §24 with the mock host."""
+"""Check desktop alignment and large-window controls in doc/UI_SPEC.md §§24–25."""
 import sys
 from playwright.sync_api import sync_playwright, expect
 
@@ -45,6 +45,10 @@ def aligned(page, name, width):
         assert abs(x - width - 16) < 1, (name, sel, x, width)
     for sel in ("main.main", ".tb-start", ".tb-tools"):
         assert page.locator(sel).evaluate("e => e.scrollWidth <= e.clientWidth + 1"), (name, sel)
+    for sel, limit in [(".set-main", 960), (".bc-header,.bc-toolbar", 1440),
+                       (".manager-head,.phw,.acctpage,.space-header,.ops-space,.page.daily", 1680)]:
+        assert page.locator(sel).evaluate_all(
+            "(rows,n)=>rows.every(row=>row.getBoundingClientRect().width<=n+1)", limit), (name,sel)
 
 
 def no_frames(page):
@@ -89,6 +93,163 @@ def bindings(page, width):
     aligned(page, "App", width)
 
 
+def dense_bindings(page):
+    # Six mobile accounts share a device and four browser accounts share a profile.
+    visit(page, "App")
+    page.evaluate("""() => {
+      if (!window.__mockEmit) throw Error("Requires the mock host");
+      const host = window.__TAURI_INTERNALS__, invoke = host.invoke;
+      host.invoke = async (cmd, args) => {
+        const data = await invoke(cmd, args);
+        if (cmd === 'loop_today') return {...data,
+          accounts: ['xhs','wechat','zhihu','weibo','qq','bilibili'].map((platform,i) =>
+            ({...data.accounts[0], platform, id:'sample-'+i, handle: i ? '账号 '+i : '很长的账号名称'.repeat(9)}))};
+        if (cmd === 'loop_browser' && args?.action?.op === 'list') return {...data,
+          bindings: ['xhs','weibo','douyin','channels'].map((platform,i) =>
+            ({...data.bindings[0], platform, id:'test-'+i, accountId:'test-'+i, profile:0,
+              standalone:true, handle:'作者 '+i, identity:'测试 '+i}))};
+        return data;
+      };
+      window.__mockEmit('loop://changed', null);
+    }""")
+    for column, count in zip(("accounts", "apps", "phones"), (10, 8, 2)):
+        expect(page.locator(f".binding-{column} button")).to_have_count(count)
+    for w in (1920, 1280, 1100, 710):
+        page.set_viewport_size(dict(width=w, height=800))
+        blocks = page.locator(".binding-column").evaluate_all("""cols => cols.map(c =>
+          [c.offsetWidth, ...[...c.children].map(b => b.offsetHeight)])""")
+        for (width, *heights), low, high in zip(blocks, (200,152,168), (248,176,192)):
+            assert low <= width <= high and set(heights) == {48}, blocks
+        assert page.locator(".binding-scroll").evaluate("e=>e.scrollWidth<=e.clientWidth")
+        assert page.locator(".binding-accounts button").first.evaluate("""b => {
+          const name = b.querySelector("strong");
+          return name.scrollWidth > name.clientWidth && b.title.includes(name.textContent);
+        }""")
+        filters = page.locator(".binding-filters").bounding_box()
+        graph = page.locator(".binding-grid").bounding_box()
+        if w >= 1280:
+            assert filters["x"] + filters["width"] < graph["x"]
+        else:
+            assert filters["y"] + filters["height"] <= graph["y"]
+    page.set_viewport_size(dict(width=1280, height=800))
+    page.locator('.binding-filters button[title="小红书"]').click()
+    expect(page.locator(".app-summary")).to_be_visible()
+    expect(page.locator(".binding-accounts button")).to_have_count(2)
+    page.locator(".binding-filters").get_by_text("全部", exact=True).click()
+    expect(page.locator(".binding-accounts button")).to_have_count(10)
+
+
+def check_phone(page, panel, controls, gap):
+    phone = page.locator(panel + " .phone").bounding_box()
+    bar = page.locator(panel + " " + controls).bounding_box()
+    assert phone["height"] > 80 and abs(bar["y"] - phone["y"] - phone["height"] - gap) < 1, (phone, bar)
+    assert abs(phone["x"] + phone["width"]/2 - bar["x"] - bar["width"]/2) < 1, (phone, bar)
+    assert bar["y"] + bar["height"] <= page.viewport_size["height"] + 1, bar
+    assert page.locator(panel + " " + controls + " button").evaluate_all(
+        "buttons=>buttons.length && buttons.every(b=>b.scrollWidth<=b.clientWidth+1 && b.scrollHeight<=b.clientHeight+1)")
+
+
+def check_notice(page, limit):
+    notice = page.locator(".taken-bar")
+    expect(notice).to_be_visible()
+    box = page.locator(".comp").bounding_box()
+    bar = notice.bounding_box()
+    assert box["width"] <= limit + 1, box
+    assert abs(box["x"] - bar["x"]) < 1 and abs(box["width"] - bar["width"]) < 1, (box,bar)
+    assert notice.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+
+
+def large_window_actions(page, url):
+    page.goto(url.rstrip("/") + "/?mock&sma=ready&frame=windows")
+    page.locator("#review").wait_for()
+    visit(page, "手机")
+    button = lambda name: page.get_by_role("button", name=name, exact=True)
+    sizes = [(1440,900),(3440,1440),(1920,2160),(3840,2160),(2560,720)]
+    for taken in (False,True):
+        if taken:
+            page.locator(".pc-ctl").get_by_role("button",name="接管",exact=True).click()
+            expect(page.locator(".pc-ctl")).to_contain_text("交还给 Loop")
+        for w,h in sizes:
+            page.set_viewport_size(dict(width=w,height=h))
+            check_phone(page,".pc",".pc-ctl",12)
+    # Exercise the same shape update used by both video paths, including a rotation.
+    page.set_viewport_size(dict(width=3440,height=1440))
+    for w,h in [(1920,1080),(1080,2400)]:
+        page.evaluate("""async ([w,h])=>{
+            const {applyShape}=await import('/src/lib/hub.ts');
+            applyShape(document.querySelector('.pc .scr'),w,h)
+        }""",[w,h])
+        screen = page.locator(".pc .scr").bounding_box()
+        assert abs(screen["width"]/screen["height"]-w/h) < .002, screen
+        check_phone(page,".pc",".pc-ctl",12)
+    page.keyboard.press("Control+j")
+    page.locator(".chat-drawer").wait_for()
+    check_notice(page,460)
+    page.keyboard.press("Escape")
+    visit(page,"对话")
+    draft = page.locator("[data-loop-composer]")
+    draft.fill("保留草稿")
+    for mode,limit in [("普通",750),("宽屏",1280)]:
+        button(mode).click()
+        for w,h in sizes + [(1050,900)]:
+            page.set_viewport_size(dict(width=w,height=h))
+            check_notice(page,limit)
+            if h >= 1050:
+                welcome = page.locator(".chat-welcome").bounding_box()
+                bar = page.locator(".taken-bar").bounding_box()
+                assert abs(bar["y"] - welcome["y"] - welcome["height"] - 24) < 1, (welcome,bar)
+        page.set_viewport_size(dict(width=3440,height=1440))
+        button("收起话题侧栏").click()
+        button("打开话题工作区").click()
+        check_notice(page,limit)
+        assert abs(page.locator(".comp").bounding_box()["width"]-limit)<1
+        button("收起话题工作区").click()
+        button("展开话题侧栏").click()
+        page.locator(".theme-trigger").click()
+    page.evaluate("""()=>{
+        if (!window.__mockEmit) throw Error("Requires the mock host");
+        const host=window.__TAURI_INTERNALS__, invoke=host.invoke;
+        let fail=true;
+        host.invoke=async (cmd,args)=>{
+          if (cmd==="loop_takeover" && !args.take && fail) {
+            fail=false;
+            throw Error("模拟交还失败");
+          }
+          return invoke(cmd,args);
+        }
+    }""")
+    button("交还给 Loop").click()
+    expect(page.get_by_text("模拟交还失败",exact=False).first).to_be_visible()
+    check_notice(page,1280)
+    button("交还给 Loop").click()
+    expect(page.locator(".taken-bar")).to_have_count(0)
+    expect(draft).to_have_value("保留草稿")
+    page.locator(".th").filter(has_text="搜周末去哪儿").first.click()
+    page.evaluate("""async ()=>{
+      const [task] = await window.__TAURI_INTERNALS__.invoke("loop_errands",{threadId:"t3"});
+      window.__mockEmit("loop://errand",{...task,status:"need_you",question:{text:"请检查手机登录状态"}});
+    }""")
+    expect(page.locator(".phone-help")).to_be_visible()
+    check_notice(page,1280)
+    box = page.locator(".comp").bounding_box()
+    assert abs(box["y"]+box["height"]+20-page.viewport_size["height"]) < 1, box
+    page.evaluate("localStorage.setItem('loop.phone-display','embedded')")
+    page.reload()
+    page.locator(".tb-tools [title^='展开手机']").click()
+    page.locator(".dock .ph").first.click()
+    pip = page.locator(".pip.embedded")
+    pip.get_by_role("button",name="接管",exact=True).click()
+    expect(pip).to_contain_text("交还给 Loop")
+    for w,h in sizes:
+        page.set_viewport_size(dict(width=w,height=h))
+        check_phone(page,".pip",".ft",10)
+        assert pip.locator(".ft > .row2").evaluate("r=>r.offsetHeight<=36")
+    pip.get_by_role("button",name="交还给 Loop").click()
+    expect(pip.get_by_role("button",name="接管",exact=True)).to_be_visible()
+    page.locator(".pip-close").click()
+    expect(pip).to_have_count(0)
+
+
 def run(page, url):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -96,9 +257,9 @@ def run(page, url):
     page.goto(url.rstrip("/") + "/?mock&sma=ready")
     page.locator("#review").wait_for()
     toggle = page.get_by_role("switch", name="图标侧边栏")
-    for width in (54, 76):
-        for viewport in (1280, 1920, 1100):
-            page.set_viewport_size(dict(width=viewport, height=800))
+    for width in (76, 54):
+        for viewport, height in [(1280,800),(1920,800),(3440,1440),(1440,2160),(1100,800)]:
+            page.set_viewport_size(dict(width=viewport, height=height))
             if viewport == 1100:
                 page.evaluate("localStorage.setItem('loop.phone-display','embedded')")
                 page.reload()
@@ -132,6 +293,8 @@ def run(page, url):
         page.reload()
         visit(page, "今天")
         aligned(page, "今天", changed)
+    dense_bindings(page)
+    large_window_actions(page, url)
     assert not errors, errors
     print("11 desktop views aligned with Logo at both rail widths. App bindings and return paths passed.")
 

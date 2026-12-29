@@ -63,7 +63,8 @@ body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -web
 /* 对话 */
 .m-chat { display: flex; flex-direction: column; height: 100%; }
 .m-chat-head { display: flex; align-items: center; gap: 4px; padding: 4px 12px; border-bottom: 1px solid var(--line); }
-.m-chat-head .m-link { margin-left: 0; }
+.m-chat-head .m-link { flex:none; margin-left:0; padding-inline:5px; min-height:44px; }
+.m-chat-head .m-title { flex:1; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 .m-chat-body { flex: 1; overflow-y: auto; padding: 8px 16px 16px; overscroll-behavior: contain; }
 .m-composer { display: flex; gap: 8px; align-items: flex-end; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--panel); }
 .m-composer textarea { flex: 1; resize: none; max-height: 120px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--line2); background: var(--bg); color: var(--fg); font: inherit; line-height: 1.4; }
@@ -126,3 +127,7 @@ body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -web
 .m-receipt>div {min-width:0;overflow-wrap:anywhere}
 .m-uploads .media-tile {--edge:46px}
 .m-uploads>span {overflow-wrap:anywhere}
+
+.m-triage{display:flex;gap:6px;margin:0 0 10px;flex-wrap:wrap}
+.m-triage .m-btn{flex:1 0 max-content;min-height:42px;padding:6px 9px}
+.m-triage .m-btn[aria-pressed=true]{background:var(--fg);color:var(--bg)}

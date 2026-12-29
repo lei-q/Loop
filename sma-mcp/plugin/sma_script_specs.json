@@ -255,7 +255,7 @@
         "type": "str"
       }
     },
-    "sha256": "644960aad5c122381eb76595a56b9d666c78d74729d60fd0fb28f8791882bc2a",
+    "sha256": "915eb9647fc4e04a16d8c06bb103fdef335b60ae4bbc85873db65ac5b4e209ef",
     "phrases": {
       "aliases": [
         "抖音",
@@ -612,7 +612,7 @@
         "type": "int"
       }
     },
-    "sha256": "ffbfc26595332f3d09b49e2c3d03fad5b4629288cfc46d25d1836aea4fc3b0c6",
+    "sha256": "e57d798142467174b7bec14d5c5575ca5c013b02bd28f7d42e6352a7ab579f89",
     "phrases": {
       "aliases": [
         "小红书",
@@ -4152,7 +4152,7 @@
         "type": "int"
       }
     },
-    "sha256": "ffbfc26595332f3d09b49e2c3d03fad5b4629288cfc46d25d1836aea4fc3b0c6",
+    "sha256": "e57d798142467174b7bec14d5c5575ca5c013b02bd28f7d42e6352a7ab579f89",
     "source": "xhs/base/xhs_ces_nurturing"
   },
   {
@@ -4218,7 +4218,78 @@
         "type": "int"
       }
     },
-    "sha256": "ffbfc26595332f3d09b49e2c3d03fad5b4629288cfc46d25d1836aea4fc3b0c6",
+    "sha256": "e57d798142467174b7bec14d5c5575ca5c013b02bd28f7d42e6352a7ab579f89",
     "source": "xhs/base/xhs_ces_nurturing"
+  },
+  {
+    "id": "douyin/douyin_keyword_nurturing",
+    "title": "抖音关键词养号",
+    "app": "com.ss.android.ugc.aweme",
+    "platform": "douyin",
+    "intent": "nurture",
+    "needs": [
+      "search_keywords",
+      "run_seconds"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA 抖音关键词养号",
+    "media": "",
+    "flow": "DouyinNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      }
+    },
+    "sha256": "915eb9647fc4e04a16d8c06bb103fdef335b60ae4bbc85873db65ac5b4e209ef",
+    "source": "douyin/douyin_nurturing"
+  },
+  {
+    "id": "douyin/douyin_like_nurturing",
+    "title": "抖音点赞养号",
+    "app": "com.ss.android.ugc.aweme",
+    "platform": "douyin",
+    "intent": "nurture",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [
+      "点赞"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA 抖音点赞养号",
+    "media": "",
+    "flow": "DouyinNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      }
+    },
+    "sha256": "915eb9647fc4e04a16d8c06bb103fdef335b60ae4bbc85873db65ac5b4e209ef",
+    "source": "douyin/douyin_nurturing"
   }
 ]

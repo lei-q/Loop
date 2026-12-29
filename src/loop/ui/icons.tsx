@@ -1,15 +1,19 @@
 import React from "react";
 
 export type IconName =
+  | "sound" | "soundOn"
+  | "minimize" | "maximize" | "restore"
   | "mic" | "pin" | "popOut" | "moon" | "grip" | "send"
   | "browser" | "home" | "today" | "account" | "chat" | "apps" | "phone" | "settings" | "billing"
   | "model" | "skills" | "mcp" | "plugin" | "hook" | "mobile" | "devices" | "shield" | "update"
   | "plus" | "close" | "chevronDown" | "chevronUp" | "arrowRight" | "arrowLeft" | "refresh"
-  | "trash" | "folder" | "panelRight" | "file" | "image" | "upload" | "download" | "edit" | "play" | "clock"
+  | "trash" | "folder" | "panelLeft" | "panelRight" | "file" | "image" | "upload" | "download" | "edit" | "play" | "clock"
   | "qr" | "target" | "arrowDown" | "stop"
   | "database" | "spark" | "link" | "check" | "warning" | "search" | "info";
 
 const paths: Record<IconName, React.ReactNode> = {
+  get sound() { return I.sound; },
+  get soundOn() { return I.soundOn; },
   mic: <><rect x="7" y="2" width="6" height="10" rx="3"/><path d="M4 9a6 6 0 0 0 12 0M10 15v3M7 18h6"/></>,
   pin: <path d="m9 3 8 8-2.8.2-3 3-.3 3.2-8.3-8.3 3.2-.3 3-3zM7 13l-5 5"/>,
   popOut: <path d="M8 4H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4M10 10l7-7M12 3h5v5"/>,
@@ -39,6 +43,9 @@ const paths: Record<IconName, React.ReactNode> = {
   shield: <><path d="M10 2.5 16 5v4.5c0 4-2.4 6.6-6 8-3.6-1.4-6-4-6-8V5z" /><path d="m7.3 10 1.8 1.8 3.7-4" /></>,
   update: <><path d="M16.5 8A7 7 0 0 0 4 5.5" /><path d="M4 2.8v3.5h3.5M3.5 12A7 7 0 0 0 16 14.5" /><path d="M16 17.2v-3.5h-3.5" /></>,
   plus: <><path d="M10 4v12M4 10h12" /></>,
+  minimize: <path d="M4 10h12" />,
+  maximize: <rect x="4" y="4" width="12" height="12" rx="1.5" />,
+  restore: <><rect x="3.5" y="6.5" width="10" height="10" rx="1.25" /><path d="M6.5 6.5V5A1.5 1.5 0 0 1 8 3.5h7A1.5 1.5 0 0 1 16.5 5v7a1.5 1.5 0 0 1-1.5 1.5h-1.5" /></>,
   close: <><path d="m5 5 10 10M15 5 5 15" /></>,
   chevronDown: <path d="m5 7.5 5 5 5-5" />,
   chevronUp: <path d="m5 12.5 5-5 5 5" />,
@@ -47,6 +54,7 @@ const paths: Record<IconName, React.ReactNode> = {
   refresh: <><path d="M16 7a6.5 6.5 0 0 0-11.3-.8" /><path d="M4.7 3.5v3.7h3.7M4 13a6.5 6.5 0 0 0 11.3.8" /><path d="M15.3 16.5v-3.7h-3.7" /></>,
   trash: <><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4M11.5 9v4" /></>,
   folder: <path d="M2.8 6.5A1.5 1.5 0 0 1 4.3 5h4l1.5 1.7h6.2a1.2 1.2 0 0 1 1.2 1.2v6.6a1.5 1.5 0 0 1-1.5 1.5H4.3a1.5 1.5 0 0 1-1.5-1.5z" />,
+  panelLeft: <><rect x="2.5" y="3.5" width="15" height="13" rx="2" /><path d="M8 3.5v13" /></>,
   panelRight: <><rect x="2.5" y="3.5" width="15" height="13" rx="2" /><path d="M12 3.5v13" /></>,
   file: <><path d="M5 2.8h6l4 4V17H5z" /><path d="M11 2.8v4h4M7.5 10h5M7.5 13h5" /></>,
   image: <><rect x="3" y="3.5" width="14" height="13" rx="1.5" /><circle cx="7" cy="7.5" r="1" /><path d="m4.5 14 3.5-3.5 2.5 2 2-2 3 3" /></>,

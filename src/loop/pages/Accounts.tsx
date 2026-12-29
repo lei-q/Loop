@@ -107,9 +107,13 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
               {t!=="jobs" && <div className="account-tools">
               {phone&&<button className="btn sm" onClick={()=>ctx.pip(phone.id)}>查看画面</button>}
               {a.status !== "ok" && a.status !== "new" && <span className={`st ${a.status}`}>{a.statusNote?.replace("接管中","建议关注评论") || STATUS[a.status]}</span>}
-              {a.status === "paused" && <button className="btn sm pri" onClick={async () => { try { await loop.resumeAccount(a.id); ctx.toast(`${a.handle} 已恢复 · 排着的事会接着做`); reload(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>恢复这个号</button>}
+              {a.status === "paused" && <button className="btn sm pri" onClick={async () => { if(!confirm("恢复 "+a.handle+" 和排队中的任务？不会重做此前失败的任务。"))return; try { await loop.resumeAccount(a.id); ctx.toast(`${a.handle} 已恢复 · 排着的事会接着做`); reload(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>恢复这个号</button>}
               <button className="btn sm" onClick={() => ctx.openChat({key:"account:"+a.id,title:a.handle,accountId:a.id,evidence:[platformName(a.platform),a.status==="new"?"":a.statusNote, a.followers==null?"":"粉丝 "+fans(a.followers),"目标 "+(goal||"未设置"),...d.runs.slice(-3).map(x=>skillTitle(x.skillId)+" "+workStatus(x))].join(" · ")})}>讨论账号</button>
-              <button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除账号</button>
+              <details key={a.id} className="account-more" onKeyDown={e=>{if(e.key==="Escape")e.currentTarget.open=false}}
+                onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}>
+                <summary className="btn sm gh">更多</summary>
+                <button className="btn sm danger" onClick={e=>{e.currentTarget.closest("details")!.open=false;setRemoving(true)}}>移除账号</button>
+              </details>
               </div>}
             </div>
             {t==="ov" && <BrowserAccount ctx={ctx} web={web} platform={a.platform} account={a}/>}

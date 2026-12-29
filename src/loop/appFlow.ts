@@ -1,7 +1,7 @@
 import type { AccountView } from "./api";
 
-const row = 66;
-export const band = 16;
+export const cardHeight = 48;
+const row = cardHeight + 8;
 
 // Keep one continuous lane per binding. Adjacent lanes stack into a wider
 // ribbon where several accounts share both an app and a phone.
@@ -13,7 +13,7 @@ export function layoutBindings<T extends Pick<AccountView, "platform" | "phoneId
     groups.get(a.platform)!.push(a);
   }
   let start = 0;
-  const apps = Array.from(groups, ([id, members]) => {
+  const grouped = Array.from(groups, ([id, members]) => {
     const count = members.length;
     const y = (start + count / 2) * row;
     start += count;
@@ -23,13 +23,18 @@ export function layoutBindings<T extends Pick<AccountView, "platform" | "phoneId
       device.sum += y;
       devices.set(a.phoneId, device);
     }
-    return { id, members, y, height: Math.max(54, count * band) };
+    return { id, members, y };
   });
 
   // Order phones by the average position of their incoming links to limit crossings.
   const height = accounts.length * row;
   const sorted = [...devices.values()].sort((a,b) => a.sum/a.count - b.sum/b.count);
-  const size = (count: number) => Math.max(50, count * band);
+  // Keep ordinary nodes two lines high. Thin every lane equally before
+  // increasing node height, leaving at least two pixels per binding.
+  const largest = Math.max(1, ...grouped.map(a => a.members.length), ...sorted.map(p => p.count));
+  const band = Math.max(2, Math.min(12, Math.floor(cardHeight / largest)));
+  const size = (count: number) => Math.max(cardHeight, count * band);
+  const apps = grouped.map(app => ({ ...app, height: size(app.members.length) }));
   const gap = (height - sorted.reduce((n,p) => n + size(p.count), 0)) / (sorted.length || 1);
   let top = 0;
   const phones = sorted.map((p, index) => {
@@ -51,5 +56,5 @@ export function layoutBindings<T extends Pick<AccountView, "platform" | "phoneId
       };
     });
   });
-  return { apps, phones, lanes, height };
+  return { apps, phones, lanes, height, band };
 }

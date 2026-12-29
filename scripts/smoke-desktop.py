@@ -140,7 +140,11 @@ def run(p, base, theme="dark"):
     start = phone.bounding_box()
     drag(phone.locator("[data-resize=e]"), start["x"] + start["width"] + 25, 465)
     size = phone.bounding_box()
-    assert size["width"] > start["width"] and abs(size["width"]/size["height"] - .4) < .002
+    assert size["width"] > start["width"], (start, size)
+    screen = phone.locator(".scr").bounding_box()
+    assert abs(screen["width"]/screen["height"] - 9/18.6) < .002, screen
+    footer = phone.locator(".ft").bounding_box()
+    assert 11 <= size["y"] + size["height"] - footer["y"] - footer["height"] <= 14, (footer, size)
     drag(phone.locator(".pip-id"), 12, 70)
     tab = phone.locator(".surface-tab")
     expect(tab).to_be_visible()

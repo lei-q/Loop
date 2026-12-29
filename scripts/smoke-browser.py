@@ -36,13 +36,6 @@ def run(page, base):
               publishRoutes:{a2:window.webPreferred?{channel:"browser",binding:"demo-web",reason:"手机正在接管"}:{channel:"phone",reason:"手机可用"}},
               bindings:[...(window.linked?data.bindings.map(b=>({...b,...window.separated,intervalMin:minutes,samples,alert,detail:alert||b.detail})):[]),...(window.weibo?[window.weibo]:[]),...(window.second?[window.second]:[])]};
           }
-          if(a.op==='research'){
-            if(a.urls.length!==2||a.overseas||!a.goal)throw Error("wrong research");
-            work=a.urls.map((url,i)=>({id:"public"+i,account:"site"+i,handle:url,platform:"web",
-              goal:a.goal,state:i?"done":"waiting",updated:Date.now(),activeMs:500,cost:0.01,
-              revision:1,stepCount:2,summary:i?"页面数据已收集":"网页需要核对",reason:"公开网页使用独立浏览环境"}));
-            return work.map(w=>w.id);
-          }
           if(a.op==='workStart'){
             if(a.request.channel!=="browser"||a.request.account!=="a2")throw Error("wrong account");
             work=[{id:"w1",account:"a2",binding:"demo-web",platform:"xhs",handle:"@小鹿的厨房",
@@ -96,6 +89,12 @@ def run(page, base):
           return null;
         }
         return old(cmd,args);
+      };
+      window.seedPublicWork=()=>{
+        work=[0,1].map(i=>({id:"public"+i,account:"site"+i,handle:"https://example.test/"+i,platform:"web",
+          goal:"对照两个网页的时间范围",state:i?"done":"waiting",updated:Date.now(),activeMs:500,cost:0.01,
+          revision:1,stepCount:2,summary:i?"页面数据已收集":"网页需要核对",reason:"公开网页使用独立浏览环境"}));
+        window.__mockEmit('loop://changed',null);
       };
       window.enqueue=()=>{ job={task:'fixture',handle:'@小鹿的厨房',platform:'xhs',attempted:false,post:window.checked.find(x=>x.browserBinding==="demo-web")} };
     }""")
@@ -160,28 +159,19 @@ def run(page, base):
         page.keyboard.press("Escape")
         expect(row).to_have_count(0)
     expect(env.locator(".web-card[data-linked=true]")).to_contain_text("12,561")
-    research=env.locator(".ww-research")
-    research.get_by_text("研究公开网页",exact=True).click()
-    research.get_by_label("研究目标").fill("对照两个网页的时间范围")
-    urls=research.get_by_label("公开网址")
-    urls.fill("\n".join("https://example.test/"+str(i) for i in range(9)))
-    expect(research.get_by_role("alert")).to_contain_text("最多 8 页")
-    urls.fill("https://example.test/1\nhttps://example.test/2\nhttps://example.test/1")
-    research.get_by_label("研究网络").select_option("global")
-    start=research.get_by_role("button",name="开始研究 · 2 页")
-    expect(start).to_be_disabled()
-    research.get_by_label("研究网络").select_option("cn")
-    start.click()
-    expect(research.locator(".ww-row")).to_have_count(2)
-    expect(research).to_contain_text("网页需要核对")
-    expect(research).to_contain_text("页面数据已收集")
+    expect(env.get_by_text("研究公开网页",exact=True)).to_have_count(0)
+    expect(env.get_by_label("公开网址")).to_have_count(0)
+    page.evaluate("window.seedPublicWork()")
     page.locator('.rail [title="今天"]').click()
     expect(page.locator(".ww:visible")).to_contain_text("网页需要核对")
     page.get_by_role("button",name="任务与记录",exact=True).click()
     expect(page.locator(".ww:visible")).to_contain_text("网页需要核对")
+    page.get_by_role("button",name="全部任务",exact=True).click()
+    expect(page.locator(".ww:visible")).to_contain_text("页面数据已收集")
     page.locator('.rail [data-management]').click()
     switch("浏览器")
-    expect(research).to_contain_text("页面数据已收集")
+    expect(env.locator(".web-card")).to_have_count(14)
+    expect(env.locator(".ww")).to_have_count(0)
     env.get_by_text("网络设置 · 海外待配置").click()
     expect(env.get_by_text("国内环境",exact=True)).to_be_visible()
     expect(env).to_contain_text("系统 VPN")
@@ -356,20 +346,20 @@ def run(page, base):
     route=ui.get_by_label("@小鹿的厨房发布方式")
     expect(route).to_have_value("auto")
     expect(ui.get_by_text("手机正在接管",exact=True)).to_be_visible()
-    click("检查并发布")
+    click("核对发布")
     expect(ui.locator(".bc-check-row")).to_have_count(5)
     assert any(p["accountIds"]==["a2"] and p.get("browserBinding")=="demo-web" for p in page.evaluate("checked"))
     click("返回修改")
     route.select_option(label="手机")
     page.evaluate("checked.length=0")
-    click("检查并发布")
+    click("核对发布")
     expect(ui.locator(".bc-check-row")).to_have_count(5)
     assert any(p["accountIds"]==["a2"] and not p.get("browserBinding") for p in page.evaluate("checked"))
     click("返回修改")
     page.evaluate("checked.length=0")
     route.select_option(label="国内浏览器")
     expect(ui.get_by_label("独立微博发布方式")).to_be_disabled()
-    click("检查并发布")
+    click("核对发布")
     expect(ui.locator(".bc-check-row")).to_have_count(5)
     posts=page.evaluate("checked")
     assert {(p["accountIds"][0],p.get("browserBinding")) for p in posts if p.get("browserBinding")}=={("a2","demo-web"),("second","second"),("new-web","new-web")},posts
@@ -420,6 +410,7 @@ def run(page, base):
       window.__mockEmit("loop://changed",null)
     }""")
     page.locator('.rail [title="今天"]').click()
+    page.get_by_text("分析已有账号",exact=True).click()
     page.get_by_text("用浏览器添加账号",exact=True).click()
     page.get_by_role("button",name="微博浏览器",exact=True).click()
     row.get_by_text("确认添加浏览器账号").click()

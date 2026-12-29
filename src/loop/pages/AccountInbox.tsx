@@ -42,7 +42,7 @@ export function CopyDraft({ctx,c,d}:{ctx:Ctx;c?:Content;d?:DraftView}){
 
 export function AccountInbox({ctx,detail,content=false}:{ctx:Ctx;detail:AccountDetail;content?:boolean}){
   const id=detail.account!.id;
-  const [open,toggle]=useViewState("inbox."+id,false);
+  const [open,toggle]=useViewState("inbox."+id,ctx.nav.focus==="account-inbox");
   const asks=content?[]:ctx.today?.asks.filter(a=>a.accountId===id)??[];
   const drafts=content?reviews(ctx,id):ctx.today?.drafts.filter(d=>d.accountId===id)??[];
   const count=asks.length+drafts.length;
@@ -56,7 +56,7 @@ export function AccountInbox({ctx,detail,content=false}:{ctx:Ctx;detail:AccountD
   return <>
     {!content&&<button className="plain callout" aria-expanded={open} onClick={()=>toggle(!open)}>{count} 件事待处理 · {open?"收起":"展开"}</button>}
     {content&&focused?.startsWith("draft-")&&!drafts.some(d=>"draft-"+d.id===focused)&&<p role="status">这份稿件已处理或移除。</p>}
-    {(content?count>0:open)&&<section className="card inbox account-work reply-flow account-review">
+    {(content?count>0:open)&&<section id={content?undefined:"account-inbox"} tabIndex={-1} className="card inbox account-work reply-flow account-review">
       <div className="work-head"><b>{content?"待审核":"本账号待办"} · {count}</b>
         {!content&&<button className="plain" onClick={()=>ctx.go({page:"today",focus:"todo-"+id})}>查看全部账号待办</button>}</div>
       {asks.map(a=><div key={a.id} data-row={a.id} tabIndex={-1}>{card(a.id)??<AskRow ctx={ctx} ask={a}/>}</div>)}

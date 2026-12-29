@@ -42,7 +42,7 @@
 .ops-space .kv span { color: var(--fg3); }
 .ops-space .kv b { font-weight: 500; }
 
-.ops-space { display:flex; flex-direction:column; height:100%; padding-bottom:var(--page-bottom); text-align:left; font-variant-numeric:tabular-nums; }
+.ops-space { display:flex; flex-direction:column; height:100%; max-width:var(--workspace-overview); padding-bottom:var(--page-bottom); text-align:left; font-variant-numeric:tabular-nums; }
 .ops-body { margin-top:var(--space-body-gap); min-height:0; overflow:auto; }
 .ops-web { margin-bottom:var(--content-gap); font-size:var(--text-sm) }
 .ops-web header,.ops-web strong,.ops-web button>div { display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap }
@@ -127,11 +127,11 @@
 .ops-lens-tabs button,.ops-group-filter button { padding:5px 11px; min-height:var(--control-height-sm); border-radius:var(--radius-control-sm); border:1px solid transparent; color:var(--fg2); background:transparent; }
 .ops-lens-tabs button.on,.ops-group-filter button.on,.ops-lens-tabs button:hover,.ops-group-filter button:hover { color:var(--fg); background:var(--panel2); border-color:var(--line); }
 .ops-compare-table { overflow-x:auto; }
-.ops-compare-row { min-width:690px; grid-template-columns:1.5fr .7fr .8fr .8fr 1.2fr .95fr .65fr; text-align:left; }
+.ops-compare-row { min-width:835px; grid-template-columns:1.6fr .65fr .86fr .78fr .86fr .84fr 1fr .7fr; text-align:left; }
 .ops-compare-group .dim { font-size:var(--text-sm); }
 .ops-score > i,.ops-score > i i { display:block; height:4px; background:var(--panel3); border-radius:5px; }
 .ops-score > i { margin-top:4px; width:90%; }
-.ops-score > i i { background:var(--orange); }
+.ops-score > i i { background:var(--blue); }
 .ops-monitoring { padding-block:0; }
 .ops-monitor-card { padding-block:var(--space-4); }
 .ops-monitor-card + .ops-monitor-card { border-top:1px solid var(--line); }
@@ -222,3 +222,11 @@
 @container (max-width: 1060px) {
   .ops-audience-head { column-gap:var(--space-4); flex-wrap:wrap; row-gap:var(--space-2); }
 }
+
+.ops-observation{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-top:12px;line-height:1.6}
+.ops-observation button,.ops-compare-row button[aria-pressed=true]{color:var(--blue)}
+.ops-compare-row button[aria-pressed]{white-space:nowrap}
+
+.ops-evidence{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;background:var(--panel2);border-radius:8px;padding:12px;line-height:1.6}
+.ops-evidence span{flex:1 1 300px;overflow-wrap:anywhere}
+.ops-evidence small{flex-basis:100%}

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>开启语音输入或免手动聆听时，Loop 使用麦克风听取你的指令。</string>
+  <string>在录制空间开启电脑麦克风时录入讲解，也用于语音输入和免手动聆听。</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Loop 使用系统语音识别将你的语音转成对话草稿或免手动指令。</string>
   <key>NSLocalNetworkUsageDescription</key>

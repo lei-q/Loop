@@ -20,6 +20,10 @@ pub struct ThreadView {
     pub title: String,
     pub sub: String,
     pub plan_status: Option<String>,
+    pub task_status: Option<String>,
+    pub pinned: bool,
+    pub archived: bool,
+    pub reply_status: Option<String>,
     pub last_message_id: Option<String>,
     pub created_at: i64,
     pub last_at: i64,
@@ -102,18 +106,43 @@ pub fn loop_refs(
 
 pub fn threads(store: &Store) -> Result<Vec<ThreadView>> {
     let c = store.conn();
+    // Summarize all threads in one read. A request for input or a live task
+    // takes precedence over the most recent completed attempt.
     let mut st = c.prepare(
-        "SELECT t.id, t.title, t.refs, t.created_at, t.project_id,
+        "WITH tasks(tid, status, at) AS (
+           SELECT thread_id,
+             CASE WHEN status='asking' AND mode='sma' AND question IS NULL THEN 'queued' ELSE status END,
+             coalesce(ended_at,created_at) FROM errand
+           UNION ALL SELECT thread_id,status,coalesce(ended_at,created_at) FROM computer_task
+           UNION ALL SELECT thread_id,status,coalesce(ended_at,started_at,planned_at,0)
+             FROM run WHERE thread_id IS NOT NULL
+           UNION ALL SELECT thread,state,updated FROM web_work WHERE thread IS NOT NULL
+           UNION ALL SELECT thread_id,
+             CASE WHEN max(status='doing') THEN 'running'
+                  WHEN max(status='failed') THEN 'failed'
+                  WHEN max(status='todo') THEN 'pending' ELSE 'done' END,
+             max(updated_at) FROM plan_step GROUP BY thread_id
+             HAVING max(status IN ('doing','done','failed'))
+         ), ranked AS (
+           SELECT tid,status,row_number() OVER (PARTITION BY tid ORDER BY
+             CASE WHEN status IN ('asking','need_you','waiting','held','paused') THEN 2
+                  WHEN status IN ('queued','running','yielded') THEN 1 ELSE 0 END DESC,
+             at DESC, (status='failed') DESC) AS position FROM tasks
+         )
+         SELECT t.id, t.title, t.refs, t.created_at, t.project_id,
            coalesce(m.at,t.created_at) AS last_at, coalesce(m.text,''), m.id,
            CASE WHEN m.role='loop' AND json_valid(m.refs) THEN
              CASE WHEN coalesce(json_extract(m.refs,'$.kind'),json_extract(m.refs,'$.action.kind')) IN ('assign','plan') THEN
                CASE WHEN coalesce(json_extract(m.refs,'$.cancelled'),json_extract(m.refs,'$.action.cancelled'))=1 THEN '已取消计划'
                     WHEN coalesce(json_extract(m.refs,'$.done'),json_extract(m.refs,'$.action.done'))=1 THEN '计划已提交' ELSE '计划待核对' END
              END
-           END, t.memory_account
+           END, t.memory_account, t.pinned, t.archived, ranked.status,
+           CASE WHEN m.role='loop' AND json_valid(m.refs)
+             THEN coalesce(json_extract(m.refs,'$.replyStatus'),'replied') END
          FROM thread t LEFT JOIN message m ON m.rowid=(
            SELECT rowid FROM message WHERE thread_id=t.id ORDER BY at DESC, rowid DESC LIMIT 1
-         ) ORDER BY last_at DESC, t.rowid DESC",
+         ) LEFT JOIN ranked ON ranked.tid=t.id AND ranked.position=1
+         ORDER BY last_at DESC, t.rowid DESC",
     )?;
     let rows = st.query_map([], |r| {
         let last: String = r.get(6)?;
@@ -127,6 +156,10 @@ pub fn threads(store: &Store) -> Result<Vec<ThreadView>> {
             last_message_id: r.get(7)?,
             plan_status: r.get(8)?,
             memory_account: r.get(9)?,
+            pinned: r.get(10)?,
+            archived: r.get(11)?,
+            task_status: r.get(12)?,
+            reply_status: r.get(13)?,
             sub: last.chars().take(24).collect(),
         })
     })?;
@@ -426,6 +459,17 @@ pub fn delete_project(store: &Store, id: &str) -> Result<()> {
     store
         .conn()
         .execute("DELETE FROM chat_project WHERE id=?1", params![id])?;
+    Ok(())
+}
+
+pub fn set_thread_flag(store: &Store, thread_id: &str, flag: &str, value: bool) -> Result<()> {
+    let sql = match flag {
+        "pinned" => "UPDATE thread SET pinned=?2 WHERE id=?1",
+        "archived" => "UPDATE thread SET archived=?2 WHERE id=?1",
+        _ => anyhow::bail!("未知的话题操作"),
+    };
+    let changed = store.conn().execute(sql, params![thread_id, value])?;
+    anyhow::ensure!(changed == 1, "话题已移除，请重新选择");
     Ok(())
 }
 
@@ -1600,6 +1644,62 @@ pub fn context(store: &Store) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filing_keeps_history_project_and_task_outcome() -> Result<()> {
+        let s = Store::memory()?;
+        let project = create_project(&s, "项目", "")?;
+        let id = new_thread_in_project(&s, "话题", &[], Some(&project))?;
+        add_message(&s, &id, "user", "原文", &Value::Null)?;
+        let before = threads(&s)?.remove(0);
+        assert!(!before.pinned && !before.archived && before.task_status.is_none());
+        set_thread_flag(&s, &id, "pinned", true)?;
+        set_thread_flag(&s, &id, "archived", true)?;
+        s.conn().execute(
+            "INSERT INTO computer_task(id,thread_id,goal,workdir,status,created_at)
+             VALUES ('task',?1,'整理','','running',1),('other',?1,'读取','','done',2)",
+            [&id],
+        )?;
+        let archived = threads(&s)?.remove(0);
+        assert!(archived.archived && archived.pinned);
+        assert_eq!(archived.task_status.as_deref(), Some("running"));
+        s.conn().execute(
+            "UPDATE computer_task SET status='failed',ended_at=3 WHERE id='task'",
+            [],
+        )?;
+        set_thread_flag(&s, &id, "archived", false)?;
+        let restored = threads(&s)?.remove(0);
+        assert!(restored.pinned && !restored.archived);
+        assert_eq!(restored.task_status.as_deref(), Some("failed"));
+        assert_eq!(restored.project_id, Some(project));
+        assert_eq!(restored.last_at, before.last_at);
+        assert_eq!(messages(&s, &id)?[0].text, "原文");
+        set_thread_flag(&s, &id, "pinned", false)?;
+        assert!(!threads(&s)?[0].pinned);
+        assert!(set_thread_flag(&s, "missing", "archived", true).is_err());
+        assert!(set_thread_flag(&s, &id, "title", true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn thread_list_distinguishes_replies_and_plan_progress() -> Result<()> {
+        let s = Store::memory()?;
+        let id = new_thread(&s, "步骤", &[])?;
+        add_message(&s, &id, "loop", "回复", &Value::Null)?;
+        assert_eq!(threads(&s)?[0].reply_status.as_deref(), Some("replied"));
+        let refs = json!({"action":null, "replyStatus":"failed"});
+        add_message(&s, &id, "loop", "未收到结果", &refs)?;
+        assert_eq!(threads(&s)?[0].reply_status.as_deref(), Some("failed"));
+        s.conn().execute(
+            "INSERT INTO plan_step(thread_id,seq,text,status,updated_at)
+             VALUES (?1,1,'打开','done',1),(?1,2,'整理','doing',2)",
+            [&id],
+        )?;
+        assert_eq!(threads(&s)?[0].task_status.as_deref(), Some("running"));
+        s.conn().execute("UPDATE plan_step SET status='done' WHERE seq=2", [])?;
+        assert_eq!(threads(&s)?[0].task_status.as_deref(), Some("done"));
+        Ok(())
+    }
 
     #[test]
     fn deleting_project_keeps_threads_and_messages() -> Result<()> {

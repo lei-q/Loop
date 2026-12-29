@@ -1,6 +1,6 @@
 # SMA 流程集成方案（sma_autoui）
 
-> 当前集成以 [共享注册表](../sma-mcp/plugin/sma_script_specs.json) 为准。上游 86 个业务脚本中，Threads 登录和 Everleagues 注册充值由人工处理。其余 84 个脚本随包分发。小红书文字卡片、关键词养号、点赞养号复用上游脚本，分别绑定参数、授权和回执。历史真机验收见下文。
+> 当前集成以 [共享注册表](../sma-mcp/plugin/sma_script_specs.json) 为准。上游 86 个业务脚本中，Threads 登录和 Everleagues 注册充值由人工处理。其余 84 个脚本随包分发。小红书文字卡片及小红书、抖音的关键词养号与点赞养号复用上游脚本，分别绑定参数、授权和回执。历史真机验收见下文。
 > 组件来源：<https://gitee.com/callfans/sma_autoui>（本地 `~/PycharmProjects/sma_autoui`，wheel `dist/sma_autoui-1.5.0-py3-none-any.whl`，脚本在 `script/`）。
 
 ## 更新时同步技能
@@ -143,6 +143,9 @@ Loop 启动 SMA 时，通过本机网关把「SMA 文本与分析」「SMA 视�
 |---|---|---|
 | `xhs/base/xhs_ces_nurturing` | `run_seconds` 为 10–1800 的整数。限时浏览推荐流，不接受关键词、互动概率或采集参数 | 「用 SMA 在 @我的小红书账号 上纯浏览 60 秒」 |
 | `xhs/base/xhs_keyword_nurturing` | 已登记的关键词养号入口，共用 `xhs/base/xhs_ces_nurturing.py`。除 `search_keywords`、`run_seconds` 外，还保留脚本登记的互动概率、评分、热门内容、AI Agent 和关注页参数 | 「用 SMA 搜索 AI 工具并按脚本参数养号」 |
+| `douyin/douyin_nurturing` | 推荐页纯浏览，只传 10–1800 秒的 run_seconds | 「抖音刷十分钟，不互动」 |
+| `douyin/douyin_keyword_nurturing` | 复用限时浏览脚本，必填 run_seconds 和逐行 search_keywords，search_action_prob 默认 50，关闭所有互动 | 「搜潮玩养号十分钟」 |
+| `douyin/douyin_like_nurturing` | 同一脚本，需点赞授权，关键词可选，like_action_prob 默认 10。collect_action_prob 实为关注，强制关闭。回执记录提交搜索、浏览轮数和双击次数 | 「抖音养号十分钟，允许随机点赞」 |
 | `douyin/douyin_comment` | `target_url_list` 只接受一个规范视频链接或短链接，`comment_list` 为一条不超过 200 字的原文。固定先点赞后评论 | 指定绑定的抖音账号、作品链接、点赞授权和评论原文；核对后再确认 |
 
 - [对话工具](../agent/skills/loop-tools.ts)：P2 命中时不必说出 SMA 或脚本名。禁止从自动唤醒和不可信内容发起，抖音仍检查用户是否明确允许点赞和评论。

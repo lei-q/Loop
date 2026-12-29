@@ -175,7 +175,7 @@ function PlatformFilter({
 }
 
 function Pin({
-  video,
+  discussed, video,
   item,
   platformIcon,
   selected,
@@ -183,6 +183,7 @@ function Pin({
   detail,
   like,
 }: {
+  discussed?:number;
   video?: string;
   item: Idea;
   platformIcon: NonNullable<SpaceProps["creative"]>["platformIcon"];
@@ -216,6 +217,7 @@ function Pin({
           ) : (
             item.note && (title || !item.cover) && item.links.length > 0 && <small>{title || item.links[0]}</small>
           )}
+          {!!discussed && <small>本次会话 · 已关联 {discussed} 个话题</small>}
           {video && <small className="video-caption">{video}</small>}
           {item.pendingCover && <small>正在读取原帖封面…</small>}
           <span className="idea-meta">
@@ -263,6 +265,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
   if (!api) throw Error("当前宿主不支持创意收录");
   const [items, setItems] = useState<Idea[]>([]);
   const [ready, setReady] = useState(false);
+  const [readerRetry, setReaderRetry] = useState(0);
   const [query, setQuery] = useViewState("query", "");
   const [sourceFilter, setSource] = useViewState("platform", "");
   const [favorite, setFavorite] = useViewState("favorite", tab === "favorites");
@@ -328,8 +331,8 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
           setReady(true);
           if (api.readerId) {
             const item = rows.find((i) => i.id === api.readerId);
-            if (!item) {
-              setError("这条创意已移除");
+            if (!item?.links.length) {
+              setError(item ? "这条创意已没有可读链接" : "这条创意已移除");
               return;
             }
             open(item);
@@ -343,7 +346,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
     return () => {
       ++request.current;
     };
-  }, [revision]);
+  }, [revision, readerRetry]);
   const reset = () => {
     setQuery("");
     setFavorite(false);
@@ -401,7 +404,12 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
   return (
     <div className="page space-layout ideas">
       {api.readerId ? (
-        <p>{error || "正在打开创意…"}</p>
+        !reading && <div className="reader-state">
+          {api.readerBar?.(<span className="reading-brand">创意阅读</span>)}
+          <p role={error ? "alert" : "status"}>{error || "正在打开创意…"}
+            {error && <button className="btn sm" onClick={() => { setError(""); setReaderRetry(n => n + 1); }}>重试</button>}
+          </p>
+        </div>
       ) : (
         <>
           <header className="space-header idea-tools">
@@ -473,6 +481,7 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
                 <Pin
                   key={i.id}
                   item={i}
+                  discussed={api.related?.(i).length}
                   video={videos.label(i.id)}
                   platformIcon={api.platformIcon}
                   selected={selected.includes(i.id)}
@@ -529,9 +538,9 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
                 全屏
               </button>
             )}
-            <button className="btn gh" aria-label="关闭" onClick={close}>
+            {!api.readerBar && <button className="btn gh" aria-label="关闭" onClick={close}>
               <Icon name="close" />
-            </button>
+            </button>}
           </Reader>
         ) : (
           <header>
@@ -605,12 +614,13 @@ export default function Creative({ creative: api, revision, toast, tab }: SpaceP
               )}
             </>
           )}
+          {editing && api.related?.(editing).map((link,i)=><button className="idea-url" key={i} onClick={()=>{close();link.open()}}>回到{link.title} ↗</button>)}
           {!reading && <div className="idea-actions">
             <button className="btn sm" onClick={()=>videos.open(editing ? [editing] : [])}>{editing ? videos.label(editing.id) ? "查看视频分析" : "关联视频" : "添加本地视频"}</button>
           </div>}
           <textarea
             aria-label={editing ? "我的想法" : "链接和描述"}
-            placeholder={editing ? "写下你觉得有趣的地方…" : "粘贴帖子链接，写下你觉得有趣的地方…"}
+            placeholder={editing ? "哪一点值得借鉴？记录开场、镜头或读者的问题…" : "粘贴帖子链接，写下你觉得有趣的地方…"}
             rows={editing ? 2 : 5}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}

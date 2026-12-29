@@ -1,5 +1,5 @@
-// The panel includes the header and controls. The screen inside it uses the
-// actual stream dimensions, which can change independently on rotation.
+// Bootstrap dimensions before the first layout measurement. The live window
+// follows the picture and measured controls (desktop/layout.ts, fitPhone).
 const ratio = 2 / 5;
 export const edges = ["n", "s", "e", "w", "ne", "nw", "se", "sw"] as const;
 export type Edge = typeof edges[number];

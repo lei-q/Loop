@@ -144,7 +144,7 @@ def run(page, url):
     click("保存微调", bc)
 
     def preflight():
-        click("检查并发布 · 2", bc)
+        click("核对发布 · 2", bc)
         expect(bc.locator(".bc-check-row")).to_have_count(2)
         copies = page.evaluate("window.checkedCopies.splice(0)")
         click("返回修改", bc)

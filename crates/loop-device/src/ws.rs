@@ -83,6 +83,18 @@ async fn handle(
     if let Some(serial) = path.strip_prefix("/video/") {
         let serial = urlencoding::decode(serial)?.into_owned();
         video(ws, mgr, serial, preview).await
+    } else if let Some((kind, serial)) = path
+        .strip_prefix("/record/")
+        .and_then(|p| p.split_once('/'))
+    {
+        use crate::capture::Source;
+        let source = match kind {
+            "front" => Source::Front,
+            "back" => Source::Back,
+            "mic" => Source::Mic,
+            _ => return Ok(()),
+        };
+        crate::capture::serve(ws, mgr, urlencoding::decode(serial)?.into_owned(), source).await
     } else if path == "/control" {
         control_loop(ws, mgr).await
     } else {

@@ -3,6 +3,7 @@
 .daily .roster input {width:100%;margin-bottom:8px}
 .loop .page.daily {
   height:100%;
+  max-width:var(--workspace-overview);
   display:grid;
   grid-template: auto minmax(0,1fr) / minmax(0,1fr);
   padding-block:var(--page-top) var(--page-bottom);

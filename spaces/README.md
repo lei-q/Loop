@@ -61,6 +61,7 @@ export default function TeamDemo({ accounts = [], addAccount }: SpaceProps) {
 | `skills` | `list()` 获取空间流程，`run()` 启动一次执行 |
 | `tasks` | `create()` 打开宿主的任务编辑器 |
 | `navigation` | `account()` 打开账号页，`previewPhone()` 查看手机 |
+| `recording` | [录制空间](../doc/RECORDING.md)使用的本机手机采集、悬浮控制和视频保存 |
 
 
 `accounts` 注入只读账号摘要和 `addAccount()`。唯一标识用 `id`，不是显示名；同一手机、不同平台允许同名。`blocked` 非空的账号不可投递。预置目录在 `src/loop/platforms.json`，其他应用以 `app:<Android 包名>` 绑定。绑定不等于登录校验或平台官方授权。

@@ -5,7 +5,7 @@ description: 小红书图文、视频、文字卡片、浏览和运营数据的�
 
 检索 platform=xhs。仅发布正文时核实用户是否接受「写文字」生成卡片。图文与视频按用户附件类型选 media=image 或 video。run_sma 的 params 传 title、body、files（按顺序的附件名数组）。文本发布省略 files。后台相册由 Loop 创建，禁止填本地路径或自行选择相册。
 
-只浏览首页时用 browse，run_seconds 必须是 10 至 1800 的整数，例如一分钟传 60。缺少时长先问。首页、关键词和点赞三个入口复用同一底层脚本。关键词浏览核对 search_keywords、run_seconds 和 search_action_prob。设为 100 仍会穿插刷列表。only_follow_page 开启后不会执行关键词搜索，关注页不代表关注作者。点赞和收藏分别核对授权，只浏览时互动概率全部设 0。用户要求关注、指定顺序或精确次数时重新核对动作实现和回执证据。
+只浏览首页时用 browse，run_seconds 必须是 10 至 1800 的整数，例如一分钟传 60。缺少时长先问。首页、关键词和点赞三个入口复用同一底层脚本。关键词浏览核对 search_keywords、run_seconds 和 search_action_prob。设为 100 仍会穿插刷列表。only_follow_page 开启后不会执行关键词搜索，关注页不代表关注作者。只浏览时互动概率全部设 0。明确允许点赞时选 xhs/base/xhs_like_nurturing，可同时传关键词，默认点赞概率 15%。不启用收藏或关注。score_threshold 是 CES 评分阈值。用户限定相关性、最低赞数或精确次数时，说明缺口，不得替换为随机点赞。用户要求关注、指定顺序或精确次数时重新核对动作实现和回执证据。
 
 重复纯浏览通过 xhs.warmup 的计划卡核对每次秒数与节奏。草稿或排期用 publish_post 保存后由用户审核。运营数据用 xhs.read_stats，notes 在 1 到 50 之间；回执只反映本次成功采集的指标。
 

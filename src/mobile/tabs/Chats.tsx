@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ago, type PhoneTask, loop, onErrand, type MessageView, type ThreadView } from "../../loop/api";
 import { ask, clearError, pendingIn, reload, select, setDraft, TODAY, useChat } from "../../loop/pages/chatStore";
 import { singleQuestion } from "../../loop/phoneDecision";
+import { states, threadOrder, threadState } from "../../loop/pages/threadList";
+import type { ThreadFlag } from "../../loop/api";
 import { ChatWork } from "../../loop/ui/ChatWork";
 import { Markdown } from "../../loop/ui/Markdown";
 import { DynamicWidget } from "../../loop/ui/DynamicWidget";
@@ -34,6 +36,8 @@ export function Chats({ ctx }: { ctx: MCtx }) {
   const chat = useChat();
   const live = useLive();
   const [threads, setThreads] = useState<ThreadView[] | null>(null);
+  const [archived, setArchived] = useState(false);
+  const [filing, setFiling] = useState(false);
   const [errands, setErrands] = useState<PhoneTask[]>([]);
   const [composing, setComposing] = useState(false);
   const end = useRef<HTMLDivElement>(null);
@@ -76,25 +80,48 @@ export function Chats({ ctx }: { ctx: MCtx }) {
   const back = () => { setComposing(false); select(TODAY); loadThreads(); };
 
   if (!showing) {
+    const visible = threads?.filter(t => !!t.archived === archived).sort(threadOrder);
     return (
       <div className="m-page">
-        <div className="m-row"><h3 className="m-h" style={{ margin: 0 }}>对话</h3><button className="m-btn pri" disabled={ctx.offline} onClick={() => setComposing(true)}>新对话</button></div>
+        <div className="m-row"><h3 className="m-h" style={{ margin: 0 }}>{archived ? "已归档" : "对话"}</h3>
+          <button className="m-link" onClick={() => setArchived(!archived)}>{archived ? "返回对话" : "已归档"}</button>
+          <button className="m-btn pri" disabled={ctx.offline} onClick={() => { setArchived(false); setComposing(true); }}>新对话</button></div>
         {!threads && <div className="m-center dim">…</div>}
-        {threads && threads.length === 0 && <div className="m-card dim" style={{ marginTop: 12 }}>还没有对话</div>}
-        {threads?.map((t) => (
+        {visible?.length === 0 && <div className="m-card dim" style={{ marginTop: 12 }}>{archived ? "暂无已归档对话" : "还没有对话"}</div>}
+        {visible?.map(t => {
+          const status = threadState(t, !!live[t.id] || pendingIn(t.id).length > 0, t.planStatus === "计划待核对");
+          return (
           <button key={t.id} className="m-card m-tap" style={{ marginTop: 10 }} onClick={() => select(t.id)}>
-            <div className="m-title">{t.title}{chat.unread.includes(t.id) && <span className="m-dot" aria-label="有新回答" />}{live[t.id] && <span className="m-note up"> · 正在回答</span>}</div>
+            <div className="m-title">{t.pinned && !archived && "置顶 · "}{t.title}{chat.unread.includes(t.id) && <span className="m-dot" aria-label="有新回答" />}
+              {status && <span className="m-note"> · {states[status][0]}</span>}</div>
             <div className="m-note dim">{t.sub} · {ago(t.lastAt)}</div>
           </button>
-        ))}
+          );
+        })}
       </div>
     );
   }
 
-  const title = inThread ? threads?.find((t) => t.id === sel)?.title ?? "对话" : "新对话";
+  const current = threads?.find(t => t.id === sel);
+  const title = inThread ? current?.title ?? "对话" : "新对话";
+  const changeFlag = async (flag: ThreadFlag) => {
+    if (filing || !current) return;
+    setFiling(true);
+    try {
+      await loop.threadFlag(current.id, flag, !current[flag]);
+      setThreads(rows => rows?.map(t => t.id === current.id ? { ...t, [flag]: !current[flag] } : t) ?? null);
+      if (flag === "archived") setArchived(!current.archived);
+    } catch (e) { ctx.toast(words(e), true); }
+    finally { setFiling(false); }
+  };
   return (
     <div className="m-chat">
-      <div className="m-chat-head"><button className="m-link" onClick={back}>‹ 对话</button><span className="m-title">{title}</span></div>
+      <div className="m-chat-head">
+        <button className="m-link" onClick={back}>‹ 对话</button>
+        <span className="m-title">{title}</span>
+        {current && !current.archived && <button className="m-link" disabled={filing || ctx.offline} onClick={()=>changeFlag("pinned")}>{current.pinned ? "取消置顶" : "置顶"}</button>}
+        {current && <button className="m-link" disabled={filing || ctx.offline} onClick={()=>changeFlag("archived")}>{current.archived ? "取消归档" : "归档"}</button>}
+      </div>
       <ChatWork refresh={ctx.bump} toast={ctx.toast} back={()=>ctx.pick("today")} disabled={ctx.offline}/>
       <div className="m-chat-body">
         {chat.context&&<details><summary>{chat.context.title}</summary><p style={{whiteSpace:"pre-line"}}>{chat.context.evidence}</p></details>}

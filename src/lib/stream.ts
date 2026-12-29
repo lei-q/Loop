@@ -12,6 +12,7 @@ export interface StreamMeta {
 }
 
 export interface StreamCallbacks {
+  onOrientation?: (degrees: number) => void;
   onMeta?: (m: StreamMeta) => void;
   onError?: (msg: string) => void;
   onEnded?: () => void;
@@ -37,14 +38,15 @@ export class DeviceStream {
   private retry?: ReturnType<typeof setTimeout>;
   private hardware = true;
 
-  constructor(private serial: string, private preview: boolean, private cb: StreamCallbacks) {
+  constructor(private serial: string, private preview: boolean, private cb: StreamCallbacks,
+    private camera?: "front" | "back") {
     void this.open();
   }
 
   private async open() {
     const generation = ++this.generation;
     try {
-      const url = await wsUrl('/video/' + encodeURIComponent(this.serial));
+      const url = await wsUrl((this.camera ? '/record/' + this.camera + '/' : '/video/') + encodeURIComponent(this.serial));
       if (this.closed || generation !== this.generation) return;
       const initial = this.preview;
       const ws = new WebSocket(url + (initial ? '&preview=1' : ''));
@@ -66,12 +68,13 @@ export class DeviceStream {
         this.scheduleRetry();
       };
     } catch {
+      if (this.camera && !this.closed) this.cb.onError?.("手机摄像头连接失败");
       if (generation === this.generation) this.scheduleRetry();
     }
   }
 
   private scheduleRetry() {
-    if (this.closed) return;
+    if (this.closed || this.camera) return;
     const wait = Math.min(8000, 1000 * 2 ** this.retries++);
     this.retry = setTimeout(() => void this.open(), wait);
   }
@@ -117,6 +120,7 @@ export class DeviceStream {
   private onText(s: string) {
     const m = JSON.parse(s);
     if (m.type === "meta") this.cb.onMeta?.(m.info);
+    else if (m.type === "orientation" && this.camera && [0,90,180,270].includes(m.degrees)) this.cb.onOrientation?.(m.degrees);
     else if (m.type === "error") this.cb.onError?.(m.message);
     else if (m.type === "lagged") {
       this.waitKey = true;

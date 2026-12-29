@@ -29,7 +29,8 @@ loop-core.workspace = true
 loop-protocol.workspace = true
 loop-e2e.workspace = true
 loop-rtc.workspace = true
-tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset"] }
+# Separate local window controls from the account center's external webview.
+tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset", "unstable"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2.8.4"
 serde.workspace = true

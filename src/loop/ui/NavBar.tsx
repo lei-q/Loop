@@ -128,8 +128,10 @@ export function useTypeToPhone(serial: string | undefined, active: boolean) {
  * Toolbar + typing for a taken-over phone. Cloud phones type through their SDK's own IME box
  * (hover the screen and type); scrcpy phones through `useTypeToPhone`.
  */
-export function TakeoverControls({ serial, cloud, autoType = true }: { serial: string; cloud?: string | null; autoType?: boolean }) {
+export function TakeoverControls({ serial, cloud, autoType = true, suspended = false }: {
+  serial: string; cloud?: string | null; autoType?: boolean; suspended?: boolean;
+}) {
   const [typing, setTyping] = useState(autoType);
-  useTypeToPhone(cloud ? undefined : serial, typing);
+  useTypeToPhone(cloud ? undefined : serial, typing && !suspended);
   return <NavBar target={{ serial, cloud }} typing={typing} setTyping={setTyping} />;
 }

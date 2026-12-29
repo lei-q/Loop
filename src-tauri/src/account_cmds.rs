@@ -150,7 +150,7 @@ fn state_after(app: &AppHandle) {
 /// 登录 in an in-app window showing the account center's own page (when the form can't do it:
 /// a required action, a captcha). Never the external browser.
 #[tauri::command]
-pub fn loop_login_window(
+pub async fn loop_login_window(
     app: AppHandle,
     state: State<'_, AppState>,
     hint: Option<String>,
@@ -159,53 +159,50 @@ pub fn loop_login_window(
 }
 
 fn open_window(app: &AppHandle, account: &Arc<Account>, hint: Option<&str>) -> anyhow::Result<()> {
-    if let Some(w) = app.get_webview_window("login") {
-        let _ = w.close();
+    if let Some(w) = app.get_window("login") {
+        w.unminimize()?;
+        w.set_focus()?;
+        return Ok(());
     }
     let p = account.begin(hint);
     let redirect = account.config().redirect;
     let (state, verifier) = (p.state.clone(), p.verifier.clone());
     let (acc, app2) = (account.clone(), app.clone());
     let url: tauri::Url = p.url.parse()?;
-    let mut b = tauri::WebviewWindowBuilder::new(app, "login", tauri::WebviewUrl::External(url))
-        .title("登录 Loop 账号")
-        .inner_size(460.0, 680.0)
-        .resizable(false)
-        .center()
-        .on_navigation(move |u| {
-            let s = u.as_str();
-            if !s.starts_with(&redirect) {
-                return true;
+    let window = crate::window_frame::build_login(app, url, move |u| {
+        let s = u.as_str();
+        if !s.starts_with(&redirect) {
+            return true;
+        }
+        // The redirect carries the code: finish here, don't load it.
+        let (acc, app, s, state, verifier) = (
+            acc.clone(),
+            app2.clone(),
+            s.to_string(),
+            state.clone(),
+            verifier.clone(),
+        );
+        tauri::async_runtime::spawn(async move {
+            let res = match crate::account::code_from_redirect(&s, &state) {
+                Ok(code) => acc.finish(&code, &verifier).await,
+                Err(err) => Err(err),
+            };
+            if let Some(w) = app.get_window("login") {
+                let _ = w.close();
             }
-            // The redirect carries the code: finish here, don't load it.
-            let (acc, app, s, state, verifier) = (
-                acc.clone(),
-                app2.clone(),
-                s.to_string(),
-                state.clone(),
-                verifier.clone(),
-            );
-            tauri::async_runtime::spawn(async move {
-                let res = match crate::account::code_from_redirect(&s, &state) {
-                    Ok(code) => acc.finish(&code, &verifier).await,
-                    Err(err) => Err(err),
-                };
-                if let Some(w) = app.get_webview_window("login") {
-                    let _ = w.close();
+            match res {
+                Ok(()) => state_after(&app),
+                Err(err) => {
+                    let _ = app.emit("loop://account-error", format!("{err}"));
                 }
-                match res {
-                    Ok(()) => state_after(&app),
-                    Err(err) => {
-                        let _ = app.emit("loop://account-error", format!("{err}"));
-                    }
-                }
-            });
-            false
+            }
         });
-    if let Some(main) = app.get_webview_window("main") {
-        b = b.parent(&main)?;
+        false
+    })?;
+    if let Err(err) = window.show().and_then(|_| window.set_focus()) {
+        let _ = window.destroy();
+        return Err(err.into());
     }
-    b.build()?;
     Ok(())
 }
 

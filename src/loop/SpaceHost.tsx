@@ -1,6 +1,7 @@
 import { CycleCard,desktop } from "./ui/CycleCard";
 import { RoutineTable } from "./routines/Panel";
 import { browser } from "./browser";
+import { trackBatch } from "./sounds/useSounds";
 import { planTime, publishLabel } from "./publishTime";
 import React, { lazy, Suspense } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -14,6 +15,7 @@ import { invoke } from "./transport";
 import { conversationBridge } from "./conversationBridge";
 import { useAssets } from "./ui/Files";
 import { readerApi, openReader, cite } from "./creativeBridge";
+import { recordingBridge } from "./recordingBridge";
 
 const entries = import.meta.glob<{ default: React.ComponentType<SpaceProps> }>("../../spaces/*/index.tsx");
 const manifests = import.meta.glob<SpaceManifest>("../../spaces/*/space.json", { eager: true, import: "default" });
@@ -50,6 +52,7 @@ const publish: Omit<NonNullable<SpaceProps["publish"]>, "openThread"> = {
   cancelSchedule: loop.cancelScheduledPost,
   check: loop.checkPost,
   submit: loop.publishPost,
+  trackBatch,
   async status({ threadId, taskId }) {
     const task = (await loop.errands(threadId)).find(t => t.id === taskId);
     if (!task) throw new Error("未找到任务，请在对话中核实");
@@ -80,6 +83,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   const { capabilities } = manifest;
   const props: SpaceProps = { manifest, tab, revision: tick, toast: ctx.toast, refresh: ctx.refresh };
   props.badge = count => ctx.spaceBadge?.(id, count);
+  if (id === "recording" && capabilities.includes("recording")) props.recording = recordingBridge(ctx);
   if (id === "creative" && capabilities.includes("creative")) props.creative = {
     ...readerApi(ctx.toast),
     received:{count:received.length,open:()=>ctx.files("",{mode:"inbox"})},
@@ -87,9 +91,21 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
     cite: (text,images) => cite(ctx.openChat,text,images),
     platformIcon: platformSrc,
     settings: () => ctx.go({page:"settings",tab:"feishu"}),
+    related(item){
+      // chatStore records the association only after a conversation gets a thread.
+      const prefix="loop.topic.creative/";
+      return Object.keys(sessionStorage).flatMap(key=>{
+        if(!key.startsWith(prefix)||!key.slice(prefix.length).split("/").includes(encodeURIComponent(item.id)))return [];
+        const thread=sessionStorage.getItem(key);
+        if(!thread)return [];
+        const work=ctx.today?.cycle?.work.find(w=>w.creationThreadId===thread||w.threadId===thread);
+        const name=work? (work.title||work.topic)+" · "+phase[work.state] : "创意讨论 · "+key.slice(prefix.length).split("/").length+" 条灵感";
+        return [{title:name,open:()=>{select(thread);ctx.openChat()}}];
+      });
+    },
     discuss(items) {
       ctx.openChat({
-        key: "creative." + items.map(i=>i.id).join("."),
+        key: "creative/" + items.map(i=>encodeURIComponent(i.id)).join("/"),
         title: "创意橱窗 · " + items.length + " 条灵感",
         evidence: items.map((i,n)=>[String(n+1)+". "+(i.note || "仅收录链接"),
           ...(i.info?.title ? ["网页摘录 " + JSON.stringify(i.info.title)] : []),
@@ -104,8 +120,8 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
     draftReply: (screen, previous, managed, direction) => invoke("loop_business_draft", { screen, previous, managed, ...direction }),
   };
   if(capabilities.includes("insights"))props.insights={
-    async submit(account,key,kind,title,evidence){await cycle.signal(id,account,key,kind,title,evidence);ctx.refresh()},
-    today:()=>ctx.go({page:"today"}),
+    async submit(account,key,kind,title,evidence){const work=await cycle.signal(id,account,key,kind,title,evidence);ctx.refresh();return {id:work.id,state:work.state}},
+    today:row=>ctx.go({page:"today",focus:row?"desktop-row-"+row:"participate"}),
     scheduleId:ctx.nav.task?.kind==="schedule"?ctx.nav.task.id:undefined,
     verification:id==="broadcast"?ctx.today?.cycle?.work.filter(w=>w.state==="verify").map(w=>({
       taskId:w.taskId,card:<div key={w.id} id={"verify-"+w.id} data-row={w.taskId??w.id}><CycleCard w={w} actions={desktop(ctx)}/></div>
@@ -175,7 +191,25 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
     },
   };
   if (capabilities.includes("calendar")) props.calendar = from => snapshots.calendar(ctx.today, from);
-  if (capabilities.includes("comments")) props.comments = { send: loop.sendDraft, drop: loop.dropDraft };
+  if (capabilities.includes("comments")) {
+    const reviewed = (id:string, source?:import("../../spaces/sdk").LiveComment) => {
+      const draft=ctx.today?.drafts.find(d=>d.id===id && d.kind==="reply");
+      const comment=draft?.context?.comment;
+      if(!draft || !source || source.draftId!==id || source.reply!==draft.text ||
+        source.text!==comment?.text || source.user!==comment?.user || draft.context?.needsSource){
+        throw Error("请在今天核对原评论和最新回复");
+      }
+      return draft;
+    };
+    props.comments={
+      send:(id,text,source)=>{
+        const d=reviewed(id,source);
+        if(text!==undefined&&!text.trim())throw Error("请先填写回复");
+        return loop.sendDraft(d,text??d.text);
+      },
+      drop:(id,source)=>loop.dropDraft(reviewed(id,source))
+    };
+  }
   if (capabilities.includes("skills")) props.skills = { list: () => loop.skills(id), run: loop.runSkillNow };
   if (capabilities.includes("tasks")) props.tasks = { create: ctx.newTask, routines: id==="ops"?<RoutineTable ctx={ctx}/>:undefined };
   if (capabilities.includes("navigation")) props.navigation = {
@@ -233,7 +267,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
     async status(receipt){
       const result=await publish.status(receipt);
       const w=ctx.today?.cycle?.work.find(w=>w.taskId===receipt.taskId);
-      return {...result,detail:w?.verification?"已核实公开 · "+phase[w.state]:result.detail};
+      return {...result,detail:w?.verification?"已核实公开 · "+phase[w.state]:w?.submittedAt?"已提交 · 待核实公开":result.detail};
     },
     async submit(post,fingerprint,origin){
       const jobs=await loop.publishPost(post,fingerprint,origin);

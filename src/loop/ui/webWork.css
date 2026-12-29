@@ -1,8 +1,6 @@
 .ww,.ww-form {min-width:0; max-width:100%; padding:12px; background:var(--panel); border:1px solid var(--line2); border-radius:12px; color:var(--fg);font-size:14px;line-height:1.55;overflow-wrap:anywhere}
 .ww.ww-receipt {background:none;border:0;padding:0;margin:6px 0}
 .ww-form summary {cursor:pointer;font-weight:600}
-.ww-research {display:grid;gap:8px;margin-bottom:16px}
-.ww-form fieldset {min-width:0;border:0;padding:0;margin:0}
 .ww-form textarea {width:100%;resize:vertical;margin:10px 0}
 .ww-form small,.ww small,.ww time {color:var(--fg2);font-size:12px}
 .ww-form small {display:block;margin-bottom:8px}

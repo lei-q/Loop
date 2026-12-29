@@ -281,7 +281,23 @@ pub struct Decision {
     pub suggest_ask: Option<String>,
 }
 
+/// Snapshot seen by the operator. A new draft can reappear under the same ID
+/// after a failed delivery, so claim the exact source they reviewed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedDraft {
+    account_id: String,
+    phone_id: String,
+    text: String,
+    kind: String,
+    context: serde_json::Value,
+    created_at: i64,
+}
+
 struct DraftRow {
+    raw_context: String,
+    created_at: i64,
+    phone_id: String,
     account_id: String,
     kind: String,
     context: serde_json::Value,
@@ -293,10 +309,13 @@ fn draft_row(store: &Store, draft_id: &str) -> Result<DraftRow> {
     store
         .conn()
         .query_row(
-            "SELECT account_id, kind, context, text, commit_id FROM draft WHERE id=?1 AND status='pending'",
+            "SELECT d.account_id, d.kind, d.context, d.text, d.commit_id, d.created_at, a.phone_id FROM draft d JOIN account a ON a.id=d.account_id WHERE d.id=?1 AND d.status='pending'",
             params![draft_id],
             |r| {
                 Ok(DraftRow {
+                    raw_context: r.get(2)?,
+                    created_at: r.get(5)?,
+                    phone_id: r.get(6)?,
                     account_id: r.get(0)?,
                     kind: r.get(1)?,
                     context: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
@@ -306,13 +325,39 @@ fn draft_row(store: &Store, draft_id: &str) -> Result<DraftRow> {
             },
         )
         .optional()?
-        .ok_or_else(|| anyhow::anyhow!("draft {draft_id} not found or already handled"))
+        .ok_or_else(|| anyhow::anyhow!("草稿已处理或移除，请刷新后核对"))
 }
 
 /// 发送 (optionally after editing). Records the example, updates the agree streak and queues
 /// a send run for the job's skill with the confirmed target, so the gateway lets it through.
 pub fn confirm(store: &Store, draft_id: &str, edited: Option<&str>) -> Result<Decision> {
-    let d = draft_row(store, draft_id)?;
+    confirm_reviewed(store, draft_id, edited, None)
+}
+
+fn reviewed_row(store: &Store, id: &str, reviewed: Option<&ReviewedDraft>) -> Result<DraftRow> {
+    let d = draft_row(store, id)?;
+    if let Some(v) = reviewed {
+        // view::drafts adds needsSource to legacy replies without a source.
+        let mut source = v.context.clone();
+        if d.context.get("needsSource").is_none() && source["needsSource"] == true
+            && let Some(o) = source.as_object_mut()
+        {
+            o.remove("needsSource");
+        }
+        anyhow::ensure!(
+            d.text == v.text && d.account_id == v.account_id && d.kind == v.kind
+                && d.context == source && d.created_at == v.created_at && d.phone_id == v.phone_id,
+            "原稿已变化，请核对最新回复"
+        );
+    }
+    Ok(d)
+}
+
+pub fn confirm_reviewed(
+    store: &Store, draft_id: &str, edited: Option<&str>, reviewed: Option<&ReviewedDraft>,
+) -> Result<Decision> {
+    let d = reviewed_row(store, draft_id, reviewed)?;
+    anyhow::ensure!(!reviewed.is_some_and(|v| v.context["needsSource"] == true), "请先核对原评论");
     let final_text = edited
         .map(str::trim)
         .filter(|t| !t.is_empty())
@@ -356,14 +401,17 @@ pub fn confirm(store: &Store, draft_id: &str, edited: Option<&str>) -> Result<De
     // Desktop and mobile can answer the same card concurrently. Claiming the
     // pending draft and queuing exactly one send must commit together.
     let (job_id, skill_id, priority, phone_id) = job.unwrap();
+    anyhow::ensure!(phone_id == d.phone_id, "账号设备已变化，请重新核对");
     let id = new_id("run");
     let send = json!({ "send": { "target": target, "text": final_text, "comment": d.context["comment"], "draftId": draft_id } });
     {
         let mut conn = store.conn();
         let tx = conn.transaction()?;
         anyhow::ensure!(tx.execute(
-            "UPDATE draft SET status=?2, final_text=?3 WHERE id=?1 AND status='pending' AND text=?4",
-            params![draft_id, if changed { "edited" } else { "sent" }, final_text, d.text],
+            "UPDATE draft SET status=?2, final_text=?3 WHERE id=?1 AND status='pending' AND text=?4
+             AND context=?5 AND account_id=?6 AND created_at=?7 AND commit_id IS ?8 AND kind=?9",
+            params![draft_id, if changed { "edited" } else { "sent" }, final_text, d.text,
+                d.raw_context, d.account_id, d.created_at, d.commit_id, d.kind],
         )? == 1, "这份草稿已处理或内容已变化，请重新核对");
         anyhow::ensure!(tx.execute(
             "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, checkpoint)
@@ -398,11 +446,19 @@ pub fn confirm(store: &Store, draft_id: &str, edited: Option<&str>) -> Result<De
 
 /// 不发. A reason becomes a rule for this account.
 pub fn drop_draft(store: &Store, draft_id: &str, reason: Option<&str>) -> Result<Decision> {
-    let d = draft_row(store, draft_id)?;
+    drop_reviewed(store, draft_id, reason, None)
+}
+
+pub fn drop_reviewed(
+    store: &Store, draft_id: &str, reason: Option<&str>, reviewed: Option<&ReviewedDraft>,
+) -> Result<Decision> {
+    let d = reviewed_row(store, draft_id, reviewed)?;
     let reason = reason.map(str::trim).filter(|r| !r.is_empty());
     anyhow::ensure!(store.conn().execute(
-        "UPDATE draft SET status='dropped', drop_reason=?2 WHERE id=?1 AND status='pending'",
-        params![draft_id, reason],
+        "UPDATE draft SET status='dropped', drop_reason=?2 WHERE id=?1 AND status='pending'
+         AND text=?3 AND context=?4 AND account_id=?5 AND created_at=?6 AND commit_id IS ?7 AND kind=?8
+         AND EXISTS (SELECT 1 FROM account WHERE id=?5 AND phone_id=?9)",
+        params![draft_id, reason, d.text, d.raw_context, d.account_id, d.created_at, d.commit_id, d.kind, d.phone_id],
     )? == 1, "这份草稿已处理");
     if let Some(cid) = &d.commit_id {
         store.conn().execute(
@@ -538,6 +594,25 @@ mod tests {
                 params![id, format!("c{id}"), json!({ "comment": { "user": user, "text": text } }).to_string(), reply],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn stale_review_cannot_overwrite_or_dismiss_a_restored_reply() {
+        let s = setup();
+        draft(&s, "d1", "阿花", "在哪里", "原稿");
+        let row = draft_row(&s, "d1").unwrap();
+        let mut seen = ReviewedDraft {
+            account_id: row.account_id, phone_id: row.phone_id, kind: row.kind,
+            text: row.text, context: row.context, created_at: row.created_at,
+        };
+        s.conn().execute("UPDATE draft SET text='新稿' WHERE id='d1'", []).unwrap();
+        assert!(confirm_reviewed(&s, "d1", Some("我的稿"), Some(&seen)).is_err());
+        assert!(drop_reviewed(&s, "d1", None, Some(&seen)).is_err());
+        seen.text = "新稿".into();
+        seen.context["comment"]["user"] = json!("其他人");
+        assert!(confirm_reviewed(&s, "d1", None, Some(&seen)).is_err());
+        seen.context["comment"]["user"] = json!("阿花");
+        confirm_reviewed(&s, "d1", Some("我的稿"), Some(&seen)).unwrap();
     }
 
     #[test]

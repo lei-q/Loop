@@ -487,7 +487,9 @@ const board:Board={plans:[],reviews:[],work:[
  ...(accounts.length ? [
    mockWork("w1","一份酱汁，搭配三种早餐","《周末早午餐》互动为平时的 4.2 倍，近期有读者询问酱汁配方。"),
    {...mockWork("w2",samplePost.brief,"你发起的图文创作"),state:"review",contentId:"c1",draftId:"d3",title:samplePost.title,body:samplePost.body,files:["a.jpg","b.jpg"],suggestedAt:now+H*2},
-   {...mockWork("w3","阳台种植笔记","手机任务已执行，等待平台确认。","shuyu"),state:"verify",submittedAt:now-H},
+   {...mockWork("w3","阳台种植笔记","手机任务已执行，等待平台确认。","shuyu"),state:"verify",submittedAt:now-H,history:[
+      {state:"idea",at:now-3*H,note:"来自作品对比"},{state:"approved",at:now-2*H,note:"审核通过"},
+      {state:"verify",at:now-H,note:"等待核实公开"}]},
  ] : [])]};
 // Match the mock file picker with a landscape cover and a portrait slide.
 function mockPoster(name:string) {
@@ -677,12 +679,25 @@ const handlers: Record<string, (a: any) => any> = {
   remote_status: () => (q0.has("unpaired") ? { paired: false, hostName: null, name: null, selfId: null, status: null } : { paired: true, hostName: "我的 Mac", name: "我的手机", selfId: "me123", status: { state: q0.has("offline") ? "host-offline" : "online" } }),
   remote_pair: async () => { await new Promise((r) => setTimeout(r, 800)); return "我的 Mac"; }, remote_forget: () => null,
   loop_takeover_holders: () => [...mockTaken].map((id) => ({ phoneId: id, client: location.pathname.endsWith("mobile.html") ? { id: "me123", name: "我的手机" } : {id:"desktop",name:"电脑"}, since: Date.now() })), loop_takeover_steal: (a: any) => { mockTaken.add(a.phoneId); return null; },
-  loop_today: () => structuredClone({...today,cycle:board,updatedAt:Date.now(),
+  loop_weekly_review:()=>({since:Date.now()-7*86400000,completed:36,prompted:4,failures:3,replies:11,cost:7.52,
+    repeated:[{accountId:"a3",handle:"@猫与书房",skill:"xhs.reply_comments",count:2}]}),
+  loop_desktop_bookmark:({id,mark})=>{
+    const ids=new Set<string>(JSON.parse(localStorage.getItem("mock.desktop.bookmarks")??"[]"));
+    if(mark)ids.add(id);else ids.delete(id);
+    localStorage.setItem("mock.desktop.bookmarks",JSON.stringify([...ids]));
+  },
+  loop_today: () => structuredClone({...today,desktopBookmarks:JSON.parse(localStorage.getItem("mock.desktop.bookmarks")??"[]"),cycle:board,updatedAt:Date.now(),
     done24h:today.recent.length, failed24h:accounts.length ? runs.filter(r=>r.status==="failed"&&!('recovered' in r && r.recovered)).length : 0,
     asks:[...today.asks,...board.work.filter(w=>["waiting","idea","verify","failed","alert","strategy","followup"].includes(w.state)&&w.snoozeUntil<=Date.now()).map(w=>({id:w.id,accountId:w.accountId,handle:w.handle,phoneId:w.phoneId,title:w.topic,kind:"suggest",payload:{cycleId:w.id},createdAt:w.updatedAt}))],
     drafts:[...today.drafts.filter(d=>d.kind!=="caption"),...board.work.filter(w=>["approved","review"].includes(w.state)).map(w=>({...sampleReview,id:w.draftId,accountId:w.accountId,text:w.body,handle:w.handle,context:{content_id:w.contentId}}))]}),
   loop_cycle_history:({accountId})=>[...board.work.filter(w=>w.accountId===accountId), ...mockDistributions(accountId)],
-  loop_cycle_signal:({accountId,kind,title,evidence,key})=>{if(!board.work.some(w=>w.id===key))board.work.unshift({...mockWork(key,title,evidence,accountId),state:kind})},
+  loop_cycle_signal:({accountId,kind,title,evidence,key})=>{
+    const current=board.work.find(w=>w.id===key);
+    if(current)return current;
+    const work={...mockWork(key,title,evidence,accountId),state:kind};
+    board.work.unshift(work);
+    return work;
+  },
   loop_cycle_act:({change:c})=>{
     const w=findWork(c.id,c.revision);
     if(c.action==="topic"){
@@ -766,7 +781,18 @@ const handlers: Record<string, (a: any) => any> = {
     { accountId: "shuyu", at: at(11), kind: "reply_comments", title: "回评论", status: "done", phoneId: "A" },
     { accountId: "a2", at: at(10), kind: "publish", title: "周末早午餐", status: "published", phoneId: "B" },
     { targetKind:"job",targetId:"j4",accountId: "a2", at: at(19, 30) + 86400000, kind: "reply_comments", title: "回评论", status: "planned", phoneId: "B" } ],
-  loop_threads: () => mockThreads,
+  loop_threads: () => mockThreads.map(t => {
+    const tasks = [...mockErrands, ...mockComputerTasks].filter(x => x.threadId === t.id);
+    const task = tasks.find(x => !["done","failed","stopped"].includes(x.status))
+      ?? tasks.sort((a,b) => b.endedAt - a.endedAt)[0];
+    const flags = JSON.parse(localStorage.getItem("mock.thread." + t.id) || "{}");
+    return { ...t, ...flags, replyStatus: "replied", taskStatus: task?.status };
+  }),
+  loop_thread_flag: ({ threadId, flag, value }) => {
+    if (!mockThreads.some(t => t.id === threadId)) throw Error("话题已移除，请重新选择");
+    const key = "mock.thread." + threadId;
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) || "{}"), [flag]: value }));
+  },
   loop_projects: () => mockProjects.map((p) => ({ ...p, threadCount: mockThreads.filter((t: any) => t.projectId === p.id).length })),
   loop_project_create: (a: any) => { const p = { id: `p${Date.now()}`, name: String(a.name), description: String(a.description || ""), createdAt: Date.now(), updatedAt: Date.now(), threadCount: 0 }; mockProjects.unshift(p); return p.id; },
   loop_project_update: (a: any) => { const p = mockProjects.find((x) => x.id === a.id); if (p) Object.assign(p, { name: a.name, description: a.description, updatedAt: Date.now() }); return null; },
@@ -988,6 +1014,8 @@ const handlers: Record<string, (a: any) => any> = {
     const goal=question.match(/(?:运营目标|目标是|设置目标)[：: ]*(.+)/)?.[1];
     const changes=goal?[{kind:"goal_proposal",accountId:account.id,handle:account.handle,before:("goal" in account?account.goal:""),after:goal,label:"确认目标"}]:[];
     list.push({id:messageId,role:"loop",text,action,changes,at:Date.now()});
+    const updated = mockThreads.find(t => t.id === threadId);
+    if (updated) Object.assign(updated, { lastAt: Date.now(), sub: text, lastMessageId: messageId });
     return {threadId,messageId,text,action};
   },
   loop_resolve_goal:({messageId,index,accept})=>{
@@ -1663,6 +1691,7 @@ export function installMock() {
   };
   (window as any).__mockEmit = (event: string, payload: any) => (listeners.get(event) ?? []).forEach((id) => cbs.get(id)?.({ event, id: 0, payload }));
   (window as any).__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" } },
     transformCallback: (f: (e: any) => void) => { const id = ++n; cbs.set(id, f); return id; },
     invoke: async (cmd: string, args: any) => {
       if (cmd === "plugin:event|listen") { listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]); return args.handler; }

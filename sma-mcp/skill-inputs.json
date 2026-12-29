@@ -1,12 +1,12 @@
 {
-  "bridge.py": "9ec074a3d17629ab3db180c33089e79be1ab0c5dec3eb5ccd2e11626b9a0849b",
-  "bundle": "1.5.0-loop.3",
+  "bridge.py": "ebcdc764467b6c1c2daea0de0cbe783776d39fdfe7517eeffe02de2b65098046",
+  "bundle": "1.5.0-loop.4",
   "platform/app:com.android.chrome": "2b714fb9ff60dd91c326b02ee2cd128acba8842cf93e67615a203ad50fd17d89",
   "platform/app:com.coolapk.market": "06f98070ea93d875914670f7c61e417e8d4bdcb9ae5f3bac1faa525d06b5e61c",
   "platform/app:com.kuaishou.nebula": "2e14398f6d4998729b3473ddbce564ee4d60c6718e97fd75cfe5160970ad5372",
   "platform/app:com.larus.nova": "4ed8769fd4e995395293fa48427d5081a51cf75b28eb0fc24914d29a01b5971d",
   "platform/bilibili": "e0a9657c168978563bc2647fbf3f0f217b4ec4155c17801a5f0775b7f6d192b8",
-  "platform/douyin": "921c69ffd1a7709042cfa980cb8101c4a663004e65f240f9827ed11453673590",
+  "platform/douyin": "7ee956df97042662cca2ab10e8ba6fe2b17546715dc327dff5411ae0dd8fcdc7",
   "platform/facebook": "ed4eef19d9dc850410b2cc4bf2754c962c45bf112a96cb3d215734f82461d854",
   "platform/instagram": "458f13c8386711f06e0e08eb174b6284632208dc2512f79f677f7c703f70f04d",
   "platform/kuaishou": "260e4f0e534646f0522b26710b1b0471591ef6ae13a0cc53547f01147ad0b59b",
@@ -15,7 +15,7 @@
   "platform/tiktok": "fefbcc4ec87d45f722c759fdc7db2f8ad6c54e639d6e14ebbd03f9a90d15614d",
   "platform/weibo": "993cba4fb49a5e448aff4320f1f41a05d544e48ce3a37c657ac2fb18092d9cde",
   "platform/x": "7fa18aed35e299ce5b341371a837ab542578ef4cafde8779671921f4bf07a078",
-  "platform/xhs": "aa2a64fc757b1620ca92e30944b472ebd313cfb4b37b4a7d649388c810cc266b",
+  "platform/xhs": "7f2222d76ab68d8ee66576248ee948e20bacacf5f2124c0ace67585fd0e52f91",
   "sma_autoui-1.5.0-py3-none-any.whl": "331a1748926aa3c40c2bdfc3bf07ca58b555145d9030c0fe4ea1a6fcc157ccb3",
   "xhs_comments.py": "1917dc917f07257a4e6c81e25b6a2c2ffd3d0aea7b5302dbf8d700eca9695473"
 }
