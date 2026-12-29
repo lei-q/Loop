@@ -1,7 +1,7 @@
-import type { Distribution, PostReceipt } from '../sdk';
+import type { PublishRecord } from '../sdk';
 import type { Draft } from './adapt';
 
-export type Delivery = PostReceipt & { distribution?:Distribution; platform?:string; label: string; submittedAt: number; fingerprint: string };
+export type Delivery = PublishRecord;
 export type GroupState = {
   distributionId?: string;
   unverified?: string[];

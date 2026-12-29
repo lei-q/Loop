@@ -110,6 +110,10 @@ export interface PostReceipt {
   taskId: string;
 }
 
+export type PublishRecord = PostReceipt & {
+  distribution?:Distribution; platform?:string; label:string; submittedAt:number;
+  fingerprint:string; verification?:string; submitted?:boolean;
+};
 export interface Distribution { id: string; title: string }
 export interface DistributionCopy {
   original: Distribution;
@@ -321,7 +325,8 @@ export interface SpaceProps {
     browserResults?:readonly BrowserResult[];
     recoverLink?(task:string,url?:string):Promise<void>;
     browserAction?(task:string, action:"prepare"|"fill"|"done"|"cancel"):Promise<string|void>;
-    receipts?:readonly (PostReceipt&{distribution?:Distribution;platform?:string;label:string;submittedAt:number;fingerprint:string})[];
+    receipts?:readonly PublishRecord[];
+    history?():Promise<PublishRecord[]>;
     pickMedia(): Promise<string[]>;
     preview?(path:string):Promise<string>;
     planTime(value: string, zone?: string): PublishTime;

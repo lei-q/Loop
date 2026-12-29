@@ -36,9 +36,9 @@ pub async fn loop_broadcast_rewrite(state: State<'_, AppState>, input: Value) ->
     let start = std::time::Instant::now();
     let reply = engine.agent.call("broadcast_rewrite", request).await.map_err(e)?;
     if let Some(model) = reply["model"].as_str() {
-        let usage = serde_json::from_value(reply["usage"].clone()).ok();
+        let usage: Option<loop_core::agent::Usage> = serde_json::from_value(reply["usage"].clone()).ok();
         let _ = loop_core::runlog::record_call(
-            &engine.store, None, None, None, "caption", model, usage,
+            &engine.store, None, None, None, "caption", model, usage.as_ref(),
             reply["costCny"].as_f64().unwrap_or(0.0), start.elapsed().as_millis() as u64,
         );
     }

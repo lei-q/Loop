@@ -78,7 +78,7 @@ def run(page, url):
     expect(scope.locator(":checked")).to_have_count(0)
     click("全选可用账号")
     click("应用发布范围")
-    click("一键预览")
+    click("收起原稿")
     expect(ui.locator(".bc-original")).to_have_count(0)
     expect(ui.locator(".bc-grid .bc-card")).to_have_count(3)
     expect(ui.locator(".bc-rail")).to_have_count(1)
@@ -101,10 +101,10 @@ def run(page, url):
               .every(e=>e.scrollWidth<=e.clientWidth+1 && e.scrollHeight<=e.clientHeight+1);
         }"""), width
     page.set_viewport_size({"width": 1280, "height": 860})
-    click("微调")
-    ui.locator(".bc-form").get_by_label("正文").fill("只修改第一个账号")
+    ui.locator(".bc-card").first.get_by_role("button",name="微调",exact=True).click()
+    ui.locator(".bc-edit-dialog .bc-form textarea").nth(1).fill("只修改第一个账号")
     click("保存微调")
-    click("一键预览")
+    click("收起原稿")
     click("核对发布")
     expect(ui.locator(".bc-check-row")).to_have_count(3)
     posts = page.evaluate("checkedPosts")
@@ -252,9 +252,10 @@ def check_platform_wall(page, url):
     ui.get_by_label("原稿正文").fill("在镰仓高校前站下车。\n\n沿着海边走了一会儿。")
     ui.get_by_role("button", name="添加图片或视频").click()
     expect(ui.locator(".bc-original > .bc-gallery > .bc-stage img")).to_be_visible()
-    ui.get_by_role("button", name="一键预览").click()
+    ui.get_by_role("button", name="发布范围").click()
     ui.get_by_role("button", name="全选可用账号").click()
-    ui.get_by_role("button", name="应用并预览").click()
+    ui.get_by_role("button", name="应用发布范围").click()
+    ui.get_by_role("button", name="收起原稿").click()
     expect(ui.locator(".bc-grid .bc-visual img")).to_have_count(8)
     assert ui.locator(".bc-grid .bc-post").evaluate_all("""posts => posts.map(el =>
       [...el.classList].find(name=>name!=="bc-post"))""") == [

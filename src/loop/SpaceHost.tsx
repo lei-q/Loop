@@ -9,7 +9,7 @@ import type { DistributionCopy, SpaceAccount, SpaceManifest, SpaceProps } from "
 import type { Ctx } from "./LoopApp";
 import { loop, snapshots, type AccountView } from "./api";
 import { avatarSrc, platformSrc, platformName } from "./ui/Platform";
-import { cycle, phase } from "./cycle";
+import { cycle, phase, type Work } from "./cycle";
 import { select } from "./pages/chatStore";
 import { invoke } from "./transport";
 import { conversationBridge } from "./conversationBridge";
@@ -37,6 +37,14 @@ export async function spaceCatalog() {
   return {
     catalog: catalog.filter(s => modules.has(s.id)).map(s => ({ ...s, iconPath: modules.get(s.id)?.manifest.iconPath })),
     installed: visible.filter(id => modules.has(id)),
+  };
+}
+
+function recordFor(w:Work) {
+  return {
+    distribution:w.distribution, platform:w.platform, accountId:w.accountId, threadId:w.threadId, taskId:w.taskId!,
+    label:[platformName(w.platform),w.handle,w.title||w.topic].join(" · "), submittedAt:w.submittedAt??w.updatedAt,
+    submitted:w.submittedAt!=null, verification:w.verification, fingerprint:"",
   };
 }
 
@@ -263,12 +271,15 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
     },
     async schedule(copies,origin) { await loop.schedulePosts(copies,origin); ctx.refresh(); },
     async cancelSchedule(id) { await loop.cancelScheduledPost(id); ctx.refresh(); },
-    receipts:ctx.today?.cycle?.work.filter(w=>w.taskId&&w.threadId).map(w=>({
-      distribution:w.distribution,platform:w.platform,accountId:w.accountId,threadId:w.threadId,taskId:w.taskId!,label:[w.handle,w.title||w.topic].join(" · "),submittedAt:w.submittedAt??w.updatedAt,fingerprint:"",
-    })),
+    receipts:ctx.today?.cycle?.work.filter(w=>w.taskId&&w.threadId).map(recordFor),
+    async history(){
+      const histories=await Promise.all(accounts.map(a=>cycle.history(a.id)));
+      return histories.flat().filter(w=>w.space==="broadcast" && w.taskId && w.submittedAt!=null).map(recordFor);
+    },
     async status(receipt){
       const result=await publish.status(receipt);
       const w=ctx.today?.cycle?.work.find(w=>w.taskId===receipt.taskId);
+      if(result.state==="failed" || result.state==="stopped")return result;
       return {...result,detail:w?.verification?"已核实公开 · "+phase[w.state]:w?.submittedAt?"已提交 · 待核实公开":result.detail};
     },
     async submit(post,fingerprint,origin){

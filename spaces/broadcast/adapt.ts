@@ -18,12 +18,20 @@ export function adaptDraft(source: Draft, platform: string): Draft {
   }
   return d;
 }
+export function platformWarning(d:Draft,platform:string) {
+  const count=Array.from([d.body.trim(),d.tags.trim()].filter(Boolean).join("\n\n")).length;
+  if(!d.body.trim())return "请补充正文";
+  if (platform==="x" && count>280) return "正文约 "+count+" 字，请核对长文权限或手动精简";
+  if (platform==="xhs" && Array.from(d.title).length>20) return "标题 "+Array.from(d.title).length+" 字，建议不超过 20 字";
+  if (platform==="xhs" && count>1000) return "正文含话题 "+count+" 字，建议不超过 1000 字";
+  if (["youtube","bilibili"].includes(platform) && !d.files.some(f=>/\.(mp4|mov|webm)$/i.test(f)))
+    return (d.files.length?"当前为图片":"未添加视频")+"，请核对视频投稿形式";
+  if (platform==="instagram" && !d.files.length) return "请添加图片或视频";
+  return "";
+}
 export function adaptNote(d: Draft, platform: string) {
-  if (platform === "x" && Array.from(d.body + d.tags).length > 280) return "长文请核对账号权限或手动精简";
-  if (platform === "xhs" && (Array.from(d.title).length > 20 || Array.from(d.body + d.tags).length > 998))
-    return "标题或正文较长，请微调后再发布";
-  if (["youtube", "bilibili"].includes(platform) && !d.files.some((f) => /\.(mp4|mov)$/i.test(f)))
-    return "请核对投稿形式和视频素材";
+  const warning=platformWarning(d,platform);
+  if(warning) return warning;
   return ["x", "threads", "instagram", "tiktok", "douyin", "channels", "wechat", "kuaishou"].includes(platform)
     ? "标题已并入正文 · 请核对分段和话题"
     : "标题单独显示 · 请核对标题和话题";

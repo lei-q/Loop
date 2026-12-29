@@ -187,12 +187,14 @@ mod tests {
         store.set_publish_zone(&account, "JP", "Asia/Tokyo").unwrap();
         let mut post = copy(&account, at);
         post.publish_zone = "Asia/Tokyo".into();
+        post.post.distribution = Some(crate::social::Distribution { id: "batch".into(), title: "原稿".into() });
         schedule(&store, &[post], None).unwrap();
         drop(store);
         let reopened = Store::open(&path).unwrap();
         let scheduled = list(&reopened).unwrap();
         assert_eq!(scheduled.len(), 1);
         assert_eq!(scheduled[0].planned_at, at);
+        assert_eq!(scheduled[0].distribution.as_ref().unwrap().id, "batch");
         assert_eq!(scheduled[0].account_id, account);
         assert_eq!(scheduled[0].publish_zone.as_deref(), Some("Asia/Tokyo"));
         let accounts = crate::view::accounts(&reopened).unwrap();
