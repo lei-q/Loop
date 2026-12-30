@@ -140,6 +140,16 @@ impl Harness {
         )
     }
 
+    pub async fn approve(&self, engine: &Engine, id: &str, action: &str, reason: Option<&str>) -> Result<Value> {
+        let client = self.client(engine).await?;
+        client.respond_approval(id, action, reason).await
+    }
+
+    pub async fn answer_question(&self, engine: &Engine, id: &str, action: &str, answers: Option<&[Value]>) -> Result<Value> {
+        let client = self.client(engine).await?;
+        client.respond_question(id, action, answers).await
+    }
+
     async fn send(
         &self,
         engine: &Engine,
@@ -167,6 +177,39 @@ impl Harness {
         store.conn().execute("INSERT INTO alma_turn(request_id,thread_id,alma_id,status,updated_at) VALUES(?,?,?,'sending',?)",
             params![request_id,tid,thread,now_ms()]).context("话题中已有请求，请核对当前进度")?;
         let stop = CancellationToken::new();
+        let handoff_stop = stop.clone();
+        let handoff_bus = engine.bus.clone();
+        let handoff_client = client.clone();
+        let handoff_thread = thread.clone();
+        tokio::spawn(async move {
+            while !handoff_stop.is_cancelled() {
+                if let Ok(value) = handoff_client.pending_approvals().await {
+                    for mut item in value.as_array().cloned().unwrap_or_default() {
+                        if item["threadId"].as_str().is_some_and(|id| id != handoff_thread) { continue; }
+                        item["id"] = item["requestId"].clone();
+                        item["kind"] = json!("tool");
+                        item["operation"] = json!("alma");
+                        item["server"] = json!(item["metadata"]["server"].as_str().unwrap_or("Alma"));
+                        item["tool"] = json!(item["metadata"]["tool"].as_str().unwrap_or("tool"));
+                        item["args"] = json!(item["message"].as_str().unwrap_or(""));
+                        handoff_bus.emit("approval", item);
+                    }
+                }
+                if let Ok(value) = handoff_client.pending_questions().await {
+                    for mut item in value.as_array().cloned().unwrap_or_default() {
+                        if item["threadId"].as_str().is_some_and(|id| id != handoff_thread) { continue; }
+                        item["id"] = item["requestId"].clone();
+                        item["kind"] = json!("computer-question");
+                        item["operation"] = json!("alma-question");
+                        item["server"] = json!("Alma");
+                        item["tool"] = json!("AskUserQuestion");
+                        item["args"] = json!("");
+                        handoff_bus.emit("approval", item);
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            }
+        });
         let turn = Turn {
             thread_id: &thread,
             request_id: &request_id,

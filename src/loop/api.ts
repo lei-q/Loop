@@ -466,6 +466,7 @@ export const loop = {
   mcpTest: (name: string) => invoke<McpTest>("loop_mcp_test", { name }),
   mcpRestart: (name: string) => invoke("loop_mcp_restart", { name }),
   extApprove: (id: string, decision: ApprovalAnswer) => invoke("loop_ext_approve", { id, decision }),
+  almaApprove: (id: string, action: string, reason?: string) => invoke("alma_approve", { id, action, reason: reason ?? null }),
   permissionRemove: (server: string, tool: string) => invoke("loop_permission_remove", { server, tool }),
   auditTail: (n = 100) => invoke<AuditRow[]>("loop_audit_tail", { n }),
   auditClear: () => invoke("loop_audit_clear"),
@@ -490,6 +491,7 @@ export const loop = {
   computerTasks: (threadId: string) => invoke<ComputerTask[]>("loop_computer_tasks", { threadId }),
   computerTaskStop: (id: string) => invoke("loop_computer_task_stop", { id }),
   computerQuestionAnswer: (id: string, text: string) => invoke("loop_computer_question_answer", { id, text }),
+  almaQuestionAnswer: (id: string, action: string, answers?: any[]) => invoke("alma_question_answer", { id, action, answers: answers ?? null }),
   threadPlan: (threadId: string) => invoke<PlanStep[]>("loop_thread_plan", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
   decide: (askId: string, threadId: string, text: string) =>

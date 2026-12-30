@@ -19,14 +19,19 @@ export function useApproval(toast:(t:string,bad?:boolean)=>void) {
   if (!cur) return null;
   const answer = async (d: ApprovalAnswer) => {
     setBusy(true);
-    try { await loop.extApprove(cur.id, d); setQueue(q=>q.filter(x=>x.id!==cur.id)); } catch (e) { toast(String(e), true); }
+    try {
+      if (cur.operation === "alma") await loop.almaApprove(cur.id, d === "once" ? "allow_once" : d === "always" ? "allow_always" : d === "deny" ? "deny" : "deny_with_reason");
+      else await loop.extApprove(cur.id, d);
+      setQueue(q=>q.filter(x=>x.id!==cur.id));
+    } catch (e) { toast(String(e), true); }
     setBusy(false);
   };
 
   const answerQuestion = async (text: string) => {
     setBusy(true);
     try {
-      await loop.computerQuestionAnswer(cur.id, text);
+      if (cur.operation === "alma-question") await loop.almaQuestionAnswer(cur.id, text ? "accept" : "cancel", text ? [{ selected: [text] }] : undefined);
+      else await loop.computerQuestionAnswer(cur.id, text);
       setQueue(q=>q.filter(x=>x.id!==cur.id));
     } catch (e) { toast(String(e), true); }
     setBusy(false);

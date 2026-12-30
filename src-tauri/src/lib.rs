@@ -61,6 +61,16 @@ use loop_core::Store;
 use loop_device::{adb, scrcpy::SessionManager, ws};
 use tauri::Manager;
 
+#[tauri::command]
+async fn alma_approve(state: tauri::State<'_, AppState>, id: String, action: String, reason: Option<String>) -> Result<serde_json::Value, String> {
+    state.engine.agent.alma.approve(&state.engine, &id, &action, reason.as_deref()).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn alma_question_answer(state: tauri::State<'_, AppState>, id: String, action: String, answers: Option<Vec<serde_json::Value>>) -> Result<serde_json::Value, String> {
+    state.engine.agent.alma.answer_question(&state.engine, &id, &action, answers.as_deref()).await.map_err(|e| format!("{e:#}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == loop_core::worker::FLAG) {
@@ -428,6 +438,8 @@ pub fn run() {
             ext_cmds::loop_mcp_test,
             ext_cmds::loop_mcp_restart,
             ext_cmds::loop_ext_approve,
+            alma_approve,
+            alma_question_answer,
             ext_cmds::loop_permission_remove,
             ext_cmds::loop_audit_tail,
             ext_cmds::loop_audit_clear,

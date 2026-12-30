@@ -117,6 +117,7 @@ impl Server {
             .env("ALMA_NODE_BIN", node)
             .env("ALMA_NODE_SERVER", entry)
             .env("ALMA_NATIVE_BUNDLE", "1")
+            .env("ALMA_HEADLESS", "1")
             .env("ALMA_TOOL_APPROVAL", "ask")
             .env("ALMA_AUTO_UPDATE", "0")
             .stdin(Stdio::null())
@@ -254,6 +255,8 @@ mod tests {
             env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
+        assert!(client.pending_approvals().await?.is_array());
+        assert!(client.pending_questions().await?.is_array());
         let provider = json!({"id":"loop-test","name":"Loop test","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_model().await?,"models":["loop-test"]});
         client.save_provider(&provider).await?;
         client.save_provider(&provider).await?;

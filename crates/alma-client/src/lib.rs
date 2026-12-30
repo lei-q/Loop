@@ -84,6 +84,28 @@ impl Client {
     pub async fn mcp_status(&self) -> Result<Value> { self.request(Method::GET, "mcp-client/status", None).await }
     pub async fn mcp_tools(&self) -> Result<Value> { self.request(Method::GET, "mcp-client/tools", None).await }
 
+    pub async fn pending_approvals(&self) -> Result<Value> {
+        self.request(Method::GET, "handoff/tool-approvals", None).await
+    }
+
+    pub async fn pending_questions(&self) -> Result<Value> {
+        self.request(Method::GET, "handoff/user-questions", None).await
+    }
+
+    pub async fn respond_approval(&self, request_id: &str, action: &str, reason: Option<&str>) -> Result<Value> {
+        self.request(Method::POST, "handoff/tool-approvals", Some(&json!({
+            "requestId": request_id,
+            "response": {"action": action, "reason": reason}
+        }))).await
+    }
+
+    pub async fn respond_question(&self, request_id: &str, action: &str, answers: Option<&[Value]>) -> Result<Value> {
+        self.request(Method::POST, "handoff/user-questions", Some(&json!({
+            "requestId": request_id,
+            "response": {"action": action, "answers": answers}
+        }))).await
+    }
+
     pub async fn create_session_workspace(&self, name: &str) -> Result<String> {
         let workspace = self.request(
             Method::POST,
