@@ -4,34 +4,45 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 pub async fn fixture_model() -> Result<String> {
-    fixture_model_with_tools(false, false, false, false, false, false).await
+    fixture_model_with_tools(false, false, false, false, false, false, false, false).await
 }
 
 pub async fn fixture_catalog() -> Result<String> {
-    fixture_model_with_tools(false, false, false, false, false, false).await
+    fixture_model_with_tools(false, false, false, false, false, false, false, false).await
 }
 
 pub async fn fixture_tool_model() -> Result<String> {
-    fixture_model_with_tools(true, false, false, false, false, false).await
+    fixture_model_with_tools(true, false, false, false, false, false, false, false).await
 }
 
 pub async fn fixture_domain_tool_model() -> Result<String> {
-    fixture_model_with_tools(true, true, false, false, false, false).await
+    fixture_model_with_tools(true, true, false, false, false, false, false, false).await
 }
 
 pub async fn fixture_browser_tool_model() -> Result<String> {
-    fixture_model_with_tools(true, false, true, false, false, false).await
+    fixture_model_with_tools(true, false, true, false, false, false, false, false).await
 }
 
 pub async fn fixture_computer_tool_model() -> Result<String> {
-    fixture_model_with_tools(true, false, false, true, false, false).await
+    fixture_model_with_tools(true, false, false, true, false, false, false, false).await
 }
 
-pub async fn fixture_skill_model() -> Result<String> { fixture_model_with_tools(false, false, false, false, true, false).await }
+pub async fn fixture_skill_model() -> Result<String> { fixture_model_with_tools(false, false, false, false, true, false, false, false).await }
 
-pub async fn fixture_task_model() -> Result<String> { fixture_model_with_tools(false, false, false, false, false, true).await }
+pub async fn fixture_task_model() -> Result<String> { fixture_model_with_tools(false, false, false, false, false, true, false, false).await }
 
-async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, computer: bool, skill: bool, task: bool) -> Result<String> {
+/// A model fixture that calls Alma's native AskUserQuestion tool once, then
+/// completes after the tool result is present. Used by the LOOP handoff E2E.
+pub async fn fixture_question_model() -> Result<String> {
+    fixture_model_with_tools(false, false, false, false, false, false, true, false).await
+}
+
+/// A model fixture that calls one configured destructive MCP tool once.
+pub async fn fixture_approval_model() -> Result<String> {
+    fixture_model_with_tools(false, false, false, false, false, false, false, true).await
+}
+
+async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, computer: bool, skill: bool, task: bool, question: bool, approval: bool) -> Result<String> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}/v1", listener.local_addr()?);
     tokio::spawn(async move {
@@ -63,18 +74,34 @@ async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, 
                     if skill { ensure!(names.iter().any(|name| *name == "Skill")); }
                     else { ensure!(names.iter().any(|name| *name == "AskUserQuestion")); }
                 }
+                let has_question_tool = body["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| {
+                    let name = tool["function"]["name"].as_str().or_else(|| tool["name"].as_str()).unwrap_or_default();
+                    name == "AskUserQuestion"
+                }));
+                let call_question = question && has_question_tool && !has_tool_result;
+                let approval_tool = body["tools"].as_array().into_iter().flatten().find_map(|tool| {
+                    let name = tool["function"]["name"].as_str().or_else(|| tool["name"].as_str()).unwrap_or_default();
+                    (name == "Bash" || name.contains("fixture_approval")).then_some(name.to_owned())
+                });
+                let call_approval = approval && approval_tool.is_some() && !has_tool_result;
                 let call_tool = tool_loop && has_devices_tool && !has_tool_result;
                 let tool_name = if task { "Task" } else if computer { "loop-computer-thread__loop_computer_capabilities" } else if browser { "loop-browser-owner__loop_browser_state" } else if domain { "loop-domain__loop_list_devices" } else { "loop-android__loop_android_devices" };
                 let final_text = if task { "LOOP 已连接" } else if computer { "LOOP 电脑任务状态已读取" } else if browser { "LOOP 浏览器状态已读取" } else if domain { "LOOP domain 执行器已执行" } else { "LOOP Android 工具已执行" };
-                let message = if call_tool { json!({"role":"assistant","content":null,"tool_calls":[{"id":"call-loop-tool","type":"function","function":{"name":tool_name,"arguments":"{}"}}]}) } else if tool_loop { json!({"role":"assistant","content":final_text}) } else { json!({"role":"assistant","content":"LOOP 已连接"}) };
-                let finish_reason = if call_tool { "tool_calls" } else { "stop" };
+                let question_args = r#"{"questions":[{"header":"选择方式","question":"请选择继续方式","options":[{"label":"继续","description":"继续当前回合"},{"label":"停止","description":"停止当前回合"}]}]}"#;
+                let approval_args = if approval_tool.as_deref() == Some("Bash") { "{\"command\":\"true\",\"description\":\"LOOP handoff fixture\"}" } else { "{}" };
+                let message = if call_question { json!({"role":"assistant","content":null,"tool_calls":[{"id":"call-question","type":"function","function":{"name":"AskUserQuestion","arguments":question_args}}]}) } else if call_approval { json!({"role":"assistant","content":null,"tool_calls":[{"id":"call-approval","type":"function","function":{"name":approval_tool.as_deref().unwrap(),"arguments":approval_args}}]}) } else if call_tool { json!({"role":"assistant","content":null,"tool_calls":[{"id":"call-loop-tool","type":"function","function":{"name":tool_name,"arguments":"{}"}}]}) } else if tool_loop { json!({"role":"assistant","content":final_text}) } else if question { json!({"role":"assistant","content":"用户选择已收到，LOOP 回合继续完成"}) } else if approval { json!({"role":"assistant","content":"审批已通过，LOOP 回合继续完成"}) } else { json!({"role":"assistant","content":"LOOP 已连接"}) };
+                let finish_reason = if call_question || call_approval || call_tool { "tool_calls" } else { "stop" };
                 if body["stream"] != true {
                     let response=json!({"id":"fixture","model":"loop-test","object":"chat.completion","choices":[{"index":0,"message":message,"finish_reason":finish_reason}]}).to_string();
                     socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response}").as_bytes()).await?;
                     return Ok(());
                 }
                 socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await?;
-                let chunks = if call_tool {
+                let chunks = if call_question {
+                    vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-question","type":"function","function":{"name":"AskUserQuestion","arguments":question_args}}]},"finish_reason":"tool_calls"}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})]
+                } else if call_approval {
+                    vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-approval","type":"function","function":{"name":approval_tool.as_deref().unwrap(),"arguments":approval_args}}]},"finish_reason":"tool_calls"}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})]
+                } else if call_tool {
                     vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-loop-tool","type":"function","function":{"name":tool_name,"arguments":"{}"}}]},"finish_reason":"tool_calls"}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})]
                 } else if tool_loop {
                     vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":final_text},"finish_reason":null}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})]

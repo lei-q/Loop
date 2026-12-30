@@ -236,7 +236,7 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::fixture_model;
+    use crate::{Turn, fixture::{fixture_approval_model, fixture_model, fixture_question_model}};
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
 
@@ -318,5 +318,119 @@ mod tests {
         next.client().delete_thread(&id).await?;
         assert!(next.client().thread(&id).await.is_err());
         next.shutdown().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_handoff_question_roundtrip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION")
+            .unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let client = server.client();
+        let provider = json!({"id":"loop-question","name":"Loop question","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_question_model().await?,"models":["loop-test"]});
+        client.save_provider(&provider).await?;
+        let thread = client
+            .create_thread("LOOP handoff question", "loop-question:loop-test", None)
+            .await?;
+        client
+            .configure_thread(&thread, &[], &["AskUserQuestion".to_owned()])
+            .await?;
+        let stop = CancellationToken::new();
+        let client_for_turn = client.clone();
+        let stop_for_turn = stop.clone();
+        let thread_for_turn = thread.clone();
+        let task = tokio::spawn(async move {
+            let parts = vec![json!({"type":"text","text":"请询问我是否继续"})];
+            let tools = vec!["AskUserQuestion".to_owned()];
+            let turn = Turn {
+                thread_id: &thread_for_turn,
+                request_id: "handoff-question-test",
+                parts,
+                tools: tools.clone(),
+                servers: vec![],
+                user_tools: tools,
+                reasoning: None,
+                context: "",
+            };
+            client_for_turn
+                .generate(turn, stop_for_turn, |_, _| {})
+                .await
+        });
+        let mut request_id = None;
+        for _ in 0..120 {
+            let pending = client.pending_questions().await?;
+            if let Some(item) = pending.as_array().and_then(|items| items.first()) {
+                ensure!(item["questions"].is_array(), "Alma question 缺少 questions");
+                request_id = item["requestId"].as_str().map(str::to_owned);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let request_id = request_id.context("Alma 没有产生 handoff question")?;
+        client
+            .respond_question(
+                &request_id,
+                "accept",
+                Some(&[json!({"selected":["继续"]})]),
+            )
+            .await?;
+        let reply = timeout(Duration::from_secs(60), task).await??;
+        let reply = reply?;
+        ensure!(reply.text.contains("继续"), "Alma 第二回合没有收到答案: {}", reply.text);
+        ensure!(client.pending_questions().await?.as_array().is_some_and(Vec::is_empty));
+        client.delete_thread(&thread).await?;
+        client.remove_provider("loop-question").await?;
+        server.shutdown().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_handoff_approval_roundtrip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION")
+            .unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let client = server.client();
+        let provider = json!({"id":"loop-approval","name":"Loop approval","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_approval_model().await?,"models":["loop-test"]});
+        client.save_provider(&provider).await?;
+        let thread = client.create_thread("LOOP handoff approval", "loop-approval:loop-test", None).await?;
+        client.configure_thread(&thread, &[], &["Bash".to_owned()]).await?;
+        let client_for_turn = client.clone();
+        let thread_for_turn = thread.clone();
+        let task = tokio::spawn(async move {
+            let tools = vec!["Bash".to_owned()];
+            let turn = Turn {
+                thread_id: &thread_for_turn,
+                request_id: "handoff-approval-test",
+                parts: vec![json!({"type":"text","text":"请运行安全的测试命令"})],
+                tools: tools.clone(),
+                servers: vec![],
+                user_tools: tools,
+                reasoning: None,
+                context: "",
+            };
+            client_for_turn.generate(turn, CancellationToken::new(), |_, _| {}).await
+        });
+        let mut request_id = None;
+        for _ in 0..120 {
+            let pending = client.pending_approvals().await?;
+            if let Some(item) = pending.as_array().and_then(|items| items.first()) {
+                request_id = item["requestId"].as_str().map(str::to_owned);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let request_id = request_id.context("Alma 没有产生 handoff approval")?;
+        client.respond_approval(&request_id, "allow_once", Some("LOOP E2E")).await?;
+        let reply = timeout(Duration::from_secs(60), task).await??;
+        let reply = reply?;
+        ensure!(reply.text.contains("审批已通过"), "Alma 第二回合没有收到 approval 结果: {}", reply.text);
+        ensure!(client.pending_approvals().await?.as_array().is_some_and(Vec::is_empty));
+        client.delete_thread(&thread).await?;
+        client.remove_provider("loop-approval").await?;
+        server.shutdown().await
     }
 }
