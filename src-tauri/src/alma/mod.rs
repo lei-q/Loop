@@ -169,13 +169,14 @@ impl Harness {
         let key = req["streamKey"].as_str();
         let request_id = key.map(str::to_owned).unwrap_or_else(|| new_id("alma"));
         let (thread, fresh) = thread_for(client, store, tid, scope, model).await?;
-        let selected_skills: Vec<String> = req["aiSkills"]
+        let loop_skill_ids: Vec<String> = req["aiSkills"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|v| v["id"].as_str())
             .map(loop_skill_to_alma_id)
             .collect();
+        let selected_skills = resolve_skill_ids(client, &loop_skill_ids).await?;
         let mut selected_tools: Vec<String> = req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         let mut mcp_servers: Vec<String> = req["mcp"]["servers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         if !mcp_servers.iter().any(|s| s == "loop-android") { mcp_servers.push("loop-android".into()); }
@@ -382,6 +383,27 @@ fn loop_skill_to_alma_id(id: &str) -> String {
         "phone-execution" => "loop-android".into(),
         other => other.into(),
     }
+}
+
+async fn resolve_skill_ids(client: &Client, loop_ids: &[String]) -> Result<Vec<String>> {
+    let catalog = client.skills().await?;
+    let rows = catalog["skills"].as_array().cloned().unwrap_or_default();
+    Ok(loop_ids
+        .iter()
+        .map(|id| {
+            let mapped = loop_skill_to_alma_id(id);
+            rows.iter()
+                .find(|row| {
+                    row["id"] == mapped
+                        || row["name"] == mapped
+                        || row["name"] == id.as_str()
+                        || row["path"].as_str().is_some_and(|path| path.ends_with(&format!("/{mapped}")))
+                })
+                .and_then(|row| row["id"].as_str())
+                .map(str::to_owned)
+                .unwrap_or(mapped)
+        })
+        .collect())
 }
 
 #[cfg(test)]

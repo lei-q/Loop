@@ -118,6 +118,10 @@ impl Client {
         self.request(Method::GET, "handoff/user-questions", None).await
     }
 
+    pub async fn skills(&self) -> Result<Value> {
+        self.request(Method::GET, "skills", None).await
+    }
+
     pub async fn respond_approval(&self, request_id: &str, action: &str, reason: Option<&str>) -> Result<Value> {
         self.request(Method::POST, "handoff/tool-approvals", Some(&json!({
             "requestId": request_id,
