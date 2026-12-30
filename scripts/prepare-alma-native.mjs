@@ -32,6 +32,14 @@ const packageJson = JSON.parse(readFileSync(join(almaRoot, 'package.json'), 'utf
 // install scripts that produce target native binaries.
 delete packageJson.scripts?.postinstall;
 delete packageJson.scripts?.prepare;
+packageJson.pnpm = {
+  ...(packageJson.pnpm || {}),
+  supportedArchitectures: {
+    ...(packageJson.pnpm?.supportedArchitectures || {}),
+    os: [platform],
+    cpu: [arch],
+  },
+};
 writeFileSync(join(staging, 'package.json'), JSON.stringify(packageJson, null, 2) + '\n');
 for (const file of ['pnpm-lock.yaml', '.npmrc']) {
   if (existsSync(join(almaRoot, file))) cpSync(join(almaRoot, file), join(staging, file));
