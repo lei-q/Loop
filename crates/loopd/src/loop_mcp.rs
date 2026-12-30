@@ -136,7 +136,6 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_reject","description":"Reject a pending submission. No phone action is sent.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text,"pendingActionId":text},"required":["runId","pendingActionId"]}}),
         json!({"name":"loop_browser_state","description":"Read LOOP browser bindings and verified login state for the current account scope. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"loop_browser_work","description":"Read LOOP browser task status for the current account scope. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"workId":{"type":"string","minLength":1}}}}),
-        json!({"name":"loop_computer_state","description":"Read LOOP computer task status for the current chat thread. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"threadId":{"type":"string","minLength":1}}}}),
     ]
 }
 
@@ -151,7 +150,6 @@ fn check_args(name: &str, args: &mut Value) -> Result<()> {
         "loop_answer" => &["runId", "answer"],
         "loop_confirm" | "loop_reject" => &["runId", "pendingActionId"],
         "loop_browser_state" | "loop_browser_work" => &[],
-        "loop_computer_state" => &["threadId"],
         _ => bail!("未知工具 {name}"),
     };
     for key in required {
@@ -209,21 +207,6 @@ fn browser_work(args: &Value) -> Result<Value> {
     let map_row = |r: &rusqlite::Row<'_>| Ok(json!({"id":r.get::<_,String>(0)?,"account":r.get::<_,String>(1)?,"goal":r.get::<_,String>(2)?,"purpose":r.get::<_,String>(3)?,"state":r.get::<_,String>(4)?,"revision":r.get::<_,i64>(5)?,"created":r.get::<_,i64>(6)?,"updated":r.get::<_,i64>(7)?,"summary":r.get::<_,String>(8)?,"thread":r.get::<_,Option<String>>(9)?}));
     let rows = if let Some(id) = id { stmt.query_map(rusqlite::params![owner,id], map_row)?.collect::<rusqlite::Result<Vec<_>>>()? } else { stmt.query_map([owner], map_row)?.collect::<rusqlite::Result<Vec<_>>>()? };
     Ok(json!({"work":rows}))
-}
-
-fn computer_state(args: &Value) -> Result<Value> {
-    let path = env::var_os("LOOP_DB").map(PathBuf::from).context("LOOP_DB 未配置")?;
-    let thread = args["threadId"].as_str().context("threadId 需要是字符串")?;
-    let conn = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut stmt = conn.prepare("SELECT id,goal,status,sandbox,network,steps,result,error,cost_cny,created_at,started_at,ended_at FROM computer_task WHERE thread_id=? ORDER BY created_at")?;
-    let rows = stmt.query_map([thread], |r| Ok(json!({
-        "id":r.get::<_,String>(0)?, "goal":r.get::<_,String>(1)?, "status":r.get::<_,String>(2)?,
-        "sandbox":r.get::<_,String>(3)?, "network":r.get::<_,i64>(4)? != 0,
-        "steps":serde_json::from_str::<Value>(&r.get::<_,String>(5)?).unwrap_or(json!([])),
-        "result":r.get::<_,Option<String>>(6)?, "error":r.get::<_,Option<String>>(7)?, "costCny":r.get::<_,f64>(8)?,
-        "createdAt":r.get::<_,i64>(9)?, "startedAt":r.get::<_,Option<i64>>(10)?, "endedAt":r.get::<_,Option<i64>>(11)?
-    })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!({"threadId":thread,"tasks":rows}))
 }
 
 async fn observe(state: &State, args: &Value) -> Result<Value> {
@@ -506,7 +489,6 @@ async fn call(state: &State, name: &str, args: Value) -> Result<Value> {
         "loop_reject" => confirm(state, &args, "reject").await,
         "loop_browser_state" => browser_state(),
         "loop_browser_work" => browser_work(&args),
-        "loop_computer_state" => computer_state(&args),
         _ => bail!("未知工具 {name}"),
     }
 }
@@ -638,7 +620,7 @@ mod tests {
     #[test]
     fn tools_have_the_closed_loop_surface() {
         let names: Vec<_> = tools().into_iter().filter_map(|x| x["name"].as_str().map(str::to_owned)).collect();
-        for name in ["loop_list_devices", "loop_observe", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work", "loop_computer_state"] {
+        for name in ["loop_list_devices", "loop_observe", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work"] {
             assert!(names.contains(&name.to_owned()), "missing {name}");
         }
     }
