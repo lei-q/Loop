@@ -411,7 +411,11 @@ fn loop_skill_to_alma_id(id: &str) -> String {
 async fn resolve_skill_ids(client: &Client, loop_ids: &[String]) -> Result<Vec<String>> {
     let catalog = client.skills().await?;
     let rows = catalog["skills"].as_array().cloned().unwrap_or_default();
-    Ok(loop_ids
+    Ok(resolve_skill_rows(&rows, loop_ids))
+}
+
+fn resolve_skill_rows(rows: &[Value], loop_ids: &[String]) -> Vec<String> {
+    loop_ids
         .iter()
         .map(|id| {
             let mapped = loop_skill_to_alma_id(id);
@@ -428,18 +432,29 @@ async fn resolve_skill_ids(client: &Client, loop_ids: &[String]) -> Result<Vec<S
                 .map(str::to_owned)
                 .unwrap_or(mapped)
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
 mod skill_mapping_tests {
-    use super::loop_skill_to_alma_id;
+    use super::{loop_skill_to_alma_id, resolve_skill_rows};
 
     #[test]
     fn maps_loop_phone_skill_to_alma_bundle_id() {
         assert_eq!(loop_skill_to_alma_id("phone-execution"), "loop-phone-execution");
         assert_eq!(loop_skill_to_alma_id("loop-android"), "loop-android");
         assert_eq!(loop_skill_to_alma_id("user:custom"), "user:custom");
+    }
+
+    #[test]
+    fn resolves_skill_by_id_name_or_bundled_path() {
+        let rows = vec![
+            serde_json::json!({"id":"alma-id","name":"Readable","path":"/bundled-skills/other"}),
+            serde_json::json!({"id":"path-id","name":"Other","path":"/bundled-skills/loop-phone-execution"}),
+        ];
+        assert_eq!(resolve_skill_rows(&rows, &["alma-id".into()]), vec!["alma-id"]);
+        assert_eq!(resolve_skill_rows(&rows, &["Readable".into()]), vec!["alma-id"]);
+        assert_eq!(resolve_skill_rows(&rows, &["phone-execution".into()]), vec!["path-id"]);
     }
 }
 
