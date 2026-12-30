@@ -71,6 +71,8 @@ Alma 调用电脑任务时必须经过 thread-bound loop_computer_start MCP。LO
 
 电脑任务的 packaged Alma 回归必须在同一份 LOOP settings 中同时保留 computer route 与 chat route。覆盖 settings 只写 chat 会让 Host 在 MCP 已返回“启动”后因缺少电脑模型而无法创建 computer_task，这种结果应归类为测试夹具配置错误，不得作为 Alma MCP 或执行器失败证据。
 
+Alma Task 子 Agent 已有 packaged roundtrip 与 LOOP Host acceptance，证明 Task/TaskOutput 能在产品入口完成并持久化 tool part。Task 的 stop、resume、restart recovery 仍需独立生命周期验收，不能从一次 completed roundtrip 推断长期子 Agent 已可恢复。
+
 ### 3.1 对话协议映射
 
 | LOOP 入口 | Alma 服务 | 适配责任 |
