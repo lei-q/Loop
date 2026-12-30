@@ -380,7 +380,7 @@ fn loop_skill_to_alma_id(id: &str) -> String {
     match id {
         // LOOP keeps its product-facing skill name. Alma resolves the bundled
         // implementation under its own stable skill ID.
-        "phone-execution" => "loop-android".into(),
+        "phone-execution" => "loop-phone-execution".into(),
         other => other.into(),
     }
 }
@@ -414,7 +414,7 @@ mod skill_mapping_tests {
 
     #[test]
     fn maps_loop_phone_skill_to_alma_bundle_id() {
-        assert_eq!(loop_skill_to_alma_id("phone-execution"), "loop-android");
+        assert_eq!(loop_skill_to_alma_id("phone-execution"), "loop-phone-execution");
         assert_eq!(loop_skill_to_alma_id("loop-android"), "loop-android");
         assert_eq!(loop_skill_to_alma_id("user:custom"), "user:custom");
     }
