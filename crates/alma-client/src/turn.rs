@@ -15,6 +15,7 @@ pub struct Turn<'a> {
     pub reasoning: Option<&'a str>,
     pub tools: Vec<String>,
     pub servers: Vec<String>,
+    pub user_tools: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -162,7 +163,8 @@ impl Client {
             "threadId":tid,"userMessage":{"role":"user","parts":turn.parts},
             "userMessageMetadata":{"optimisticId":turn.request_id},"ephemeralContext":turn.context,
             "reasoningEffort":turn.reasoning,"tools":turn.tools,"enabledMCPServerIds":turn.servers,
-            "noTools":turn.tools.is_empty() && turn.servers.is_empty()
+            "noTools":turn.tools.is_empty() && turn.servers.is_empty(),
+            "toolKeys":turn.user_tools
         }});
         ensure!(!stop.is_cancelled(), "已停止");
         ws.send(Message::text(body.to_string())).await?;

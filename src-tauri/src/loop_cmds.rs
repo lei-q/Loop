@@ -2056,6 +2056,7 @@ pub(crate) fn chat_request(
         "thinking": thinking,
         // The MCP servers the user added (on, approved, allowed in the chat) and what is allowed for good.
         "mcp": chat_ext.0,
+        "tools": picked.iter().flat_map(|k| k.tools.clone()).collect::<Vec<_>>(),
         "smaEnabled":sma_enabled,
         // Hooks (the user's and plugins') that apply to this message.
         "hooks": chat_ext.1,

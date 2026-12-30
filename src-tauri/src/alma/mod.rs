@@ -150,8 +150,8 @@ impl Harness {
             parts,
             context: &context,
             reasoning: req["thinking"].as_str(),
-            tools: vec![],
-            servers: vec![],
+            tools: req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+            servers: req["mcp"]["servers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
         };
         let run = client.generate(turn, stop.clone(), |text, reset| {
             if let Some(key) = key {

@@ -244,6 +244,7 @@ mod tests {
             parts: vec![json!({"type":"text","text":"测试"})],
             tools: vec![],
             servers: vec![],
+            user_tools: vec![],
             reasoning: None,
             context: "",
         };
