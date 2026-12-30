@@ -241,6 +241,82 @@ async fn alma_chat_acceptance() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a packaged Alma Server, loopback and the handoff question fixture"]
+async fn alma_question_loop_ui_handoff_acceptance() -> anyhow::Result<()> {
+    use anyhow::Context;
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        let mut config = loop_core::settings::Settings::default();
+        config.providers.insert(
+            "fixture".into(),
+            loop_core::settings::Provider {
+                name: "Fixture".into(),
+                base_url: alma_client::fixture::fixture_question_model().await?,
+                api_key: "local-fixture-only".into(),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "chat".into(),
+            loop_core::settings::Route {
+                provider: "fixture".into(),
+                model: "loop-test".into(),
+                protocol: "openai".into(),
+                ..Default::default()
+            },
+        );
+        loop_core::settings::save(&state.engine.paths.settings, &config)?;
+        let mut events = state.engine.bus.subscribe();
+        let chat_state = state.clone();
+        let task = tokio::spawn(async move {
+            chat_impl(
+                &chat_state,
+                String::new(),
+                None,
+                "请询问我是否继续".into(),
+                None,
+                None,
+                None,
+                Some("ui-handoff-question".into()),
+                None,
+                None,
+            )
+            .await
+        });
+        let mut question_id = None;
+        for _ in 0..160 {
+            if let Ok(Ok(event)) = tokio::time::timeout(std::time::Duration::from_millis(500), events.recv()).await {
+                if event.name == "approval"
+                    && event.payload["operation"] == "alma-question"
+                    && event.payload["kind"] == "computer-question"
+                {
+                    question_id = event.payload["id"].as_str().map(str::to_owned);
+                    break;
+                }
+            }
+        }
+        let question_id = question_id.context("LOOP 没有收到 Alma question approval 事件")?;
+        crate::alma_question_answer_impl(
+            &state,
+            question_id.clone(),
+            "accept".into(),
+            Some(vec![json!({"selected":["继续"]})]),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(90), task).await??
+            .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(answer["text"].as_str().is_some_and(|text| !text.is_empty()));
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    state.engine.agent.alma.shutdown().await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 #[ignore = "requires a local Alma bundle, loopd and loopback"]
 async fn alma_loop_skill_catalog_acceptance() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;

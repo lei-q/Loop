@@ -124,6 +124,10 @@ async fn alma_approve(state: tauri::State<'_, AppState>, id: String, action: Str
 
 #[tauri::command]
 async fn alma_question_answer(state: tauri::State<'_, AppState>, id: String, action: String, answers: Option<Vec<serde_json::Value>>) -> Result<serde_json::Value, String> {
+    alma_question_answer_impl(&state, id, action, answers).await
+}
+
+pub(crate) async fn alma_question_answer_impl(state: &AppState, id: String, action: String, answers: Option<Vec<serde_json::Value>>) -> Result<serde_json::Value, String> {
     state.engine.agent.alma.answer_question(&state.engine, &id, &action, answers.as_deref()).await.map_err(|e| format!("{e:#}"))
 }
 
