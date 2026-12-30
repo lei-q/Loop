@@ -95,6 +95,12 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let goal = args["goal"].as_str().context("goal 缺失")?;
             anyhow::ensure!(!goal.trim().is_empty(), "goal 不能为空");
+            anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
+            let active = state.store.conn().query_row(
+                "SELECT EXISTS(SELECT 1 FROM computer_task WHERE thread_id=? AND status IN ('queued','running','waiting'))",
+                [thread], |row| row.get::<_, bool>(0),
+            )?;
+            anyhow::ensure!(!active, "当前话题已有电脑任务，请先等待或停止原任务");
             let workdir = args["folder"].as_str();
             let result = computer_task_cmds::create_and_start(
                 state.engine.agent.clone(), state.store.clone(), state.engine.paths.settings.clone(),
