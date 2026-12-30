@@ -30,7 +30,12 @@ for (const name of ['electron/skills/bundled','bin/alma','electron/tts','electro
   if (existsSync(src)) cpSync(src, join(out, 'resources', name === 'bin/alma' ? 'cli/alma' : name.replace('electron/','')), { recursive: true });
 }
 const loopSkills = join(root, 'skills');
-if (existsSync(loopSkills)) cpSync(loopSkills, join(out, 'resources', 'loop-skills'), { recursive: true });
+if (existsSync(loopSkills)) {
+  for (const entry of ['loop-android', 'phone', 'platforms', 'playbooks', 'xhs']) {
+    const src = join(loopSkills, entry);
+    if (existsSync(src)) cpSync(src, join(out, 'resources', 'bundled-skills', `loop-${entry}`), { recursive: true });
+  }
+}
 const loopSma = join(root, 'sma-mcp', 'plugin');
 if (existsSync(loopSma)) cpSync(loopSma, join(out, 'resources', 'loop-sma'), { recursive: true });
 writeFileSync(join(out, 'VERSION'), `alma-server ${version}\n`);

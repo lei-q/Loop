@@ -13,7 +13,7 @@ for (const relative of required) {
   const file = join(bundle, relative);
   if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`Alma bundle 缺少 ${relative}: ${bundle}`);
 }
-for (const relative of ['resources/loop-skills', 'resources/loop-sma']) {
+for (const relative of ['resources/bundled-skills/loop-loop-android', 'resources/loop-sma']) {
   if (!existsSync(join(bundle, relative))) throw new Error(`LOOP domain resources 缺少 ${relative}: ${bundle}`);
 }
 const version = readFileSync(join(bundle, 'VERSION'), 'utf8');
