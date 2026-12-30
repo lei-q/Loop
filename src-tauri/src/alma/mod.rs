@@ -223,7 +223,7 @@ impl Harness {
                 .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
                 .collect::<Vec<_>>();
             client.configure_mcp_server_with_env(&name, &loopd.to_string_lossy(), &["android-mcp".into()], &env).await?;
-            client.wait_mcp_tool(&format!("{name}__loop_android_devices")).await?;
+            client.wait_mcp_tool("loop_android_devices").await?;
             let android_tools = client.mcp_tool_keys(&name).await?;
             for key in &android_tools {
                 if !selected_tools.iter().any(|current| current == key) { selected_tools.push(key.clone()); }
