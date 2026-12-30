@@ -655,6 +655,8 @@ mod tests {
         assert_eq!(tool["annotations"]["destructiveHint"], true);
         assert_eq!(tool["inputSchema"]["required"], serde_json::json!(["workId", "revision", "control"]));
         assert_eq!(tool["inputSchema"]["properties"]["control"]["enum"], serde_json::json!(["pause", "stop", "resume", "hold", "view"]));
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert!(tool["inputSchema"]["properties"]["threadId"].is_null());
     }
 
     #[test]
