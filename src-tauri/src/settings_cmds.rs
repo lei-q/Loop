@@ -42,8 +42,8 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         "providers": providers,
         "catalog": catalog,
         "vmaos": { "configured": !s.vmaos.access_key.is_empty() && !s.vmaos.secret_key.is_empty(), "accessKey": settings::mask(&s.vmaos.access_key) },
-        // Which loop runs the 对话 (the model process reads it on its next call): pi unless ai-sdk.
-        "harness": if s.extra.get("harness").and_then(Value::as_str) == Some("ai-sdk") { "ai-sdk" } else { "pi" },
+        // Desktop chat is routed through LOOP's hidden Alma adapter. Legacy agent settings remain separate.
+        "harness": "alma",
         // Applies to the next scheduled review with public research enabled.
         "webResearch": s.web_research(),
     })

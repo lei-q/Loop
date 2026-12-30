@@ -242,7 +242,7 @@ export interface SettingsView {
   path: string; caps: CapView[]; locateOverride: boolean; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
   vmaos: { configured: boolean; accessKey: string };
   /** Which loop runs the 对话. */
-  harness?: "pi" | "ai-sdk";
+  harness?: "alma" | "pi" | "ai-sdk";
   /** Global web gate for background research. Each plan must opt in separately. */
   webResearch?: boolean;
 }

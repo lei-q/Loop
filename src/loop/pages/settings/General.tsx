@@ -147,14 +147,9 @@ export function General({ ctx }: { ctx: Ctx }) {
         <summary>开发者</summary>
         {engine && <PhoneEngineCard settings={engine} onChange={setEngine} toast={ctx.toast} />}
         <div className="row2">
-          <span className="dim">对话引擎</span>
-          <span className="seg seg-sm">
-            {([["pi", "pi"], ["ai-sdk", "旧版"]] as const).map(([k, l]) => (
-              <button key={k} className={(st.harness ?? "pi") === k ? "on" : ""} onClick={async () => {
-                try { setSt(await loop.setHarness(k)); ctx.toast(`对话已改用${l}引擎`); } catch (e) { ctx.toast(String(e), true); }
-              }}>{l}</button>
-            ))}
-          </span>
+          <span className="dim">对话 harness</span>
+          <span className="pill on">Alma · {st.harness === "alma" ? "已连接" : "默认适配层"}</span>
+          <span className="dim">LOOP UI、业务库和执行器由 LOOP Host 管理。Alma 负责模型回合、Skill、MCP、handoff 与审批。</span>
           <span style={{ flex: 1 }} />
           <span className="dim">模型进程 {running ? "运行中" : "未启动"}</span>
           <button className="btn sm gh" onClick={async () => {
