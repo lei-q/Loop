@@ -621,9 +621,29 @@ mod tests {
     #[test]
     fn tools_have_the_closed_loop_surface() {
         let names: Vec<_> = tools().into_iter().filter_map(|x| x["name"].as_str().map(str::to_owned)).collect();
-        for name in ["loop_list_devices", "loop_observe", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject"] {
+        for name in ["loop_list_devices", "loop_observe", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work"] {
             assert!(names.contains(&name.to_owned()), "missing {name}");
         }
+    }
+
+    #[test]
+    fn browser_state_is_hard_scoped_to_owner() -> Result<()> {
+        let dir = Fixture::new()?;
+        let db = dir.0.join("loop.db");
+        let store = loop_storage::Store::open(&db)?;
+        for (id, owner) in [("b-a", "owner-a"), ("b-b", "owner-b")] {
+            store.conn().execute(
+                "INSERT INTO browser_binding(id,owner,platform,account_id,handle,identity,checked_at,health,detail,interval_min,next_check,profile) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                rusqlite::params![id, owner, "xhs", rusqlite::types::Null, id, id, 1_i64, "online", "ok", 0_i64, 0_i64, 0_i64],
+            )?;
+        }
+        unsafe { std::env::set_var("LOOP_DB", &db); std::env::set_var("LOOP_BROWSER_OWNER", "owner-a"); }
+        let state = browser_state()?;
+        unsafe { std::env::remove_var("LOOP_DB"); std::env::remove_var("LOOP_BROWSER_OWNER"); }
+        let rows = state["bindings"].as_array().context("bindings missing")?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "b-a");
+        Ok(())
     }
 
     #[test]
