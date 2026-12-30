@@ -247,7 +247,7 @@ impl Harness {
                     ("LOOP_BROWSER_OWNER".into(), owner.to_owned()),
                 ];
                 let mut env = env;
-                env.extend(host_bridge_env(&thread));
+                env.extend(host_bridge_env(tid));
                 client.configure_mcp_server_with_env(&name, &loopd.to_string_lossy(), &["loop-mcp".into()], &env).await?;
                 for key in client.mcp_tool_keys(&name).await? {
                     if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
@@ -264,7 +264,7 @@ impl Harness {
             dev.is_file().then_some(dev)
         }) {
             let mut env = vec![("LOOP_SETTINGS".into(), engine.paths.settings.to_string_lossy().into_owned())];
-            env.extend(host_bridge_env(&thread));
+            env.extend(host_bridge_env(tid));
             client.configure_mcp_server_with_env(&computer_name, &loopd.to_string_lossy(), &["loop-mcp".into()], &env).await?;
             for key in client.mcp_tool_keys(&computer_name).await? { if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); } }
             if !mcp_servers.iter().any(|s| s == &computer_name) { mcp_servers.push(computer_name); }
