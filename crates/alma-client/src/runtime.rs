@@ -536,6 +536,9 @@ mod tests {
         let loop_android = loop_android.with_context(|| format!("Alma skills catalog 缺少 loop-android: {skills}"))?;
         ensure!(loop_android["enabled"] == true, "loop-android skill 未启用: {loop_android}");
         ensure!(loop_android["path"].as_str().is_some_and(|path| path.ends_with("/loop-loop-android")), "loop-android path 异常: {loop_android}");
+        let alma_skill_id = loop_android["id"].as_str().context("loop-android 缺少 Alma skill id")?;
+        let detail = server.client().skill(alma_skill_id).await?;
+        ensure!(detail["fullContent"].as_str().is_some_and(|text| text.contains("# Loop Android")), "loop-android fullContent 缺少 LOOP skill 内容: {detail}");
         server.shutdown().await
     }
 

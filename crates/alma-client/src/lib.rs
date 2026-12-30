@@ -126,6 +126,10 @@ impl Client {
         self.request(Method::GET, "skills", None).await
     }
 
+    pub async fn skill(&self, id: &str) -> Result<Value> {
+        self.request(Method::GET, &format!("skills/{}", urlencoding::encode(id)), None).await
+    }
+
     pub async fn hooks(&self) -> Result<Value> {
         self.request(Method::GET, "hooks", None).await
     }
