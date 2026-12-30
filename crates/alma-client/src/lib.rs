@@ -24,6 +24,8 @@ pub struct Capabilities {
     pub workspaces: bool,
     pub mcp: bool,
     pub handoff: bool,
+    pub skills: bool,
+    pub hooks: bool,
 }
 
 impl Client {
@@ -76,7 +78,9 @@ impl Client {
         let workspaces = self.request(Method::GET, "workspaces", None).await.is_ok();
         let mcp = self.request(Method::GET, "mcp-client/tools", None).await.is_ok();
         let handoff = self.pending_approvals().await.is_ok() && self.pending_questions().await.is_ok();
-        Ok(Capabilities { version: health["version"].as_str().unwrap_or_default().to_owned(), memory, workspaces, mcp, handoff })
+        let skills = self.skills().await.is_ok();
+        let hooks = self.hooks().await.is_ok();
+        Ok(Capabilities { version: health["version"].as_str().unwrap_or_default().to_owned(), memory, workspaces, mcp, handoff, skills, hooks })
     }
 
     async fn configure(&self) -> Result<()> {

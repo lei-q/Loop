@@ -175,7 +175,7 @@ impl Server {
         server.client.configure().await?;
         let capabilities = server.client.capabilities().await?;
         ensure!(capabilities.version == version, "Alma capability version mismatch");
-        ensure!(capabilities.memory && capabilities.workspaces && capabilities.mcp && capabilities.handoff,
+        ensure!(capabilities.memory && capabilities.workspaces && capabilities.mcp && capabilities.handoff && capabilities.skills && capabilities.hooks,
             "Alma 缺少 LOOP 所需 harness 能力");
         if let Some(loopd) = std::env::var_os("LOOPD_BIN") {
             let path = std::path::PathBuf::from(loopd);
@@ -267,7 +267,7 @@ mod tests {
             assert!(names.iter().any(|name| name.starts_with("loop-android__loop_android_devices")));
         }
         let capabilities = client.capabilities().await?;
-        assert!(capabilities.memory && capabilities.workspaces && capabilities.mcp && capabilities.handoff);
+        assert!(capabilities.memory && capabilities.workspaces && capabilities.mcp && capabilities.handoff && capabilities.skills && capabilities.hooks);
         assert!(client.pending_approvals().await?.is_array());
         assert!(client.pending_questions().await?.is_array());
         let provider = json!({"id":"loop-test","name":"Loop test","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_model().await?,"models":["loop-test"]});
