@@ -119,6 +119,15 @@ impl Client {
         Ok(())
     }
 
+    pub async fn configure_thread(&self, id: &str, skill_ids: &[String], tools: &[String]) -> Result<()> {
+        self.request(
+            Method::PUT,
+            &thread_path(id)?,
+            Some(&json!({"skillIds":skill_ids,"tools":tools})),
+        ).await?;
+        Ok(())
+    }
+
     pub async fn remove_provider(&self, id: &str) -> Result<()> {
         ensure!(
             id.starts_with("loop-") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),

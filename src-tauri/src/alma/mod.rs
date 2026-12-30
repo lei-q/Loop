@@ -138,6 +138,9 @@ impl Harness {
         let key = req["streamKey"].as_str();
         let request_id = key.map(str::to_owned).unwrap_or_else(|| new_id("alma"));
         let (thread, fresh) = thread_for(client, store, tid, scope, model).await?;
+        let selected_skills: Vec<String> = req["aiSkills"].as_array().into_iter().flatten().filter_map(|v| v["id"].as_str().map(str::to_owned)).collect();
+        let selected_tools: Vec<String> = req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        client.configure_thread(&thread, &selected_skills, &selected_tools).await?;
         let (parts, context) = prompt(req, fresh)?;
         let mut modes = engine.chats.watch(tid);
         ensure!(!modes.borrow().stopped, "已停止");
