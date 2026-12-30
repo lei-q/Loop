@@ -79,6 +79,8 @@ impl Harness {
             client.configure_mcp_server_with_env("loop-android", &loopd.to_string_lossy(), &["android-mcp".into()], &env).await?;
             let mut domain_env = env.clone();
             domain_env.push(("LOOP_SETTINGS".into(), engine.paths.settings.to_string_lossy().into_owned()));
+            if let Ok(value) = std::env::var("LOOP_HOST_TOKEN") { domain_env.push(("LOOP_HOST_TOKEN".into(), value)); }
+            if let Ok(value) = std::env::var("LOOP_HOST_PORT") { domain_env.push(("LOOP_HOST_PORT".into(), value)); }
             client.configure_mcp_server_with_env("loop-domain", &loopd.to_string_lossy(), &["loop-mcp".into()], &domain_env).await?;
             client.wait_mcp_tool("loop_android_devices").await?;
         }

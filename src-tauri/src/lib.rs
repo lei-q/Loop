@@ -61,6 +61,33 @@ use loop_core::Store;
 use loop_device::{adb, scrcpy::SessionManager, ws};
 use tauri::Manager;
 
+fn start_host_bridge(state: AppState) {
+    if std::env::var_os("LOOP_HOST_TOKEN").is_none() { unsafe { std::env::set_var("LOOP_HOST_TOKEN", format!("{:032x}", rand::random::<u128>())); } }
+    let Ok((address, token)) = loop_core::host_bridge::endpoint() else { return; };
+    tauri::async_runtime::spawn(async move {
+        let Ok(listener) = tokio::net::TcpListener::bind(address).await else { return; };
+        while let Ok((stream, _)) = listener.accept().await {
+            let state = state.clone(); let token = token.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = loop_core::host_bridge::serve_one(stream, &token, |args| async move { host_bridge_call(&state, args).await }).await;
+            });
+        }
+    });
+}
+
+async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    let op = args["op"].as_str().unwrap_or_default();
+    match op {
+        "computer_capabilities" => computer_task_cmds::readiness(&state.engine.paths.settings),
+        "computer_tasks" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            Ok(serde_json::to_value(loop_core::computer_task::in_thread(&state.store, thread)?)?)
+        }
+        "computer_stop" => { computer_task_cmds::stop(state.engine.agent.clone(), state.store.clone(), state.engine.bus.clone(), args["id"].as_str().context("id 缺失")?).await?; Ok(serde_json::json!({"ok":true})) }
+        _ => anyhow::bail!("Host computer op 不支持: {op}"),
+    }
+}
+
 #[tauri::command]
 async fn alma_approve(state: tauri::State<'_, AppState>, id: String, action: String, reason: Option<String>) -> Result<serde_json::Value, String> {
     state.engine.agent.alma.approve(&state.engine, &id, &action, reason.as_deref()).await.map_err(|e| format!("{e:#}"))
@@ -278,6 +305,7 @@ pub fn run() {
             android_bridge::start(state.clone());
             phone_task_cmds::start_post_queue(state.clone());
             browser::start(state.clone());
+            start_host_bridge(state.clone());
             #[cfg(target_os = "macos")]
             app.manage(native_mirror::Wall::default());
             app.manage(state);

@@ -29,6 +29,7 @@ pub mod ext_plugin;
 pub mod feedback;
 pub mod gateway;
 pub mod health;
+pub mod host_bridge;
 pub mod idle;
 pub mod ipc;
 pub mod worker;
