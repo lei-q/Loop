@@ -47,24 +47,33 @@ async function targetNode() {
   const nodePath = join(cache, targetWindows ? 'node.exe' : 'bin', targetWindows ? '' : 'node');
   if (existsSync(nodePath)) return nodePath;
   mkdirSync(cache, { recursive: true });
-  const sumText = await (await fetch(`https://nodejs.org/dist/v${version}/SHASUMS256.txt`)).text();
+  const download = async (url) => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Node runtime 下载失败 ${response.status}: ${url}`);
+    return Buffer.from(await response.arrayBuffer());
+  };
+  const sumText = (await download(`https://nodejs.org/dist/v${version}/SHASUMS256.txt`)).toString('utf8');
   const expected = sumText.split(/\r?\n/).find(line => line.endsWith(`  ${archive}`) || line.endsWith(` *${archive}`))?.split(/\s+/)[0];
   if (!expected) throw new Error(`Node release 缺少目标归档 ${archive}`);
-  const bytes = Buffer.from(await (await fetch(`https://nodejs.org/dist/v${version}/${archive}`)).arrayBuffer());
+  const bytes = await download(`https://nodejs.org/dist/v${version}/${archive}`);
   const actual = createHash('sha256').update(bytes).digest('hex');
   if (actual !== expected) throw new Error(`Node runtime SHA-256 校验失败: ${archive}`);
   const temp = mkdtempSync(join(tmpdir(), 'loop-alma-node-'));
-  const archivePath = join(temp, archive);
-  writeFileSync(archivePath, bytes);
-  if (targetWindows) {
-    execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${archivePath.replaceAll("'", "''")}' -DestinationPath '${temp.replaceAll("'", "''")}' -Force`]);
+  try {
+    const archivePath = join(temp, archive);
+    writeFileSync(archivePath, bytes);
+    if (targetWindows) {
+      execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${archivePath.replaceAll("'", "''")}' -DestinationPath '${temp.replaceAll("'", "''")}' -Force`]);
+    } else {
+      execFileSync('tar', ['-xzf', archivePath, '-C', temp]);
+    }
+    const extracted = join(temp, base, targetWindows ? 'node.exe' : 'bin/node');
+    if (!existsSync(extracted)) throw new Error(`Node 归档没有目标 runtime: ${archive}`);
+    cpSync(extracted, nodePath);
+    chmodSync(nodePath, 0o755);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
   }
-  else execFileSync('tar', ['-xzf', archivePath, '-C', temp]);
-  const extracted = join(temp, base, targetWindows ? 'node.exe' : 'bin/node');
-  if (!existsSync(extracted)) throw new Error(`Node 归档没有目标 runtime: ${archive}`);
-  cpSync(extracted, nodePath);
-  chmodSync(nodePath, 0o755);
-  rmSync(temp, { recursive: true, force: true });
   return nodePath;
 }
 const version = JSON.parse(readFileSync(join(almaRoot, 'package.json'), 'utf8')).version;
