@@ -73,6 +73,8 @@ Alma 调用电脑任务时必须经过 thread-bound loop_computer_start MCP。LO
 
 Alma Task 子 Agent 已有 packaged roundtrip 与 LOOP Host acceptance，证明 Task/TaskOutput 能在产品入口完成并持久化 tool part。Task 的 stop、resume、restart recovery 仍需独立生命周期验收，不能从一次 completed roundtrip 推断长期子 Agent 已可恢复。
 
+当前 Alma v0.4.3172 没有独立的 Task stop HTTP API。LOOP 的停止语义绑定父 thread generation：Client::generate 收到 cancellation token 后向 Alma WebSocket 发送 stop_generation，等待 generation_stopped，再把本地回合和相关业务任务标为 stopped。TaskOutput 继续读取 Alma 已持久化的 Task part。后续若上游提供 Task resume/stop contract，再在适配层增加显式生命周期映射。
+
 ### 3.1 对话协议映射
 
 | LOOP 入口 | Alma 服务 | 适配责任 |
