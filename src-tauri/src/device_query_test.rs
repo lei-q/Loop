@@ -417,7 +417,7 @@ async fn alma_approval_loop_ui_handoff_acceptance() -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires a local Alma bundle, loopd and loopback"]
-async fn alma_loop_skill_catalog_acceptance() -> anyhow::Result<()> {
+async fn alma_loop_skill_tool_roundtrip_acceptance() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let mut config = loop_core::settings::Settings::default();
     config.providers.insert("fixture".into(), loop_core::settings::Provider { name: "Fixture".into(), base_url: alma_client::fixture::fixture_skill_model().await?, api_key: "local-fixture-only".into(), ..Default::default() });
