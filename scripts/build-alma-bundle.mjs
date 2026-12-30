@@ -5,6 +5,11 @@ import { dirname, join, resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
 const almaRoot = resolve(process.env.LOOP_ALMA_SOURCE || '/private/tmp/loop-v2-git-3172');
 const out = resolve(process.env.LOOP_ALMA_BUNDLE_OUT || join(root, 'src-tauri', 'resources', 'alma-server'));
+const target = process.env.LOOP_ALMA_TARGET || `${process.platform}-${process.arch}`;
+const hostTarget = `${process.platform}-${process.arch}`;
+if (target !== hostTarget && (!process.env.LOOP_ALMA_NODE || !process.env.LOOP_ALMA_GO)) {
+  throw new Error(`Alma bundle 目标 ${target} 与构建机 ${hostTarget} 不一致。请提供 LOOP_ALMA_NODE 和 LOOP_ALMA_GO 的目标架构 runtime，禁止静默嵌入宿主架构。`);
+}
 const version = JSON.parse(readFileSync(join(almaRoot, 'package.json'), 'utf8')).version;
 if (!existsSync(join(almaRoot, 'scripts', 'build-server.ts'))) throw new Error(`不是 Alma 源码树: ${almaRoot}`);
 
@@ -16,8 +21,10 @@ mkdirSync(join(out, 'lib'), { recursive: true });
 mkdirSync(join(out, 'resources'), { recursive: true });
 
 const goOut = join(out, 'go', process.platform === 'win32' ? 'alma-server.exe' : 'alma-server');
-execFileSync('go', ['build', '-trimpath', `-ldflags=-s -w -X main.buildVersion=${version}`, '-o', goOut, './cmd/alma-server'], { cwd: join(almaRoot, 'server-go'), stdio: 'inherit' });
-const node = process.execPath;
+const goBin = process.env.LOOP_ALMA_GO || 'go';
+const goEnv = target === hostTarget ? process.env : { ...process.env, GOOS: target.split('-')[0], GOARCH: target.split('-').slice(1).join('-'), CGO_ENABLED: '0' };
+execFileSync(goBin, ['build', '-trimpath', `-ldflags=-s -w -X main.buildVersion=${version}`, '-o', goOut, './cmd/alma-server'], { cwd: join(almaRoot, 'server-go'), env: goEnv, stdio: 'inherit' });
+const node = process.env.LOOP_ALMA_NODE || process.execPath;
 cpSync(node, join(out, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node'));
 cpSync(join(almaRoot, 'bin', 'server.mjs'), join(out, 'lib', 'server.mjs'));
 for (const worker of ['messageScan.worker.js','embedding.worker.js','whisper.worker.js','jpegEncoder.worker.js','presentationCompiler.worker.js','presentationRenderer.worker.js','presentationMaterialExtractor.worker.js']) {

@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
 const bundle = resolve(process.env.LOOP_ALMA_BUNDLE || join(root, 'src-tauri', 'resources', 'alma-server'));
+const target = process.env.LOOP_ALMA_TARGET || `${process.platform}-${process.arch}`;
 const required = [
   join('go', process.platform === 'win32' ? 'alma-server.exe' : 'alma-server'),
   join('runtime', process.platform === 'win32' ? 'node.exe' : 'node'),
@@ -18,4 +19,4 @@ for (const relative of ['resources/bundled-skills/loop-loop-android', 'resources
 }
 const version = readFileSync(join(bundle, 'VERSION'), 'utf8');
 if (!/^alma-server\s+\S+/.test(version)) throw new Error(`Alma bundle VERSION 无效: ${version}`);
-console.log(JSON.stringify({ bundle, version: version.trim(), ok: true }));
+console.log(JSON.stringify({ bundle, target, version: version.trim(), ok: true }));
