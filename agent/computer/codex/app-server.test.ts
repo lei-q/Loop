@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexAppServer, codexProviderConfig, probeCodex } from "./app-server";
-import { runComputerTask, type ComputerEvent } from "./task";
+import { runComputerTask, stopComputerTask, type ComputerEvent } from "./task";
 
 const cwd = process.cwd();
 let fixture: string | undefined;
@@ -60,7 +60,36 @@ function fakeServer(failure?: string, answer?: string) {
   return Bun.which("node") ?? process.execPath;
 }
 
+function slowServer() {
+  fixture = mkdtempSync(join(tmpdir(), "loop-codex-stop-"));
+  writeFileSync(join(fixture, "app-server.js"), `
+    const { createInterface } = require("node:readline");
+    let turnId = "slow-turn";
+    createInterface({ input: process.stdin }).on("line", line => {
+      const {id, method} = JSON.parse(line);
+      if (id == null) return;
+      if (method === "initialize") { console.log(JSON.stringify({jsonrpc:"2.0",id,result:{serverInfo:{version:"fixture"}}})); return; }
+      if (method === "thread/start") { console.log(JSON.stringify({jsonrpc:"2.0",id,result:{thread:{id:"slow-thread"}}})); return; }
+      if (method === "turn/start") { console.log(JSON.stringify({jsonrpc:"2.0",id,result:{turn:{id:turnId}}})); return; }
+      console.log(JSON.stringify({jsonrpc:"2.0",id,result:{}}));
+    });
+  `);
+  process.chdir(fixture);
+  return Bun.which("node") ?? process.execPath;
+}
+
 describe("CodexAppServer", () => {
+  test("停止运行中的电脑任务后只产生 stopped 终态", async () => {
+    const executable = slowServer();
+    const events: ComputerEvent[] = [];
+    const run = runComputerTask({taskId:"stop-me",goal:"等待停止",workdir:fixture!,executable,model:"mock",baseUrl:"https://example.invalid",apiKey:"mock"}, e => events.push(e), {CODEX_HOME:fixture!});
+    for (let i = 0; i < 100 && !events.some(e => e.kind === "started"); i++) await Bun.sleep(20);
+    expect(stopComputerTask("stop-me")).toBe(true);
+    await run;
+    const finished = events.find(e => e.kind === "finished")?.payload as any;
+    expect(finished).toMatchObject({status:"stopped"});
+    expect(events.filter(e => e.kind === "finished")).toHaveLength(1);
+  });
   test("只在原会话补作一次未通过验收的本地文件，二次回读通过才完成", async () => {
     const executable = fakeServer(undefined, "已生成表格");
     const events: ComputerEvent[] = [];
