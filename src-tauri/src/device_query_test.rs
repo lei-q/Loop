@@ -194,6 +194,22 @@ async fn alma_loop_browser_state_tool_call_acceptance() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a local Alma bundle, loopd and loopback"]
+async fn alma_loop_computer_state_tool_call_acceptance() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let mut config = loop_core::settings::Settings::default();
+    config.providers.insert("fixture".into(), loop_core::settings::Provider { name: "Fixture".into(), base_url: alma_client::fixture::fixture_computer_tool_model().await?, api_key: "local-fixture-only".into(), ..Default::default() });
+    config.models.insert("chat".into(), loop_core::settings::Route { provider: "fixture".into(), model: "loop-test".into(), protocol: "openai".into(), ..Default::default() });
+    loop_core::settings::save(&state.engine.paths.settings, &config)?;
+    unsafe { std::env::set_var("LOOP_SETTINGS", &state.engine.paths.settings); }
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(90), chat_impl(&state, String::new(), None, "读取当前电脑任务状态".into(), None, None, None, Some("computer-tool-call".into()), None, None)).await?.map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(answer["text"] == "LOOP 电脑任务状态已读取", "computer 工具回合回复错误 {}", answer["text"]);
+    state.engine.agent.alma.shutdown().await;
+    unsafe { std::env::remove_var("LOOP_SETTINGS"); }
+    drop(state); std::fs::remove_dir_all(home)?; Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires loopd, a foreground Xiaohongshu or Douyin fixture and a connected test phone"]
 async fn android_stdio_readonly_search() -> anyhow::Result<()> {
     use std::process::Stdio;
