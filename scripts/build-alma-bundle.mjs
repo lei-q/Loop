@@ -99,6 +99,8 @@ if (existsSync(loopSkills)) {
     const src = join(loopSkills, entry);
     if (existsSync(src)) cpSync(src, join(out, 'resources', 'bundled-skills', `loop-${entry}`), { recursive: true });
   }
+  const phoneExecution = join(loopSkills, 'conversation', 'execution', 'phone-execution');
+  if (existsSync(phoneExecution)) cpSync(phoneExecution, join(out, 'resources', 'bundled-skills', 'loop-phone-execution'), { recursive: true });
 }
 const loopSma = join(root, 'sma-mcp', 'plugin');
 if (existsSync(loopSma)) cpSync(loopSma, join(out, 'resources', 'loop-sma'), { recursive: true });

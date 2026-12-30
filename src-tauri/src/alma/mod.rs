@@ -394,7 +394,9 @@ async fn resolve_skill_ids(client: &Client, loop_ids: &[String]) -> Result<Vec<S
             let mapped = loop_skill_to_alma_id(id);
             rows.iter()
                 .find(|row| {
-                    row["id"] == mapped
+                    row["id"] == id.as_str()
+                        || row["name"] == id.as_str()
+                        || row["id"] == mapped
                         || row["name"] == mapped
                         || row["name"] == id.as_str()
                         || row["path"].as_str().is_some_and(|path| path.ends_with(&format!("/{mapped}")))
