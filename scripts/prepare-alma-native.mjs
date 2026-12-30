@@ -39,6 +39,14 @@ packageJson.pnpm = {
     os: [platform],
     cpu: [arch],
   },
+  onlyBuiltDependencies: [
+    ...(packageJson.pnpm?.onlyBuiltDependencies || []),
+    "better-sqlite3",
+    "node-pty",
+    "onnxruntime-node",
+    "sharp",
+    "@fugood/whisper.node",
+  ],
 };
 writeFileSync(join(staging, 'package.json'), JSON.stringify(packageJson, null, 2) + '\n');
 for (const file of ['pnpm-lock.yaml', '.npmrc']) {
