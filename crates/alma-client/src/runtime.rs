@@ -522,4 +522,20 @@ mod tests {
         client.remove_provider("loop-task").await?;
         server.shutdown().await
     }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_skill_catalog_contains_loop_bundle() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let skills = server.client().skills().await?;
+        let rows = skills["skills"].as_array().context("Alma skills 响应缺少 skills 数组")?;
+        let loop_android = rows.iter().find(|row| row["id"] == "loop-android" || row["name"] == "loop-android" || row["path"].as_str().is_some_and(|path| path.ends_with("/loop-android")));
+        let loop_android = loop_android.with_context(|| format!("Alma skills catalog 缺少 loop-android: {skills}"))?;
+        ensure!(loop_android["enabled"] == true, "loop-android skill 未启用: {loop_android}");
+        ensure!(loop_android["path"].as_str().is_some_and(|path| path.ends_with("/loop-loop-android")), "loop-android path 异常: {loop_android}");
+        server.shutdown().await
+    }
 }
