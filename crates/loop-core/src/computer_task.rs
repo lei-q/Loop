@@ -329,4 +329,39 @@ mod tests {
             "cancelled"
         );
     }
+    #[test]
+    fn recovery_stops_inflight_tasks_and_cancels_their_intents() {
+        let s = Store::memory().unwrap();
+        let thread = crate::chat::new_thread(&s, "电脑", &[]).unwrap();
+        let id = create(
+            &s,
+            &thread,
+            "恢复测试",
+            "/tmp",
+            "read-only",
+            false,
+            None,
+        )
+        .unwrap();
+        append_event(
+            &s,
+            &id,
+            "started",
+            &serde_json::json!({"threadId":"codex-recovery"}),
+        )
+        .unwrap();
+        assert_eq!(recover(&s).unwrap(), 1);
+        let task = get(&s, &id).unwrap();
+        assert_eq!(task.status, "stopped");
+        assert_eq!(task.codex_thread_id.as_deref(), Some("codex-recovery"));
+        assert_eq!(
+            s.conn()
+                .query_row("SELECT status FROM task_intent WHERE id=?1", [task.intent_id.unwrap()], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap(),
+            "cancelled"
+        );
+        assert_eq!(recover(&s).unwrap(), 0);
+    }
 }
