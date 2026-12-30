@@ -88,27 +88,6 @@ impl Harness {
             [now_ms()],
         )?;
         let client = server.client().clone();
-        let loopd = std::env::var_os("LOOPD_BIN").map(PathBuf::from).or_else(|| {
-            let sibling = engine.paths.agent.0.with_file_name(if cfg!(windows) { "loopd.exe" } else { "loopd" });
-            sibling.is_file().then_some(sibling)
-        }).or_else(|| {
-            let dev = crate::engine::repo_dir().join(if cfg!(windows) { "target/debug/loopd.exe" } else { "target/debug/loopd" });
-            dev.is_file().then_some(dev)
-        });
-        if let Some(loopd) = loopd
-            && std::env::var_os("LOOP_ANDROID_TOKEN").is_some()
-            && std::env::var_os("LOOP_ANDROID_PORT").is_some()
-        {
-            let env = ["LOOP_ANDROID_TOKEN", "LOOP_ANDROID_PORT"]
-                .into_iter()
-                .filter_map(|name| std::env::var(name).ok().map(|value| (name.to_owned(), value)))
-                .collect::<Vec<_>>();
-            let mut domain_env = env.clone();
-            domain_env.push(("LOOP_SETTINGS".into(), engine.paths.settings.to_string_lossy().into_owned()));
-            if let Ok(value) = std::env::var("LOOP_HOST_TOKEN") { domain_env.push(("LOOP_HOST_TOKEN".into(), value)); }
-            if let Ok(value) = std::env::var("LOOP_HOST_PORT") { domain_env.push(("LOOP_HOST_PORT".into(), value)); }
-            client.configure_mcp_server_with_env("loop-domain", &loopd.to_string_lossy(), &["loop-mcp".into()], &domain_env).await?;
-        }
         *guard = Some(server);
         Ok(client)
     }
@@ -213,7 +192,7 @@ impl Harness {
             let dev = crate::engine::repo_dir().join(if cfg!(windows) { "target/debug/loopd.exe" } else { "target/debug/loopd" });
             dev.is_file().then_some(dev)
         });
-        if let Some(loopd) = loopd
+        if let Some(ref loopd) = loopd
             && std::env::var_os("LOOP_ANDROID_TOKEN").is_some()
             && std::env::var_os("LOOP_ANDROID_PORT").is_some()
         {
@@ -230,15 +209,17 @@ impl Harness {
             }
             if !android_tools.is_empty() && !mcp_servers.iter().any(|s| s == &name) { mcp_servers.push(name); }
         }
-        let domain_tools = client.mcp_tool_keys("loop-domain").await?;
-        if domain_tools.is_empty() {
-            mcp_servers.retain(|server| server != "loop-domain");
-        }
-        for key in &domain_tools {
-            if !selected_tools.iter().any(|current| current == key) { selected_tools.push(key.clone()); }
-        }
-        if !domain_tools.is_empty() && !mcp_servers.iter().any(|s| s == "loop-domain") {
-            mcp_servers.push("loop-domain".into());
+        if let Some(loopd) = loopd {
+            let name = format!("loop-domain-{tid}");
+            let mut env = vec![("LOOP_SETTINGS".into(), engine.paths.settings.to_string_lossy().into_owned())];
+            if let Ok(value) = std::env::var("LOOP_HOST_TOKEN") { env.push(("LOOP_HOST_TOKEN".into(), value)); }
+            if let Ok(value) = std::env::var("LOOP_HOST_PORT") { env.push(("LOOP_HOST_PORT".into(), value)); }
+            client.configure_mcp_server_with_env(&name, &loopd.to_string_lossy(), &["loop-mcp".into()], &env).await?;
+            let domain_tools = client.mcp_tool_keys(&name).await?;
+            for key in &domain_tools {
+                if !selected_tools.iter().any(|current| current == key) { selected_tools.push(key.clone()); }
+            }
+            if !domain_tools.is_empty() && !mcp_servers.iter().any(|s| s == &name) { mcp_servers.push(name); }
         }
         #[cfg(test)]
         if std::env::var_os("LOOP_ALMA_TEST_APPROVAL").is_some()
