@@ -236,7 +236,7 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Turn, fixture::{fixture_approval_model, fixture_model, fixture_question_model, fixture_task_model}};
+    use crate::{Turn, fixture::{fixture_approval_model, fixture_model, fixture_question_model, fixture_skill_model, fixture_task_model}};
     use serde_json::json;
     use tokio_tungstenite::connect_async;
     use tokio_util::sync::CancellationToken;
@@ -540,6 +540,52 @@ mod tests {
         let alma_skill_id = loop_android["id"].as_str().context("loop-android 缺少 Alma skill id")?;
         let detail = server.client().skill(alma_skill_id).await?;
         ensure!(detail["fullContent"].as_str().is_some_and(|text| text.contains("# Loop Android")), "loop-android fullContent 缺少 LOOP skill 内容: {detail}");
+        server.shutdown().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_skill_tool_roundtrip_loads_loop_skill() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let client = server.client();
+        let rows = client.skills().await?["skills"].as_array().cloned().context("Alma skills 响应缺少 skills 数组")?;
+        let skill_id = rows.iter()
+            .find(|row| row["id"] == "loop-android" || row["name"] == "loop-android" || row["path"].as_str().is_some_and(|path| path.ends_with("/loop-loop-android")))
+            .and_then(|row| row["id"].as_str())
+            .context("Alma skills catalog 缺少 loop-android")?
+            .to_owned();
+        let provider = json!({"id":"loop-skill","name":"Loop skill","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_skill_model().await?,"models":["loop-test"]});
+        client.save_provider(&provider).await?;
+        let thread = client.create_thread("LOOP Skill roundtrip", "loop-skill:loop-test", None).await?;
+        client.configure_thread(&thread, &[skill_id], &["Skill".to_owned()]).await?;
+        let client_for_turn = client.clone();
+        let thread_for_turn = thread.clone();
+        let task = tokio::spawn(async move {
+            let turn = Turn {
+                thread_id: &thread_for_turn,
+                request_id: "skill-roundtrip-test",
+                parts: vec![json!({"type":"text","text":"请加载 loop-android 技能，然后继续完成当前回合"})],
+                tools: vec!["Skill".to_owned()],
+                servers: vec![],
+                user_tools: vec!["Skill".to_owned()],
+                reasoning: None,
+                context: "",
+            };
+            client_for_turn.generate(turn, CancellationToken::new(), |_, _| {}).await
+        });
+        let reply = timeout(Duration::from_secs(120), task).await??;
+        let reply = reply?;
+        ensure!(reply.text.contains("Skill tool 已加载 LOOP Android 内容"), "Skill 第二回合没有返回最终文本: {}", reply.text);
+        let snapshot = client.thread(&thread).await?;
+        let serialized = serde_json::to_string(&snapshot)?;
+        ensure!(serialized.contains("tool-Skill"), "Alma 没有持久化 tool-Skill part: {snapshot}");
+        ensure!(serialized.contains("# Skill: loop-android"), "Skill output 缺少标题: {snapshot}");
+        ensure!(serialized.contains("Skill Directory:"), "Skill output 缺少目录: {snapshot}");
+        client.delete_thread(&thread).await?;
+        client.remove_provider("loop-skill").await?;
         server.shutdown().await
     }
 
