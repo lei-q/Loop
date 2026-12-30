@@ -181,6 +181,7 @@ jobs:
           LOOP_ALMA_SOURCE="$alma_dir" LOOP_ALMA_BUNDLE_OUT="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" node scripts/build-alma-bundle.mjs
           LOOP_ALMA_SOURCE="$alma_dir" LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" node scripts/check-alma-lock.mjs
           node scripts/verify-alma-bundle.mjs
+          LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" cargo test --locked -p alma-client packaged_server -- --ignored --nocapture
 
       - name: 构建手机引擎并验证握手（loop-engine）
         run: |
