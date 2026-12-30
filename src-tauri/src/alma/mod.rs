@@ -207,6 +207,10 @@ impl Harness {
                     ("LOOP_DB".into(), store.conn().path().unwrap_or_default().to_owned()),
                     ("LOOP_BROWSER_OWNER".into(), owner.to_owned()),
                 ];
+                let mut env = env;
+                if let Ok(value) = std::env::var("LOOP_HOST_TOKEN") { env.push(("LOOP_HOST_TOKEN".into(), value)); }
+                if let Ok(value) = std::env::var("LOOP_HOST_PORT") { env.push(("LOOP_HOST_PORT".into(), value)); }
+                env.push(("LOOP_HOST_THREAD".into(), thread.clone()));
                 client.configure_mcp_server_with_env(&name, &loopd.to_string_lossy(), &["loop-mcp".into()], &env).await?;
                 for key in client.mcp_tool_keys(&name).await? {
                     if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
