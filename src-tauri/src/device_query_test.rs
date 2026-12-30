@@ -85,6 +85,32 @@ async fn isolated_workspace(discover:bool) -> anyhow::Result<(AppState, std::pat
 }
 
 #[tokio::test]
+async fn browser_control_host_bridge_enforces_thread_and_stops_work() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        let thread = loop_core::chat::new_thread(&state.store, "浏览器控制", &[])?;
+        let owner = crate::browser::owner(&state);
+        state.store.conn().execute(
+            "INSERT INTO web_work(id,owner,account,source,goal,purpose,route_reason,state,revision,created,updated,thread) VALUES('browser-test',?1,'acct','https://example.com','只读分析','research','test','paused',3,1,1,?2)",
+            rusqlite::params![owner, thread],
+        )?;
+        let rejected = crate::host_bridge_call(&state, serde_json::json!({
+            "op":"browser_control","workId":"browser-test","revision":3,"control":"stop","threadId":"wrong-thread"
+        })).await;
+        anyhow::ensure!(rejected.is_err(), "跨话题 browser control 未被拒绝");
+        crate::host_bridge_call(&state, serde_json::json!({
+            "op":"browser_control","workId":"browser-test","revision":3,"control":"stop","threadId":thread
+        })).await?;
+        let status: String = state.store.conn().query_row("SELECT state FROM web_work WHERE id='browser-test'", [], |r| r.get(0))?;
+        anyhow::ensure!(status == "stopped");
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 #[ignore = "requires Bun and the isolated fake Codex app-server fixture"]
 #[cfg_attr(not(unix), ignore = "fixture wrapper requires a POSIX shell")]
 async fn loop_computer_readonly_acceptance() -> anyhow::Result<()> {
