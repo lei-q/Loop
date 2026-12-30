@@ -155,6 +155,25 @@ mod control_scope_tests {
         assert!(!thread_matches(&store, "owner-b", "w", &thread_a)?);
         Ok(())
     }
+
+    #[test]
+    fn recovery_pauses_only_queued_and_running_work_and_bumps_revision() -> Result<()> {
+        let store = Store::memory()?;
+        for (id, state, revision) in [("queued", "queued", 0_i64), ("running", "running", 2_i64), ("done", "done", 4_i64)] {
+            store.conn().execute(
+                "INSERT INTO web_work(id,owner,account,source,goal,purpose,route_reason,state,revision,created,updated,thread) VALUES(?1,'owner',?1,'https://example.com','goal','research','test',?2,?3,1,1,NULL)",
+                params![id, state, revision],
+            )?;
+        }
+        assert_eq!(recover(&store)?, 2);
+        let rows: Vec<(String, i64)> = store
+            .conn()
+            .prepare("SELECT state,revision FROM web_work ORDER BY id")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(rows, vec![("done".into(), 4), ("paused".into(), 1), ("paused".into(), 3)]);
+        Ok(())
+    }
 }
 
 impl Work {
