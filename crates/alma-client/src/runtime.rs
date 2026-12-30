@@ -518,6 +518,7 @@ mod tests {
             .context("Alma 没有持久化 Task tool part")?;
         ensure!(part["state"] == "output-available", "Task 没有完成: {part}");
         ensure!(part["output"]["status"] == "completed", "Task 终态异常: {part}");
+        ensure!(part["toolCallId"] == "call-task", "Task toolCallId 异常: {part}");
         client.delete_thread(&thread).await?;
         client.remove_provider("loop-task").await?;
         server.shutdown().await
