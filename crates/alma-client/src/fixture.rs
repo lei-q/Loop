@@ -84,9 +84,12 @@ async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, 
                     (name == "run_script" || name.contains("fixture_approval")).then_some(name.to_owned())
                 });
                 let call_approval = approval && approval_tool.is_some() && !has_tool_result;
-                let call_tool = (tool_loop || task || skill) && has_devices_tool && !has_tool_result;
-                let tool_name = if task { "Task" } else if skill { "Skill" } else if computer { "loop-computer-thread__loop_computer_capabilities" } else if browser { "loop-browser-owner__loop_browser_state" } else if domain { "loop-domain__loop_list_devices" } else { "loop-android__loop_android_devices" };
-                let final_text = if task { "LOOP 已连接" } else if skill { "Skill tool 已加载 LOOP Android 内容" } else if computer { "LOOP 电脑任务状态已读取" } else if browser { "LOOP 浏览器状态已读取" } else if domain { "LOOP domain 执行器已执行" } else { "LOOP Android 工具已执行" };
+                let skill_requested = skill && body["messages"].as_array().is_some_and(|messages| messages.iter().any(|message| {
+                    message["role"] == "user" && (message["content"].as_str().is_some_and(|content| content.contains("loop-android")) || message["content"].as_array().is_some_and(|parts| parts.iter().any(|part| part["text"].as_str().is_some_and(|text| text.contains("loop-android")))))
+                }));
+                let call_tool = (tool_loop || task || skill_requested) && has_devices_tool && !has_tool_result;
+                let tool_name = if task { "Task" } else if skill_requested { "Skill" } else if computer { "loop-computer-thread__loop_computer_capabilities" } else if browser { "loop-browser-owner__loop_browser_state" } else if domain { "loop-domain__loop_list_devices" } else { "loop-android__loop_android_devices" };
+                let final_text = if task { "LOOP 已连接" } else if skill_requested { "Skill tool 已加载 LOOP Android 内容" } else if computer { "LOOP 电脑任务状态已读取" } else if browser { "LOOP 浏览器状态已读取" } else if domain { "LOOP domain 执行器已执行" } else { "LOOP Android 工具已执行" };
                 let task_args = r#"{"description":"检查 LOOP 状态","prompt":"读取当前 LOOP 状态并返回一句简短结论","subagent_type":"general-purpose"}"#;
                 let skill_args = r#"{"skill":"loop-android"}"#;
                 let question_args = r#"{"questions":[{"header":"选择方式","question":"请选择继续方式","options":[{"label":"继续","description":"继续当前回合"},{"label":"停止","description":"停止当前回合"}]}]}"#;
@@ -104,10 +107,10 @@ async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, 
                 } else if call_approval {
                     vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-approval","type":"function","function":{"name":approval_tool.as_deref().unwrap(),"arguments":approval_args}}]},"finish_reason":"tool_calls"}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})]
                 } else if call_tool {
-                    let call_id = if task { "call-task" } else if skill { "call-skill" } else { "call-loop-tool" };
-                    let args = if task { task_args } else if skill { skill_args } else { "{}" };
+                    let call_id = if task { "call-task" } else if skill_requested { "call-skill" } else { "call-loop-tool" };
+                    let args = if task { task_args } else if skill_requested { skill_args } else { "{}" };
                     vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":call_id,"type":"function","function":{"name":tool_name,"arguments":args}}]},"finish_reason":"tool_calls"}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})]
-                } else if skill && has_tool_result {
+                } else if skill_requested && has_tool_result {
                     vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":final_text},"finish_reason":null}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})]
                 } else if tool_loop {
                     vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":final_text},"finish_reason":null}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})]
