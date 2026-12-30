@@ -69,6 +69,8 @@ flowchart TB
 
 Alma 调用电脑任务时必须经过 thread-bound loop_computer_start MCP。LOOP Host 从受认证的本机环境注入当前 threadId，拒绝模型在工具参数中提供或覆盖 threadId，再由 Host 校验话题状态、并发任务和工作目录策略后创建 computer_task。停止与查询沿用同一线程绑定。Codex app-server 仍是当前电脑执行器，替换执行器前不得绕过这层业务状态机。
 
+电脑任务的 packaged Alma 回归必须在同一份 LOOP settings 中同时保留 computer route 与 chat route。覆盖 settings 只写 chat 会让 Host 在 MCP 已返回“启动”后因缺少电脑模型而无法创建 computer_task，这种结果应归类为测试夹具配置错误，不得作为 Alma MCP 或执行器失败证据。
+
 ### 3.1 对话协议映射
 
 | LOOP 入口 | Alma 服务 | 适配责任 |
