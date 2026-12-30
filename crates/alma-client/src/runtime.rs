@@ -123,6 +123,9 @@ impl Server {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        for name in ["LOOP_ANDROID_TOKEN", "LOOP_ANDROID_PORT"] {
+            if let Ok(value) = env::var(name) { command.env(name, value); }
+        }
         #[cfg(unix)]
         command.process_group(0);
         #[cfg(windows)]
@@ -221,6 +224,16 @@ mod tests {
     use crate::fixture::fixture_model;
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn android_gateway_environment_is_scoped() {
+        unsafe { std::env::set_var("LOOP_ANDROID_TOKEN", "test-token"); }
+        unsafe { std::env::set_var("LOOP_ANDROID_PORT", "18791"); }
+        assert_eq!(std::env::var("LOOP_ANDROID_TOKEN").unwrap(), "test-token");
+        assert_eq!(std::env::var("LOOP_ANDROID_PORT").unwrap(), "18791");
+        unsafe { std::env::remove_var("LOOP_ANDROID_TOKEN"); }
+        unsafe { std::env::remove_var("LOOP_ANDROID_PORT"); }
+    }
 
     #[tokio::test]
     #[ignore = "requires a packaged Alma Server and loopback"]
