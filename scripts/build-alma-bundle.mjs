@@ -29,7 +29,7 @@ function checkTargetModules(dir) {
     ['node-pty', `prebuilds/${target === 'darwin-arm64' ? 'darwin-arm64' : target === 'darwin-x64' ? 'darwin-x64' : target === 'win32-arm64' ? 'win32-arm64' : target === 'win32-x64' ? 'win32-x64' : ''}/pty.node`],
     ['onnxruntime-node', `bin/napi-v3/${targetGoos === 'windows' ? 'win32' : targetGoos}/${targetGoarch === 'amd64' ? 'x64' : targetGoarch}/onnxruntime_binding.node`],
   ];
-  const missing = required.filter(([pkg, relative]) => !relative || !existsSync(join(dir, 'node_modules', pkg, relative)));
+  const missing = required.filter(([pkg, relative]) => !relative || !existsSync(join(dir, pkg, relative)));
   if (missing.length) {
     throw new Error(`Alma 目标 native modules 不完整 (${target}): ${missing.map(([pkg, relative]) => `${pkg}/${relative}`).join(', ')}`);
   }
