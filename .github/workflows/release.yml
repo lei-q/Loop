@@ -182,7 +182,17 @@ jobs:
           LOOP_ALMA_SOURCE="$alma_dir" LOOP_ALMA_BUNDLE_OUT="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" node scripts/build-alma-bundle.mjs
           LOOP_ALMA_SOURCE="$alma_dir" LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" node scripts/check-alma-lock.mjs
           node scripts/verify-alma-bundle.mjs
-          LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" cargo test --locked -p alma-client packaged_server -- --ignored --nocapture
+          host_arch="$(uname -m)"
+          native=0
+          if [ "$alma_target" = darwin-arm64 ] && [ "$host_arch" = arm64 ]; then native=1; fi
+          if [ "$alma_target" = darwin-x64 ] && [ "$host_arch" = x86_64 ]; then native=1; fi
+          if [ "$alma_target" = win32-x64 ] && [ "$RUNNER_ARCH" = X64 ]; then native=1; fi
+          if [ "$alma_target" = win32-arm64 ] && [ "$RUNNER_ARCH" = ARM64 ]; then native=1; fi
+          if [ "$native" = 1 ]; then
+            LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" cargo test --locked -p alma-client packaged_server -- --ignored --nocapture
+          else
+            echo "Skipping Alma packaged smoke on cross-architecture runner: target=$alma_target host=$RUNNER_OS/$RUNNER_ARCH/$host_arch"
+          fi
 
       - name: 构建手机引擎并验证握手（loop-engine）
         run: |
