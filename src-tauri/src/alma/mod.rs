@@ -174,11 +174,7 @@ impl Harness {
             .into_iter()
             .flatten()
             .filter_map(|v| v["id"].as_str())
-            .map(|id| match id {
-                // LOOP's product skill IDs map to the names bundled in Alma.
-                "phone-execution" => "loop-android".to_owned(),
-                other => other.to_owned(),
-            })
+            .map(loop_skill_to_alma_id)
             .collect();
         let mut selected_tools: Vec<String> = req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         let mut mcp_servers: Vec<String> = req["mcp"]["servers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
@@ -377,6 +373,27 @@ async fn scope_workspace(client: &Client, store: &Store, scope: &str) -> Result<
         params![scope, id, now_ms()],
     )?;
     Ok(id)
+}
+
+fn loop_skill_to_alma_id(id: &str) -> String {
+    match id {
+        // LOOP keeps its product-facing skill name. Alma resolves the bundled
+        // implementation under its own stable skill ID.
+        "phone-execution" => "loop-android".into(),
+        other => other.into(),
+    }
+}
+
+#[cfg(test)]
+mod skill_mapping_tests {
+    use super::loop_skill_to_alma_id;
+
+    #[test]
+    fn maps_loop_phone_skill_to_alma_bundle_id() {
+        assert_eq!(loop_skill_to_alma_id("phone-execution"), "loop-android");
+        assert_eq!(loop_skill_to_alma_id("loop-android"), "loop-android");
+        assert_eq!(loop_skill_to_alma_id("user:custom"), "user:custom");
+    }
 }
 
 fn prompt(req: &Value, fresh: bool) -> Result<(Vec<Value>, String)> {
