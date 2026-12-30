@@ -10,7 +10,7 @@ const out = resolve(process.env.LOOP_ALMA_BUNDLE_OUT || join(root, 'src-tauri', 
 const target = process.env.LOOP_ALMA_TARGET || `${process.platform}-${process.arch}`;
 const hostTarget = `${process.platform}-${process.arch}`;
 if (target !== hostTarget && !process.env.LOOP_ALMA_NODE_MODULES) {
-  throw new Error(`Alma bundle 目标 ${target} 与构建机 ${hostTarget} 不一致。请提供目标架构 LOOP_ALMA_NODE_MODULES，禁止静默嵌入宿主 native modules。`);
+  throw new Error(`Alma bundle 目标 ${target} 与构建机 ${hostTarget} 不一致。请提供目标架构 LOOP_ALMA_NODE_MODULES（必须包含 better-sqlite3、node-pty、sqlite-vec、@napi-rs/canvas 及目标平台的 whisper native 包），禁止静默嵌入宿主 native modules。`);
 }
 const targetParts = {
   'darwin-arm64': ['darwin', 'arm64'],
