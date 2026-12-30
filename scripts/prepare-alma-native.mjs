@@ -25,7 +25,15 @@ mkdirSync(out, { recursive: true });
 const staging = join(out, '..', `alma-native-${target}`);
 rmSync(staging, { recursive: true, force: true });
 mkdirSync(staging, { recursive: true });
-for (const file of ['package.json', 'pnpm-lock.yaml', '.npmrc']) {
+const packageJson = JSON.parse(readFileSync(join(almaRoot, 'package.json'), 'utf8'));
+// The Alma root lifecycle scripts reference the full checkout (patch-package,
+// fix-node-pty.mjs). The staging directory intentionally contains only the
+// dependency manifest, so remove root-only hooks while retaining dependency
+// install scripts that produce target native binaries.
+delete packageJson.scripts?.postinstall;
+delete packageJson.scripts?.prepare;
+writeFileSync(join(staging, 'package.json'), JSON.stringify(packageJson, null, 2) + '\n');
+for (const file of ['pnpm-lock.yaml', '.npmrc']) {
   if (existsSync(join(almaRoot, file))) cpSync(join(almaRoot, file), join(staging, file));
 }
 execFileSync('pnpm', ['install', '--frozen-lockfile', '--prod'], {
