@@ -271,8 +271,7 @@ mod tests {
         if std::env::var_os("LOOPD_BIN").is_some() {
             let tools = client.mcp_tools().await?;
             let names: Vec<_> = tools["tools"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_str()).collect();
-            assert!(names.iter().any(|name| name.starts_with("loop-domain__loop_run")));
-            assert!(names.iter().any(|name| name.starts_with("loop-android__loop_android_devices")));
+            assert!(!names.iter().any(|name| name.starts_with("loop-domain__") || name.starts_with("loop-android__")), "LOOP domain/Android MCP must remain thread-scoped: {names:?}");
         }
         let capabilities = client.capabilities().await?;
         assert!(capabilities.memory && capabilities.workspaces && capabilities.mcp && capabilities.handoff && capabilities.skills && capabilities.hooks);
