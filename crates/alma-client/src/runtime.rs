@@ -538,4 +538,17 @@ mod tests {
         ensure!(loop_android["path"].as_str().is_some_and(|path| path.ends_with("/loop-loop-android")), "loop-android path 异常: {loop_android}");
         server.shutdown().await
     }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_hooks_contract_is_available() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let hooks = server.client().hooks().await?;
+        ensure!(hooks["config"]["hooks"].is_object(), "Alma hooks config 结构异常: {hooks}");
+        ensure!(hooks["configPath"].as_str().is_some_and(|path| path.ends_with("/.config/alma/hooks.json")), "Alma hooks configPath 异常: {hooks}");
+        server.shutdown().await
+    }
 }
