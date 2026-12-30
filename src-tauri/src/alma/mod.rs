@@ -64,8 +64,14 @@ impl Harness {
             [now_ms()],
         )?;
         let client = server.client().clone();
-        let loopd = engine.paths.agent.0.with_file_name(if cfg!(windows) { "loopd.exe" } else { "loopd" });
-        if loopd.is_file() {
+        let loopd = std::env::var_os("LOOPD_BIN").map(PathBuf::from).or_else(|| {
+            let sibling = engine.paths.agent.0.with_file_name(if cfg!(windows) { "loopd.exe" } else { "loopd" });
+            sibling.is_file().then_some(sibling)
+        }).or_else(|| {
+            let dev = crate::engine::repo_dir().join(if cfg!(windows) { "target/debug/loopd.exe" } else { "target/debug/loopd" });
+            dev.is_file().then_some(dev)
+        });
+        if let Some(loopd) = loopd {
             client.configure_mcp_server("loop-android", &loopd.to_string_lossy(), &["android-mcp".into()]).await?;
         }
         *guard = Some(server);

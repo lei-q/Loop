@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 pub(crate) fn start(state: AppState) {
     if std::env::var_os("LOOP_ANDROID_TOKEN").is_none() {
-        return;
+        let token = format!("{:032x}", rand::random::<u128>());
+        unsafe { std::env::set_var("LOOP_ANDROID_TOKEN", token); }
     }
     let Ok((address, token)) = endpoint() else {
         log::warn!("本机 Android 工具配置无效");
