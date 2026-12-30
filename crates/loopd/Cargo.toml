@@ -7,7 +7,6 @@ edition.workspace = true
 [dependencies]
 loop-device.workspace = true
 loop-core.workspace = true
-loop-storage.workspace = true
 rusqlite.workspace = true
 anyhow.workspace = true
 env_logger.workspace = true

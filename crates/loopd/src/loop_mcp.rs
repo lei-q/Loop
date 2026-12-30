@@ -173,9 +173,10 @@ async fn list_devices() -> Result<Value> {
     })).collect::<Vec<_>>() }))
 }
 
-fn browser_store() -> Result<loop_storage::Store> {
+fn browser_conn() -> Result<rusqlite::Connection> {
     let path = env::var_os("LOOP_DB").map(PathBuf::from).context("LOOP_DB 未配置")?;
-    loop_storage::Store::open(&path)
+    rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .context("无法以只读模式打开 LOOP_DB")
 }
 
 fn browser_owner() -> Result<String> {
@@ -183,9 +184,8 @@ fn browser_owner() -> Result<String> {
 }
 
 fn browser_state() -> Result<Value> {
-    let store = browser_store()?;
+    let conn = browser_conn()?;
     let owner = browser_owner()?;
-    let conn = store.conn();
     let mut stmt = conn.prepare("SELECT id,platform,account_id,handle,identity,health,detail,interval_min,next_check,profile FROM browser_binding WHERE owner=? ORDER BY platform,profile")?;
     let rows = stmt.query_map([owner.clone()], |r| Ok(json!({
         "id":r.get::<_,String>(0)?, "platform":r.get::<_,String>(1)?, "accountId":r.get::<_,Option<String>>(2)?,
@@ -196,10 +196,9 @@ fn browser_state() -> Result<Value> {
 }
 
 fn browser_work(args: &Value) -> Result<Value> {
-    let store = browser_store()?;
+    let conn = browser_conn()?;
     let owner = browser_owner()?;
     let id = args["workId"].as_str();
-    let conn = store.conn();
     let mut stmt = if id.is_some() {
         conn.prepare("SELECT id,account,goal,purpose,state,revision,created,updated,summary,thread FROM web_work WHERE owner=? AND id=?")?
     } else {
@@ -630,9 +629,10 @@ mod tests {
     fn browser_state_is_hard_scoped_to_owner() -> Result<()> {
         let dir = Fixture::new()?;
         let db = dir.0.join("loop.db");
-        let store = loop_storage::Store::open(&db)?;
+        let conn = rusqlite::Connection::open(&db)?;
+        conn.execute_batch("CREATE TABLE browser_binding(id TEXT PRIMARY KEY, owner TEXT, platform TEXT, account_id TEXT, handle TEXT, identity TEXT, checked_at INTEGER, health TEXT, detail TEXT, interval_min INTEGER, next_check INTEGER, profile INTEGER);")?;
         for (id, owner) in [("b-a", "owner-a"), ("b-b", "owner-b")] {
-            store.conn().execute(
+            conn.execute(
                 "INSERT INTO browser_binding(id,owner,platform,account_id,handle,identity,checked_at,health,detail,interval_min,next_check,profile) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 rusqlite::params![id, owner, "xhs", rusqlite::types::Null, id, id, 1_i64, "online", "ok", 0_i64, 0_i64, 0_i64],
             )?;

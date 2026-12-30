@@ -3270,7 +3270,6 @@ dependencies = [
  "env_logger",
  "loop-core",
  "loop-device",
- "loop-storage",
  "regex",
  "reqwest",
  "rusqlite",
