@@ -17,6 +17,15 @@ pub struct Client {
     port: u16,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Capabilities {
+    pub version: String,
+    pub memory: bool,
+    pub workspaces: bool,
+    pub mcp: bool,
+    pub handoff: bool,
+}
+
 impl Client {
     fn new(port: u16) -> Result<Self> {
         let http = Http::builder()
@@ -51,6 +60,17 @@ impl Client {
 
     pub async fn health(&self) -> Result<Value> {
         self.request(Method::GET, "health", None).await
+    }
+
+    pub async fn capabilities(&self) -> Result<Capabilities> {
+        let health = self.health().await?;
+        let settings = self.request(Method::GET, "settings", None).await?;
+        let memory = settings["memory"]["enabled"].as_bool().unwrap_or(false)
+            && settings["memory"]["autoRetrieve"].as_bool().unwrap_or(false);
+        let workspaces = self.request(Method::GET, "workspaces", None).await.is_ok();
+        let mcp = self.request(Method::GET, "mcp-client/tools", None).await.is_ok();
+        let handoff = self.pending_approvals().await.is_ok() && self.pending_questions().await.is_ok();
+        Ok(Capabilities { version: health["version"].as_str().unwrap_or_default().to_owned(), memory, workspaces, mcp, handoff })
     }
 
     async fn configure(&self) -> Result<()> {

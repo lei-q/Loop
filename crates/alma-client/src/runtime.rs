@@ -173,6 +173,10 @@ impl Server {
         .context("Alma 健康检查超时")??;
         ensure!(health["version"] == version, "Alma 服务版本校验失败");
         server.client.configure().await?;
+        let capabilities = server.client.capabilities().await?;
+        ensure!(capabilities.version == version, "Alma capability version mismatch");
+        ensure!(capabilities.memory && capabilities.workspaces && capabilities.mcp && capabilities.handoff,
+            "Alma 缺少 LOOP 所需 harness 能力");
         if let Some(loopd) = std::env::var_os("LOOPD_BIN") {
             let path = std::path::PathBuf::from(loopd);
             if path.is_file() {
@@ -255,6 +259,8 @@ mod tests {
             env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
+        let capabilities = client.capabilities().await?;
+        assert!(capabilities.memory && capabilities.workspaces && capabilities.mcp && capabilities.handoff);
         assert!(client.pending_approvals().await?.is_array());
         assert!(client.pending_questions().await?.is_array());
         let provider = json!({"id":"loop-test","name":"Loop test","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_model().await?,"models":["loop-test"]});
