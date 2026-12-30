@@ -122,6 +122,42 @@ async fn alma_chat_acceptance() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a local Alma bundle, loopd and loopback"]
+async fn alma_loop_android_tool_call_acceptance() -> anyhow::Result<()> {
+    use std::net::Ipv4Addr;
+    use tokio::sync::oneshot;
+    let (state, home, _) = isolated_workspace(false).await?;
+    let token = format!("{:032x}", rand::random::<u128>());
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = listener.local_addr()?.port();
+    let (called, called_rx) = oneshot::channel();
+    unsafe { std::env::set_var("LOOP_ANDROID_TOKEN", &token); std::env::set_var("LOOP_ANDROID_PORT", port.to_string()); }
+    let gateway_state = state.clone();
+    let gateway = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        loop_core::android_bridge::serve_one(stream, &token, |args| {
+            let gateway_state = gateway_state.clone();
+            async move { let _ = called.send(args.clone()); crate::android_bridge::call(&gateway_state, args).await }
+        }).await
+    });
+    let result = async {
+        let mut config = loop_core::settings::Settings::default();
+        config.providers.insert("fixture".into(), loop_core::settings::Provider { name: "Fixture".into(), base_url: alma_client::fixture::fixture_tool_model().await?, api_key: "local-fixture-only".into(), ..Default::default() });
+        config.models.insert("chat".into(), loop_core::settings::Route { provider: "fixture".into(), model: "loop-test".into(), protocol: "openai".into(), ..Default::default() });
+        loop_core::settings::save(&state.engine.paths.settings, &config)?;
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(90), chat_impl(&state, String::new(), None, "列出当前 LOOP 手机".into(), None, None, None, Some("android-tool-call".into()), None, None)).await?.map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(answer["text"] == "LOOP Android 工具已执行", "工具回合回复错误 {}", answer["text"]);
+        let args = tokio::time::timeout(std::time::Duration::from_secs(5), called_rx).await??;
+        anyhow::ensure!(args["tool"] == "devices", "gateway 收到的工具错误 {args}");
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    state.engine.agent.alma.shutdown().await;
+    gateway.abort();
+    unsafe { std::env::remove_var("LOOP_ANDROID_TOKEN"); std::env::remove_var("LOOP_ANDROID_PORT"); }
+    drop(state); std::fs::remove_dir_all(home)?; result
+}
+
+#[tokio::test]
 #[ignore = "requires loopd, a foreground Xiaohongshu or Douyin fixture and a connected test phone"]
 async fn android_stdio_readonly_search() -> anyhow::Result<()> {
     use std::process::Stdio;

@@ -1,9 +1,17 @@
 use anyhow::{Result, ensure};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 pub async fn fixture_model() -> Result<String> {
+    fixture_model_with_tools(false).await
+}
+
+pub async fn fixture_tool_model() -> Result<String> {
+    fixture_model_with_tools(true).await
+}
+
+async fn fixture_model_with_tools(tool_loop: bool) -> Result<String> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}/v1", listener.local_addr()?);
     tokio::spawn(async move {
@@ -27,20 +35,27 @@ pub async fn fixture_model() -> Result<String> {
                 ensure!(len < 2_000_000, "测试请求超限");
                 let mut bytes = vec![0; len];
                 reader.read_exact(&mut bytes).await?;
-                let body: serde_json::Value = serde_json::from_slice(&bytes)?;
-                let message = json!({"role":"assistant","content":"LOOP 已连接"});
+                let body: Value = serde_json::from_slice(&bytes)?;
+                let has_devices_tool = body["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| { let name = tool["function"]["name"].as_str().or_else(|| tool["name"].as_str()).unwrap_or_default(); name == "loop_android_devices" || name.ends_with("__loop_android_devices") }));
+                let has_tool_result = body["messages"].as_array().is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"));
+                let call_tool = tool_loop && has_devices_tool && !has_tool_result;
+                let message = if call_tool { json!({"role":"assistant","content":null,"tool_calls":[{"id":"call-loop-android","type":"function","function":{"name":"loop-android__loop_android_devices","arguments":"{}"}}]}) } else if tool_loop { json!({"role":"assistant","content":"LOOP Android 工具已执行"}) } else { json!({"role":"assistant","content":"LOOP 已连接"}) };
+                let finish_reason = if call_tool { "tool_calls" } else { "stop" };
                 if body["stream"] != true {
-                    let response=json!({"id":"fixture","model":"loop-test","object":"chat.completion","choices":[{"index":0,"message":message,"finish_reason":"stop"}]}).to_string();
+                    let response=json!({"id":"fixture","model":"loop-test","object":"chat.completion","choices":[{"index":0,"message":message,"finish_reason":finish_reason}]}).to_string();
                     socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response}").as_bytes()).await?;
                     return Ok(());
                 }
                 socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await?;
-                for content in ["LOOP ", "已连接", ""] {
-                    let done = content.is_empty().then_some("stop");
-                    let chunk = json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":content},"finish_reason":done}]});
-                    socket
-                        .write_all(format!("data: {chunk}\n\n").as_bytes())
-                        .await?;
+                let chunks = if call_tool {
+                    vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-loop-android","type":"function","function":{"name":"loop-android__loop_android_devices","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})]
+                } else if tool_loop {
+                    vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"LOOP Android 工具已执行"},"finish_reason":null}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})]
+                } else {
+                    vec![json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"LOOP "},"finish_reason":null}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"已连接"},"finish_reason":null}]}), json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})]
+                };
+                for chunk in chunks {
+                    socket.write_all(format!("data: {chunk}\n\n").as_bytes()).await?;
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
                 socket.write_all(b"data: [DONE]\n\n").await?;

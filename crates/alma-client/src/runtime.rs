@@ -175,7 +175,11 @@ impl Server {
         if let Some(loopd) = std::env::var_os("LOOPD_BIN") {
             let path = std::path::PathBuf::from(loopd);
             if path.is_file() {
-                server.client.configure_mcp_server("loop-android", &path.to_string_lossy(), &["android-mcp".into()]).await?;
+                let env = ["LOOP_ANDROID_TOKEN", "LOOP_ANDROID_PORT"]
+                    .into_iter()
+                    .filter_map(|name| std::env::var(name).ok().map(|value| (name.to_owned(), value)))
+                    .collect::<Vec<_>>();
+                server.client.configure_mcp_server_with_env("loop-android", &path.to_string_lossy(), &["android-mcp".into()], &env).await?;
             }
         }
         Ok(server)

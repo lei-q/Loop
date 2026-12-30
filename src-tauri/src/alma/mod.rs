@@ -72,7 +72,12 @@ impl Harness {
             dev.is_file().then_some(dev)
         });
         if let Some(loopd) = loopd {
-            client.configure_mcp_server("loop-android", &loopd.to_string_lossy(), &["android-mcp".into()]).await?;
+            let env = ["LOOP_ANDROID_TOKEN", "LOOP_ANDROID_PORT"]
+                .into_iter()
+                .filter_map(|name| std::env::var(name).ok().map(|value| (name.to_owned(), value)))
+                .collect::<Vec<_>>();
+            client.configure_mcp_server_with_env("loop-android", &loopd.to_string_lossy(), &["android-mcp".into()], &env).await?;
+            client.wait_mcp_tool("loop_android_devices").await?;
         }
         *guard = Some(server);
         Ok(client)
@@ -149,9 +154,12 @@ impl Harness {
         let request_id = key.map(str::to_owned).unwrap_or_else(|| new_id("alma"));
         let (thread, fresh) = thread_for(client, store, tid, scope, model).await?;
         let selected_skills: Vec<String> = req["aiSkills"].as_array().into_iter().flatten().filter_map(|v| v["id"].as_str().map(str::to_owned)).collect();
-        let selected_tools: Vec<String> = req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        let mut selected_tools: Vec<String> = req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         let mut mcp_servers: Vec<String> = req["mcp"]["servers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         if !mcp_servers.iter().any(|s| s == "loop-android") { mcp_servers.push("loop-android".into()); }
+        for key in client.mcp_tool_keys("loop-android").await? {
+            if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
+        }
         client.configure_thread(&thread, &selected_skills, &selected_tools).await?;
         let (parts, context) = prompt(req, fresh)?;
         let mut modes = engine.chats.watch(tid);
@@ -165,9 +173,9 @@ impl Harness {
             parts,
             context: &context,
             reasoning: req["thinking"].as_str(),
-            tools: req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+            tools: selected_tools.clone(),
             servers: mcp_servers,
-            user_tools: req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+            user_tools: selected_tools,
         };
         let run = client.generate(turn, stop.clone(), |text, reset| {
             if let Some(key) = key {

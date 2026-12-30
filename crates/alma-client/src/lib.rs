@@ -56,7 +56,7 @@ impl Client {
     async fn configure(&self) -> Result<()> {
         let settings = json!({
             "security": { "autoApproveToolRequests": false },
-            "memory": { "enabled": false, "autoRetrieve": false, "autoSummarize": false },
+            "memory": { "enabled": true, "autoRetrieve": true, "autoSummarize": true },
             "general": { "updateSchedule": "manual" }
         });
         self.request(Method::PUT, "settings", Some(&settings))
@@ -64,10 +64,41 @@ impl Client {
         Ok(())
     }
 
-    pub async fn configure_mcp_server(&self, name: &str, command: &str, args: &[String]) -> Result<()> {
-        let settings = json!({"mcp":{"servers":{name:{"command":command,"args":args}}}});
-        self.request(Method::PUT, "settings", Some(&settings)).await?;
-        Ok(())
+    pub async fn configure_mcp_server(&self, name: &str, command: &str, args: &[String]) -> Result<String> {
+        self.configure_mcp_server_with_env(name, command, args, &[]).await
+    }
+
+    pub async fn configure_mcp_server_with_env(&self, name: &str, command: &str, args: &[String], env: &[(String, String)]) -> Result<String> {
+        let env = env.iter().map(|(key, value)| (key.clone(), Value::String(value.clone()))).collect::<serde_json::Map<_, _>>();
+        let config = json!({"command":command,"args":args,"env":env,"enabled":true});
+        let body = json!({"name":name,"config":config});
+        let existing = self.request(Method::GET, "mcp-servers", None).await?;
+        let id = existing.as_array().and_then(|items| items.iter().find(|item| item["name"] == name)).and_then(|item| item["id"].as_str());
+        if let Some(id) = id { self.request(Method::PUT, &format!("mcp-servers/{id}"), Some(&body)).await?; self.refresh_mcp().await?; return Ok(id.to_owned()); }
+        let created = self.request(Method::POST, "mcp-servers", Some(&body)).await?;
+        self.refresh_mcp().await?;
+        Ok(created["id"].as_str().unwrap_or(name).to_owned())
+    }
+
+    pub async fn refresh_mcp(&self) -> Result<Value> { self.request(Method::POST, "mcp-client/refresh", Some(&json!({}))).await }
+    pub async fn mcp_status(&self) -> Result<Value> { self.request(Method::GET, "mcp-client/status", None).await }
+    pub async fn mcp_tools(&self) -> Result<Value> { self.request(Method::GET, "mcp-client/tools", None).await }
+
+    pub async fn mcp_tool_keys(&self, server: &str) -> Result<Vec<String>> {
+        let tools = self.mcp_tools().await?;
+        Ok(tools.get("tools").and_then(Value::as_array).into_iter().flatten()
+            .filter(|tool| tool["serverName"] == server)
+            .filter_map(|tool| tool["id"].as_str().map(str::to_owned)).collect())
+    }
+
+    pub async fn wait_mcp_tool(&self, name: &str) -> Result<()> {
+        for _ in 0..40 {
+            let tools = self.request(Method::GET, "mcp-client/tools", None).await?;
+            let found = tools.get("tools").and_then(Value::as_array).is_some_and(|list| list.iter().any(|tool| tool["id"] == name || tool["name"] == name || tool["name"].as_str().is_some_and(|x| x.ends_with(name))));
+            if found { return Ok(()); }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        anyhow::bail!("Alma MCP tool 未就绪: {name}")
     }
 
     pub async fn save_provider(&self, provider: &Value) -> Result<()> {
