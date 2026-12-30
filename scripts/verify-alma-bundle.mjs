@@ -13,6 +13,9 @@ for (const relative of required) {
   const file = join(bundle, relative);
   if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`Alma bundle 缺少 ${relative}: ${bundle}`);
 }
+for (const relative of ['resources/loop-skills', 'resources/loop-sma']) {
+  if (!existsSync(join(bundle, relative))) throw new Error(`LOOP domain resources 缺少 ${relative}: ${bundle}`);
+}
 const version = readFileSync(join(bundle, 'VERSION'), 'utf8');
 if (!/^alma-server\s+\S+/.test(version)) throw new Error(`Alma bundle VERSION 无效: ${version}`);
 console.log(JSON.stringify({ bundle, version: version.trim(), ok: true }));
