@@ -84,6 +84,15 @@ impl Client {
     pub async fn mcp_status(&self) -> Result<Value> { self.request(Method::GET, "mcp-client/status", None).await }
     pub async fn mcp_tools(&self) -> Result<Value> { self.request(Method::GET, "mcp-client/tools", None).await }
 
+    pub async fn create_session_workspace(&self, name: &str) -> Result<String> {
+        let workspace = self.request(
+            Method::POST,
+            "workspaces/session",
+            Some(&json!({"name": name})),
+        ).await?;
+        workspace["id"].as_str().context("Alma 未返回 workspace ID").map(str::to_owned)
+    }
+
     pub async fn mcp_tool_keys(&self, server: &str) -> Result<Vec<String>> {
         let tools = self.mcp_tools().await?;
         Ok(tools.get("tools").and_then(Value::as_array).into_iter().flatten()
@@ -119,9 +128,9 @@ impl Client {
         Ok(())
     }
 
-    pub async fn create_thread(&self, title: &str, model: &str) -> Result<String> {
-        let body =
-            json!({"title": title, "model": model, "noProject":true, "enableArtifacts":false});
+    pub async fn create_thread(&self, title: &str, model: &str, workspace_id: Option<&str>) -> Result<String> {
+        let mut body = json!({"title": title, "model": model, "noProject":workspace_id.is_none(), "enableArtifacts":false});
+        if let Some(workspace_id) = workspace_id { body["workspaceId"] = json!(workspace_id); }
         let thread = self.request(Method::POST, "threads", Some(&body)).await?;
         let id = thread["id"].as_str().context("Alma 未返回话题 ID")?;
         self.request(

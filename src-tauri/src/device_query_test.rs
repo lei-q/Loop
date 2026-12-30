@@ -113,6 +113,10 @@ async fn alma_chat_acceptance() -> anyhow::Result<()> {
         anyhow::ensure!(loop_core::chat::desktop_messages(&state.store,&thread)?.len()==4);
         let count:i64=state.store.conn().query_row("SELECT count(DISTINCT alma_id) FROM alma_turn WHERE status='done'",[],|r|r.get(0))?;
         anyhow::ensure!(count==1);
+        let scopes:i64=state.store.conn().query_row("SELECT count(*) FROM alma_scope",[],|r|r.get(0))?;
+        anyhow::ensure!(scopes==1, "同一 LOOP scope 应复用一个 Alma workspace，实际 {scopes}");
+        let workspace:String=state.store.conn().query_row("SELECT workspace_id FROM alma_scope",[],|r|r.get(0))?;
+        anyhow::ensure!(!workspace.is_empty(), "Alma workspace boundary 缺失");
         Ok::<(),anyhow::Error>(())
     }.await;
     state.engine.agent.alma.shutdown().await;

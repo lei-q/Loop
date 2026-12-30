@@ -258,7 +258,7 @@ mod tests {
         client.save_provider(&provider).await?;
         client.save_provider(&provider).await?;
         let id = client
-            .create_thread("LOOP 临时测试", "loop-test:loop-test")
+            .create_thread("LOOP 临时测试", "loop-test:loop-test", None)
             .await?;
         assert_eq!(client.thread(&id).await?["title"], "LOOP 临时测试");
         let ask = |key| crate::Turn {

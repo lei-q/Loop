@@ -210,6 +210,7 @@ async fn thread_for(
     scope: &str,
     model: &str,
 ) -> Result<(String, bool)> {
+    let workspace = scope_workspace(client, store, scope).await?;
     let previous = store
         .conn()
         .query_row(
@@ -233,7 +234,7 @@ async fn thread_for(
             .conn()
             .query_row("SELECT title FROM thread WHERE id=?", [tid], |r| r.get(0))?;
     let id = client
-        .create_thread(if title.is_empty() { "LOOP" } else { &title }, model)
+        .create_thread(if title.is_empty() { "LOOP" } else { &title }, model, Some(&workspace))
         .await?;
     {
         let mut conn = store.conn();
@@ -246,6 +247,22 @@ async fn thread_for(
         tx.commit()?;
     }
     Ok((id, true))
+}
+
+async fn scope_workspace(client: &Client, store: &Store, scope: &str) -> Result<String> {
+    if let Ok(id) = store.conn().query_row(
+        "SELECT workspace_id FROM alma_scope WHERE scope=?",
+        [scope],
+        |row| row.get::<_, String>(0),
+    ) {
+        return Ok(id);
+    }
+    let id = client.create_session_workspace("LOOP 记忆范围").await?;
+    store.conn().execute(
+        "INSERT INTO alma_scope(scope,workspace_id,created_at) VALUES(?,?,?)",
+        params![scope, id, now_ms()],
+    )?;
+    Ok(id)
 }
 
 fn prompt(req: &Value, fresh: bool) -> Result<(Vec<Value>, String)> {
