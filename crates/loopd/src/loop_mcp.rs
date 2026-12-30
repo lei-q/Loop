@@ -707,6 +707,45 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn computer_start_jsonrpc_calls_authenticated_host_with_bound_thread() -> Result<()> {
+        let dir = Fixture::new()?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let token = "fixture-host-token-012345678901234567890123456789".to_owned();
+        unsafe {
+            std::env::set_var("LOOP_HOST_PORT", port.to_string());
+            std::env::set_var("LOOP_HOST_TOKEN", &token);
+            std::env::set_var("LOOP_HOST_THREAD", "local-thread");
+        }
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                let _ = loop_core::host_bridge::serve_one(stream, &token, |args| async move {
+                    let _ = seen_tx.send(args);
+                    Ok(json!({"ok":true,"computerTaskId":"fixture-task"}))
+                }).await;
+            }
+        });
+        let state = State { config: config(SessionManager::new(dir.0.join("unused")))?, runs: Arc::new(Mutex::new(HashMap::new())) };
+        let response = reply(&state, json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"loop_computer_start","arguments":{"goal":"读取文件","readOnly":true,"network":false}}
+        })).await;
+        unsafe {
+            std::env::remove_var("LOOP_HOST_PORT");
+            std::env::remove_var("LOOP_HOST_TOKEN");
+            std::env::remove_var("LOOP_HOST_THREAD");
+        }
+        let seen = seen_rx.await?;
+        assert_eq!(response["result"]["structuredContent"]["computerTaskId"], "fixture-task");
+        assert_eq!(seen["op"], "computer_start");
+        assert_eq!(seen["threadId"], "local-thread");
+        assert_eq!(seen["readOnly"], true);
+        assert_eq!(seen["network"], false);
+        Ok(())
+    }
+
     #[test]
     fn current_xhs_comment_tasks_resume_sma() {
         assert!(resume_current_goal("收集当前已经打开的小红书帖子评论，并进行分析"));
