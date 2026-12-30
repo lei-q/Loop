@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
@@ -7,8 +9,8 @@ const almaRoot = resolve(process.env.LOOP_ALMA_SOURCE || '/private/tmp/loop-v2-g
 const out = resolve(process.env.LOOP_ALMA_BUNDLE_OUT || join(root, 'src-tauri', 'resources', 'alma-server'));
 const target = process.env.LOOP_ALMA_TARGET || `${process.platform}-${process.arch}`;
 const hostTarget = `${process.platform}-${process.arch}`;
-if (target !== hostTarget && !process.env.LOOP_ALMA_NODE) {
-  throw new Error(`Alma bundle 目标 ${target} 与构建机 ${hostTarget} 不一致。请提供 LOOP_ALMA_NODE 的目标架构 runtime，禁止静默嵌入宿主架构。`);
+if (target !== hostTarget && !process.env.LOOP_ALMA_NODE_MODULES) {
+  throw new Error(`Alma bundle 目标 ${target} 与构建机 ${hostTarget} 不一致。请提供目标架构 LOOP_ALMA_NODE_MODULES，禁止静默嵌入宿主 native modules。`);
 }
 const targetParts = {
   'darwin-arm64': ['darwin', 'arm64'],
@@ -21,6 +23,37 @@ const targetParts = {
 if (!targetParts) throw new Error(`不支持的 Alma bundle 目标: ${target}`);
 const [targetGoos, targetGoarch] = targetParts;
 const targetWindows = targetGoos === 'windows';
+
+async function targetNode() {
+  if (process.env.LOOP_ALMA_NODE) return process.env.LOOP_ALMA_NODE;
+  if (target === hostTarget) return process.execPath;
+  const version = process.env.LOOP_ALMA_NODE_VERSION || '22.23.4';
+  const osName = targetGoos === 'darwin' ? 'darwin' : targetGoos === 'windows' ? 'win' : 'linux';
+  const archName = targetGoarch === 'amd64' ? 'x64' : 'arm64';
+  const base = `node-v${version}-${osName}-${archName}`;
+  const archive = `${base}.${targetWindows ? 'zip' : 'tar.gz'}`;
+  const cache = join(root, 'target', 'alma-node', base);
+  const nodePath = join(cache, targetWindows ? 'node.exe' : 'bin', targetWindows ? '' : 'node');
+  if (existsSync(nodePath)) return nodePath;
+  mkdirSync(cache, { recursive: true });
+  const sumText = await (await fetch(`https://nodejs.org/dist/v${version}/SHASUMS256.txt`)).text();
+  const expected = sumText.split(/\r?\n/).find(line => line.endsWith(`  ${archive}`) || line.endsWith(` *${archive}`))?.split(/\s+/)[0];
+  if (!expected) throw new Error(`Node release 缺少目标归档 ${archive}`);
+  const bytes = Buffer.from(await (await fetch(`https://nodejs.org/dist/v${version}/${archive}`)).arrayBuffer());
+  const actual = createHash('sha256').update(bytes).digest('hex');
+  if (actual !== expected) throw new Error(`Node runtime SHA-256 校验失败: ${archive}`);
+  const temp = mkdtempSync(join(tmpdir(), 'loop-alma-node-'));
+  const archivePath = join(temp, archive);
+  writeFileSync(archivePath, bytes);
+  if (targetWindows) execFileSync('unzip', ['-q', archivePath, '-d', temp]);
+  else execFileSync('tar', ['-xzf', archivePath, '-C', temp]);
+  const extracted = join(temp, base, targetWindows ? 'node.exe' : 'bin/node');
+  if (!existsSync(extracted)) throw new Error(`Node 归档没有目标 runtime: ${archive}`);
+  cpSync(extracted, nodePath);
+  chmodSync(nodePath, 0o755);
+  rmSync(temp, { recursive: true, force: true });
+  return nodePath;
+}
 const version = JSON.parse(readFileSync(join(almaRoot, 'package.json'), 'utf8')).version;
 if (!existsSync(join(almaRoot, 'scripts', 'build-server.ts'))) throw new Error(`不是 Alma 源码树: ${almaRoot}`);
 
@@ -35,14 +68,15 @@ const goOut = join(out, 'go', targetWindows ? 'alma-server.exe' : 'alma-server')
 const goBin = process.env.LOOP_ALMA_GO || 'go';
 const goEnv = { ...process.env, GOOS: targetGoos, GOARCH: targetGoarch, CGO_ENABLED: '0' };
 execFileSync(goBin, ['build', '-trimpath', `-ldflags=-s -w -X main.buildVersion=${version}`, '-o', goOut, './cmd/alma-server'], { cwd: join(almaRoot, 'server-go'), env: goEnv, stdio: 'inherit' });
-const node = process.env.LOOP_ALMA_NODE || process.execPath;
+const node = await targetNode();
 cpSync(node, join(out, 'runtime', targetWindows ? 'node.exe' : 'node'));
 cpSync(join(almaRoot, 'bin', 'server.mjs'), join(out, 'lib', 'server.mjs'));
 for (const worker of ['messageScan.worker.js','embedding.worker.js','whisper.worker.js','jpegEncoder.worker.js','presentationCompiler.worker.js','presentationRenderer.worker.js','presentationMaterialExtractor.worker.js']) {
   const src = join(almaRoot, 'bin', worker);
   if (existsSync(src)) cpSync(src, join(out, 'lib', worker));
 }
-if (existsSync(join(almaRoot, 'node_modules'))) cpSync(join(almaRoot, 'node_modules'), join(out, 'lib', 'node_modules'), { recursive: true });
+const modules = process.env.LOOP_ALMA_NODE_MODULES || join(almaRoot, 'node_modules');
+if (existsSync(modules)) cpSync(modules, join(out, 'lib', 'node_modules'), { recursive: true });
 for (const name of ['electron/skills/bundled','bin/alma','electron/tts','electron/chrome-extension']) {
   const src = join(almaRoot, name);
   if (existsSync(src)) cpSync(src, join(out, 'resources', name === 'bin/alma' ? 'cli/alma' : name.replace('electron/','')), { recursive: true });
