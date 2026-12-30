@@ -169,7 +169,17 @@ impl Harness {
         let key = req["streamKey"].as_str();
         let request_id = key.map(str::to_owned).unwrap_or_else(|| new_id("alma"));
         let (thread, fresh) = thread_for(client, store, tid, scope, model).await?;
-        let selected_skills: Vec<String> = req["aiSkills"].as_array().into_iter().flatten().filter_map(|v| v["id"].as_str().map(str::to_owned)).collect();
+        let selected_skills: Vec<String> = req["aiSkills"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v["id"].as_str())
+            .map(|id| match id {
+                // LOOP's product skill IDs map to the names bundled in Alma.
+                "phone-execution" => "loop-android".to_owned(),
+                other => other.to_owned(),
+            })
+            .collect();
         let mut selected_tools: Vec<String> = req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         let mut mcp_servers: Vec<String> = req["mcp"]["servers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         if !mcp_servers.iter().any(|s| s == "loop-android") { mcp_servers.push("loop-android".into()); }
