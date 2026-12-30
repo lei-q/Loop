@@ -189,11 +189,10 @@ async fn loop_computer_readonly_acceptance() -> anyhow::Result<()> {
         state.engine.agent.set(Some(sidecar));
 
         let thread = loop_core::chat::new_thread(&state.store, "电脑任务验收", &[])?;
-        let started = crate::computer_task_cmds::create_and_start(
-            state.engine.agent.clone(), state.store.clone(), state.engine.paths.settings.clone(),
-            &state.engine.paths.skills, &thread, "读取隔离工作区", Some(workdir.to_string_lossy().as_ref()),
-            true, false, false, serde_json::Value::Null, state.engine.bus.clone(),
-        )?;
+        let started = crate::host_bridge_call(&state, serde_json::json!({
+            "op":"computer_start", "threadId":thread, "goal":"读取隔离工作区",
+            "folder":workdir, "readOnly":true, "network":false, "video":false
+        })).await?;
         let id = started["computerTaskId"].as_str().unwrap().to_owned();
         for _ in 0..100 {
             let task = loop_core::computer_task::get(&state.store, &id)?;

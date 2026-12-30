@@ -108,7 +108,7 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
                 args["readOnly"].as_bool().unwrap_or(false),
                 args["network"].as_bool().unwrap_or(false),
                 args["video"].as_bool().unwrap_or(false),
-                args.get("deliverables").cloned().unwrap_or_else(|| serde_json::json!([])),
+                args.get("deliverables").cloned().unwrap_or(serde_json::Value::Null),
                 state.engine.bus.clone(),
             )?;
             Ok(result)
