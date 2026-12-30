@@ -64,6 +64,12 @@ impl Client {
         Ok(())
     }
 
+    pub async fn configure_mcp_server(&self, name: &str, command: &str, args: &[String]) -> Result<()> {
+        let settings = json!({"mcp":{"servers":{name:{"command":command,"args":args}}}});
+        self.request(Method::PUT, "settings", Some(&settings)).await?;
+        Ok(())
+    }
+
     pub async fn save_provider(&self, provider: &Value) -> Result<()> {
         let id = provider["id"].as_str().context("缺少供应商 ID")?;
         ensure!(

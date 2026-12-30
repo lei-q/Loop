@@ -64,6 +64,10 @@ impl Harness {
             [now_ms()],
         )?;
         let client = server.client().clone();
+        let loopd = engine.paths.agent.0.with_file_name(if cfg!(windows) { "loopd.exe" } else { "loopd" });
+        if loopd.is_file() {
+            client.configure_mcp_server("loop-android", &loopd.to_string_lossy(), &["android-mcp".into()]).await?;
+        }
         *guard = Some(server);
         Ok(client)
     }
@@ -140,6 +144,8 @@ impl Harness {
         let (thread, fresh) = thread_for(client, store, tid, scope, model).await?;
         let selected_skills: Vec<String> = req["aiSkills"].as_array().into_iter().flatten().filter_map(|v| v["id"].as_str().map(str::to_owned)).collect();
         let selected_tools: Vec<String> = req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        let mut mcp_servers: Vec<String> = req["mcp"]["servers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        if !mcp_servers.iter().any(|s| s == "loop-android") { mcp_servers.push("loop-android".into()); }
         client.configure_thread(&thread, &selected_skills, &selected_tools).await?;
         let (parts, context) = prompt(req, fresh)?;
         let mut modes = engine.chats.watch(tid);
@@ -154,7 +160,7 @@ impl Harness {
             context: &context,
             reasoning: req["thinking"].as_str(),
             tools: req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
-            servers: req["mcp"]["servers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+            servers: mcp_servers,
             user_tools: req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
         };
         let run = client.generate(turn, stop.clone(), |text, reset| {

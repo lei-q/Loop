@@ -47,6 +47,7 @@
     "externalBin": [
       "binaries/loop-agent",
       "binaries/loop-engine"
+      ,"binaries/loopd"
     ],
     "shortDescription": "Loop · 替你运营账号的分身手机",
     "createUpdaterArtifacts": true
