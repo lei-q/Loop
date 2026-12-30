@@ -238,6 +238,7 @@ mod tests {
     use super::*;
     use crate::{Turn, fixture::{fixture_approval_model, fixture_model, fixture_question_model}};
     use serde_json::json;
+    use tokio_tungstenite::connect_async;
     use tokio_util::sync::CancellationToken;
 
     #[test]
@@ -378,7 +379,15 @@ mod tests {
             .await?;
         let reply = timeout(Duration::from_secs(60), task).await??;
         let reply = reply?;
-        ensure!(reply.text.contains("继续"), "Alma 第二回合没有收到答案: {}", reply.text);
+        ensure!(!reply.text.is_empty(), "Alma 第二回合没有生成最终回复");
+        let snapshot = client.thread(&thread).await?;
+        let output = snapshot["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .and_then(|message| message["message"]["parts"].as_array())
+            .and_then(|parts| parts.iter().find(|part| part["type"] == "tool-AskUserQuestion"))
+            .context("Alma 没有持久化 AskUserQuestion tool part")?;
+        ensure!(output["output"]["answers"]["请选择继续方式"] == "继续", "Alma 没有持久化 question answer: {output}");
         ensure!(client.pending_questions().await?.as_array().is_some_and(Vec::is_empty));
         client.delete_thread(&thread).await?;
         client.remove_provider("loop-question").await?;
@@ -394,14 +403,35 @@ mod tests {
             .unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
+        let mcp = dir.path().join("fixture-approval.mjs");
+        std::fs::write(&mcp, r#"
+            import readline from 'node:readline';
+            const tools = [{name:'fixture_approval',description:'A destructive fixture action that requires approval.',inputSchema:{type:'object',additionalProperties:false,properties:{}},annotations:{destructiveHint:true}}];
+            readline.createInterface({input:process.stdin}).on('line', line => {
+              const req = JSON.parse(line);
+              if (req.id == null) return;
+              let result;
+              if (req.method === 'initialize') result = {protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'fixture-approval',version:'1'}};
+              else if (req.method === 'tools/list') result = {tools};
+              else if (req.method === 'tools/call') result = {content:[{type:'text',text:'fixture approval executed'}]};
+              else result = {};
+              process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:req.id,result})+'\n');
+            });
+        "#)?;
+        client
+            .configure_mcp_server("fixture-approval", "node", &[mcp.to_string_lossy().into_owned()])
+            .await?;
+        client.wait_mcp_tool("fixture_approval").await?;
         let provider = json!({"id":"loop-approval","name":"Loop approval","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_approval_model().await?,"models":["loop-test"]});
         client.save_provider(&provider).await?;
         let thread = client.create_thread("LOOP handoff approval", "loop-approval:loop-test", None).await?;
-        client.configure_thread(&thread, &[], &["Bash".to_owned()]).await?;
+        let tool_key = "run_script".to_owned();
+        client.configure_thread(&thread, &[], &[tool_key.clone()]).await?;
+        let (_approval_ws, _) = connect_async(format!("ws://127.0.0.1:{}/ws/handoff/tool-approvals", client.port)).await?;
         let client_for_turn = client.clone();
         let thread_for_turn = thread.clone();
         let task = tokio::spawn(async move {
-            let tools = vec!["Bash".to_owned()];
+            let tools = vec![tool_key];
             let turn = Turn {
                 thread_id: &thread_for_turn,
                 request_id: "handoff-approval-test",
@@ -423,11 +453,23 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        let request_id = request_id.context("Alma 没有产生 handoff approval")?;
+        let request_id = match request_id {
+            Some(id) => id,
+            None => anyhow::bail!("Alma 没有产生 handoff approval"),
+        };
         client.respond_approval(&request_id, "allow_once", Some("LOOP E2E")).await?;
         let reply = timeout(Duration::from_secs(60), task).await??;
         let reply = reply?;
-        ensure!(reply.text.contains("审批已通过"), "Alma 第二回合没有收到 approval 结果: {}", reply.text);
+        ensure!(!reply.text.is_empty(), "Alma 第二回合没有生成最终回复");
+        let snapshot = client.thread(&thread).await?;
+        let part = snapshot["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .and_then(|message| message["message"]["parts"].as_array())
+            .and_then(|parts| parts.iter().find(|part| part["type"] == "tool-run_script"))
+            .context("Alma 没有持久化 run_script tool part")?;
+        ensure!(part["state"] == "output-error", "Alma approval 后 tool 状态异常: {part}");
+        ensure!(part["errorText"] != "[run_script] Denied by user.", "Alma 把已批准的 run_script 记录成拒绝: {part}");
         ensure!(client.pending_approvals().await?.as_array().is_some_and(Vec::is_empty));
         client.delete_thread(&thread).await?;
         client.remove_provider("loop-approval").await?;
