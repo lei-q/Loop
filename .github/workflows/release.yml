@@ -72,9 +72,10 @@ jobs:
           ONLY: ${{ inputs.platforms || vars.LOOP_RELEASE_PLATFORMS }}
         run: |
           node -e '
-          // Both Mac targets in one job (Apple silicon cross-compiles x64 fine).
+          // Keep one Alma bundle per architecture. A bundle contains native Node modules.
           const all = [
-            { name: "macOS", runner: "macos-latest", targets: "aarch64-apple-darwin,x86_64-apple-darwin", bundles: "app,dmg" },
+            { name: "macOS arm64", runner: "macos-latest", targets: "aarch64-apple-darwin", bundles: "app,dmg" },
+            { name: "macOS x64", runner: "macos-latest", targets: "x86_64-apple-darwin", bundles: "app,dmg" },
             { name: "Windows x64", runner: "windows-latest", targets: "x86_64-pc-windows-msvc", bundles: "nsis,msi" },
             { name: "Windows arm64", runner: "windows-latest", targets: "aarch64-pc-windows-msvc", bundles: "nsis" }, // WiX (msi) cannot build ARM64
           ];
@@ -84,7 +85,7 @@ jobs:
             { name: "iOS", runner: "macos-latest", platform: "ios" },
           ];
           const only = (process.env.ONLY || "").split(",").map((s) => s.trim()).filter(Boolean);
-          const pick = (l) => (only.length ? l.filter((x) => only.includes(x.name)) : l);
+          const pick = (l) => (only.length ? l.filter((x) => only.includes(x.name) || (only.includes("macOS") && x.name.startsWith("macOS "))) : l);
           const m = pick(all), mobile = pick(phones);
           if (!m.length && !mobile.length) { console.error("platforms match nothing: " + process.env.ONLY); process.exit(1); }
           const out = require("fs").createWriteStream(process.env.GITHUB_OUTPUT, { flags: "a" });
