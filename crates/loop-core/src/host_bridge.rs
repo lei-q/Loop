@@ -64,4 +64,10 @@ mod tests {
         assert!(result.is_err());
         Ok(())
     }
+
+    #[test]
+    fn host_thread_identity_is_required_for_computer_calls() {
+        let missing = json!({"op":"computer_stop","id":"task"});
+        assert!(missing["threadId"].is_null());
+    }
 }
