@@ -48,10 +48,10 @@ async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, 
                 let mut bytes = vec![0; len];
                 reader.read_exact(&mut bytes).await?;
                 let body: Value = serde_json::from_slice(&bytes)?;
-                let has_devices_tool = body["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| { let name = tool["function"]["name"].as_str().or_else(|| tool["name"].as_str()).unwrap_or_default(); if computer { name.ends_with("__loop_computer_state") } else if browser { name.ends_with("__loop_browser_state") } else if domain { name.ends_with("__loop_list_devices") } else { name == "loop_android_devices" || name.ends_with("__loop_android_devices") } }));
+                let has_devices_tool = body["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| { let name = tool["function"]["name"].as_str().or_else(|| tool["name"].as_str()).unwrap_or_default(); if computer { name.ends_with("__loop_computer_capabilities") } else if browser { name.ends_with("__loop_browser_state") } else if domain { name.ends_with("__loop_list_devices") } else { name == "loop_android_devices" || name.ends_with("__loop_android_devices") } }));
                 let has_tool_result = body["messages"].as_array().is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"));
                 let call_tool = tool_loop && has_devices_tool && !has_tool_result;
-                let tool_name = if computer { "loop-domain__loop_computer_state" } else if browser { "loop-browser-owner__loop_browser_state" } else if domain { "loop-domain__loop_list_devices" } else { "loop-android__loop_android_devices" };
+                let tool_name = if computer { "loop-computer-thread__loop_computer_capabilities" } else if browser { "loop-browser-owner__loop_browser_state" } else if domain { "loop-domain__loop_list_devices" } else { "loop-android__loop_android_devices" };
                 let final_text = if computer { "LOOP 电脑任务状态已读取" } else if browser { "LOOP 浏览器状态已读取" } else if domain { "LOOP domain 执行器已执行" } else { "LOOP Android 工具已执行" };
                 let message = if call_tool { json!({"role":"assistant","content":null,"tool_calls":[{"id":"call-loop-tool","type":"function","function":{"name":tool_name,"arguments":"{}"}}]}) } else if tool_loop { json!({"role":"assistant","content":final_text}) } else { json!({"role":"assistant","content":"LOOP 已连接"}) };
                 let finish_reason = if call_tool { "tool_calls" } else { "stop" };
