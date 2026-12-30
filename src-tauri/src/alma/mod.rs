@@ -205,15 +205,25 @@ impl Harness {
             selected_tools.push("Skill".into());
         }
         let mut mcp_servers: Vec<String> = req["mcp"]["servers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-        let android_tools = client.mcp_tool_keys("loop-android").await?;
-        if android_tools.is_empty() {
-            mcp_servers.retain(|server| server != "loop-android");
-        }
-        for key in &android_tools {
-            if !selected_tools.iter().any(|current| current == key) { selected_tools.push(key.clone()); }
-        }
-        if !android_tools.is_empty() && !mcp_servers.iter().any(|s| s == "loop-android") {
-            mcp_servers.push("loop-android".into());
+        let loopd = std::env::var_os("LOOPD_BIN").map(PathBuf::from).or_else(|| {
+            let sibling = engine.paths.agent.0.with_file_name(if cfg!(windows) { "loopd.exe" } else { "loopd" });
+            sibling.is_file().then_some(sibling)
+        }).or_else(|| {
+            let dev = crate::engine::repo_dir().join(if cfg!(windows) { "target/debug/loopd.exe" } else { "target/debug/loopd" });
+            dev.is_file().then_some(dev)
+        });
+        if let Some(loopd) = loopd {
+            let name = format!("loop-android-{tid}");
+            let env = ["LOOP_ANDROID_TOKEN", "LOOP_ANDROID_PORT"]
+                .into_iter()
+                .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+                .collect::<Vec<_>>();
+            client.configure_mcp_server_with_env(&name, &loopd.to_string_lossy(), &["android-mcp".into()], &env).await?;
+            let android_tools = client.mcp_tool_keys(&name).await?;
+            for key in &android_tools {
+                if !selected_tools.iter().any(|current| current == key) { selected_tools.push(key.clone()); }
+            }
+            if !android_tools.is_empty() && !mcp_servers.iter().any(|s| s == &name) { mcp_servers.push(name); }
         }
         let domain_tools = client.mcp_tool_keys("loop-domain").await?;
         if domain_tools.is_empty() {
