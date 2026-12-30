@@ -83,7 +83,14 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             Ok(serde_json::to_value(loop_core::computer_task::in_thread(&state.store, thread)?)?)
         }
-        "computer_stop" => { computer_task_cmds::stop(state.engine.agent.clone(), state.store.clone(), state.engine.bus.clone(), args["id"].as_str().context("id 缺失")?).await?; Ok(serde_json::json!({"ok":true})) }
+        "computer_stop" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let id = args["id"].as_str().context("id 缺失")?;
+            let task = loop_core::computer_task::get(&state.store, id)?;
+            anyhow::ensure!(task.thread_id == thread, "电脑任务不属于当前话题");
+            computer_task_cmds::stop(state.engine.agent.clone(), state.store.clone(), state.engine.bus.clone(), id).await?;
+            Ok(serde_json::json!({"ok":true}))
+        }
         _ => anyhow::bail!("Host computer op 不支持: {op}"),
     }
 }

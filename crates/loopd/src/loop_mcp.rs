@@ -136,6 +136,9 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_reject","description":"Reject a pending submission. No phone action is sent.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text,"pendingActionId":text},"required":["runId","pendingActionId"]}}),
         json!({"name":"loop_browser_state","description":"Read LOOP browser bindings and verified login state for the current account scope. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"loop_browser_work","description":"Read LOOP browser task status for the current account scope. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"workId":{"type":"string","minLength":1}}}}),
+        json!({"name":"loop_computer_capabilities","description":"Read LOOP managed computer task readiness. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
+        json!({"name":"loop_computer_tasks","description":"Read LOOP computer tasks for this chat thread. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
+        json!({"name":"loop_computer_stop","description":"Stop a LOOP computer task in this chat thread through the Host executor.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":text},"required":["id"]}}),
     ]
 }
 
@@ -150,6 +153,8 @@ fn check_args(name: &str, args: &mut Value) -> Result<()> {
         "loop_answer" => &["runId", "answer"],
         "loop_confirm" | "loop_reject" => &["runId", "pendingActionId"],
         "loop_browser_state" | "loop_browser_work" => &[],
+        "loop_computer_capabilities" | "loop_computer_tasks" => &[],
+        "loop_computer_stop" => &["id"],
         _ => bail!("未知工具 {name}"),
     };
     for key in required {
@@ -237,6 +242,8 @@ async fn observe(state: &State, args: &Value) -> Result<Value> {
     }
     Ok(result)
 }
+
+async fn computer_host(args: &Value) -> Result<Value> { loop_core::host_bridge::request(args.clone()).await }
 
 async fn diagnose(state: &State, args: &Value) -> Result<Value> {
     let phone_id = args["phoneId"].as_str().context("phoneId 需要是字符串")?;
@@ -489,6 +496,9 @@ async fn call(state: &State, name: &str, args: Value) -> Result<Value> {
         "loop_reject" => confirm(state, &args, "reject").await,
         "loop_browser_state" => browser_state(),
         "loop_browser_work" => browser_work(&args),
+        "loop_computer_capabilities" => computer_host(&json!({"op":"computer_capabilities"})).await,
+        "loop_computer_tasks" => computer_host(&json!({"op":"computer_tasks","threadId":env::var("LOOP_HOST_THREAD")?})).await,
+        "loop_computer_stop" => computer_host(&json!({"op":"computer_stop","id":args["id"],"threadId":env::var("LOOP_HOST_THREAD")?})).await,
         _ => bail!("未知工具 {name}"),
     }
 }
@@ -644,6 +654,14 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["id"], "b-a");
         Ok(())
+    }
+
+    #[test]
+    fn computer_tools_are_present_for_thread_bound_host_bridge() {
+        let names: Vec<_> = tools().into_iter().filter_map(|x| x["name"].as_str().map(str::to_owned)).collect();
+        assert!(names.contains(&"loop_computer_capabilities".into()));
+        assert!(names.contains(&"loop_computer_tasks".into()));
+        assert!(names.contains(&"loop_computer_stop".into()));
     }
 
     #[test]

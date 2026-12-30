@@ -200,6 +200,22 @@ impl Harness {
                 if !mcp_servers.iter().any(|s| s == &name) { mcp_servers.push(name); }
             }
         }
+        let computer_name = format!("loop-computer-{}", thread);
+        if let Some(loopd) = std::env::var_os("LOOPD_BIN").map(PathBuf::from).or_else(|| {
+            let sibling = engine.paths.agent.0.with_file_name(if cfg!(windows) { "loopd.exe" } else { "loopd" });
+            sibling.is_file().then_some(sibling)
+        }).or_else(|| {
+            let dev = crate::engine::repo_dir().join(if cfg!(windows) { "target/debug/loopd.exe" } else { "target/debug/loopd" });
+            dev.is_file().then_some(dev)
+        }) {
+            let mut env = vec![("LOOP_SETTINGS".into(), engine.paths.settings.to_string_lossy().into_owned())];
+            if let Ok(value) = std::env::var("LOOP_HOST_TOKEN") { env.push(("LOOP_HOST_TOKEN".into(), value)); }
+            if let Ok(value) = std::env::var("LOOP_HOST_PORT") { env.push(("LOOP_HOST_PORT".into(), value)); }
+            env.push(("LOOP_HOST_THREAD".into(), thread.clone()));
+            client.configure_mcp_server_with_env(&computer_name, &loopd.to_string_lossy(), &["loop-mcp".into()], &env).await?;
+            for key in client.mcp_tool_keys(&computer_name).await? { if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); } }
+            if !mcp_servers.iter().any(|s| s == &computer_name) { mcp_servers.push(computer_name); }
+        }
         if !mcp_servers.iter().any(|s| s == "loop-domain") { mcp_servers.push("loop-domain".into()); }
         client.configure_thread(&thread, &selected_skills, &selected_tools).await?;
         let (parts, context) = prompt(req, fresh)?;
