@@ -64,7 +64,7 @@ if (!help && (args[0] === 'dev' || (args[0] === 'build' && !args.includes('--ci'
   }
   for (const triple of triples) {
     const suffix = triple.includes('windows') ? '.exe' : '';
-    for (const name of ['agent', 'engine']) {
+    for (const name of ['agent', 'engine', 'loopd']) {
       const binary = resolve('src-tauri/binaries', 'loop-' + name + '-' + triple + suffix);
       if (args[0] === 'dev' && existsSync(binary) && existsSync(resolve(name, 'node_modules'))) continue;
       runBuildScript('scripts/build-' + name + '.sh', triple);

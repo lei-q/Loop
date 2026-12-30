@@ -180,6 +180,12 @@ jobs:
             exit 1
           done
 
+      - name: Build Android MCP bridge (loopd)
+        run: |
+          for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
+            sh scripts/build-loopd.sh "$t"
+          done
+
       - name: Version from tag
         id: version
         run: |
