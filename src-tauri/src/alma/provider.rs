@@ -107,7 +107,8 @@ impl Gateway {
                             let service=service_fn(move|req|{
                                 let target=target.clone();
                                 async move {
-                                    let response=target.forward(req).await.unwrap_or_else(|_|{
+                                    let response=target.forward(req).await.unwrap_or_else(|error|{
+                                        log::warn!("LOOP Alma model gateway failed: {error:#}");
                                         Response::builder().status(502).body(Full::new(Bytes::from_static(b"LOOP model request failed")).map_err(|e|match e{}).boxed_unsync()).unwrap()
                                     });
                                     Ok::<_,std::convert::Infallible>(response)
@@ -156,7 +157,12 @@ impl Target {
             .map_err(|_| anyhow::anyhow!("模型输入过大"))?
             .to_bytes();
         let data: Value = serde_json::from_slice(&bytes)?;
-        ensure!(data["model"] == self.model, "模型不匹配");
+        let requested_model = data["model"].as_str().unwrap_or_default();
+        ensure!(
+            requested_model == self.model
+                || requested_model.ends_with(&format!(":{}", self.model)),
+            "模型不匹配"
+        );
         let mut send = self
             .client
             .post(self.endpoint.clone())

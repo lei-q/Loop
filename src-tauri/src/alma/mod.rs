@@ -201,13 +201,29 @@ impl Harness {
             .collect();
         let selected_skills = resolve_skill_ids(client, &loop_skill_ids).await?;
         let mut selected_tools: Vec<String> = req["tools"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-        let mut mcp_servers: Vec<String> = req["mcp"]["servers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-        if !mcp_servers.iter().any(|s| s == "loop-android") { mcp_servers.push("loop-android".into()); }
-        for key in client.mcp_tool_keys("loop-android").await? {
-            if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
+        if !selected_skills.is_empty() && !selected_tools.iter().any(|tool| tool == "Skill") {
+            selected_tools.push("Skill".into());
         }
-        for key in client.mcp_tool_keys("loop-domain").await? {
-            if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
+        let mut mcp_servers: Vec<String> = req["mcp"]["servers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        let android_tools = client.mcp_tool_keys("loop-android").await?;
+        if android_tools.is_empty() {
+            mcp_servers.retain(|server| server != "loop-android");
+        }
+        for key in &android_tools {
+            if !selected_tools.iter().any(|current| current == key) { selected_tools.push(key.clone()); }
+        }
+        if !android_tools.is_empty() && !mcp_servers.iter().any(|s| s == "loop-android") {
+            mcp_servers.push("loop-android".into());
+        }
+        let domain_tools = client.mcp_tool_keys("loop-domain").await?;
+        if domain_tools.is_empty() {
+            mcp_servers.retain(|server| server != "loop-domain");
+        }
+        for key in &domain_tools {
+            if !selected_tools.iter().any(|current| current == key) { selected_tools.push(key.clone()); }
+        }
+        if !domain_tools.is_empty() && !mcp_servers.iter().any(|s| s == "loop-domain") {
+            mcp_servers.push("loop-domain".into());
         }
         #[cfg(test)]
         if std::env::var_os("LOOP_ALMA_TEST_APPROVAL").is_some()
@@ -253,7 +269,6 @@ impl Harness {
             for key in client.mcp_tool_keys(&computer_name).await? { if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); } }
             if !mcp_servers.iter().any(|s| s == &computer_name) { mcp_servers.push(computer_name); }
         }
-        if !mcp_servers.iter().any(|s| s == "loop-domain") { mcp_servers.push("loop-domain".into()); }
         client.configure_thread(&thread, &selected_skills, &selected_tools).await?;
         let (parts, context) = prompt(req, fresh)?;
         let mut modes = engine.chats.watch(tid);
