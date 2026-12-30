@@ -53,6 +53,82 @@ def check_wall(page):
     assert not page.evaluate("window.wallResizeErrors")
 
 
+def chat(page, embedded=False):
+    page.set_viewport_size(dict(width=1100 if embedded else 1280, height=800))
+    loc = page.locator
+    loc('.rail [title="对话"]').click()
+    loc(".th .bx").first.click()
+    box = loc("[data-loop-composer]")
+    box.fill("保留这条草稿")
+    loc(".ws-toggle").click()
+    tabs = loc(".workspace-tabs")
+    expect(tabs).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+    expect(loc(".tb")).to_have_css("box-shadow", "none")
+    expect(loc(".rail")).to_have_css("border-right-width", "0px")
+    expect(loc(".cl")).to_have_css("border-right-width", "0px")
+    expect(loc(".workspace-panel")).to_have_css("border-left-width", "0px")
+    for sel in (".cc-h", ".workspace-tabs"):
+        expect(loc(sel)).to_have_css("border-bottom-width", "0px")
+    expect(loc(".comp")).to_have_css("border-width", "1px")
+    if embedded:
+        expect(loc(".ws-close")).to_be_visible()
+    else:
+        left, right = [loc(s).bounding_box() for s in (".cl", ".workspace-panel")]
+        assert abs(left["y"]-right["y"]) < 1 and abs(left["height"]-right["height"]) < 1
+        expect(loc(".ws-close")).to_be_hidden()
+    active = tabs.locator('[aria-pressed="true"]')
+    expect(active).to_have_text("话题工作区")
+    expect(loc(".ws-empty")).to_be_visible()
+    other = tabs.locator('[aria-pressed="false"]')
+    other.hover()
+    expect(active).to_have_text("话题工作区")
+    active.focus()
+    page.keyboard.press("Tab")
+    expect(other).to_be_focused()
+    expect(other).to_have_css("outline-style", "solid")
+    page.keyboard.press("Enter")
+    expect(active).to_have_text("记忆与账号动态")
+    expect(loc(".schedule-item").first).to_have_css("border-top-width", "0px")
+    for prop in ("background-color", "border-radius", "font-weight"):
+        reference = loc(".th.on .tt" if prop == "font-weight" else ".th.on")
+        expect(active).to_have_css(prop, reference.evaluate("(e,p) => getComputedStyle(e).getPropertyValue(p)", prop))
+    expect(active).to_have_css("height", "32px")
+    expect(active).to_have_css("border-radius", "9px")
+    contrast(page, {".workspace-tabs [aria-pressed=true]": (13, 4.5),
+                    ".workspace-tabs [aria-pressed=false]": (13, 4.5)})
+    if not embedded:
+        page.set_viewport_size(dict(width=1100, height=660))
+        expect(loc(".topic-tools")).to_have_css("height", "26px")
+        loc(".memory-secondary summary").click()
+        expect(loc(".memory-secondary .nx").first).to_be_visible()
+        y = tabs.bounding_box()["y"]
+        loc(".workspace-body").evaluate("e => e.scrollTop=e.scrollHeight")
+        assert loc(".workspace-body").evaluate("e => e.scrollTop > 0")
+        assert abs(tabs.bounding_box()["y"]-y) < 1
+        page.set_viewport_size(dict(width=960, height=700))
+    assert tabs.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    loc(".ws-close").click()
+    expect(loc(".workspace-panel")).to_have_count(0)
+    expect(box).to_have_value("保留这条草稿")
+    box.fill("")
+    # Closing an overlay should leave the wide layout preference intact.
+    if not embedded:
+        assert page.evaluate("localStorage.getItem('loop.files.panel')") == "on"
+        page.set_viewport_size(dict(width=1280, height=800))
+        loc('.rail [title="账号"]').click()
+        account_tabs = loc(".acctpage .tabs").first
+        expect(account_tabs).to_have_css("border-bottom-width", "0px")
+        for item in account_tabs.locator("button").all():
+            item.click()
+            expect(item).to_have_class("on")
+            assert item.evaluate("e => getComputedStyle(e, '::after').height === '2px'")
+        loc('.rail [title="对话"]').click()
+        expect(tabs).to_be_visible()
+        tabs.get_by_text("话题工作区", exact=True).click()
+        loc(".ws-toggle").click()
+        expect(loc(".workspace-panel")).to_have_count(0)
+
+
 def spaces(page, width, height, embedded=False):
     page.set_viewport_size(dict(width=width, height=height))
     header_positions = []
@@ -62,6 +138,7 @@ def spaces(page, width, height, embedded=False):
         content = page.locator(body)
         expect(content).to_be_visible()
         head = page.locator(".space-header, .bc-header")
+        expect(page.locator(".space-header, .bc-toolbar")).to_have_css("border-bottom-width", "0px")
         rect = head.bounding_box()
         main = page.locator(".main").bounding_box()
         title = head.locator("h1")
@@ -112,7 +189,9 @@ def run(page, url):
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.set_default_timeout(6000)
     page.emulate_media(reduced_motion="reduce")
-    page.add_init_script("""window.wallResizeErrors = [];
+    # 此处要检查展开导航后才显示的「空间」标签，默认收窄见 smoke-workspace-edges.py。
+    page.add_init_script("""localStorage.setItem('loop.rail', 'comfortable');
+        window.wallResizeErrors = [];
         window.addEventListener("error", event => {
             if (event.message.includes("ResizeObserver") && document.querySelector(".idea-wall"))
                 window.wallResizeErrors.push(event.message);
@@ -132,6 +211,7 @@ def run(page, url):
         })
         assert page.locator(".roster-labels").evaluate(
             "e => e.clientHeight - parseFloat(getComputedStyle(e).lineHeight) <= 18")
+        chat(page)
         spaces(page, 1280, 800)
         spaces(page, 1920, 1152)
         page.locator(".theme-trigger").click()
@@ -140,13 +220,14 @@ def run(page, url):
     page.locator(".tb-tools [title^='展开手机']").click()
     page.locator(".dock .ph").first.click()
     expect(page.locator(".frame.embedded-phone")).to_be_visible()
+    chat(page, embedded=True)
     spaces(page, 1100, 800, embedded=True)
     page.locator(".theme-trigger").click()
     spaces(page, 1100, 800, embedded=True)
     page.locator(".pip-close").click()
     expect(page.locator(".frame.embedded-phone")).to_have_count(0)
     assert not errors, errors
-    print("Theme contrast, type scale and four space headers passed, including embedded phone.")
+    print("Theme contrast, conversation sidebars and four space headers passed, including embedded phone.")
 
 
 if __name__ == "__main__":

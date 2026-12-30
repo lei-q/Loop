@@ -88,21 +88,28 @@ function ActivityDetails({ item, ctx, close }: { item: Activity; ctx: Ctx; close
   </>;
 }
 
-export function TopCommandBar({ ctx, stale }: { ctx: Ctx; stale: boolean }) {
+// The mark and the command bar must agree about what is actually running.
+export function useTopActivity(ctx: Ctx, stale: boolean, enabled: boolean) {
   const [assigned, assign] = useState<Assigned | null>();
-  const [selected, setSelected] = useState<string | null>(null);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const { today } = ctx;
+  const today = enabled ? ctx.today : null;
   useEffect(() => {
+    if (!today) { assign(undefined); return; }
     let live = true;
-    if (today) snapshots.assigned(today).then(a => { if (live) assign(a); })
+    snapshots.assigned(today).then(a => { if (live) assign(a); })
       .catch(() => { if (live) assign(null); });
     return () => { live = false; };
   }, [today]);
 
   const failed = stale || assigned === null;
   const items = failed ? [] : activities(ctx, assigned);
+  return { items, failed, assigned };
+}
+
+export function TopCommandBar({ ctx, activity }: { ctx: Ctx; activity: ReturnType<typeof useTopActivity> }) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const { items, failed, assigned } = activity;
   const index = items.findIndex(i => i.key === selected);
   const open = index >= 0;
   const item = items[open ? index : 0];

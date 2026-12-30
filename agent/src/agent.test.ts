@@ -178,6 +178,7 @@ describe("router", () => {
       skill_step: { kind: "done" }, explore_step: { kind: "done" }, errand_verify: { verdict: "ok" }, errand_progress: { read: "完成" },
       errand_lessons: { lessons: [] }, errand_skill: { title: "读取", yaml: "steps: []" },
       errand_playbook: { markdown: "打开首页" }, reply: { action: "skip" }, caption: { title: "标题", body: "正文" },
+      broadcast_rewrite: {title:"原稿标题",body:"平台改写",reason:"调整分段"},
       dream: { ops: [] }, aliases: { aliases: [] }, summary: { summary: "已完成" },
     };
     let content = "";
@@ -196,7 +197,10 @@ describe("router", () => {
         examples: [], rules: [], comment: { user: "访客", text: "你好" } };
       for (const [method, answer] of Object.entries(answers)) {
         content = JSON.stringify(answer);
-        expect(await h[method](input)).toMatchObject({ usage: { inputTokens: 7, outputTokens: 3 } });
+        const result=await h[method](method==="broadcast_rewrite"
+          ? {title:"原稿标题",body:"文字",tags:"#话题",platform:"douyin"} : input);
+        expect(result).toMatchObject({ usage: { inputTokens: 7, outputTokens: 3 } });
+        if(method==="broadcast_rewrite")expect(result).toMatchObject(answer);
       }
       expect(requests).toEqual(Object.keys(answers).map(() => true));
     } finally {

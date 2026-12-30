@@ -124,6 +124,18 @@ pub(super) fn business_goal(text: &str, app: Option<&str>) -> Option<Script> {
         };
         return Script::publisher(pkg, media);
     }
+    if pkg == "com.ss.android.ugc.aweme"
+        && (has(&["养号", "养护", "刷视频", "刷抖音", "浏览"]) || (has(&["刷"]) && super::DURATION.is_match(text)))
+        && !super::COUNT.is_match(text)
+        && !has(&["关注", "收藏", "评论", "智能", "直播", "私信", "转发", "分享", "不点赞", "不搜索", "http", "采集", "作者"])
+    {
+        if has(&["点赞", "点个赞"]) {
+            return Some(Script::DouyinLike);
+        }
+        if has(&["关键词", "话题", "搜", "方向是", "方向为", "方向：", "方向:"]) {
+            return Some(Script::DouyinKeyword);
+        }
+    }
     if pkg == "com.xingin.xhs"
         && has(&["养号", "养护"])
         && !has(&["关注", "收藏", "评论", "智能", "直播", "不点赞", "不搜索"])
@@ -227,7 +239,7 @@ pub(super) fn business_goal(text: &str, app: Option<&str>) -> Option<Script> {
             .filter(eligible)
             .find(|s| s.spec().kind == "comment" && *s != Script::Comment);
     }
-    if pkg != "com.xingin.xhs"
+    if !matches!(pkg, "com.xingin.xhs" | "com.ss.android.ugc.aweme")
         && has(&["养号"])
         && !has(&["冷启动", "智能"])
         && !has(&["直播", "搜索", "点赞", "收藏", "关注"])

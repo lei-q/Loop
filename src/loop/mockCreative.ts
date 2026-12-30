@@ -35,6 +35,10 @@ let nextBot = 1;
 let feishu = [{ ...blank, id: String(nextBot) }];
 export const mockCreative = {
   creative_stage({images}:{images:string[]}) { return images.map((_,n)=>"/mock/引用-"+(n+1)+".jpg"); },
+  creative_video({request}:{request:{action:string}}) {
+    if(request.action==="list")return {ready:true,setup:"",jobs:[]};
+    throw Error("请在桌面端添加和识别视频");
+  },
   creative_read() {
     return {
       content: { kind: "示例预览", title: "创意阅读", author: "", blocks: [{kind: "unstyled", text: "在桌面端打开收录的链接，即可在这里阅读公开内容。"}], truncated: false },

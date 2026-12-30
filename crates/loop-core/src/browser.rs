@@ -20,6 +20,27 @@ pub fn add_browser_account_in_profile(s: &Store, owner: &str, platform: &str, id
     loop_assets::browser::add_browser_account_in_profile(s, owner, platform, identity, handle, profile)
 }
 
+/// A user-confirmed change to the public 小红书号 of the same standalone account.
+/// Never carry a pending approval across the change, even if the name matches.
+pub fn correct_xhs_identity(s: &Store, owner: &str, id: &str, previous: &str, identity: &str) -> Result<()> {
+    ensure!(
+        !identity.trim().is_empty() && identity.len() <= 180 && identity != previous,
+        "请重新核对小红书号"
+    );
+    let n = s.conn().execute(
+        "UPDATE OR IGNORE browser_binding SET identity=?4,
+           handle=CASE WHEN handle=identity THEN ?4 ELSE handle END,
+           health='online',detail='已核对登录身份',alert=NULL,checked_at=?5
+         WHERE owner=?1 AND id=?2 AND platform='xhs' AND account_id IS NULL
+           AND identity=?3 AND health='mismatch'
+           AND NOT EXISTS(SELECT 1 FROM browser_post p JOIN errand e ON e.id=p.task WHERE p.binding=?2 AND e.status='need_you')
+           AND NOT EXISTS(SELECT 1 FROM broadcast_queue WHERE json_extract(post,'$.browserBinding')=?2 AND error IS NULL)",
+        params![owner,id,previous,identity,now_ms()],
+    )?;
+    ensure!(n == 1, "未更新小红书号。请检查账号是否已添加、绑定是否变化，或有未处理的发布任务和排期");
+    Ok(())
+}
+
 /// Associate an existing login without replacing its profile or sampling history.
 pub fn associate(s: &Store, owner: &str, id: &str, account: &str, identity: &str) -> Result<()> {
     let n = s.conn().execute(

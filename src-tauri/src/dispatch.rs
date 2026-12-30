@@ -148,6 +148,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              }| cy::generate(&h, a.id, a.revision).await
         ),
         cmd!("loop_cycle_schedule", Confirm, |h, a {id:String,revision:i64,at:Option<i64>}| cy::schedule(&h,a.id,a.revision,a.at).await),
+        cmd!("loop_desktop_bookmark", Allow, |h, a { id: String, mark: bool }| c::desktop_bookmark_impl(&h, a.id, a.mark)),
         cmd!("loop_today", Allow, |h| c::today_impl(&h)),
         cmd!("loop_phones", Allow, |h| c::phones_impl(&h)),
         cmd!("loop_accounts", Allow, |h| c::accounts_impl(&h)),
@@ -166,8 +167,8 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             |h, a { id: String }| c::account_impl(&h, a.id)
         ),
         // 草稿 / 需要你: sending speaks as the user, so a phone must confirm it.
-        cmd!("loop_send_draft", Confirm, |h, a { id: String, text: Option<String> }| c::send_draft_impl(&h, a.id, a.text)),
-        cmd!("loop_drop_draft", Allow, |h, a { id: String, reason: Option<String> }| c::drop_draft_impl(&h, a.id, a.reason)),
+        cmd!("loop_send_draft", Confirm, |h, a { id: String, text: Option<String>, reviewed: Option<loop_core::memory::ReviewedDraft> }| c::send_draft_impl(&h, a.id, a.text, a.reviewed)),
+        cmd!("loop_drop_draft", Allow, |h, a { id: String, reason: Option<String>, reviewed: Option<loop_core::memory::ReviewedDraft> }| c::drop_draft_impl(&h, a.id, a.reason, a.reviewed)),
         cmd!(
             "loop_close_ask",
             Allow,
@@ -245,6 +246,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             c::project_delete_impl(&h, a.id)
         }),
         cmd!("loop_thread_project", Allow, |h, a { thread_id: String, project_id: Option<String> }| c::thread_project_impl(&h, a.thread_id, a.project_id)),
+        cmd!("loop_thread_flag", Allow, |h, a { thread_id: String, flag: String, value: bool }| c::thread_flag_impl(&h, a.thread_id, a.flag, a.value)),
         cmd!("loop_messages", Allow, |h, a { thread_id: String }| {
             c::messages_impl(&h, a.thread_id)
         }),

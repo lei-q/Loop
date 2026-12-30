@@ -10,41 +10,88 @@ def run(page, url):
     page.set_default_timeout(6000)
     page.goto(url.rstrip("/") + "/?mock&sma=ready")
     loc = page.locator
-    expect(loc(".rt-tip")).to_have_count(2)
+    # The default board no longer adds a second tip for retired comment automation.
+    expect(loc(".rt-tip")).to_have_count(1)
+    expect(loc(".rt-tip")).to_contain_text("账号还没有日常安排")
     assert page.evaluate("!!window.__mockEmit"), "mock host required"
     desk = loc(".daily .desk")
     tabs = loc(".brief-sub .seg button")
     roster = loc("#performance")
     review = loc("#review")
+    metrics = loc(".today-conclusion-metrics")
+    numbers = metrics.locator("strong")
 
     def layout(columns=2):
         # Read the rendered rectangles, including margins inherited from shared card styles.
         result = desk.evaluate("""desk => {
           const rect = e => e.getBoundingClientRect();
           const visible = e => e.getClientRects().length > 0;
-          const groups = [...desk.children].filter(visible);
+          const band = desk.querySelector('.today-conclusion-band');
+          const groups = [...desk.querySelectorAll(':scope > .day-column')].filter(visible);
           const rows = groups.map(g => [...g.children].filter(visible).map(rect));
           const gaps = rows.flatMap(list => list.slice(1).map((r,i) => r.top - list[i].bottom));
-          return {groups:groups.length, gaps, tops:rows.map(list => list[0].top),
-            widths:rows.map(list => list[0].width), width:desk.clientWidth,
-            horizontal:[desk,...groups,...desk.querySelectorAll('.roster-row,.rt-tip,.ops-review')]
+          gaps.push(rect(desk).top - rect(desk.previousElementSibling).bottom);
+          if (band) gaps.push(rect(groups[0]).top - rect(band).bottom);
+          const stacked = groups.length > 1 && rect(groups[0]).left === rect(groups[1]).left;
+          if (stacked) gaps.push(rect(groups[1]).top - rect(groups[0]).bottom);
+          return {groups:groups.length, gaps, tops:rows.map((list,i) => list[0].top + groups[i].scrollTop),
+            stacked, widths:rows.map(list => list[0].width), width:desk.clientWidth,
+            horizontal:[desk,...groups,...desk.querySelectorAll('.roster-row,.rt-tip,.ops-review,.today-conclusion-band')]
               .some(e => e.scrollWidth > e.clientWidth + 1)};
         }""")
         assert result["groups"] == columns, result
         assert not result["horizontal"], result
         assert all(abs(gap - 16) <= 1 for gap in result["gaps"]), result
-        assert max(result["tops"]) - min(result["tops"]) <= 1, result
-        assert abs(sum(result["widths"]) + (columns - 1) * 16 - result["width"]) <= 1, result
+        assert result["stacked"] == (columns > 1 and result["width"] <= 860), result
+        if result["stacked"]:
+            assert all(abs(w - result["width"]) <= 1 for w in result["widths"]), result
+        else:
+            assert max(result["tops"]) - min(result["tops"]) <= 1, result
+            assert abs(sum(result["widths"]) + (columns - 1) * 16 - result["width"]) <= 1, result
+
+        # Measure the actual glyph boxes. A centered inner grid can have a full-width button.
+        offsets = roster.evaluate("""el => {
+          const rect = node => node.getBoundingClientRect();
+          const x = node => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return range.getBoundingClientRect().left;
+          };
+          const name = x(el.querySelector('.roster-labels span'));
+          const device = el.querySelector('.roster-device');
+          const source = device.getClientRects().length ? x(device) : name;
+          const value = el.querySelector('.roster-labels .roster-value');
+          const center = node => rect(node).left + rect(node).width / 2;
+          const status = el.querySelector('.roster-labels span:last-child');
+          return [...el.querySelectorAll('.roster-row')].map(row => {
+            const number = row.querySelector('.roster-value');
+            return [x(row.querySelector('b')) - name, x(row.querySelector('.roster-who small')) - source,
+              center(row.lastElementChild) - center(status),
+              rect(status).top - rect(el.querySelector('.roster-labels span')).top,
+              value ? rect(value).right - rect(number).right : 0];
+          });
+        }""")
+        assert offsets and all(abs(d) <= 1 for row in offsets for d in row), offsets
 
     expect(loc("#participate > .account-work").first).to_be_visible()
     expect(loc(".day-summary > :first-child")).to_have_id("review")
-    pending = review.get_by_role("button", name="查看当前待确认")
+    pending = metrics.get_by_role("button", name="待处理")
     pending.press("Enter")
     expect(loc("#participate [data-row]").first).to_be_focused()
     layout()
-    page.set_viewport_size(dict(width=1024, height=740))
-    layout()
+    for width in (1920, 1440, 1024):
+        page.set_viewport_size(dict(width=width, height=800))
+        layout()
+    for width in (1280, 620):
+        page.set_viewport_size(dict(width=width, height=600))
+        layout()
+        loc(".roster-row").last.evaluate("e => e.scrollIntoView({block:'center'})")
+        expect(loc(".roster-row").last).to_be_in_viewport(ratio=1)
+        expect(metrics).not_to_be_in_viewport()
+        desk.evaluate("e => e.scrollTop = 0")
+        expect(metrics).to_be_in_viewport(ratio=1)
     page.set_viewport_size(dict(width=900, height=700))
+    layout()
     tabs.last.click()
     expect(loc("#progress")).to_be_visible()
     tabs.first.click()
@@ -52,7 +99,7 @@ def run(page, url):
     first = loc("#participate > .account-work").first
     expect(first).to_be_in_viewport()
     assert abs(first.bounding_box()["y"] - desk.bounding_box()["y"]) <= 1
-    assert desk.evaluate("e => e.scrollHeight > e.clientHeight && e.scrollTop === 0")
+    assert desk.evaluate("e => e.scrollHeight > e.clientHeight && e.scrollTop > 0")
     assert loc("#participate").evaluate("e => e.scrollHeight <= e.clientHeight + 1")
 
     # Reproduce a clear inbox with six accounts, four failures and one recommendation.
@@ -88,7 +135,8 @@ def run(page, url):
           accounts[2].trend = [null,null,null,null,null,null,2];
           accounts.push(r.accounts.find(a => a.handle === "@小鹿的厨房"));
         }
-        return {...r, accounts, asks:[], drafts:[], recent:r.recent.slice(0,1), ...window.sample};
+        const recent = [{...r.recent[0], endedAt:Date.now()-7200000}];
+        return {...r, accounts, asks:[], drafts:[], recent, ...window.sample};
       };
       window.__mockEmit("loop://changed", null);
     }""")
@@ -97,20 +145,21 @@ def run(page, url):
     expect(loc("#participate > :first-child")).to_have_id("review")
     expect(loc(".daily").get_by_text("待办已清空", exact=True)).to_have_count(1)
     expect(loc(".today-brief h1")).to_contain_text("4 项执行失败")
-    expect(review.locator(".review-breakdown b")).to_have_text(["5", "4", "0"])
-    split = review.locator(".review-split")
-    assert abs(split.evaluate("e => e.lastChild.offsetWidth/e.offsetWidth") - 4/9) < .01
-    expect(review.locator(".review-breakdown button")).to_have_count(2)
+    expect(numbers).to_have_text(["5", "4", "0", "56%"])
+    expect(metrics.locator(".conclusion-rate")).to_contain_text("9 次执行")
     expect(loc(".roster-trend")).to_have_count(0)
     expect(loc(".roster-row").first.locator(".roster-value")).to_have_text("0")
+    expect(loc(".execution-marker")).to_have_count(1)
+    assert loc(".execution-track").evaluate("""e => e.querySelector('.execution-now').getBoundingClientRect().bottom
+        < e.querySelector('.execution-scale').getBoundingClientRect().top""")
     layout()
     loc(".theme-trigger").click()
     expect(loc(".loop.light")).to_be_visible()
     layout()
     review.locator("summary").click()
-    expect(review.locator("p")).to_be_visible()
+    expect(review.locator(".review-full")).to_be_visible()
     layout()
-    failures = review.get_by_role("button", name="查看过去 24 小时失败的 4 项")
+    failures = metrics.get_by_role("button", name="失败")
     failures.click()
     expect(loc("#progress")).to_be_visible()
     expect(loc("#progress")).to_contain_text("过去 24 小时 · 失败")
@@ -134,13 +183,13 @@ def run(page, url):
     expect(rows).to_have_count(4)
     loc(".return-line button").click()
     expect(failures).to_be_focused()
-    review.get_by_role("button", name="查看过去 24 小时完成的 5 项").press("Enter")
+    metrics.get_by_role("button", name="已完成").press("Enter")
     expect(rows).to_have_count(5)
     expect(rows.locator(".down")).to_have_count(0)
     expect(loc("#progress")).to_contain_text("过去 24 小时 · 完成")
     loc(".return-line button").click()
     page.evaluate("window.readError = true; window.sample.done24h = 6; window.__mockEmit('loop://changed', null)")
-    expect(review.locator(".review-results b").first).to_have_text("6")
+    expect(numbers.first).to_have_text("6")
     failures.click()
     expect(loc("#progress [role=alert]")).to_be_visible()
     expect(rows).to_have_count(0)
@@ -169,15 +218,31 @@ def run(page, url):
       window.showTrends = true;
       window.__mockEmit("loop://changed", null);
     }""")
-    expect(review.locator(".review-breakdown b")).to_have_text(["0", "0", "0"])
-    expect(split).to_have_count(0)
-    expect(review.locator(".review-breakdown button")).to_have_count(0)
+    expect(numbers).to_have_text(["0", "0", "0", "—"])
+    expect(metrics.locator(".conclusion-rate")).to_contain_text("暂无可比记录")
     trend = loc(".roster-row").filter(has_text="超长账号").locator(".follower-trend")
     expect(trend).to_have_attribute("data-direction", "down")
     assert trend.locator("path").get_attribute("d").count("M") == 3
     expect(loc(".roster-row").filter(has_text="测试账号 1").locator(".follower-trend")).to_have_attribute("data-direction", "flat")
     expect(loc(".roster-row").filter(has_text="测试账号 2").locator(".follower-trend")).to_have_count(0)
     search = roster.get_by_label("筛选账号")
+    search.fill("测试账号 1")
+    expect(roster.locator(".roster-value")).to_have_count(0)
+    for width in (1720, 1040):
+        page.set_viewport_size(dict(width=width, height=800))
+        layout()
+    page.set_viewport_size(dict(width=1350, height=844))
+    search.fill("不存在的账号")
+    expect(loc(".roster-row")).to_have_count(0)
+    roster.get_by_text("清除筛选").click()
+    expect(loc(".roster-row")).to_have_count(7)
+    summary = loc(".day-summary")
+    summary.evaluate("e => e.scrollTop = e.scrollHeight")
+    assert summary.evaluate("e => e.scrollTop > 0")
+    expect(loc(".roster-row").last).to_be_in_viewport(ratio=1)
+    expect(metrics).to_be_in_viewport(ratio=1)
+    layout()
+    summary.evaluate("e => e.scrollTop = 0")
     search.fill("@小鹿的厨房")
     loc(".roster-row").click()
     expect(loc(".acctpage")).to_be_visible()
@@ -186,14 +251,13 @@ def run(page, url):
     expect(loc(".roster-row")).to_have_count(1)
     search.fill("")
     page.evaluate("window.sample = {failed24h:undefined, done24h:5}; window.__mockEmit('loop://changed', null)")
-    expect(review.locator(".review-breakdown b")).to_have_text(["5", "—", "0"])
-    expect(split).to_have_count(0)
+    expect(numbers).to_have_text(["5", "—", "0", "—"])
     review.locator("summary").click()
     review.locator("select").select_option("silent")
     expect(review).to_have_count(0)
     layout(columns=1)
     assert not errors, errors
-    print("Today layout, review drill-down, retry, trends and return context passed.")
+    print("Today spacing, roster alignment, scrolling, review drill-down, retry, trends and return context passed.")
 
 
 if __name__ == "__main__":

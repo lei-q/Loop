@@ -3,32 +3,32 @@
 .daily .roster input {width:100%;margin-bottom:8px}
 .loop .page.daily {
   height:100%;
+  max-width:var(--workspace-overview);
   display:grid;
   grid-template: auto minmax(0,1fr) / minmax(0,1fr);
-  max-width:1640px;
-  margin:auto;
-  padding:var(--page-top) var(--page-inline) var(--page-bottom);
-  container:today / inline-size;
+  row-gap:var(--content-gap);
+  padding-block:var(--page-top) var(--page-bottom);
+  container:today / size;
 }
-.daily .today-title-line {display:flex; align-items:flex-start; gap:var(--section-head-gap); margin-bottom:var(--space-3)}
+.daily > header {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--row-gap)}
+.daily .today-title-line {display:flex; align-items:flex-start; gap:var(--section-head-gap)}
 .daily .today-brief {display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1) var(--space-3); color:var(--fg2); min-width:0; overflow-wrap:anywhere}
 .daily .lead {font-size:var(--page-title-size); line-height:1.5; font-weight:var(--page-title-weight); margin:0; color:var(--fg); letter-spacing:-.03em}
 .daily .lead span,.daily .today-brief .plain {color:var(--orange)}
 .daily .today-brief .plain {text-align:left; min-width:0; white-space:normal; overflow-wrap:anywhere}
-.daily .today-mood {width:38px; height:36px; flex:none; color:var(--orange); overflow:visible}
-.daily .today-mood-listening {color:var(--blue)}
-.daily .today-mood-anxious {color:var(--amber)}
-.daily .today-mood-pleased {color:var(--mint)}
-.daily .today-mood-bright {color:var(--mint)}
-.daily .brief-sub {font-size:var(--text-sm);color:var(--fg3);gap:var(--section-head-gap);margin-bottom:var(--content-gap)}
+.daily .today-brief .plain.good-news {color:var(--mint)}
+.daily .reply-question {margin:var(--space-3) var(--space-4); color:var(--fg2); overflow-wrap:anywhere}
+.daily .brief-sub {font-size:var(--text-sm);color:var(--fg3);gap:var(--section-head-gap);margin:0}
 .daily .brief-update {display:flex; align-items:center; gap:var(--space-3); margin-left:auto}
-/* Only the two column containers participate in this grid. Cards size to their own content. */
+/* The optional overview spans both columns. The lists share the remaining row. */
 .daily .desk {
   display:grid;
   min-height:0;
-  grid-template:minmax(0,1fr) / minmax(0,1.34fr) minmax(355px,1fr);
-  gap:var(--column-gap);
+  grid-template-columns:minmax(0,1.34fr) minmax(355px,1fr);
+  grid-auto-rows:minmax(0,1fr);
+  gap:var(--content-gap) var(--column-gap);
 }
+.daily .desk:has(> .today-conclusion-band) {grid-template-rows:max-content}
 .daily .desk.inbox-clear {grid-template-columns:minmax(355px,1fr) minmax(0,1.2fr)}
 .daily .desk:not(:has(.day-summary)),.daily .desk:has(#participate:empty:not([hidden])) {grid-template-columns:minmax(0,1fr)}
 .daily .day-column:not([hidden]):not(:empty) {
@@ -74,22 +74,29 @@
 .daily .brief-tally .plain {font-size:var(--text-control)}
 .daily .roster {padding:var(--space-4); container:roster / inline-size}
 .daily .roster h2, .daily #progress h2, .daily .ops-review h2 {font-size:var(--card-title-size); font-weight:var(--card-title-weight); line-height:22px; margin:0}
+.roster[data-measured=true] {--follower-column:88px}
 .roster[data-trend=true] {--trend-column:64px}
 .roster :is(.roster-labels,.roster-row) {
   display:grid;
-  grid-template-columns:28px minmax(0,1.25fr) minmax(0,1fr) 88px var(--trend-column,) 86px;
-  gap:var(--section-head-gap);
+  grid-template-columns:28px minmax(0,1.25fr) minmax(0,1fr) var(--follower-column,) var(--trend-column,) 86px;
+  column-gap:var(--space-3);
   text-align:left;
   align-items:center;
   padding:var(--space-2) 3px;
 }
 .roster-labels {color:var(--fg3); font-size:var(--text-sm); border-bottom:1px solid var(--line); margin-bottom:var(--space-1)}
-.roster-labels span:first-child {grid-column:span 2}
+.roster-labels span:first-child {grid-column:2}
 .roster-labels span:last-child,.roster-trend {text-align:center}
 .roster-value {text-align:right; font-variant-numeric:tabular-nums}
 .roster .roster-row {background:transparent; border:0; color:var(--fg); width:100%;border-radius:var(--radius-control-sm);cursor:pointer;font-size:var(--text-body)}
 .roster .roster-row:hover {background:var(--panel2)}
-.roster-who {display:contents}
+.roster .roster-who {
+  display:grid;
+  grid-column:span 2;
+  grid-template-columns:subgrid;
+  column-gap:inherit;
+  justify-content:start;
+}
 .roster-row b,.roster-row small,.roster-row em {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .roster-row small {font-size:var(--text-sm);color:var(--fg2)}
 .roster-row strong {font-weight:600}
@@ -108,23 +115,27 @@
  @keyframes appear-work {from {opacity:.2}}
 }
 @container roster (max-width:570px) {
-  .roster :is(.roster-labels,.roster-row) {grid-template-columns:28px minmax(0,1fr) 88px var(--trend-column,) 86px; gap:var(--space-2)}
+  .roster :is(.roster-labels,.roster-row) {grid-template-columns:28px minmax(0,1fr) var(--follower-column,) var(--trend-column,) 86px}
   .roster-device {display:none}
-  .roster-who {display:grid;gap:2px}
+  .roster .roster-who {grid-column:auto;grid-template-columns:minmax(0,1fr);row-gap:2px}
   .roster-who small {font-size:var(--text-xs)}
 }
 @container roster (max-width:420px) {
-  .roster :is(.roster-labels,.roster-row) {grid-template-columns:28px minmax(0,1fr) 88px 86px}
-  .roster-row>svg,.roster-trend {display:none}
+  .roster :is(.roster-labels,.roster-row) {grid-template-columns:28px minmax(0,1fr) var(--follower-column,) 86px}
+  .roster-row > .follower-trend,.roster-trend {display:none}
 }
-@container today (max-width:860px) {
-  .daily .desk,.daily .desk.inbox-clear {
-    grid-template:min-content / minmax(0,1fr);
+/* Keep the lists reachable when the overview would consume the viewport. */
+@container today (max-width:860px) or (max-height:600px) {
+  .daily .desk {
     grid-auto-rows:max-content;
     align-content:start;
+    align-items:start;
     overflow:auto;
   }
   .daily .day-column:not([hidden]):not(:empty) {overflow:visible;min-height:auto}
+}
+@container today (max-width:860px) {
+  .daily .desk,.daily .desk.inbox-clear {grid-template-columns:minmax(0,1fr)}
   .daily .reply-flow .inbox-item {grid-template-columns:1fr}
   .daily .reply-flow .op-actions {max-width:none}
 }
@@ -178,7 +189,3 @@
 .roster-guide { font-size:var(--text-sm); color:var(--fg2); margin:8px 0; line-height:1.6 }
 .roster-update { text-align:center }
 .roster-value { min-width:0; overflow:hidden; text-overflow:ellipsis }
-.roster[data-measured=false] :is(.roster-row,.roster-labels) {grid-template-columns:28px minmax(0,1.25fr) minmax(0,1fr) 86px}
-@container roster (max-width:570px) {
-  .roster[data-measured=false] :is(.roster-row,.roster-labels) {grid-template-columns:28px minmax(0,1fr) 86px}
-}

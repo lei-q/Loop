@@ -15,6 +15,8 @@ description: 查询各平台 SMA 脚本、组合参数和分步执行，核实�
 
 ## 如何组合
 
+- 抖音按「潮玩」养号 20 分钟，不互动。查 douyin 的关键词养号入口，从推荐页开始，传 run_seconds=1200、search_keywords=潮玩、search_action_prob=100。明确允许概率点赞可改为点赞养号入口。不要传 collect_action_prob，它会关注用户。按实际搜索和双击回执汇报。
+- 小红书或抖音要求「只赞相关且超过 100 赞的作品」时，搜索概率、点赞概率和 CES 阈值均无法保证条件。用 smaGap 指明缺口，逐条核验条件和授权前不点赞。
 - 小红书按「AI工具」浏览十分钟，不互动。核对关键词养号入口，search_keywords 填 AI工具，run_seconds 填 600，search_action_prob 填 100，like_action_prob、collect_action_prob、follow_action_prob、only_follow_page、collect_hot_post、enable_ai_agent 都填 0。每轮可尝试搜索，仍会刷列表。只有浏览轮数时不能声称搜到指定内容。用户要求全程只看搜索结果时，需换能限定范围的路径。
 - 小红书先找联想词再采集笔记。先确认联想词采集入口就绪，从回执取实际返回且符合主题的词，交给内容采集入口的 mode=keyword 和 search_keywords。无结果不编造关键词。只要联想词就停在第一步。
 - 抖音只评论不点赞。若入口固定先点赞，调参无法移除这一动作，改用已授权的单独评论路径。TikTok 指定看一条作品，先核对只读入口，避免误用互动养号。

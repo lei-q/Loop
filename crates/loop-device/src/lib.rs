@@ -8,6 +8,7 @@
 //! - [`device`]: `observe` (screenshot + UI tree) and `act` (tap / swipe / type / key / launch)
 pub mod adb;
 pub mod audio;
+mod capture;
 pub mod control;
 pub mod device;
 pub mod diagnostics;

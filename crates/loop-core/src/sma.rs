@@ -106,6 +106,8 @@ pub fn scripts() -> impl Iterator<Item = Script> {
 impl Script {
     pub const Comment: Self = Self("douyin/douyin_comment");
     pub const Browse: Self = Self("xhs/base/xhs_ces_nurturing");
+    pub const DouyinKeyword: Self = Self("douyin/douyin_keyword_nurturing");
+    pub const DouyinLike: Self = Self("douyin/douyin_like_nurturing");
     pub const DouyinBrowse: Self = Self("douyin/douyin_nurturing");
     pub const KuaishouBrowse: Self = Self("ks/ks_nurturing");
     pub const BilibiliBrowse: Self = Self("bilibili/bili_nurturing");
@@ -256,11 +258,14 @@ pub fn goal(text: &str, app: Option<&str>) -> Option<Script> {
     if text.is_empty() || SKIP.is_match(&command) || text.matches("https://").count() > 1 {
         return None;
     }
-    // Negative interaction constraints do not change a keyword-only request into feed browsing.
-    if text.contains("养号") && !text.contains("搜索") && text.contains("方向")
-        && business::business_goal(&NEGATIVE.replace_all(&text, ""), app) == Some(Script::Keyword)
+    // Strip exclusions only for identifying nurturing modes. Never strip a veto on another task.
+    let action = NEGATIVE.replace_all(&text, "");
+    if action != text && let Some(hit) = business::business_goal(&action, app)
+        && matches!(hit, Script::Keyword | Script::DouyinKeyword | Script::Like | Script::DouyinLike)
+        && !(matches!(hit, Script::Like | Script::DouyinLike)
+            && NEGATIVE.find_iter(&text).any(|m| m.as_str().contains(['赞', '互'])))
     {
-        return Some(Script::Keyword);
+        return Some(hit);
     }
     if let Some(hit) = business::business_goal(&text, app) {
         return Some(hit);
@@ -278,7 +283,6 @@ pub fn goal(text: &str, app: Option<&str>) -> Option<Script> {
     {
         return None;
     }
-    let action = NEGATIVE.replace_all(&text, "");
     let mut fit = ROUTES.iter().filter(|(script, route)| {
         let selected = named.iter().any(|(s, _)| s == script);
         let target = match app.filter(|a| !a.is_empty()) {
@@ -486,8 +490,6 @@ mod tests {
             "快手刷 5 个视频",
             "快手养号，关注作者",
             "快手刷直播",
-            "抖音搜美食刷一分钟",
-            "抖音刷视频并点赞",
             "抖音刷 5 个视频",
             "抖音养号，关注作者",
             "抖音刷直播",
@@ -495,6 +497,14 @@ mod tests {
         ] {
             assert_eq!(goal(text, None), None, "{text}");
         }
+        for text in ["抖音搜美食刷一分钟", "抖音按关键词养号，不点赞、不关注", "抖音养号，方向是潮玩，不互动"] {
+            assert_eq!(goal(text, None), Some(Script::DouyinKeyword), "{text}");
+        }
+        for text in ["抖音刷视频并点赞", "抖音关键词养号，点赞，不关注、不评论"] {
+            assert_eq!(goal(text, None), Some(Script::DouyinLike), "{text}");
+        }
+        assert_eq!(goal("抖音养号，搜美食并点赞", Some("com.xingin.xhs")), None);
+        assert_eq!(goal("抖音养号，搜美食并关注", None), None);
         for text in [
             "抖音视频评论",
             "给 https://v.douyin.com/abcd/ 点赞并留言「好看」",

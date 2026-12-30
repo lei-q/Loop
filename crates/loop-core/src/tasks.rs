@@ -150,6 +150,7 @@ pub fn assigned(
     account_id: Option<&str>,
     phone_id: Option<&str>,
 ) -> Result<Assigned> {
+    repair_terminal_errand_runs(store)?;
     let since = now_ms() - 30 * 86_400_000;
     let c = store.conn();
     let mut st = c.prepare(
@@ -191,7 +192,10 @@ pub fn assigned(
            END
          FROM run r LEFT JOIN account a ON a.id = r.account_id
          WHERE r.status IN ('queued','yielded','waiting','running') AND (a.removed_at IS NULL OR r.account_id IS NULL)
-           AND NOT EXISTS (SELECT 1 FROM errand e WHERE e.run_id=r.id AND e.status IN ('running','asking','need_you','paused'))
+           -- A linked errand owns the display. Older data could leave its
+           -- parent run in waiting, which made a finished task look blocked
+           -- forever in 今日.
+           AND NOT EXISTS (SELECT 1 FROM errand e WHERE e.run_id=r.id)
            AND (?1 IS NULL OR r.account_id = ?1) AND (?2 IS NULL OR r.phone_id = ?2)
          ORDER BY CASE r.status WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, coalesce(r.planned_at, 0)",
     )?;
@@ -291,6 +295,41 @@ pub fn assigned(
         upcoming,
         paused,
     })
+}
+
+/// Reconcile old rows where the errand reached a terminal state but its
+/// parent run stayed queued or waiting. Those rows otherwise reappear as a
+/// blocked task even though there is nothing left to handle.
+fn repair_terminal_errand_runs(store: &Store) -> Result<usize> {
+    let now = now_ms();
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let changed = tx.execute(
+        "UPDATE run SET
+             status=CASE (SELECT e.status FROM errand e WHERE e.run_id=run.id LIMIT 1)
+                 WHEN 'done' THEN 'done'
+                 WHEN 'failed' THEN 'failed'
+                 ELSE 'cancelled'
+             END,
+             ended_at=coalesce(ended_at,(SELECT e.ended_at FROM errand e WHERE e.run_id=run.id LIMIT 1),?1),
+             error=coalesce(error,(SELECT e.error FROM errand e WHERE e.run_id=run.id LIMIT 1)),
+             held=0
+         WHERE status IN ('queued','yielded','waiting','running')
+           AND EXISTS (SELECT 1 FROM errand e
+                       WHERE e.run_id=run.id
+                         AND e.status IN ('done','failed','stopped','cancelled'))",
+        [now],
+    )?;
+    tx.execute(
+        "UPDATE ask SET status='dismissed', resolved_at=?1
+         WHERE status='open' AND run_id IN (
+             SELECT r.id FROM run r JOIN errand e ON e.run_id=r.id
+             WHERE e.status IN ('done','failed','stopped','cancelled')
+         )",
+        [now],
+    )?;
+    tx.commit()?;
+    Ok(changed)
 }
 
 fn run_status(store: &Store, run_id: &str) -> Result<String> {
@@ -505,6 +544,31 @@ mod tests {
         session.finish(Ok(serde_json::json!({"outcome":"aborted"})))?;
         assert_eq!(snapshot().one_offs[0].status, "stopped");
         assert!(snapshot().upcoming.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_errand_does_not_keep_a_waiting_parent_run_in_upcoming() -> Result<()> {
+        let (s, account) = store();
+        let thread = crate::chat::new_thread(&s, "任务", &[])?;
+        let id = crate::phone_task::create_for_account(&s, &thread, "m", Some(&account), "P1", "搜索", None)?;
+        let session = crate::phone_task::TaskSession::begin(&s, &id, "app", 0., 480)?;
+        let run_id = session.run_id().to_owned();
+        s.conn().execute(
+            "UPDATE errand SET status='stopped', ended_at=?2, error='任务已结束' WHERE id=?1",
+            params![id, now_ms()],
+        )?;
+        s.conn().execute(
+            "UPDATE run SET status='waiting', ended_at=NULL WHERE id=?1",
+            [&run_id],
+        )?;
+        assert!(assigned(&s, Some(&account), Some("P1"))?.upcoming.is_empty());
+        let status: String = s.conn().query_row(
+            "SELECT status FROM run WHERE id=?1",
+            [&run_id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(status, "cancelled");
         Ok(())
     }
 

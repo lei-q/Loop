@@ -9,6 +9,7 @@ type Sink = {
   visible: boolean;
   last: number;
   painted?: VideoFrame;
+  live?: boolean;
 };
 
 // The wall, dock and full-size screens share one decoder. Draw from the same
@@ -31,7 +32,10 @@ class Feed {
     if (state === this.state && message === this.message) return;
     this.state = state;
     this.message = message;
-    for (const sink of this.sinks) sink.onState(state, message);
+    for (const sink of this.sinks) {
+      sink.live = false;
+      sink.onState(state, message);
+    }
   }
 
   private sync = () => {
@@ -96,17 +100,36 @@ class Feed {
         canvas.height = height;
         applyShape(canvas.parentElement, w, h);
       }
-      canvas.getContext("2d", { alpha: false })?.drawImage(frame, 0, 0, width, height);
+      try {
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (!ctx || ctx.isContextLost?.()) throw new Error("canvas unavailable");
+        ctx.drawImage(frame, 0, 0, width, height);
+      } catch {
+        sink.live = false;
+        sink.onState("off", "画面绘制失败，正在重试");
+        wait = Math.min(wait, 500);
+        continue;
+      }
+      // A thumbnail painting successfully says nothing about a newly mounted big screen.
+      this.state = "live";
+      this.message = undefined;
+      if (!sink.live) sink.onState("live");
+      sink.live = true;
       sink.painted = frame;
       sink.last = now;
     }
     if (Number.isFinite(wait)) this.timer = setTimeout(this.schedule, wait);
-    this.set("live");
   };
 
   attach(sink: Sink) {
     this.sinks.add(sink);
-    sink.onState(this.state, this.message);
+    sink.onState(this.state === "live" ? "connecting" : this.state, this.message);
+    const redraw = () => {
+      sink.painted = undefined;
+      sink.last = -Infinity;
+      this.sync();
+    };
+    sink.canvas.addEventListener("contextrestored", redraw);
     if (this.meta) sink.onMeta?.(this.meta);
     const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(entries => {
       if (!this.sinks.has(sink)) return;
@@ -117,6 +140,7 @@ class Feed {
     sink.visible = !observer;
     this.sync();
     return () => {
+      sink.canvas.removeEventListener("contextrestored", redraw);
       observer?.disconnect();
       this.sinks.delete(sink);
       this.sync();
@@ -137,12 +161,12 @@ class Feed {
 
 /**
  * Give the frame around a picture the picture's own shape: `--ar` on the frame (`.scr`, or a thumbnail), and `--arn` (the
- * same as a number) on the phone around it, which the picture-in-picture uses to size the phone so that all of it fits the window.
+ * same as a number) on the sizing container so the screen and its controls reflow together on rotation.
  */
 export function applyShape(frame: HTMLElement | null, w: number, h: number) {
   if (!frame || !w || !h) return;
   frame.style.setProperty("--ar", `${w} / ${h}`);
-  frame.closest<HTMLElement>(".phone")?.style.setProperty("--arn", String(w / h));
+  frame.closest<HTMLElement>(".phone-fit")?.style.setProperty("--arn", String(w / h));
 }
 
 const feeds = new Map<string, Feed>();

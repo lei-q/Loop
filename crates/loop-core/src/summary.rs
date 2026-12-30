@@ -25,6 +25,32 @@ pub struct DayFacts {
     pub cost_cny: f64,
 }
 
+/// Rolling seven days, queried only when the user opens the review.
+/// Requests count runs with evidence of a prompt, not claimed hours saved.
+pub fn weekly_review(store: &Store) -> Result<serde_json::Value> {
+    let since = now_ms() - 7 * 24 * 3_600_000;
+    let c = store.conn();
+    let (completed, prompted, failures): (i64,i64,i64) = c.query_row(
+        "WITH asked AS (SELECT DISTINCT run_id FROM ask WHERE run_id IS NOT NULL)
+         SELECT count(*) FILTER(WHERE r.status='done'),
+           count(*) FILTER(WHERE r.status='done' AND a.run_id IS NOT NULL),
+           count(*) FILTER(WHERE r.status='failed')
+         FROM run r LEFT JOIN asked a ON r.id=a.run_id WHERE r.ended_at>=?1",
+        [since], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let cost: f64 = c.query_row("SELECT coalesce(sum(cost_cny),0) FROM ledger WHERE at>=?1", [since], |r|r.get(0))?;
+    let replies: i64 = c.query_row("SELECT count(*) FROM commit_log WHERE kind='reply' AND status='done' AND at>=?1", [since], |r|r.get(0))?;
+    let mut repeated = c.prepare(
+        "SELECT r.account_id,a.handle,r.skill_id,count(*) FROM run r
+         LEFT JOIN account a ON r.account_id=a.id WHERE r.status='failed' AND r.ended_at>=?1
+         GROUP BY r.account_id,a.handle,r.skill_id HAVING count(*)>=2 ORDER BY count(*) DESC LIMIT 5")?;
+    let repeated = repeated.query_map([since], |r| Ok(serde_json::json!({
+        "accountId":r.get::<_,Option<String>>(0)?, "handle":r.get::<_,Option<String>>(1)?,
+        "skill":r.get::<_,String>(2)?, "count":r.get::<_,i64>(3)?
+    })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(serde_json::json!({"since":since, "completed":completed, "prompted":prompted, "failures":failures,
+        "replies":replies, "cost":cost,"repeated":repeated}))
+}
+
 /// Facts for the last `hours` hours.
 pub fn facts(store: &Store, hours: i64) -> Result<DayFacts> {
     let since = now_ms() - hours * 3_600_000;
@@ -172,7 +198,42 @@ pub fn one_line(f: &DayFacts) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn weekly_review_empty_store() {
+        let store = crate::Store::memory().unwrap();
+        let review = super::weekly_review(&store).unwrap();
+        assert_eq!(review["completed"], 0);
+        assert_eq!(review["cost"], 0.0);
+        assert_eq!(review["repeated"], serde_json::json!([]));
+    }
     use super::*;
+
+    #[test]
+    fn review_counts_attempts_and_distinct_prompted_runs() {
+        let s = Store::memory().unwrap();
+        s.conn().execute_batch(
+            "INSERT INTO persona(id,name,voice,rules) VALUES ('p','P','v','[]');
+             INSERT INTO phone(id,name,region,endpoint) VALUES ('B','B','cn','adb:x');
+             INSERT INTO account(id,phone_id,persona_id,platform,handle) VALUES ('a','B','p','xhs','@A');
+             INSERT INTO run(id,account_id,phone_id,skill_id,skill_version,priority,status,ended_at)
+                SELECT value,'a','B','xhs.reply_comments',1,20,
+                    CASE WHEN value IN ('f','g') THEN 'failed' ELSE 'done' END,
+                    CASE WHEN value='old' THEN 1 ELSE unixepoch('subsec')*1000 END
+                FROM json_each('[\"r\",\"s\",\"f\",\"g\",\"old\"]');
+             INSERT INTO ask(id,kind,run_id,title) VALUES ('1','login','r',''),('2','verify','r','');
+             INSERT INTO ledger(cap,model,cost_cny) VALUES ('reply','m',1.25);
+             INSERT INTO commit_log(id,account_id,kind,decision,status) VALUES
+                ('sent','a','reply','allowed','done'),('unknown','a','reply','allowed','pending');"
+        ).unwrap();
+        let week = weekly_review(&s).unwrap();
+        assert_eq!(week["completed"], 2);
+        assert_eq!(week["prompted"], 1);
+        assert_eq!(week["failures"], 2);
+        assert_eq!(week["repeated"][0]["count"], 2);
+        assert_eq!(week["replies"], 1);
+        assert_eq!(week["cost"], 1.25);
+    }
+
 
     #[test]
     fn sentence_reads_like_the_spec() {

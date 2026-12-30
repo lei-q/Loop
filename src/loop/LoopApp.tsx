@@ -17,7 +17,7 @@ import "./setup.css";
 import "./conversation.css";
 import { participation, related, views, type View, type Selection, type Discussion } from "./operations";
 import { Management } from "./pages/Management";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { dragWindow, WindowControls } from "./ui/WindowControls";
 import { listen as listenDevice } from "./transport";
 import { loop, onChanged, PhoneView, setSkillNames, setSmaSpecs, SpaceDef, TodayView } from "./api";
 import { Pip } from "./ui/PhoneWindow";
@@ -26,6 +26,7 @@ import { Today } from "./pages/Today";
 
 import { Chat } from "./pages/Chat";
 import { Settings } from "./pages/Settings";
+import {clearMissingEdits} from "./useEditBuffer";
 import { AccountEntry, AccountSheet, refreshAccount, useAccount } from "./ui/Account";
 import { FirstRun } from "./pages/FirstRun";
 import { Screen } from "./ui/Screen";
@@ -40,7 +41,9 @@ import { UpdateDialog, useUpdate } from "./ui/Update";
 import { SmaEnvSheet, useSmaEnv } from "./ui/SmaEnv";
 import { AdbSheet, useAdb } from "./ui/Adb";
 import { ApprovalDock, useApproval } from "./ui/Approval";
-import { TopCommandBar } from "./ui/TopCommandBar";
+import { TopCommandBar, useTopActivity } from "./ui/TopCommandBar";
+import { useLogoMood } from "./ui/useLogoMood";
+import { useSounds } from "./sounds/useSounds";
 import { CodexRuntime } from "./ui/CodexRuntime";
 import { Icon, type IconName } from "./ui/icons";
 
@@ -98,14 +101,6 @@ export interface Ctx {
 const railIcons: Record<string, IconName> = { today: "today", acct: "account", chat: "chat", apps: "apps", phones: "phone", browser:"browser" };
 const RailIcon = ({ k, size = 23 }: { k: string; size?: number }) => <Icon name={railIcons[k] ?? "spark"} size={size} />;
 
-/** Drag the window from empty parts of the title bar (double-click maximises, like a native bar). */
-const dragWindow = (e: React.MouseEvent) => {
-  if (e.button !== 0 || (e.target as HTMLElement).closest("button, input, a, [data-nodrag]")) return;
-  const w = getCurrentWindow();
-  if (e.detail === 2) w.toggleMaximize();
-  else w.startDragging();
-};
-
 export default function LoopApp() {
   const routes=useNavigation();
   const nav=routes.current.nav;
@@ -129,6 +124,7 @@ export default function LoopApp() {
   const [loadError, setLoadError] = useState("");
   const request = React.useRef(0);
   const [phones, setPhones] = useState<PhoneView[]>([]);
+  useSounds(phones);
   const [scheduled,setScheduled] = useState<Ctx["scheduled"]>([]);
   const [remoteControl,setRemoteControl]=useState<Record<string,string>>({});
   const teaching = useTeach().phoneId;
@@ -213,7 +209,10 @@ export default function LoopApp() {
       setTaken(list);
     }).catch(()=>{});
     loop.today().then(data => {
-      if (version === request.current) { setToday(data); setLoadError(""); setTick(t => t + 1); }
+      if (version === request.current) {
+        if(clearMissingEdits("review.",data.drafts.map(d=>d.id)))setToast({msg:"原回复已处理或移除，未发送旧稿"});
+        setToday(data); setLoadError(""); setTick(t => t + 1);
+      }
     }).catch(e => { if (version === request.current) setLoadError(String(e)); });
   }, []);
   useEffect(() => {
@@ -246,7 +245,7 @@ export default function LoopApp() {
   // Resolve the initial route before mounting workspace chrome or a pinned phone dock.
   const web=useBrowser(tick,true,routes.current.key);
   const [skipped,skip]=useState(()=>localStorage.getItem("loop.setup.skipped")==="1");
-  const empty=nav.page==="today" && !!today && !today.accounts.length && !participation(today).total;
+  const empty=nav.page==="today" && !!today && !today.accounts.length && !participation(today,web.data?.work).total;
   const setup=nav.page==="first" || (empty && !skipped && !!web.data && !web.data.bindings.some(b=>b.standalone));
   const loading=nav.page==="today" && ((!today && !loadError) || (empty && !skipped && !web.data && !web.error));
   useEffect(() => {
@@ -263,6 +262,10 @@ export default function LoopApp() {
   };
   const hostedChat=useHosting();
   const navigate = (target:Nav, intent:"link"|"rail"|"back"|"reset"="link") => {
+    if (document.querySelector(".main [data-recording-busy]")) {
+      setToast({msg:"请先暂停录制或完成当前操作，再离开录制空间。"});
+      return;
+    }
     if(setup && target.page!=="first"){
       skip(true);
       localStorage.setItem("loop.setup.skipped","1");
@@ -340,7 +343,7 @@ export default function LoopApp() {
   }, [nav.page, setup, loading, loginOpen,trace,chatOpen,pip,taken,phones,remoteControl]);
   useEffect(() => localStorage.setItem("loop-theme", theme), [theme]);
 
-  const counts = today && participation(today);
+  const counts = today && participation(today,web.data?.work);
   const [badges, setBadges] = useState<Record<string, number>>({});
   const devices=React.useMemo(()=>phones.map(p=>p.id),[phones]);
   useEffect(()=>{
@@ -409,6 +412,8 @@ export default function LoopApp() {
   const fullScreenChat = nav.page === "chat";
   const approval=useApproval(ctx.toast);
   const card=approval?.cur;
+  const activity = useTopActivity(ctx, !!loadError, !setup && !loading);
+  const mood = useLogoMood(today, web.data?.work, activity, Object.values(chat.pending), !!card);
   // On the first turn the host has already assigned a thread id, but the UI
   // only knows the stream key until the reply finishes.
   const stream=card?.preview?.streamKey;
@@ -434,6 +439,7 @@ export default function LoopApp() {
 
   return (
     <div className={`loop ${theme} ${railCompact ? "rail-compact" : ""}`} data-page={setup ? "first" : nav.page}>
+      <WindowControls standalone={loading || setup} />
       {loading ? <main className="loop-starting" aria-busy="true" onMouseDown={dragWindow}>
         <span role="status">正在打开 Loop…</span>
         <button className="btn sm" onClick={()=>location.reload()}>重新加载</button>
@@ -442,13 +448,13 @@ export default function LoopApp() {
       ) : <>
       <div className="tb" onMouseDown={dragWindow}>
         <div className="tb-start">
-          <Canvas ctx={ctx} approval={card} stale={!!loadError} onActive={setCanvasActive}
+          <Canvas ctx={ctx} mood={mood} approval={card} stale={!!loadError} onActive={setCanvasActive}
             phone={pip} openPhone={showPhone} closePhone={closePip}/>
           <button className="tbb" title="问 Loop" onClick={() => openChatDrawer()}>
             问 Loop <span className="kbd">{navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}K</span>
           </button>
         </div>
-        <TopCommandBar ctx={ctx} stale={!!loadError} />
+        <TopCommandBar ctx={ctx} activity={activity} />
         <div className="tb-tools">
           {taken.filter(id=>id!==teaching).map(id=>remoteControl[id]?
             <button key={id} className="tbb" onClick={()=>ctx.pip(id)}>{phones.find(p=>p.id===id)?.name??id} · {remoteControl[id]}</button>:
@@ -500,9 +506,12 @@ export default function LoopApp() {
           ))}
           <button className="it addsp" title="添加空间" onClick={() => setSheet({ kind: "spaces" })}><Icon name="plus" size={21}/></button>
           <div className="grow" />
+          <button className="ibtn rail-resize" title={railCompact?"展开导航文字":"收起导航文字"} aria-label={railCompact?"展开导航文字":"收起导航文字"} aria-expanded={!railCompact} onClick={()=>ctx.setRailCompact(!railCompact)}>
+            <Icon name="arrowLeft" size={17}/>
+          </button>
           <FilesButton ctx={ctx} open={sheet?.kind==="files"}/>
           <button className={sheet?.kind==="memory"?"it on":"it"} title="记忆" onClick={()=>ctx.openMemory()}><Icon name="database" size={22}/>记忆</button>
-          <button className={`it ${nav.page === "settings" ? "on" : ""}`} onClick={() => navigate({ page: "settings" },"rail")}><Icon name="settings" size={22} />设置
+          <button className={`it ${nav.page === "settings" ? "on" : ""}`} title="设置" onClick={() => navigate({ page: "settings" },"rail")}><Icon name="settings" size={22} />设置
             {settingsWarning && <span className="rdot" title={settingsWarning} />}
           </button>
         </nav>
@@ -511,7 +520,7 @@ export default function LoopApp() {
         <ViewState.Provider value={routes.current.state}>
         <main className="main" key={routes.current.key}>
           {loadError && <div role="alert" className="load-warning">{today ? "Loop 暂时没有刷新成功，先显示上次结果。" : "Loop 暂时还没拿到今天的结果。"} <button className="btn sm" onClick={refresh}>重试</button><details><summary>查看原因</summary><code>{loadError}</code></details></div>}
-          {nav.page === "today" && <Today ctx={ctx} data={today} tick={tick} records={nav.focus === "progress"} />}
+          {nav.page === "today" && <Today ctx={ctx} mood={mood} data={today} tick={tick} records={nav.focus === "progress"} />}
           {nav.page === view && <Management key={view} view={view} selected={selection} nav={nav} ctx={ctx} tick={tick}/>}
           {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} review={review} awaitingApproval={!!inThread} />}
           {nav.page === "settings" && <Settings ctx={ctx} nav={nav} />}

@@ -149,6 +149,7 @@ pub struct Orchestrator<A: Agent + 'static> {
     agent: Arc<A>,
     phones: PhoneFactory,
     cfg: Config,
+    wake_executor: tokio::sync::Notify,
     busy: Mutex<HashMap<String, Busy>>,
     providers: Mutex<std::collections::BTreeMap<String,mcp::Provider>>,
     takeovers: Mutex<HashMap<String, Takeover>>,
@@ -168,6 +169,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             agent,
             phones,
             cfg,
+            wake_executor: tokio::sync::Notify::new(),
             busy: Mutex::default(),
             providers: Default::default(),
             takeovers: Mutex::default(),
@@ -185,6 +187,16 @@ impl<A: Agent + 'static> Orchestrator<A> {
             .entry(phone_id.to_string())
             .or_default()
             .clone()
+    }
+
+    /// Explicit hand-back acknowledges the human checks on this phone.
+    pub fn hand_back(&self, phone_id: &str) -> Result<()> {
+        self.takeover(phone_id).release();
+        self.store.resolve_human_asks(phone_id)?;
+        // The WebView callback can run outside Tokio. Wake the single executor
+        // after requeueing so it sees the work even if it was between passes.
+        self.wake_executor.notify_one();
+        Ok(())
     }
 
     /// Keep runs off a phone while something else uses it (an errand). False if it is already
@@ -1136,7 +1148,10 @@ impl<A: Agent + 'static> Orchestrator<A> {
             if let Err(e) = result {
                 log::error!("orchestrator tick: {e:#}");
             }
-            tokio::time::sleep(self.cfg.tick).await;
+            tokio::select! {
+                _ = tokio::time::sleep(self.cfg.tick) => {}
+                _ = self.wake_executor.notified() => {}
+            }
         }
         notifications.abort();
         Ok(())

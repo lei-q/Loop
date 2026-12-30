@@ -117,6 +117,27 @@ export function useChat(): State {
 }
 
 let visible = false;
+// The desktop subscribes once, including when the conversation drawer is closed.
+type ChatNotice = { scene: "send" | "reply" | "question" | "approval"; id: string; thread: string };
+export function isViewingThread(thread?: string) {
+  return visible && state.sel === thread;
+}
+const notices = new Set<(event: ChatNotice) => void>();
+export function onChatNotice(fn: (event: ChatNotice) => void) {
+  notices.add(fn);
+  return () => notices.delete(fn);
+}
+function notify(event: ChatNotice) {
+  for (const fn of notices) fn(event);
+}
+
+function notifyReply(r: Awaited<ReturnType<typeof loop.chat>> | Awaited<ReturnType<typeof loop.decide>>) {
+  if (!r.messageId || ("replyStatus" in r && r.replyStatus && r.replyStatus !== "replied")) return;
+  const action = "action" in r ? r.action : null;
+  const plan = action && !action.done && !action.cancelled && (action.kind === "assign" || action.kind === "plan");
+  const scene = "pendingDecision" in r && r.pendingDecision ? "question" : plan ? "approval" : "reply";
+  notify({ scene, id: r.messageId, thread: r.threadId });
+}
 /** The 对话 page tells us when it is on screen (to decide what is unread). */
 export function setChatVisible(v: boolean) {
   visible = v;
@@ -125,7 +146,9 @@ export function setChatVisible(v: boolean) {
 
 /** A button can resolve the very card currently open in the chat drawer. */
 export async function decide(askId: string, threadId: string, text: string) {
+  notify({scene:"send", id:askId, thread:threadId});
   const receipt = await loop.decide(askId, threadId, text);
+  notifyReply(receipt);
   if (!receipt.pendingDecision && state.context?.askId === askId) set({context: undefined});
   if (state.sel === threadId) await reload(threadId);
   return receipt;
@@ -258,6 +281,7 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
     if (askId && (opts.files?.length || opts.uploads?.length || opts.mentions?.length || opts.skills?.length)) {
       throw Error("请单独回答当前问题，带附件或指定账号的请求请另开话题");
     }
+    notify({scene:"send", id:key, thread:from});
     const r = askId ? await loop.decide(askId, from, q) : await loop.chat(from, message, { speech: opts.speech, modes: state.modes[origin], projectId: opts.projectId, mentions: opts.mentions, skills: opts.skills?.map((k) => k.id), files: opts.files, uploads: opts.uploads, streamKey: key, thinking: think });
     if (context) sessionStorage.setItem("loop.topic." + context.key, r.threadId);
     if(context?.key.startsWith("cycle:")){
@@ -280,6 +304,7 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
       ...(following ? {sel: r.threadId, context: context?.routineAccounts || ("pendingDecision" in r && r.pendingDecision) ? context : undefined} : {}),
       unread: following && visible ? state.unread : [...new Set([...state.unread, r.threadId])],
     });
+    notifyReply(r);
     onThreads?.();
     return r.threadId;
   } catch (e) {

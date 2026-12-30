@@ -94,16 +94,15 @@ class DouyinNurturing:
             search_button = self.driver.find_element(
                 locators=[
                     (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().description("搜索").instance(0)'),
-                    (AppiumBy.ANDROID_UIAUTOMATOR,
-                     'new UiSelector().resourceId("com.ss.android.ugc.aweme:id/content_container").instance(1)'),
-                    (AppiumBy.XPATH, '//android.widget.FrameLayout[@resource-id="com.ss.android.ugc.aweme:id/2t7"]'),
+                    (AppiumBy.XPATH, '//*[@content-desc="搜索，按钮" or (@text="搜索" and @clickable="true")]'),
                 ],
                 timeout=5,
                 intent=("点击搜索按钮", "Click search button"),
             ).element
-            if search_button:
-                search_button.click()
-                self.driver.random_wait(5)
+            if not search_button:
+                raise RuntimeError("douyin search entry missing")
+            search_button.click()
+            self.driver.random_wait(5)
 
             # 随机选择关键词
             keywords = [kw.strip() for kw in self.search_keywords if kw.strip()]
@@ -121,14 +120,19 @@ class DouyinNurturing:
                 ],
                 timeout=5,
                 intent=("查找搜索输入框", "Find search input box"),
-                critical=True
+                critical=False
             ).element
+            if not search_input:
+                raise RuntimeError("douyin search input missing")
             if search_input:
                 search_input.send_keys(search_word)
                 self.driver.random_wait(2, 4)
 
                 # 按回车搜索
                 self.driver.press_keycode(66)  # ENTER
+                self.search_count += 1
+                self.driver.record(("搜索关键词", "searching keywords"), subject=search_word,
+                                   result=("已提交", "Search submitted"))
                 self.driver.random_wait(5, 10)
 
                 # 切换到视频 Tab
@@ -138,13 +142,15 @@ class DouyinNurturing:
                          '//android.widget.Button[@resource-id="android:id/text1" and @text="视频"]'),
                         (AppiumBy.XPATH,
                          '//android.widget.TextView[@resource-id="android:id/text1" and @text="视频"]'),
-                        (AppiumBy.XPATH,
+                        (AppiumBy.ANDROID_UIAUTOMATOR,
                          'new UiSelector().text("视频")'),
                     ],
                     timeout=5,
                     intent=("点击视频Tab", "Click video tab"),
-                    critical=True
+                    critical=False
                 ).element
+                if not video_tab:
+                    raise RuntimeError("douyin video_tab missing")
                 video_tab.click()
                 self.driver.random_wait(5, 10)
 
@@ -156,6 +162,8 @@ class DouyinNurturing:
                     self.driver.random_wait(3)
                     self.driver.smart_swipe("UP", "MIDDLE")
 
+                if self.driver.expired:
+                    return
                 # 点击第1个视频
                 first_video = self.driver.find_element(
                     locators=[
@@ -164,8 +172,10 @@ class DouyinNurturing:
                     ],
                     timeout=5,
                     intent=("点击第1个视频", "Click first video"),
-                    critical=True
+                    critical=False
                 ).element
+                if not first_video:
+                    raise RuntimeError("douyin first_video missing")
                 first_video.click()
                 self.driver.random_wait(3)
 

@@ -2,6 +2,9 @@ import { WebTasks, liveWork, WebReceipt } from "../ui/WebWork";
 import { PlanReview, type useApproval } from "../ui/Approval";
 import { useAccount, useIndependentChat, UserAvatar } from "../ui/Account";
 import { ChatActivity } from "./ChatActivity";
+import { ThreadRow } from "./ThreadRow";
+import { threadOrder, threadState } from "./threadList";
+import type { ThreadFlag } from "../api";
 import { actionLines, replyBlocks, type Post } from "../replyBlocks";
 import {phase} from "../cycle";
 import { singleQuestion } from "../phoneDecision";
@@ -16,8 +19,10 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ago, AiSkill, ComputerTask, onComputerTask, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, PhoneTask, loop, snapshots, Mem, Mention, MessageMeta, MessageView, onErrand, PlanStep, ProjectView, signed, skillTitle, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
+import { chatMood } from "../ui/useLogoMood";
 import { Markdown } from "../ui/Markdown";
 import { Sheet } from "../ui/Sheet";
+import { Drawer } from "../ui/kit";
 import { Dropdown } from "../ui/Dropdown";
 import { WaitBack } from "../ui/WaitBack";
 import { ComputerTaskCard } from "../ui/ComputerTaskCard";
@@ -48,15 +53,34 @@ import { AccountLink } from "../ui/AccountLink";
 import { DynamicWidget } from "../ui/DynamicWidget";
 export { docFileName } from "../workspace";
 export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { drawer?: boolean; awaitingApproval?: boolean; review?: ReturnType<typeof useApproval>; ctx: Ctx; data: TodayView | null; tick: number }) {
-  const [sidebar,showSidebar]=useState(()=>!drawer && window.innerWidth>=1090 && localStorage.getItem("loop.files.panel")==="on");
+  const root = useRef<HTMLDivElement>(null);
+  const [sidebar, showSidebar] = useState(false);
+  // An overlay is temporary. Only restore or persist the side-by-side layout.
+  const isOverlay = () => drawer || !root.current ||
+    getComputedStyle(root.current).getPropertyValue("--workspace-overlay").trim() === "1";
+  useLayoutEffect(() => {
+    if (!isOverlay() && localStorage.getItem("loop.files.panel") === "on") showSidebar(true);
+  }, [drawer]);
   const [threadSidebar, setThreadSidebar] = useState(() => drawer || localStorage.getItem("loop.chat.thread-sidebar") !== "off");
   const [contextTab, setContextTab] = useState<"workspace" | "context">(()=>localStorage.getItem("loop.files.tab")==="context"?"context":"workspace");
-  const toggleFiles=(on:boolean)=>{showSidebar(on);if(!drawer && window.innerWidth>=1090)localStorage.setItem("loop.files.panel",on?"on":"off")};
-  const toggleThreadSidebar = () => setThreadSidebar(open => {
-    const next = !open;
-    localStorage.setItem("loop.chat.thread-sidebar", next ? "on" : "off");
-    return next;
-  });
+  const toggleFiles = (on: boolean) => {
+    showSidebar(on);
+    if (!isOverlay()) localStorage.setItem("loop.files.panel", on ? "on" : "off");
+  };
+  const sidebarButton = useRef<HTMLButtonElement>(null);
+  const toggleThreadSidebar = () => {
+    localStorage.setItem("loop.chat.thread-sidebar", threadSidebar ? "off" : "on");
+    setThreadSidebar(!threadSidebar);
+    // The same action moves between the topic list and conversation header.
+    requestAnimationFrame(() => sidebarButton.current?.focus({ preventScroll: true }));
+  };
+  const sidebarLabel = threadSidebar ? "收起话题侧栏" : "展开话题侧栏";
+  const sidebarToggle = !drawer && (
+    <button ref={sidebarButton} className="ibtn thread-sidebar-toggle" title={sidebarLabel}
+      aria-label={sidebarLabel} aria-expanded={threadSidebar} onClick={toggleThreadSidebar}>
+      <Icon name="panelLeft" size={18} />
+    </button>
+  );
   const switchContextTab = (tab: "workspace" | "context") => { setContextTab(tab); localStorage.setItem("loop.files.tab", tab); };
   const [staged,stage]=useState<{key:string;files:string[]}>({key:"",files:[]});
   const reuse=useRef<((path:string)=>void)|null>(null);
@@ -75,6 +99,19 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   const [projectSheet, setProjectSheet] = useState(false);
   const [delProject,setDelProject]=useState<{id:string;name:string;error?:string}>();
   const [threadQuery, setThreadQuery] = useState("");
+  const [timeline, setTimeline] = useState(() => localStorage.getItem("loop.chat.list") === "time");
+  const [archive, setArchive] = useState(false);
+  const [wide, setWide] = useState(() => localStorage.getItem("loop.chat.width") === "wide");
+  const [listError, setListError] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const changeView = (view: "project" | "time" | "archive") => {
+    setSorting(false);
+    setArchive(view === "archive");
+    if (view !== "archive") {
+      setTimeline(view === "time");
+      localStorage.setItem("loop.chat.list", view);
+    }
+  };
   const st = useChat();
   const sel = st.sel;
   useEffect(()=>{setMerging(false);if(sel)setNewProject("")},[sel]);
@@ -88,8 +125,36 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   const input = useRef<HTMLTextAreaElement>(null);
   const [delThread, setDelThread] = useState<ThreadView | null>(null);
 
-  const loadThreads = () => Promise.all([loop.threads(), loop.projects()]).then(([ts, ps]) => { setThreads([...ts]); setProjects(ps); }).catch(() => {});
-  useEffect(() => { loadThreads(); }, [tick]);
+  const listRevision = useRef(0);
+  const loadThreads = async () => {
+    const version = ++listRevision.current;
+    try {
+      const [ts, ps] = await Promise.all([loop.threads(), loop.projects()]);
+      if (version !== listRevision.current) return;
+      setThreads(ts); setProjects(ps); setLoaded(true); setListError(false);
+    } catch {
+      if (version === listRevision.current) setListError(true);
+    }
+  };
+  // The host announces a new thread before the first response finishes streaming.
+  const liveThreads = Object.values(st.pending).map(p => p.actualThread).filter(Boolean).join(",");
+  useEffect(() => { void loadThreads(); }, [tick, st.live, liveThreads]);
+  useEffect(() => {
+    // Task events also arrive for conversations that are not open. Coalesce step bursts.
+    let timer: number | undefined;
+    const seen = new Map<string, string>();
+    const refresh = ({ id, status }: PhoneTask | ComputerTask) => {
+      if (seen.get(id) === status) return;
+      seen.set(id, status);
+      if (timer === undefined) timer = window.setTimeout(() => {
+        timer = undefined;
+        void loadThreads();
+      }, 200);
+    };
+    const offPhone = onErrand(refresh);
+    const offComputer = onComputerTask(refresh);
+    return () => { offPhone(); offComputer(); clearTimeout(timer); };
+  }, []);
   // 交代的事 in this thread: their progress shows on the task cards, live.
   const [errands, setErrands] = useState<PhoneTask[]>([]);
   const assistance = errands.filter(t => t.threadId === sel && t.status === "need_you" && t.question);
@@ -211,10 +276,10 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
     }
   };
 
-  const folders=[...projects].sort((a,b)=>{
+  const folders=useMemo(()=>[...projects].sort((a,b)=>{
     const rank=(id:string)=>order.includes(id)?order.indexOf(id):Number.MAX_SAFE_INTEGER;
     return rank(a.id)-rank(b.id);
-  });
+  }), [projects, order]);
   const saveOrder=(ids:string[])=>{
     setOrder(ids);
     try{localStorage.setItem("loop.project.order",JSON.stringify(ids))}catch{ctx.toast("项目排序仅在本次打开时生效",true)}
@@ -229,7 +294,29 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
     fold(xs=>xs.filter(x=>x!==id));setThreadQuery("");
   };
   const startTopic=(id="")=>{
-    setNewProject(id);reveal(id);select("");input.current?.focus();
+    setArchive(false);setNewProject(id);reveal(id);select("");input.current?.focus();
+  };
+  const changeFlag = async (t: ThreadView, flag: ThreadFlag) => {
+    if (moving) return;
+    setMoving(true);
+    const value = !t[flag];
+    try {
+      await loop.threadFlag(t.id, flag, value);
+      setThreads(ts => ts.map(x => x.id === t.id ? { ...x, [flag]: value } : x));
+      if (flag === "archived" && !value) {
+        setArchive(false);
+        fold(xs => xs.filter(id => id !== (t.projectId ?? "")));
+      }
+      ctx.toast(flag === "archived" ? (value ? "已归档，可在「已归档」中恢复" : "已取消归档") : (value ? "已置顶" : "已取消置顶"));
+      void loadThreads();
+    } catch (error) {
+      const action = flag === "archived" ? "归档" : "置顶";
+      ctx.toast(String(error).includes("话题已移除") ? "话题已移除，请重新选择" :
+        "未能保存" + action + "设置，请重试", true);
+      void loadThreads();
+    } finally {
+      setMoving(false);
+    }
   };
   const removeProject=async()=>{
     if(!delProject||moving)return;
@@ -286,19 +373,20 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
 
   const cur = threads.find((t) => t.id === sel);
   const query=threadQuery.trim().toLowerCase();
-  const grouped=new Map<string,ThreadView[]>();
-  const ids=new Set(folders.map(p=>p.id));
-  for(const t of threads){
-    const id=t.projectId&&ids.has(t.projectId)?t.projectId:"";
-    if(!grouped.has(id))grouped.set(id,[]);
-    grouped.get(id)!.push(t);
-  }
-  const groups=[...folders,{id:"",name:"未归入项目",description:""}].map(folder=>{
-    const members=grouped.get(folder.id)??[];
-    const items=members.filter(t=>[folder.name,t.title,t.sub,...t.refs].join(" ").toLowerCase().includes(query));
-    return {...folder,items};
-  });
-  const destinations=threads.filter(t=>cur&&t.id!==cur.id&&(t.memoryAccount??null)===(cur.memoryAccount??null));
+  const flat = timeline || archive;
+  const { groups, visible } = useMemo(() => {
+    const groups = [...folders, {id:"",name:"未归入项目",description:""}].map(folder =>
+      ({...folder, items: [] as ThreadView[]}));
+    const byId = new Map(groups.map(g => [g.id, g]));
+    const visible = threads.filter(t => {
+      if (!!t.archived !== archive) return false;
+      const folder = byId.get(t.projectId ?? "") ?? byId.get("")!;
+      return !query || [folder.name,t.title,t.sub,...t.refs].join(" ").toLowerCase().includes(query);
+    }).sort(threadOrder);
+    for (const t of visible) (byId.get(t.projectId ?? "") ?? byId.get("")!).items.push(t);
+    return { groups, visible };
+  }, [threads, folders, query, archive]);
+  const destinations=threads.filter(t=>cur&&!t.archived&&t.id!==cur.id&&(t.memoryAccount??null)===(cur.memoryAccount??null));
   const target=destinations.find(t=>t.id===destination);
   const merge=async()=>{
     if(!cur||!target||moving||active)return;
@@ -309,7 +397,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
       let notice="记录已合并到「"+target.title+"」";
       try{moveThreadState(cur.id,target.id);moveExports(cur.id,target.id)}
       catch{notice+="，本机草稿或导出索引未能同步"}
-      setMerging(false);reveal(target.projectId??"");select(target.id);
+      setMerging(false);setArchive(false);reveal(target.projectId??"");select(target.id);
       await loadThreads();ctx.refresh();ctx.toast(notice);
     }catch(e){setMergeError(String(e))}
     finally{setMoving(false)}
@@ -331,10 +419,9 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   }
   const attachments=[...new Set([...(staged.key===draftId?staged.files:[]),...waiting.filter(p=>!saved(p)).flatMap(p=>p.paths||[])])];
   const [preview,showPreview]=useState<Item>();
-  const root=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>showPreview(undefined),[draftId]);
   const dismissOverlay=()=>{
-    if(window.innerWidth<1090 || drawer)toggleFiles(false);
+    if (isOverlay()) showSidebar(false);
   };
   const jumpToItem=(file:Item)=>{
     showPreview(undefined);
@@ -390,42 +477,69 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
     const target=document.getElementById("work-"+id) as HTMLDetailsElement|null;
     if(target){target.open=true;target.scrollIntoView({block:"start"})}
   };
-  const need = data ? participation(data).total : 0;
+  const need = data ? participation(data,ctx.browser.data?.work).total : 0;
 
-  const excerpt=(t:ThreadView)=>{
-    const line=t.sub?.replace(/^(?::::post\s*(标题[：:]\s*)?|#{1,6}\s+)/,"").trim();
-    return !line || line===t.title ? ago(t.lastAt) : line;
-  };
-  const status=({id,lastMessageId,planStatus}:ThreadView)=>{
-    const work=data?.cycle?.work.find(w=>w.threadId===id);
-    if(work)return phase[work.state]+" · "+(work.title||work.topic);
+  const planLabel=({id,lastMessageId,planStatus}:ThreadView)=>{
     const row=st.msgs[id]?.slice(-1)[0];
     if((row || lastMessageId) && localStorage.getItem("loop.execution."+(row?.id??lastMessageId))==="cancelled")return "已取消计划";
     const action=row?.action;
     if(action?.kind==="plan" || action?.kind==="assign")return action.cancelled?"已取消计划":action.done?"计划已提交":"计划待核对";
     return planStatus??"";
   };
-  const QR = !data?.accounts.length ? ["帮我找三个选题","一起写一篇帖子"] : works.length ? ["对比两个角度", "还缺什么素材？", "定稿前检查"]
-    : ["进度怎么样？", "接下来做什么？", "调整运营方案"];
+  const replying = new Set([...Object.values(st.live), ...Object.values(st.pending).map(p => p.actualThread || p.threadId), inflight]);
+  const row = (t: ThreadView) => {
+    const work = data?.cycle?.work.find(w => w.threadId === t.id);
+    const plan = review?.cur.threadId === t.id ? "计划待确认" : planLabel(t);
+    const state = threadState(t, replying.has(t.id), plan === "计划待确认" || plan === "计划待核对", work?.state);
+    const detail = work ? (state === "waiting" ? "" : phase[work.state]+" · ") + (work.title || work.topic)
+      : state === "waiting" && plan ? "" : plan;
+    return <ThreadRow key={t.id} thread={t} current={sel === t.id} flat={flat} busy={moving}
+      unread={st.unread.includes(t.id)} state={state} detail={detail}
+      open={() => select(t.id)} change={flag => void changeFlag(t, flag)} remove={() => setDelThread(t)}/>;
+  };
+  const replies=data?.drafts.filter(d=>d.kind==="reply").length??0;
+  const hot=data?.accounts.find(a=>a.status==="hot");
+  const recentPost=data?.recent.find(r=>r.skillId.endsWith(".publish")&&r.status==="done");
+  const QR = !ctx.identities.length ? ["帮我找三个选题","一起写一篇帖子"] : works.length ? ["对比两个角度", "还缺什么素材？", "定稿前检查"]
+    : sel && sel!==TODAY || st.context ? ["进度怎么样？", "接下来做什么？", "调整运营方案"]
+    : [replies?"整理 "+replies+" 条待回复评论，只给建议":"分析最近的作品表现",
+       hot?"分析 "+hot.handle+" 的互动增长":recentPost?"核对最近发布的进度":"帮我找三个选题",
+       "检查今天的执行情况"];
 
   return (
-    <div ref={root} className={"cv topic-space "+(sidebar?"files-on":"files-off")+(threadSidebar?"":" threads-collapsed")}>
-      <div className="cl">
+    <div ref={root} className={"cv topic-space "+(sidebar?"files-on":"files-off")+(threadSidebar?"":" threads-collapsed")+(wide?" chat-wide":"")}>
+      <div className="cl" hidden={!threadSidebar}>
         <div className="lead">
-          <span className="ava"><Logo size={22} /></span>
-          <div className="lead-copy"><div className="t1">Loop</div><div className="t2">你的运营总监</div></div>
-          <button className="ibtn thread-sidebar-toggle" aria-label={threadSidebar ? "收起话题侧栏" : "展开话题侧栏"} aria-expanded={threadSidebar} onClick={toggleThreadSidebar}>
-            <Icon name={threadSidebar ? "arrowLeft" : "arrowRight"} size={16} />
-          </button>
+          {threadSidebar && <>
+            <span className="ava"><Logo size={22} mood={chatMood(waiting, !!awaitingApproval) ?? "idle"} /></span>
+            <div className="lead-copy"><div className="t1">Loop</div><div className="t2">你的运营搭档</div></div>
+          </>}
+          {threadSidebar && sidebarToggle}
         </div>
-        <div className="cl-list">
+        <div className="thread-toolbar">
           <div className="topic-tools">
             <button className="btn sm" onClick={()=>startTopic()}><Icon name="plus" size={14}/>新话题</button>
             <button className="btn sm gh" onClick={()=>setProjectSheet(true)}><Icon name="folder" size={14}/>新建项目</button>
           </div>
-          {threads.length>0 && <input className="thread-search" type="search" value={threadQuery} onChange={e=>setThreadQuery(e.target.value)} placeholder="搜索所有项目和话题" aria-label="搜索话题"/>}
-          {folders.length>1 && !query && <div className="folder-controls"><span>项目</span><button className="plain" aria-pressed={sorting} onClick={()=>setSorting(!sorting)}>{sorting?"完成排序":"调整顺序"}</button></div>}
-          {groups.map(({id,name,description,items},i)=>{
+          <div className="thread-switch" role="group" aria-label="会话视图">
+            <button aria-pressed={!flat} onClick={()=>changeView("project")}>项目</button>
+            <button aria-pressed={timeline&&!archive} title="按最近消息时间排序" onClick={()=>changeView("time")}>时间</button>
+            <button aria-pressed={archive} onClick={()=>changeView("archive")}>已归档</button>
+          </div>
+          {(threads.length>0 || threadQuery) && <input className="thread-search" type="search" value={threadQuery} onChange={e=>setThreadQuery(e.target.value)} placeholder={archive?"搜索已归档话题":"搜索项目和话题"} aria-label="搜索话题"/>}
+        </div>
+        <div className="cl-list" onScroll={e => e.currentTarget.querySelector<HTMLElement>(".thread-menu:popover-open")?.hidePopover()}>
+          {listError ? <div role="alert" className="thread-empty">列表更新失败 <button className="plain" onClick={loadThreads}>重试</button></div>
+            : !loaded && <div role="status" className="thread-empty">正在读取话题…</div>}
+          {!flat && folders.length>1 && !query && <div className="folder-controls"><span>项目</span><button className="plain" aria-pressed={sorting} onClick={()=>setSorting(!sorting)}>{sorting?"完成排序":"调整顺序"}</button></div>}
+          {flat ? <div className="thread-flat">
+            {!archive && visible.some(t => t.pinned) && <>
+              <div className="thread-group-label">置顶</div>
+              {visible.filter(t => t.pinned).map(row)}
+              {visible.some(t => !t.pinned) && <div className="thread-group-label">最近更新</div>}
+            </>}
+            {visible.filter(t => archive || !t.pinned).map(row)}
+          </div> : groups.map(({id,name,description,items},i)=>{
             if((query||!id)&&!items.length)return null;
             const open=!!query||!folded.includes(id);
             return <section className="topic-folder" key={id} aria-label={name}>
@@ -438,32 +552,40 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
                   <Icon name={open?"chevronDown":"arrowRight"} size={13}/>{id&&<Icon name="folder" size={15}/>}
                   <span className="project-name">{name}</span><span className="project-count">{items.length}</span>
                 </button>
-                {sorting&&id&&!query?<>{([-1,1] as const).map(step=><button key={step} className="folder-action" aria-label={(step<0?"上移":"下移")+name} disabled={i+step<0||i+step>=folders.length} onClick={()=>reorder(i,i+step)}><Icon name={step<0?"chevronUp":"chevronDown"} size={16}/></button>)}</>:
+                {sorting&&id&&!query?<>{([-1,1] as const).map(step=>{
+                  const label=(step<0?"上移":"下移")+name;
+                  return <button key={step} className="ibtn folder-action" aria-label={label} title={label}
+                    disabled={i+step<0||i+step>=folders.length} onClick={()=>reorder(i,i+step)}>
+                    <Icon name={step<0?"chevronUp":"chevronDown"} size={16}/>
+                  </button>;
+                })}</>:
                 id&&<>
-                  <button className="folder-action" title={"在「"+name+"」中新建话题"} onClick={()=>startTopic(id)}><Icon name="plus" size={16}/></button>
-                  <button className="folder-action project-delete" title={"删除项目「"+name+"」"} disabled={moving} onClick={()=>setDelProject({id,name})}><Icon name="trash" size={15}/></button>
+                  <button className="ibtn folder-action" title={"在「"+name+"」中新建话题"} aria-label={"在「"+name+"」中新建话题"} onClick={()=>startTopic(id)}><Icon name="plus" size={16}/></button>
+                  <button className="ibtn folder-action project-delete" title={"删除项目「"+name+"」"} aria-label={"删除项目「"+name+"」"} disabled={moving} onClick={()=>setDelProject({id,name})}><Icon name="trash" size={16}/></button>
                 </>}
               </div>
-              {open&&items.map(t=><div key={t.id} className={"th "+(sel===t.id?"on":"")}>
-                <button className="bx" title={t.title} onClick={()=>select(t.id)} aria-current={sel===t.id?"true":undefined}>
-                  <div className="tt">{t.title}</div><div className="ts">{review?.cur.threadId===t.id?"计划待确认":pendingIn(t.id).length?"Loop 在想…":status(t)||excerpt(t)}</div>
-                </button>
-                {st.unread.includes(t.id)&&<span className="ur"/>}
-                <button className="th-x" title="删除话题" aria-label="删除话题" onClick={()=>setDelThread(t)}><Icon name="close" size={15}/></button>
-              </div>)}
+              {open && items.length>0 && <div className="thread-children">{items.map(row)}</div>}
               {open&&!items.length&&<button className="plain empty-folder" onClick={()=>startTopic(id)}>开始第一个话题</button>}
             </section>;
           })}
-          {query&&!groups.some(g=>g.items.length)&&<div className="thread-empty">没有匹配的话题 <button className="plain" onClick={()=>setThreadQuery("")}>清除搜索</button></div>}
-          {!threads.length&&!folders.length&&<div className="thread-empty">说一件想做的事，就会开一个话题。</div>}
+          {loaded && !listError && !visible.length && (query
+            ? <div className="thread-empty">没有匹配的话题 <button className="plain" onClick={()=>setThreadQuery("")}>清除搜索</button></div>
+            : (flat || !folders.length) && <div className="thread-empty">{archive ? "暂无已归档话题" : "说一件想做的事，就会开一个话题。"}</div>)}
         </div>
       </div>
 
       <div className="cc">
         <div className="cc-h">
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "var(--section-head-gap)" }}>
+            {!threadSidebar && sidebarToggle}
             <h2>{cur?.title ?? st.context?.title ?? "新话题"}</h2>
             <span className="sp"/>
+            {cur?.archived && <button className="btn sm" disabled={moving} onClick={()=>void changeFlag(cur,"archived")}>取消归档</button>}
+            {!drawer && <div className="thread-switch chat-width" role="group" aria-label="会话内容宽度">
+              {(["normal","wide"] as const).map(size=><button key={size} aria-pressed={wide===(size==="wide")} onClick={()=>{
+                setWide(size==="wide");localStorage.setItem("loop.chat.width",size);
+              }}>{size==="wide"?"宽屏":"普通"}</button>)}
+            </div>}
             {cur?.memoryAccount && <button className="btn sm gh" title="查看本账号的独立记忆和业务资料" onClick={()=>ctx.openMemory(cur.memoryAccount??undefined,undefined,true)}>{data?.accounts.find(a=>a.id===cur.memoryAccount)?.handle ?? "账号已移除"} · 独立记忆</button>}
             {(cur||(!sel&&!st.context))&&<select className="project-inline" disabled={moving} value={cur?cur.projectId??"":newProject}
               onChange={e=>cur?void moveProject(cur,e.target.value):setNewProject(e.target.value)} aria-label="所属项目">
@@ -497,10 +619,10 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
           {taskCards("")}
           {st.context?.evidence && !works.length && <div className="op-block card topic-context"><b>{st.context.title}</b>{st.context.routineAccounts && <p>正在讨论 {st.context.routineAccounts.length} 个账号 · 变更前需逐项核对范围</p>}<p>{st.context.evidence}</p><button className="btn sm" onClick={()=>select("")}>另开话题</button></div>}
           {(sel === TODAY || !sel) && !st.context && !msgs.length && !waiting.length && <div className="chat-welcome">
-            <Logo size={34}/><h2>想交给 Loop 什么事？</h2>
-            <p>{data?.accounts.length ? "可以分析账号、准备帖子，也可以安排每天要做的事。" : "可以先讨论选题、写文案。需要操作手机时再接入账号。"}</p>
+            <Logo size={34}/><h2>今天想一起做点什么？</h2>
+            <p>{ctx.identities.length ? "聊聊下一篇怎么写，或一起看看最近哪篇表现好。" : "给我一句想法，我们一起写成帖子。要用手机时再接入账号。"}</p>
             {need > 0 && <button className="btn sm" onClick={()=>ctx.go({page:"today",focus:"participate"})}>查看 {need} 件待办</button>}
-            {!data?.accounts.length && <button className="btn sm" onClick={()=>ctx.go({page:"first"})}>接入账号</button>}
+            {!ctx.identities.length && <button className="btn sm" onClick={()=>ctx.go({page:"first",tab:"connect"})}>接入账号</button>}
           </div>}
           {msgs.map((m,index) => (
             <Fragment key={m.id}>
@@ -542,7 +664,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
               </div></div> : null}
             </Fragment>
           ))}
-          {review && <div className="msg a"><span className="who"><Logo size={16}/></span><div className="bb">
+          {review && <div className="msg a"><span className="who"><Logo size={16} mood="waiting"/></span><div className="bb">
             <PlanReview key={review.cur.id} request={review} inline/>
           </div></div>}
           {works.map(w=><details key={w.id} id={"work-"+w.id} className="inline-work" open={!waiting.length && (w.state==="review" || ((!msgs.length || !!st.context) && (w.id===link || works.length===1)))}>
@@ -573,15 +695,17 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
       </div>
 
       {routine&&<RoutineEditor ctx={ctx} initial={routine.draft} rows={routine.rows} done={ids=>recordRoutine({key:draftId,ids,text:routine.draft.text??""})} close={()=>propose(undefined)}/>}
-      {sidebar&&<aside className="cr workspace-panel">
-        <div className="workspace-tabs">
+      {sidebar&&<aside className="cr workspace-panel" aria-label="话题侧栏">
+        <div className="workspace-tabs" role="group" aria-label="侧栏视图">
           <button aria-pressed={contextTab === "workspace"} onClick={() => switchContextTab("workspace")}>话题工作区</button>
           <button aria-pressed={contextTab === "context"} onClick={() => switchContextTab("context")}>记忆与账号动态</button>
           <button className="ibtn ws-close" aria-label="收起侧栏" onClick={() => toggleFiles(false)}><Icon name="close" size={16}/></button>
         </div>
-        {contextTab === "workspace" ? <Workspace ctx={ctx} files={files} works={works} staged={attachments}
-          open={showPreview} focus={id=>{jumpToWork(id);dismissOverlay()}}/>
-          : <ContextPanel accountId={cur?.memoryAccount} ctx={ctx} data={data} tick={`${sel}-${msgs.length}`} />}
+        <div className="workspace-body" key={contextTab}>
+          {contextTab === "workspace" ? <Workspace ctx={ctx} files={files} works={works} staged={attachments}
+            open={showPreview} focus={id=>{jumpToWork(id);dismissOverlay()}}/>
+            : <ContextPanel accountId={cur?.memoryAccount} ctx={ctx} data={data} tick={`${sel}-${msgs.length}`} />}
+        </div>
       </aside>}
       {preview && <WorkspacePreview thread={sel} key={preview.id} file={preview} ctx={ctx} staged={attachments}
         jump={jumpToItem} close={()=>showPreview(undefined)}
@@ -747,13 +871,57 @@ function Prose({text,names,fold}:{text:string;names:string[];fold:boolean}){
 function Reply({ctx,thread,message,names}:{ctx:Ctx;thread:string;message:MessageView;names:string[]}) {
   const blocks=replyBlocks(message.text);
   const total=blocks.filter(b=>b.kind==="post").length;
+  const [detailOpen,setDetailOpen]=useState(false);
+  const [evidenceOpen,setEvidenceOpen]=useState(false);
   let number=0;
+  const summary=conclusionSummary(message.text);
+  const hasEvidence=!!message.steps?.length||!!message.changes?.length||!!message.action?.goal||!!message.meta?.files?.length||!!message.meta?.localFiles?.length;
+  const hasConclusion=!total&&!!summary&&(message.text.trim().length>90||(hasEvidence&&message.text.trim().length>70));
   return <div className="reply">
-    {blocks.map((b,i)=>b.kind==="text"
+    {hasConclusion && <ConclusionCard message={message} summary={summary} hasEvidence={hasEvidence} onEvidence={()=>setEvidenceOpen(true)} onDetails={()=>setDetailOpen(!detailOpen)} detailsOpen={detailOpen}/>}
+    {hasConclusion ? detailOpen && <div className="reply-detail"><Prose text={message.text} names={names} fold={false}/></div> : blocks.map((b,i)=>b.kind==="text"
       ? <Prose key={i} text={b.text} names={names} fold={!message.action && !total}/>
       : <PostCard key={i} ctx={ctx} thread={thread} post={b} number={++number} total={total}/>)}
     {!total && !message.action && <DocActions ctx={ctx} thread={thread} message={message.id} text={message.text}/>}
+    {evidenceOpen && <EvidenceDrawer message={message} summary={summary} onClose={()=>setEvidenceOpen(false)}/>}
   </div>;
+}
+
+function conclusionSummary(text:string) {
+  const first=text.split(/\n\s*\n/).map(x=>x.trim()).find(Boolean) ?? "";
+  return first.replace(/^#{1,6}\s*/," ").replace(/[\*_`]/g,"").replace(/\s+/g," ").trim().slice(0,180);
+}
+
+function evidenceRecords(message:MessageView) {
+  const records:{label:string;text:string}[]=[];
+  for(const step of message.steps??[]) records.push({label:"执行记录",text:step});
+  for(const file of [...(message.meta?.files??[]),...(message.meta?.localFiles??[])]) records.push({label:"关联文件",text:file.split(/[\\/]/).pop()??file});
+  for(const change of message.changes??[]) records.push({label:"已变更",text:[change.handle,change.label].filter(Boolean).join(" · ")});
+  if(message.action?.goal) records.push({label:"任务目标",text:message.action.goal});
+  return records;
+}
+
+function ConclusionCard({message,summary,hasEvidence,onEvidence,onDetails,detailsOpen}:{message:MessageView;summary:string;hasEvidence:boolean;onEvidence:()=>void;onDetails:()=>void;detailsOpen:boolean}) {
+  const count=(message.steps?.length??0)+(message.changes?.length??0)+(message.meta?.files?.length??0)+(message.meta?.localFiles?.length??0)+(message.action?.goal?1:0);
+  const long=message.text.trim().length>700;
+  return <section className="conclusion-card" aria-label="回复结论">
+    <div className="conclusion-card-head"><span><Icon name="spark" size={15}/>结论</span>{message.action?.kind&&<small>{message.action.kind==="do"?"任务":message.action.kind==="plan"?"安排":"回复"}</small>}</div>
+    <p>{summary}</p>
+    <div className="conclusion-card-actions">
+      {hasEvidence && <button className="plain" onClick={onEvidence}>查看证据{count?` · ${count}`:""}<Icon name="arrowRight" size={13}/></button>}
+      <button className="plain" aria-expanded={detailsOpen} onClick={onDetails}>{detailsOpen?(long?"收起正文":"收起说明"):(long?"展开全文":"展开说明")}<Icon name={detailsOpen?"chevronUp":"chevronDown"} size={13}/></button>
+    </div>
+  </section>;
+}
+
+function EvidenceDrawer({message,summary,onClose}:{message:MessageView;summary:string;onClose:()=>void}) {
+  const records=evidenceRecords(message);
+  return <Drawer icon={<Icon name="search" size={18}/>} title="证据与记录" sub="这条回复使用的执行记录和关联资料" width={520} onClose={onClose}>
+    <section className="evidence-summary"><small>结论</small><p>{summary||"这条回复没有可压缩的结论句"}</p></section>
+    {records.length ? <section className="evidence-section"><h3>可核对记录</h3><div className="evidence-list">{records.map((record,i)=><div className="evidence-row" key={`${record.label}-${i}`}><span>{record.label}</span><p>{record.text}</p></div>)}</div></section>
+      : <p className="evidence-empty">这条回复没有附带独立执行记录，下面保留完整原文供核对。</p>}
+    <details className="evidence-original"><summary>查看完整回复</summary><pre>{message.text}</pre></details>
+  </Drawer>;
 }
 
 async function copyReply(ctx:Ctx,text:string){
@@ -1023,6 +1191,7 @@ function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId
   /** Changes when what the model can do may have (settings, an answer that taught something). */
   capsTick: string;
 }) {
+  const access=useRef<HTMLDialogElement>(null);
   const [mentions, setMentions] = useSessionDraft<Mention[]>("mentions."+draftId,[]);
   const account = useAccount();
   const needsAccount = !account?.loggedIn || account.key !== "ok" || account.outOfCredits;
@@ -1198,6 +1367,16 @@ function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId
 
   return (
     <div className="comp" data-file-draft={draftId} data-file-target="draft">
+      <dialog className="access-review" ref={access} aria-labelledby={"access-title-"+draftId}>
+        <h2 id={"access-title-"+draftId}>允许本话题自动批准工具请求？</h2>
+        <p>包括正在等待你批准的请求。Loop 可能直接写入文件、运行命令或继续执行操作。</p>
+        <p>仅对当前话题生效。发布页的最终核对仍需你确认。可在输入框上方关闭，已执行的操作不会撤销。</p>
+        <div className="op-actions"><button className="btn" onClick={()=>access.current?.close()}>取消</button>
+          <button className="btn pri" onClick={()=>{access.current?.close();if(!modes.fullAccess)toggle("fullAccess")}}>仅本话题开启</button></div>
+      </dialog>
+      {modes.fullAccess && <div className="access-notice" role="status">
+        本话题自动批准工具请求<button className="btn sm" onClick={()=>toggle("fullAccess")}>关闭自动批准</button>
+      </div>}
       {pop && (
         <div className="cpop">
           <div className="cpop-h">{pop.kind === "@" ? "点名一部手机或一个账号" : "给这条消息选个技能"}</div>
@@ -1226,7 +1405,7 @@ function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId
       <div className="cin">
         {/* Same text behind the box, with the「@」names marked: they show through. */}
         <div className="cin-hl" ref={hl} aria-hidden><Mentioned text={text} names={marked} />{"\n"}</div>
-        <textarea data-loop-composer ref={input} value={text} placeholder={`说你想要的结果，比如「每天下午帮 ${data?.accounts[0]?.handle ?? "@账号名"} 刷 15 分钟同类笔记」· @ 点名手机或账号 · / 选技能`}
+        <textarea data-loop-composer ref={input} value={text} placeholder={!ctx.identities.length?"写下想法，或添加素材。可以先写草稿，稍后再接入账号。":`说你想要的结果，比如「每天下午帮 ${data?.accounts[0]?.handle ?? "@账号名"} 刷 15 分钟同类笔记」· @ 点名手机或账号 · / 选技能`}
           onChange={(e) => { setDraft(e.target.value); detect(e.target.value, e.target.selectionStart); }}
           onClick={(e) => detect(text, e.currentTarget.selectionStart)}
           onScroll={(e) => { if (hl.current) hl.current.scrollTop = e.currentTarget.scrollTop; }}
@@ -1252,7 +1431,7 @@ function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId
             </div>}
           </div>
           <button className="btn sm gh chat-mode" aria-label="目标" aria-pressed={modes.goal} title="目标 · 持续执行并核验结果，直到完成或需要你补充信息" onClick={() => toggle("goal")}><Icon name="target" size={16}/><span className="bl">目标</span></button>
-          <button className="btn sm gh chat-mode" aria-label="完全访问" aria-pressed={modes.fullAccess} title="完全访问 · 自动批准本话题的其他工具请求" onClick={() => toggle("fullAccess")}><Icon name="shield" size={16}/><span className="bl">完全访问</span></button>
+          <button className="btn sm gh chat-mode" aria-label={modes.fullAccess?"关闭完全访问":"工具需确认 · 设置完全访问"} aria-pressed={modes.fullAccess} title="完全访问 · 自动批准本话题的其他工具请求" onClick={() => modes.fullAccess ? toggle("fullAccess") : access.current?.showModal()}><Icon name="shield" size={16}/><span className="bl">{modes.fullAccess?"完全访问":"工具需确认"}</span></button>
           <ThinkToggle pref={think} setPref={updateThink} caps={caps} />
         </div>
         {active && <button className="btn sm pri bt-send chat-stop" disabled={stopping} title="停止当前话题的任务（Esc）" onClick={stop}><Icon name="stop" size={16}/>{stopping ? "停止中" : "停止"}</button>}

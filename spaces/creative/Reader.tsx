@@ -618,62 +618,72 @@ function ReadingPage(props: Omit<Page, "add">) {
   function leave() {
     return !picks.length || confirm("这会清空尚未加入对话的引用，继续吗？");
   }
-  return (
+  const brand = <span className="reading-brand" title={source(item)}>
+    {!api.readerBar && <>LOOP <i>/</i> </>}{source(item)}
+  </span>;
+  const modes = (
     <>
-      <header className="reading-links">
-        <span className="reading-brand">
-          LOOP <i>/</i> {source(item)}
-        </span>
-        {item.links.length > 1 && (
-          <select
-            className="reading-select"
-            aria-label="切换链接"
-            value={index}
-            onChange={(e) => {
-              if (leave()) props.switchLink(Number(e.target.value));
-            }}
-          >
-            {item.links.map((url, i) => (
-              <option key={url} value={i}>
-                链接 {i + 1} · {url}
-              </option>
-            ))}
-          </select>
-        )}
-        {!!plan?.groups.length && api.translate && (
-          <div className="seg">
-            <button className={!showChinese ? "on" : ""} onClick={() => setChinese(false)}>
-              原文
-            </button>
-            <button
-              className={showChinese ? "on" : ""}
-              disabled={loading}
-              title="将帖子文字发送给已配置的对话模型，按模型计费"
-              onClick={translate}
-            >
-              {progress || (complete ? "中文" : showChinese && error ? "重试翻译" : "翻译成中文")}
-            </button>
-          </div>
-        )}
-        <button
-          className="btn sm gh"
-          disabled={loading || !!progress || sending}
-          onClick={() => {
-            if (leave()) {
-              measured.current = false;
-              setPicks([]);
-              cache.delete(key);
-              setRefresh((n) => n + 1);
-            }
+      {item.links.length > 1 && (
+        <select
+          className="reading-select"
+          aria-label="切换链接"
+          title={item.links[index]}
+          value={index}
+          onChange={(e) => {
+            if (leave()) props.switchLink(Number(e.target.value));
           }}
         >
-          {loading ? "读取中…" : "刷新"}
-        </button>
-        <button className="btn sm gh" title={item.links[index]} onClick={() => open(item.links[index])}>
-          打开原帖 ↗
-        </button>
-        {props.children}
-      </header>
+          {item.links.map((url, i) => (
+            <option key={url} value={i}>
+              链接 {i + 1} · {url}
+            </option>
+          ))}
+        </select>
+      )}
+      {!!plan?.groups.length && api.translate && (
+        <div className="seg">
+          <button className={!showChinese ? "on" : ""} onClick={() => setChinese(false)}>
+            原文
+          </button>
+          <button
+            className={showChinese ? "on" : ""}
+            disabled={loading}
+            title="将帖子文字发送给已配置的对话模型，按模型计费"
+            onClick={translate}
+          >
+            {progress || (complete ? "中文" : showChinese && error ? "重试翻译" : "翻译成中文")}
+          </button>
+        </div>
+      )}
+    </>
+  );
+  const actions = (
+    <>
+      <button
+        className="btn sm gh"
+        disabled={loading || !!progress || sending}
+        onClick={() => {
+          if (leave()) {
+            measured.current = false;
+            setPicks([]);
+            cache.delete(key);
+            setRefresh((n) => n + 1);
+          }
+        }}
+      >
+        {loading ? "读取中…" : "刷新"}
+      </button>
+      <button className="btn sm gh" title={item.links[index]} onClick={() => open(item.links[index])}>
+        打开原帖
+      </button>
+      {props.children}
+    </>
+  );
+  return (
+    <>
+      {api.readerBar ? api.readerBar(brand, modes, actions) : (
+        <header className="reading-links">{brand}{modes}{actions}</header>
+      )}
       <article
         className="reading-text"
         aria-label="帖子内容"

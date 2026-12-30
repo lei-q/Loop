@@ -20,6 +20,31 @@ pub async fn loop_save_broadcast_drafts(state: State<'_, AppState>, revision: i6
     state.engine.request(loop_core::ipc::Command::SaveDrafts { revision, body }).await
 }
 
+/// Text-only suggestion. No upload, draft mutation, scheduling or publish authority.
+#[tauri::command]
+pub async fn loop_broadcast_rewrite(state: State<'_, AppState>, input: Value) -> R<Value> {
+    use loop_core::agent::Agent as _;
+    let text = |key: &str| input[key].as_str().unwrap_or("").trim();
+    if text("platform").is_empty() || text("body").is_empty() {
+        return Err("请选择平台并填写正文".into());
+    }
+    let request = json!({
+        "platform": text("platform"), "title": text("title"),
+        "body": text("body"), "tags": text("tags"),
+    });
+    let engine = state.engine.clone();
+    let start = std::time::Instant::now();
+    let reply = engine.agent.call("broadcast_rewrite", request).await.map_err(e)?;
+    if let Some(model) = reply["model"].as_str() {
+        let usage: Option<loop_core::agent::Usage> = serde_json::from_value(reply["usage"].clone()).ok();
+        let _ = loop_core::runlog::record_call(
+            &engine.store, None, None, None, "caption", model, usage.as_ref(),
+            reply["costCny"].as_f64().unwrap_or(0.0), start.elapsed().as_millis() as u64,
+        );
+    }
+    Ok(reply)
+}
+
 pub use loop_core::ipc::MonitorPlan as Settings;
 
 pub async fn plan(h: &AppState, settings: Settings) -> R<cycle::Plan> {

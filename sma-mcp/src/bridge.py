@@ -125,7 +125,8 @@ def douyin_feed_selected(driver):
     import xml.etree.ElementTree as ET
     root = ET.fromstring(driver.driver.page_source)
     return any(n.get('package') == 'com.ss.android.ugc.aweme'
-               and (n.get('content-desc') or '').replace(' ', '') in ('已选中，推荐，按钮', '已选中,推荐,按钮')
+               and ((n.get('content-desc') or '').replace(' ', '').replace(',', '，') == '已选中，推荐，按钮'
+                    or (n.get('selected') == 'true' and '推荐' in (n.get('text'), n.get('content-desc'))))
                for n in root.iter())
 
 
@@ -198,6 +199,12 @@ def business_params(spec, supplied):
         p['text'] = p.pop('comment_list')
     elif kind == 'article':
         p['action'] = 0
+    elif spec['flow'] == 'DouyinNurturing':
+        # The upstream "collect" field actually enables following accounts.
+        words = p.get('search_keywords', '').strip()
+        return dict(run_seconds=p['run_seconds'], search_keywords=words, collect_action_prob=0,
+                    search_action_prob=p.get('search_action_prob', 50) if words else 0,
+                    like_action_prob=p.get('like_action_prob', 10) if '点赞' in spec['gates'] else 0)
     elif spec['flow'] == 'XHSNurturing':
         # The reviewed XHSNurturing source supports several nurturing modes.
         # Fill safe defaults only when the caller omitted a field. Preserve
@@ -264,13 +271,17 @@ class Evidence:
     def __init__(self):
         self.events = []
         self.rows = []
+        self.searches = {}
         self.browse = None
 
     def record(self, action=None, subject=None, result=None, **kwargs):
         if isinstance(result, tuple):
             result = result[0]
+        action = action[0] if isinstance(action, tuple) else action
         if self.browse:
-            self.browse.record(action[0] if isinstance(action, tuple) else action, subject, result)
+            self.browse.record(action, subject, result)
+        elif action == '搜索关键词' and result == '已提交' and isinstance(subject, str):
+            self.searches[subject] = self.searches.get(subject, 0) + 1
         if isinstance(result, str):
             self.events.append(result)
 
@@ -302,6 +313,10 @@ class Evidence:
             ok = max(getattr(flow, k, 0) for k in ('view_count', 'total_scanned')) > 0
             if spec['flow'] == 'XHSNurturing':
                 ok = ok and any('达到设定时长' in v for v in events)
+            if spec['flow'] == 'DouyinNurturing':
+                ok = (ok and flow.driver.expired and not flow.follow_count
+                      and flow.search_count == sum(self.searches.values())
+                      and (not flow.like_count or '点赞' in spec['gates']))
             if spec['flow'] == 'TikTokNurturing':
                 ok = f"达到设定时长 {params['run_seconds']} 秒" in events
         elif kind == 'profile':
@@ -334,6 +349,9 @@ class Evidence:
         row = dict(flow=spec['flow'], verified=True)
         if self.browse:
             row.update(self.browse.receipt(events))
+        if spec['flow'] == 'DouyinNurturing':
+            row.update(reached=True, rounds=flow.view_count, likes=flow.like_count,
+                       follows=flow.follow_count, searches=self.searches)
         return [row]
 
 
@@ -517,6 +535,15 @@ def run_business(mod, driver, job):
                     flow._like_once()
                 driver.record('直播间点赞', result=f"已完成 {params['like_count']} 次点赞")
             flow._like_live = exact_likes
+        if spec['flow'] == 'DouyinNurturing':
+            ensure_douyin_feed(driver)
+            like = flow._like_post
+
+            def checked_like():
+                if not params['like_action_prob'] or driver.driver.current_package != spec['app']:
+                    raise RuntimeError('unexpected foreground app')
+                like()
+            flow._like_post = checked_like
         if spec['flow'] == 'XHSNurturing':
             ensure_xhs_home(driver)
             events.browse = XhsBrowse(flow)
@@ -640,6 +667,20 @@ def execute(job):
         driver.disconnect()
 
 
+PAGE_FAILURES = {
+    'xhs search entry missing': '小红书首页未找到搜索入口',
+    'xhs search input missing': '小红书未找到搜索输入框',
+    'xhs search submit missing': '小红书未找到搜索确认按钮',
+    'xhs follow tab missing': '小红书未找到关注页签',
+    'douyin search entry missing': '抖音推荐页未找到搜索入口',
+    'douyin search input missing': '抖音未找到搜索输入框',
+    'douyin video_tab missing': '抖音搜索结果未找到视频页签',
+    'douyin first_video missing': '抖音搜索结果未找到视频入口',
+    'not on douyin feed': '请先打开抖音推荐页',
+    'not on xhs home': '请先打开小红书首页',
+}
+
+
 def failure_code(exc):
     # Never put external screen text, request arguments or a traceback into chat.
     message = str(exc)
@@ -653,7 +694,7 @@ def failure_code(exc):
         return 24
     if isinstance(exc, ImportError):
         return 25
-    if type(exc).__name__ in ('NoSuchElementException', 'StaleElementReferenceException'):
+    if message in PAGE_FAILURES or type(exc).__name__ in ('ElementNotFoundError', 'NoSuchElementException', 'StaleElementReferenceException'):
         return 26
     if type(exc).__name__ in ('WebDriverException', 'InvalidSessionIdException', 'SessionNotCreatedException'):
         return 27
@@ -663,13 +704,22 @@ def failure_code(exc):
 def failure_detail(exc):
     """Write only stable diagnostics to the host, never screen text or a traceback."""
     message = str(exc).strip()
+    if message in PAGE_FAILURES:
+        return PAGE_FAILURES[message]
+    if isinstance(exc, AttributeError):
+        trace = exc.__traceback__
+        while trace and trace.tb_next:
+            trace = trace.tb_next
+        if trace and Path(trace.tb_frame.f_code.co_filename).name in ('business.py', 'bridge.py'):
+            stage = '业务脚本' if trace.tb_frame.f_code.co_filename.endswith('business.py') else '执行适配'
+            return f'AttributeError（{stage}第 {trace.tb_lineno} 行）'
     if message.startswith('小红书发布流程在「'):
         return message[:120]
     if isinstance(exc, TimeoutError) or type(exc).__name__ == 'TimeoutException':
         return '脚本等待操作超时'
     if isinstance(exc, ImportError):
         return '脚本依赖加载失败'
-    if type(exc).__name__ in ('NoSuchElementException', 'StaleElementReferenceException'):
+    if message in PAGE_FAILURES or type(exc).__name__ in ('ElementNotFoundError', 'NoSuchElementException', 'StaleElementReferenceException'):
         return '页面元素未找到或已失效'
     if type(exc).__name__ in ('WebDriverException', 'InvalidSessionIdException', 'SessionNotCreatedException'):
         return '手机自动化会话异常'

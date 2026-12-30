@@ -29,14 +29,20 @@ export function related(view: View, id: string | undefined, prev: Selection, acc
   return a ? from(a) : { [key]: value };
 }
 
-export function participation(data: Pick<TodayView, "asks" | "drafts">) {
+export function replyVersion(d:import("./api").DraftView){
+  return JSON.stringify([d.accountId,d.phoneId,d.kind,d.createdAt,d.text,d.context]);
+}
+
+// A paused web task was explicitly parked. Only a decision or live handover needs attention.
+export const webAttention=(w:{state:string})=>w.state==="waiting"||w.state==="held";
+export function participation(data: Pick<TodayView, "asks" | "drafts">, web:readonly {state:string}[] = []) {
   const items = [...data.asks, ...data.drafts];
   const accounts = new Map<string, number>(), phones = new Map<string, number>();
   for (const item of items) {
     if (item.accountId) accounts.set(item.accountId, (accounts.get(item.accountId) ?? 0) + 1);
     if (item.phoneId) phones.set(item.phoneId, (phones.get(item.phoneId) ?? 0) + 1);
   }
-  return { total: items.length, accounts, phones };
+  return { total: items.length + web.filter(webAttention).length, accounts, phones };
 }
 
 // Only one explicit, absolute follower target is comparable to the current total.
@@ -109,7 +115,7 @@ export function workStatus(r: Pick<RunView, "skillId" | "status"> & Partial<Pick
   if (r.blocked) return r.blocked;
   if ("recovered" in r && r.recovered) return "已恢复 · 可复盘异常步骤";
   if (r.skillId.endsWith(".publish")) {
-    if (r.status === "done") return "执行完成 · 待验证公开";
+    if (r.status === "done") return "执行完成 · 待核实公开";
     if (r.status === "queued") return "待发布";
     if (r.status === "running") return "发布中";
   }

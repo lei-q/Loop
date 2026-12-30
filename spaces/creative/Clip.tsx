@@ -5,7 +5,7 @@ export function timeLabel(t: number) {
   return Math.floor(tenths / 600) + ":" + String(Math.floor(tenths / 10) % 60).padStart(2, "0") + "." + (tenths % 10);
 }
 
-function frame(video: HTMLVideoElement, time: number) {
+export function frame(video: HTMLVideoElement, time: number) {
   return new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => finish(), 10000);
     function finish(data?: string) {

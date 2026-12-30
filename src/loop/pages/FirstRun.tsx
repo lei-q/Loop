@@ -1,3 +1,4 @@
+import {GettingStarted} from "./GettingStarted";
 import { useOnboarding } from "../routines/Editor";
 import { PlatformPicker, platformName } from "../ui/Platform";
 import { useEffect, useState } from "react";
@@ -14,8 +15,8 @@ import { AccountEntry, AccountSheet, refreshAccount, useAccount, useIndependentC
 import type { PhoneView } from "../api";
 
 const ways = [
-  ["usb", "USB 数据线", "用数据线连接电脑和安卓手机，在手机上允许 USB 调试。"],
-  ["wifi", "Wi-Fi", "使用同一 Wi-Fi 下的手机地址，或云手机平台提供的 ADB 地址。"],
+  ["usb", "USB 数据线", "建议首次连接使用。请解锁手机，保持屏幕亮起。"],
+  ["wifi", "Wi-Fi", "手机和电脑连接同一 Wi-Fi。首次连接可用配对码，已配对请填连接地址。"],
   ["cloud", "云手机", "使用 vmaos 云手机，无需连接实体设备。"],
 ] as const;
 type Way = typeof ways[number][0];
@@ -45,12 +46,16 @@ function Connect({ ctx, select }: { ctx: Ctx; select: (id: string) => void }) {
         <h2>连接指引</h2>
         <AdbInline onOpen={ctx.adb}/>
         {help}
+        {way==="usb"&&!help&&<p>手机弹出「允许 USB 调试」时，确认是这台电脑发起的请求，再点允许。没有弹窗时，先检查数据线是否支持传输文件。</p>}
         {way === "cloud" ? <ol>
           <li>在 vmaos 平台创建云手机，确认设备已开机。</li>
           <li>首次使用时，在左侧保存平台提供的 AK 和 SK。</li>
           <li>在「资产 · 云机」中复制云机编号，填入左侧并连接。</li>
-        </ol> : <Manual initial={way} only={way === "usb" ? ["usb", "brand"] : ["wifi", "usb"]}/>}
-        <p>连接后，右侧会显示手机画面。选好平台，Loop 会帮你安装应用。</p>
+        </ol> : <details key={way} className="connect-guide">
+          <summary>{way==="usb"?"如何打开 USB 调试？查看分步指引":"如何找到配对码和连接地址？"}</summary>
+          <Manual initial={way} only={way === "usb" ? ["usb", "brand"] : ["wifi", "usb"]}/>
+        </details>}
+        <p>连接成功后，下一步可在手机画面里登录平台，再核对运营安排。</p>
       </aside>
     </>}/>;
 }
@@ -121,7 +126,7 @@ function Header({ ctx, step, dragWindow, busy }: {
 }) {
   return <header className="fr-header" onMouseDown={dragWindow}>
     <div className="fr-identity">
-      <h1><Logo size={24}/>首次接入</h1>
+      <h1><Logo size={24} mood={busy ? "observing" : "idle"}/>首次接入</h1>
       <AccountEntry ctx={ctx} />
     </div>
     <ol aria-label="配置进度">{steps.map((s, i) =>
@@ -145,6 +150,7 @@ export function FirstRun({ ctx, dragWindow }: { ctx: Ctx; dragWindow: React.Mous
     else if (account && independent === false) setStage("login");
   }, [stage, account, connected, independent]);
   // undefined resumes an existing setup, null explicitly requests a different phone.
+  const [connecting,connect]=useState(ctx.nav.tab==="connect" || (ctx.phones.length>0&&!ctx.nav.tab));
   const [selected, select] = useState<string | null>();
   const id = selected === undefined ? ctx.phones[0]?.id : selected;
   const phone = ctx.phones.find(p => p.id === id);
@@ -155,9 +161,11 @@ export function FirstRun({ ctx, dragWindow }: { ctx: Ctx; dragWindow: React.Mous
         : <AccountSheet ctx={ctx} welcome initial={localStorage.getItem("loop-has-account") ? "login" : "register"} onClose={() => setStage("devices")} />}
     </div>;
   }
+  if(!connecting)return <GettingStarted key={account?.username} ctx={ctx} dragWindow={dragWindow} connect={()=>connect(true)}/>;
   return <div className="first-workspace">
     {phone ? <Login key={phone.id} ctx={ctx} phone={phone} change={() => select(null)} dragWindow={dragWindow}/> : <>
-      <Header ctx={ctx} step={1} dragWindow={dragWindow}/>
+      <div><Header ctx={ctx} step={1} dragWindow={dragWindow}/>
+        <button className="plain" onClick={()=>connect(false)}>← 返回选择目标</button></div>
       {selected ? <div role="status">正在刷新手机列表… <button className="btn sm" onClick={ctx.refresh}>重试</button>
         <button className="btn sm gh" onClick={() => select(null)}>返回选择设备</button></div>
         : <div className="fr-grid"><Connect ctx={ctx} select={select}/></div>}

@@ -8,46 +8,6 @@ const labels = {queued:"排队中",running:"执行中",held:"你在接管",pause
 export const liveWork = (w:WebWork) => !["done","stopped","failed"].includes(w.state);
 type Step = { at:number; label:string; detail:string };
 
-export function ResearchForm({ctx}:{ctx:Ctx}){
-  const [goal,setGoal]=useState("");
-  const [sources,setSources]=useState("");
-  const [overseas,proxy]=useState(false);
-  const [busy,pending]=useState(false);
-  const [error,fail]=useState("");
-  const entries=[...new Set(sources.trim().split(/\s+/).filter(Boolean))];
-  const items=ctx.browser.data?.work?.filter(w=>w.platform==="web")??[];
-  const ready=entries.length>0 && entries.length<=8 && goal.trim() && (!overseas||ctx.browser.data?.proxy);
-  async function start(){
-    if(!ready||busy)return;
-    pending(true);fail("");
-    try{
-      await browser({op:"research",urls:entries,goal,overseas});
-      setSources("");setGoal("");ctx.refresh();
-    }catch(e){fail(String(e))}
-    finally{pending(false)}
-  }
-  return <div className="ww-research">
-    <details className="ww-form">
-      <summary>研究公开网页</summary>
-      <fieldset disabled={busy}>
-        <textarea rows={2} aria-label="研究目标" placeholder="例如，逐页整理选题、发布时间和可见互动数据" value={goal} onChange={e=>setGoal(e.target.value)} maxLength={1200}/>
-        <textarea rows={3} aria-label="公开网址" placeholder="每行一个公开 HTTPS 地址，最多 8 页" value={sources} onChange={e=>setSources(e.target.value)}/>
-        <small>每页独立研究，不使用账号登录状态。请勿粘贴私人链接。可见内容会发给当前模型，完成或停止后关闭临时页面。</small>
-        <div className="ww-controls">
-          <select aria-label="研究网络" value={overseas?"global":"cn"} onChange={e=>proxy(e.target.value==="global")}>
-            <option value="cn">国内直连</option><option value="global">海外代理</option>
-          </select>
-          <button className="btn pri sm" type="button" disabled={!ready||busy} onClick={start}>{busy?"正在检查网址…":"开始研究 · "+entries.length+" 页"}</button>
-          {entries.length>8&&<span role="alert">请分批研究，每次最多 8 页</span>}
-          {overseas&&!ctx.browser.data?.proxy&&<span role="alert">请先在网络设置中配置海外代理</span>}
-        </div>
-      </fieldset>
-      {error&&<p role="alert">{error}</p>}
-    </details>
-    <WebTasks ctx={ctx} items={items.filter((w,i)=>liveWork(w)||i<3)}/>
-  </div>
-}
-
 function Timeline({item}:{item:Pick<WebWork,"id"|"revision"|"stepCount">}) {
   const [steps,setSteps]=useState<Step[]>();
   const [cursor,seek]=useState(0);

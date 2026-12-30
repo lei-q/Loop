@@ -489,6 +489,30 @@ async fn desktop_browser_workflow() -> Result<()> {
             );
             execute(&state, Action::Check { id: id.clone() }, &creator).await?;
             assert_eq!(call(Action::List).await?["bindings"][0]["health"], "online");
+            // Simulate a saved numeric ID predating a public account rename.
+            store.conn().execute(
+                "UPDATE browser_binding SET identity='123456789' WHERE id=?1", [&id],
+            )?;
+            let review = call(watch()).await?;
+            assert_eq!(review["status"], "mismatch");
+            assert_eq!(review["identity"], identity);
+            let correct = |value: &str| Action::CorrectXhsIdentity {
+                id: id.clone(),
+                previous: "123456789".into(),
+                identity: value.into(),
+            };
+            assert!(execute(&state, correct("wrong"), &creator).await.is_err());
+            assert!(execute(&state, correct(identity), &stale).await.is_err());
+            let pending = call(Action::List).await?;
+            assert_eq!(pending["bindings"][0]["identity"], "123456789");
+            assert_eq!(pending["bindings"][0]["health"], "mismatch");
+            execute(&state, correct(identity), &creator).await?;
+            assert_eq!(call(watch()).await?["status"], "online");
+            let corrected = call(Action::List).await?;
+            assert_eq!(corrected["bindings"][0]["identity"], identity);
+            assert_eq!(corrected["bindings"][0]["samples"][0]["metrics"]["粉丝"], "3,210");
+            assert_eq!(corrected["bindings"][0]["intervalMin"], 60);
+            assert!(corrected["bindings"][0]["alert"].is_null());
             call(Action::Schedule { id, minutes: 0 }).await?;
         }
         call(Action::Unbind {

@@ -22,6 +22,7 @@ export function LoginPanel({ctx,site,binding,initial,enabled,run,profile,onSaved
   const identity=result.status==="online"?result.identity??"":"";
   const weibo=platform==="weibo";
   const xhs=platform==="xhs";
+  const candidate=xhs&&binding?.standalone&&result.status==="mismatch"?result.identity:"";
   const bili=platform==="bilibili";
   const channels=platform==="channels";
   const label=weibo?"微博 UID":xhs?"小红书账号":bili?"B站 UID":channels?"视频号 ID":name+"账号";
@@ -42,7 +43,7 @@ export function LoginPanel({ctx,site,binding,initial,enabled,run,profile,onSaved
         const v=await browser<Detection>({op:"watch",platform,profile});
         if(!live)return;
         setResult(v);
-        if(["online","closed","network","needsSpace","challenge"].includes(v.status))return;
+        if(["online","mismatch","closed","network","needsSpace","challenge"].includes(v.status))return;
         if(Date.now()<end)timer=window.setTimeout(poll,2200);
         else setResult({status:"timeout"});
       }catch(e){if(live)setResult({status:"error",identity:String(e)})}
@@ -95,12 +96,24 @@ export function LoginPanel({ctx,site,binding,initial,enabled,run,profile,onSaved
         </option>)}
       </select>
     </label>}
-    <div className="web-readout" role="status" data-ready={!!identity}>
+    {candidate&&binding?<div className="web-readout" role="status">
+      <div>已保存的小红书号　{binding.identity}</div>
+      <strong>官网当前小红书号　{candidate}</strong>
+      {result.displayName&&<div>官网昵称　{result.displayName}</div>}
+      <p>确认是同一账号后再更新，已有采集记录和检查设置会保留。若是另一个账号，请从「登录账号」选择「添加其他账号」。</p>
+    </div>:<div className="web-readout" role="status" data-ready={!!identity}>
       <strong>{!enabled?"请安装 Chrome 或 Edge":identity?"已识别"+(result.displayName?" · "+result.displayName:"")+" · "+label+" "+identity:hints[result.status]??"请核对官网登录账号"}</strong>
       <p>{identity?binding?"已与保存的身份核对。":picked?"请核对网页身份与所选手机账号一致，再确认关联。":"确认添加后，账号会出现在「账号」和「浏览器」中。":help}</p>
-    </div>
+    </div>}
+    {candidate&&binding&&<button className="btn pri" disabled={!enabled} onClick={()=>run(async()=>{
+      try{
+        await browser({op:"correctXhsIdentity",id:binding.id,previous:binding.identity,identity:candidate});
+        onSaved();
+        return "小红书号已更新为 "+candidate+"，登录已核验";
+      }catch(e){refresh();throw e}
+    })}>确认是同一账号，更新小红书号</button>}
     <div className="web-actions">
-      {!identity&&<button className="btn pri" disabled={!enabled||result.status==="loading"} onClick={()=>run(async()=>{await browser({op:"open",platform,profile});refresh()})}>
+      {!identity&&<button className={candidate?"btn":"btn pri"} disabled={!enabled||result.status==="loading"} onClick={()=>run(async()=>{await browser({op:"open",platform,profile});refresh()})}>
         {result.status==="closed"?"打开"+name+"登录":"切回"+name+"官网"}
       </button>}
       <button className="btn" disabled={!enabled} onClick={refresh}>重新识别账号</button>

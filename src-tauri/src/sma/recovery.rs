@@ -106,6 +106,15 @@ fn retry_args(store: &Store, task: &PhoneTask) -> Result<Value> {
     Ok(serde_json::to_value(r)?)
 }
 
+pub(super) fn link_retry(request: &mut Value, previous: &PhoneTask) {
+    let lineage = previous.brief.as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|brief| brief["recoveryOf"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| previous.id.clone());
+    request["recoveryFrom"] = json!(previous.id);
+    request["recoveryOf"] = json!(lineage);
+}
+
 pub fn retry(host: &PhoneHost, task: &PhoneTask, standalone: bool) -> Result<Value> {
     let args = retry_args(&host.store, task)?;
     propose_inner(host, &args, Some(&task.id), standalone)
@@ -252,17 +261,21 @@ mod tests {
         let a = s.add_platform_account("P1", "cn", "甲", "xhs")?;
         let t = chat::select_topic(&s, "", "测试", Some(&a), None)?;
         let job = json!({"script":Script::Metrics,"_thread":t,"account":a,"phone":"P1","allow":[],"params":{"analyze_n_posts":7}});
-        let make = || {
+        let make = |previous: Option<&PhoneTask>| {
+            let mut request = json!({"job":job,"handle":"甲","serial":"P1"});
+            if let Some(task) = previous {
+                link_retry(&mut request, task);
+            }
             phone_task::propose_sma(
                 &s,
                 &t,
                 "P1",
                 Script::Metrics.app(),
                 "指标",
-                &json!({"job":job,"handle":"甲","serial":"P1"}),
+                &request,
             )
         };
-        let id = make()?;
+        let id = make(None)?;
         let mid = chat::add_message(&s, &t, "loop", "核对", &Value::Null)?;
         phone_task::attach_message(&s, &id, &mid)?;
         assert!(retry_args(&s, &phone_task::get(&s, &id)?).is_err());
@@ -300,7 +313,7 @@ mod tests {
         );
         let reply = resume(&s, &t, &req, |task| {
             assert_eq!(retry_args(&s, task)?, job);
-            make()?;
+            make(Some(task))?;
             Ok(json!({"ok":true}))
         })?
         .unwrap();

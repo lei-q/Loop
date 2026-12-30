@@ -1,17 +1,14 @@
 /* UI_SPEC §18. The host supplies the same layout to independently loaded spaces. */
 .space-layout {
   container: workspace / inline-size;
-  max-width: 1640px;
-  margin-inline: auto;
 }
 .loop .space-header {
   display: flex;
+  max-width:var(--workspace-overview);
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-5);
-  margin-inline: var(--space-inset);
   padding-block: var(--space-head-pad);
-  border-bottom: 1px solid var(--line);
   min-width: 0;
   flex: none;
   text-align: left;
@@ -93,6 +90,9 @@
 }
 @container workspace (max-width: 620px) {
   .loop .space-header { gap:var(--space-1) var(--space-4); }
+}
+@container workspace (max-width: 520px) {
+  .loop .ops-space .space-heading { min-height:var(--control-height-nav); align-content:center; }
   .loop .ops-space .space-nav { order:1; flex-basis:100%; }
   .loop .ops-space .space-heading { margin-inline-end:auto; }
 }

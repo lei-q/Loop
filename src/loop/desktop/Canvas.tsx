@@ -9,7 +9,7 @@ import { select, setDraft } from "../pages/chatStore";
 import { deliver } from "../ui/Files";
 import { changeDraft } from "../ui/fileDraft";
 import { Icon } from "../ui/icons";
-import { Logo } from "../ui/Logo";
+import { Logo, type LogoMood } from "../ui/Logo";
 import { useActivity } from "./activity";
 import { useDeskChat } from "./chat";
 import { resetEvent, WindowHost } from "./bridge";
@@ -41,6 +41,7 @@ async function restoreMain() {
 
 type Props = {
   ctx: Ctx;
+  mood?: LogoMood;
   approval?: Approval;
   stale: boolean;
   onActive: (active: boolean) => void;
@@ -49,7 +50,7 @@ type Props = {
   closePhone: () => void;
 };
 
-export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, closePhone }: Props) {
+export function Canvas({ ctx, mood, approval, stale, onActive, phone, openPhone, closePhone }: Props) {
   const [mode, setMode] = useState<Mode>("workbench");
   const [tab, setTab] = useState<Widget>("chat");
   const [panels, setPanels] = useState<Widget[]>([]);
@@ -505,7 +506,7 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
           title="桌面画布 · 切换形态和窗口"
           onClick={() => setMenu(!menu)}
         >
-          <Logo size={20} />
+          <Logo size={20} mood={mood} />
           Loop <Icon name="chevronDown" size={13} />
         </button>
         {menu && (

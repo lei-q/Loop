@@ -420,7 +420,7 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
   const shown = (apps ?? []).filter((a) => !q || a.package.includes(q.toLowerCase()) || a.name.includes(q));
   const missing = info && p.region === "cn" && !info.apps.some((a) => a.package === "com.xingin.xhs");
   return (
-    <div style={{ display: "grid", gap: 12 }}>
+    <div className="device-apps">
       <div className="lockn">建议在应用商店里关掉这些 App 的自动更新。流程按验证过的版本做，App 改版后先在这里看还在不在范围内，再决定更新。</div>
       {!info ? <InfoState err={err} reload={reload} /> : (
         <div className="pnl" style={{ padding: "6px 14px" }}>

@@ -1,6 +1,8 @@
-.journey-frame{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+/* UI_SPEC §24. One shared edge for the return path, page header and first panel. */
+.journey-frame{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;padding-inline:var(--workspace-gutter)}
 .journey-frame>.main{flex:1}
-.return-line,.scope-note{display:flex;align-items:center;gap:10px;min-height:36px;padding:4px 20px;color:var(--fg2);border-bottom:1px solid var(--line);font-size:13px}
+.journey-frame .main>.page,.manager-body>.page{padding-inline:0}
+.return-line,.scope-note{display:flex;align-items:center;gap:10px;min-height:36px;padding-block:var(--space-1);color:var(--fg2);font-size:var(--text-control)}
 .return-line button,.scope-note button{display:flex;align-items:center;gap:6px;color:var(--fg2)}
 .return-line button:hover,.scope-note button:hover{color:var(--orange)}
 .loop .management:has(>.scope-note){grid-template-rows:auto auto minmax(0,1fr)}

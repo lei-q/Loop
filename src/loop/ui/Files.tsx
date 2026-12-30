@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke, listen } from "../transport";
+import { exchangeComplete } from "../sounds/useSounds";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -570,6 +571,10 @@ export function FileBridge({ ctx }: { ctx: Ctx }) {
         if (Array.isArray(next)) {
           const signature = JSON.stringify(next);
           if (signature !== previous) {
+            if (previous) {
+              const complete = new Set(jobs.filter(j => j.status === "done").map(j => j.id));
+              for (const job of next) if (job.status === "done" && !complete.has(job.id)) exchangeComplete(job);
+            }
             previous = signature;
             for(const job of next){
               const key="paired:"+job.id,at=Date.now(),last=speed.get(key);

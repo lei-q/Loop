@@ -8,6 +8,7 @@ use rusqlite::OptionalExtension;
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -389,7 +390,44 @@ pub fn asks(store: &Store) -> Result<Vec<AskView>> {
         }
         Ok(ask)
     })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let rows = rows.collect::<Result<Vec<_>, _>>()?;
+    let mut seen_identity = HashSet::new();
+    Ok(rows.into_iter().filter(|ask| {
+        let identity = ask.payload.get("issue").and_then(Value::as_str) == Some("identity_mismatch")
+            || ask.body.contains("身份不符")
+            || ask.body.contains("身份不一致")
+            || ask.body.contains("不一致");
+        if !identity { return true; }
+        let key = format!("{:?}|{:?}|{}", ask.account_id, ask.phone_id, ask.kind);
+        seen_identity.insert(key)
+    }).collect())
+}
+
+/// Bookmarks, not approvals. Only IDs of still-open rows are returned.
+pub fn desktop_bookmarks(store: &Store, change: Option<(&str, bool)>) -> Result<Vec<String>> {
+    let c = store.conn();
+    let sql = "SELECT value FROM setting WHERE key='today.desktop.v1'";
+    let mut ids: Vec<String> = c.query_row(sql, [], |r| r.get::<_, String>(0))
+        .optional()?.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+    if ids.is_empty() && change.is_none() { return Ok(ids); }
+    let mut open = c.prepare(
+        "SELECT EXISTS(SELECT 1 FROM ask WHERE id=?1 AND status='open'
+         UNION ALL SELECT 1 FROM draft WHERE id=?1 AND status='pending')"
+    )?;
+    let mut active = Vec::new();
+    for id in ids.drain(..) {
+        if open.query_row([&id], |r| r.get::<_, bool>(0))? { active.push(id); }
+    }
+    if let Some((id, mark)) = change {
+        active.retain(|key| key != id);
+        if mark {
+            anyhow::ensure!(open.query_row([id], |r| r.get::<_, bool>(0))?, "这项工作已处理或移除");
+            active.insert(0, id.to_owned());
+        }
+        c.execute("INSERT OR REPLACE INTO setting(key,value) VALUES ('today.desktop.v1',?1)",
+            [serde_json::to_string(&active)?])?;
+    }
+    Ok(active)
 }
 
 pub fn drafts(store: &Store) -> Result<Vec<DraftView>> {
@@ -550,6 +588,20 @@ pub fn close_ask(store: &Store, ask_id: &str, done: bool) -> Result<()> {
             "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE id=?1 AND status='open'",
             params![ask_id, now_ms()],
         )?;
+        // Older builds could leave more than one identity warning open for the
+        // same account. Dismissing the visible warning dismisses its duplicates too.
+        store.conn().execute(
+            "UPDATE ask SET status='dismissed', resolved_at=?3
+             WHERE status='open' AND id<>?1 AND account_id=(SELECT account_id FROM ask WHERE id=?1)
+             AND phone_id=(SELECT phone_id FROM ask WHERE id=?1)
+             AND kind=(SELECT kind FROM ask WHERE id=?1)
+             AND (json_extract(payload,'$.issue')='identity_mismatch' OR body LIKE '%身份不符%' OR body LIKE '%身份不一致%' OR body LIKE '%不一致%')
+             AND (json_extract((SELECT payload FROM ask WHERE id=?1),'$.issue')='identity_mismatch'
+                  OR (SELECT body FROM ask WHERE id=?1) LIKE '%身份不符%'
+                  OR (SELECT body FROM ask WHERE id=?1) LIKE '%身份不一致%'
+                  OR (SELECT body FROM ask WHERE id=?1) LIKE '%不一致%')",
+            params![ask_id, now_ms(), now_ms()],
+        )?;
         Ok(())
     }
 }
@@ -655,6 +707,36 @@ pub fn set_phone_quality(store: &Store, phone_id: &str, quality: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_bookmarks_never_resolve_or_revive_work() {
+        let s = Store::memory().unwrap();
+        s.conn().execute("INSERT INTO ask(id,kind,title) VALUES('a','confirm','核实')", []).unwrap();
+        assert!(desktop_bookmarks(&s, Some(("missing", true))).is_err());
+        desktop_bookmarks(&s, Some(("a", true))).unwrap();
+        assert_eq!(desktop_bookmarks(&s, Some(("a", true))).unwrap(), ["a"]);
+        assert!(desktop_bookmarks(&s, Some(("a", false))).unwrap().is_empty());
+        assert_eq!(asks(&s).unwrap().len(), 1);
+        desktop_bookmarks(&s, Some(("a", true))).unwrap();
+        close_ask(&s, "a", false).unwrap();
+        assert!(desktop_bookmarks(&s, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn identity_warnings_are_collapsed_and_dismissed_together() {
+        let s = Store::memory().unwrap();
+        s.conn().execute_batch(
+            "INSERT INTO persona(id,name) VALUES ('p','人设');
+             INSERT INTO phone(id,name,region,endpoint,persona_id) VALUES ('ph','手机','cn','adb:x','p');
+             INSERT INTO account(id,phone_id,persona_id,platform,handle) VALUES ('a','ph','p','kuaishou','Leo');
+             INSERT INTO ask(id,kind,account_id,phone_id,title,body,payload) VALUES
+               ('one','verify','a','ph','请核对快手页面','当前账号为「鲸的自动化工具」，与参数账号「Leo」不符，属于身份不符。','{}'),
+               ('two','verify','a','ph','请核对快手页面','当前账号为「鲸的自动化工具」，与参数账号「Leo」不一致。','{}');"
+        ).unwrap();
+        assert_eq!(asks(&s).unwrap().len(), 1);
+        close_ask(&s, "one", false).unwrap();
+        assert!(asks(&s).unwrap().is_empty());
+    }
 
     #[test]
     fn views_read_from_the_store() {

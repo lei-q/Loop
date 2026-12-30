@@ -1,0 +1,73 @@
+/* Keep the action strip scrollable independently of the three window buttons. */
+.window-controls {
+  position:fixed; top:0; right:0; z-index:320;
+  display:flex; justify-content:flex-end; height:var(--titlebar-height);
+}
+.window-controls.standalone { left:0; }
+.window-controls.inline { position:static; flex:none; align-self:flex-start; }
+/* The OS can scale text independently of the native child's logical height. */
+.loop.login-window { display:block; overflow:hidden; }
+.login-window-bar .window-controls { height:100%; }
+.login-window-bar {
+  display:flex; align-items:center; justify-content:space-between; padding-left:var(--space-4);
+  height:100%; background:var(--bg); font-weight:600;
+}
+/* A reader is itself a modal dialog. Its controls must be in that same top layer. */
+.loop.reader-window { display:block; }
+.reader-window .ideas { padding:0; height:100%; }
+.reader-window .reader-state p {
+  margin:var(--space-6) var(--space-5); overflow-wrap:anywhere; color:var(--fg2);
+}
+.reader-window .reader-state .btn { margin-left:var(--space-3); }
+.reader-window .ideas .reading-links.reader-bar {
+  --caption-space:calc(var(--window-controls-width) + var(--space-2));
+  position:relative; min-height:var(--titlebar-height); padding:0 var(--caption-space) 0 var(--space-5);
+  gap:0 var(--space-1); background:inherit; border:0; box-shadow:none; cursor:default;
+}
+.reader-window .reader-bar .window-controls { position:absolute; }
+.reader-window .ideas .reading-links.native-lights { --caption-space:var(--space-3); padding-left:80px; }
+.reader-window .reader-bar .reading-brand {
+  display:block; min-width:64px; flex:1; max-width:none; font-size:var(--text-control);
+  line-height:var(--titlebar-height);
+}
+.reader-window .reader-bar .reading-select { max-width:min(120px,18vw); }
+.reader-window .reader-bar .reader-actions {
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-1); min-height:36px;
+}
+.reader-window .reader-bar .reader-actions .btn { padding-inline:var(--space-2); }
+.reader-window .native-reader .reading-text { border-top:0; }
+.reader-window .native-reader .reading-notes { grid-row:2; top:0; max-height:100%; }
+@media (max-width:620px) {
+  .reader-window .reader-bar .reader-actions {
+    flex:1 0 100%; margin-right:calc(-1 * var(--caption-space)); min-height:0;
+    padding:0 var(--space-2) var(--space-2) 0;
+  }
+}
+@media (max-width:560px) {
+  .reader-window .reader-bar .reading-select { max-width:72px; }
+  .reader-window .reader-bar .seg button { padding-inline:var(--space-1); }
+}
+.window-controls > button {
+  display:grid; place-items:center; width:var(--window-button-width); height:100%;
+  padding:0; border:0; border-radius:0; background:transparent; color:var(--fg2);
+  cursor:default;
+}
+.window-controls > button:hover { background:var(--panel2); color:var(--fg); }
+.window-controls > button:active { background:var(--panel3); }
+.window-controls > .window-close:hover { background:var(--window-close-bg); color:var(--window-close-fg); }
+.window-controls > button:focus-visible { outline:2px solid currentColor; outline-offset:-3px; }
+
+.window-controls ~ .tb .tb-tools {
+  margin-right:var(--window-controls-width); padding-right:var(--space-3); min-width:0;
+}
+.window-controls ~ .setup { padding-top:max(var(--titlebar-height), 5vh); }
+.app:has(> .window-controls) { padding-top:var(--titlebar-height); }
+
+@media (max-width:1400px) {
+  .window-controls ~ .tb .tb-tools { --titlebar-padding:var(--space-2); gap:var(--space-1); }
+  .window-controls ~ .tb .tb-tools:has(> :nth-child(4)) .loop-account-entry span { max-width:5em; }
+}
+@media (max-width:1160px) {
+  .window-controls ~ .tb .tb-label { display:none; }
+  .window-controls ~ .tb .tb-tools { --titlebar-padding:6px; padding-right:var(--space-1); }
+}

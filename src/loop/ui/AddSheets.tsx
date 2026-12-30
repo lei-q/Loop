@@ -217,7 +217,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: 
     {error && <div role="alert">{error}</div>}
     {kind !== "cloud" && !showPairing && (!simple || help) && <div className="connect-tools">
       <button className="plain" aria-expanded={help} onClick={() => setHelp(!help)}>
-        {help ? "收起指引" : auto && !devs.length && !scanError ? "如何打开 USB 调试？" : "连接遇到问题？"}</button>
+        {help ? "收起指引" : compact ? "检测连接问题" : auto && !devs.length && !scanError ? "如何打开 USB 调试？" : "连接遇到问题？"}</button>
       {auto && <button className="plain" onClick={scan}><Icon name="refresh" size={14}/>重新查找</button>}
     </div>}
     {!compact && guide}

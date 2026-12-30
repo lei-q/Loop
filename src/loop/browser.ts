@@ -19,7 +19,6 @@ export type WebControl = "view"|"pause"|"hold"|"resume"|"stop";
 export type BrowserState = { work?:WebWork[]; publishRoutes?:Record<string,{channel:"phone"|"browser"|null;reason:string;binding:string|null}>; running?:{global:boolean;cn:boolean}; installed:boolean; sites:Site[]; bindings:Binding[]; jobs:BrowserJob[]; results:BrowserResult[]; proxy:string };
 type Action =
   | {op:"list"|"testProxy"|"alerts"}
-  | {op:"research";goal:string;urls:string[];overseas:boolean}
   | {op:"workStart";request:{account:string;goal:string;purpose:"overview"|"analytics"|"research";channel:"browser"}}
   | {op:"workSteps";id:string}
   | {op:"workControl";id:string;revision:number;control:WebControl}
@@ -34,6 +33,7 @@ type Action =
   | {op:"add";profile:number;platform:string;identity:string;handle:string}
   | {op:"bind";profile:number;account:string;platform:string;identity:string}
   | {op:"associate";id:string;account:string}
+  | {op:"correctXhsIdentity";id:string;previous:string;identity:string}
   | {op:"separate";id:string;handle:string}
   | {op:"unbind"|"analytics"|"read";id:string}
   | {op:"save";id:string;scope:string;metrics:Record<string,string>}

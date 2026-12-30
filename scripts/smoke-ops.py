@@ -144,7 +144,7 @@ def run(page, url):
     click("保存微调", bc)
 
     def preflight():
-        click("检查并发布 · 2", bc)
+        click("核对发布 · 2", bc)
         expect(bc.locator(".bc-check-row")).to_have_count(2)
         copies = page.evaluate("window.checkedCopies.splice(0)")
         click("返回修改", bc)
@@ -158,6 +158,9 @@ def run(page, url):
     assert original["title"] == "测试同一原稿" and original["id"]
     assert preflight()[0]["distribution"] == original
     bc.get_by_label("原稿正文", exact=True).fill("新一版原稿")
+    click("核对版本 · 1", bc)
+    expect(bc.locator(".bc-diff")).to_contain_text("新一版原稿")
+    click("保留独立版本",bc)
     assert preflight()[0]["distribution"]["id"] != original["id"]
     assert not errors, errors
     print("Operations charts, layout, consent, settings and navigation passed.")

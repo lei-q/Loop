@@ -12,6 +12,9 @@ const sites: Record<string, [label: string, platform?: string]> = {
   "youtu.be": ["YouTube", "youtube"],
   "xiaohongshu.com": ["小红书", "xhs"],
   "xhslink.com": ["小红书", "xhs"],
+  "iesdouyin.com": ["抖音", "douyin"],
+  "rednote.com": ["小红书", "xhs"],
+  "bilibili.tv": ["哔哩哔哩", "bilibili"],
   "douyin.com": ["抖音", "douyin"],
   "instagram.com": ["Instagram", "instagram"],
   "bilibili.com": ["哔哩哔哩", "bilibili"],
@@ -40,7 +43,9 @@ export function sourceInfo(item: Idea): [label: string, platform?: string] {
   if (!item.links.length) return ["随手记"];
   let host: string;
   try {
-    host = new URL(item.links[0]).hostname.replace(/^www\./, "");
+    const url = new URL(item.links[0]);
+    if (url.hostname === "weixin.qq.com" && url.pathname.startsWith("/sph/")) return ["视频号", "channels"];
+    host = url.hostname.replace(/^www\./, "");
   } catch {
     return ["网页"];
   }

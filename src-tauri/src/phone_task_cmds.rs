@@ -69,6 +69,9 @@ pub async fn loop_publish_post(
 }
 
 fn start_posts(state:&AppState,post:&loop_core::social::Post,jobs:Vec<loop_core::social::Receipt>)-> Vec<loop_core::social::Receipt> {
+    for job in &jobs {
+        refresh(&state.engine.bus, &state.engine.store, &job.task_id);
+    }
     if post.browser_binding.is_some() {
         state.engine.bus.emit("changed", ());
         return jobs;

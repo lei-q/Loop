@@ -35,3 +35,9 @@ javac -encoding UTF-8 --release 8 -cp "$ANDROID_JAR" -d "$TMP" "$ROOT/crates/loo
 "$D8" --min-api 24 --lib "$ANDROID_JAR" --output "$TMP" "$TMP/Album.class"
 (cd "$TMP" && touch -t 202001010000 classes.dex && zip -q -X -9 loop-album.jar classes.dex)
 cp "$TMP/loop-album.jar" "$ROOT/crates/loop-device/assets/"
+
+# Independent orientation listener for the optional recording camera.
+javac -encoding UTF-8 --release 8 -cp "$ANDROID_JAR" -d "$TMP" "$ROOT/crates/loop-device/reader/CameraAngle.java"
+"$D8" --min-api 31 --lib "$ANDROID_JAR" --output "$TMP" "$TMP/CameraAngle.class"
+(cd "$TMP" && touch -t 202001010000 classes.dex && zip -q -X -9 loop-angle.jar classes.dex)
+cp "$TMP/loop-angle.jar" "$ROOT/crates/loop-device/assets/"

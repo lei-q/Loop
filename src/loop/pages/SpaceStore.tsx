@@ -37,6 +37,10 @@ export function SpaceStore({ ctx, resume, installed, catalog, onChange, onClose 
   const list = catalog.filter(s => !resume?.id || s.id === resume.id);
   const change = async (s: SpaceDef, on: boolean) => {
     if (busy) return;
+    if (!on && s.id === "recording" && document.querySelector(".main [data-recording-busy]")) {
+      fail("请先暂停录制或完成当前操作，再移除录制空间。");
+      return;
+    }
     wait(s.id);
     fail("");
     try {

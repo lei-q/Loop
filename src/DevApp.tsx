@@ -5,6 +5,7 @@ import { BatchPanel } from "./components/BatchPanel";
 import { DeviceEditor } from "./components/DeviceEditor";
 import { ObservePanel } from "./components/ObservePanel";
 import "./DevApp.css";
+import { WindowControls } from "./loop/ui/WindowControls";
 
 const QUALITY = {
   grid: { maxSize: 480, bitRate: 800_000, maxFps: 15, label: "流畅（群控墙）" },
@@ -117,6 +118,7 @@ export default function DevApp() {
 
   return (
     <div className="app">
+      <WindowControls standalone />
       <aside className="sidebar">
         <div className="brand">Echo Hand <button style={{ marginLeft: 8, fontSize: 11 }} onClick={() => { localStorage.removeItem("loop-dev"); location.reload(); }}>回到 Loop</button></div>
         <div className="connect">

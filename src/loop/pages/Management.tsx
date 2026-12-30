@@ -147,10 +147,7 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
     {view==="phones" && (phoneMatches.length ? <Phones ctx={ctx} accountId={searching?undefined:nav.accountId} id={currentPhone?.id} tab={nav.tab} tick={tick} visible={phoneMatches.map(p=>p.id)} connection={phoneState}/> : <p className="page dim">{ctx.phones.length ? "没有匹配的手机" : "添加手机后，可在这里查看连接状态和任务。"}</p>)}
     {view==="apps" && <div className="page app-view">
       {choices.length ? <AppBindings sites={web?.sites??[]} browserRows={browserRows.filter(b=>!app||b.platform===app)} ctx={ctx} choices={choices} active={app} visible={members} nameOf={nameOf}
-        phoneState={phoneState} select={id=>ctx.go({page:"apps",id})}/> :
-        <p className="dim">{!ctx.phones.length ? "添加手机后，即可检查 App 版本和安装状态。" :
-          ctx.phones.some(p=>!devices[p.id]) ? "正在读取安装状态…" :
-          ctx.phones.some(p=>devices[p.id]?.error) ? "部分手机无法读取安装状态，请检查连接后刷新。" : "暂无匹配的社媒应用"}</p>}
+        phoneState={phoneState} select={id=>ctx.go({page:"apps",id})}>
       {app && <>
         <h2 className="app-summary"><AppIcon id={app} name={nameOf(app)} size={28}/> {nameOf(app)}</h2>
         <BrowserAccount ctx={ctx} web={web} platform={app}/>
@@ -178,6 +175,10 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
           </div>;
         })}
       </>}
+      </AppBindings> :
+        <p className="dim">{!ctx.phones.length ? "添加手机后，即可检查 App 版本和安装状态。" :
+          ctx.phones.some(p=>!devices[p.id]) ? "正在读取安装状态…" :
+          ctx.phones.some(p=>devices[p.id]?.error) ? "部分手机无法读取安装状态，请检查连接后刷新。" : "暂无匹配的社媒应用"}</p>}
     </div>}
     </>}
     </div>

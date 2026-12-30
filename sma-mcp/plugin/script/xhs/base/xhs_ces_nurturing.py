@@ -362,14 +362,13 @@ class XHSNurturing(NurturingBase):
                 locators=[
                     (AppiumBy.XPATH, '//android.widget.Button[@content-desc="搜索"]'),
                     (AppiumBy.XPATH, '//android.widget.ImageView[@content-desc="搜索"]'),
-                    (AppiumBy.XPATH,
-                     '(//android.view.ViewGroup[@resource-id="com.xingin.xhs:id/0_resource_name_obfuscated"])[2]/android.widget.TextView[@resource-id="com.xingin.xhs:id/0_resource_name_obfuscated"]'),
+                    (AppiumBy.XPATH, '//*[@content-desc="搜索" or (@text="搜索" and @clickable="true")]'),
                 ],
                 timeout=5,
                 intent=("点击搜索", "Click search"),
-                # critical=True,
             ).element
-
+            if not search_btn:
+                raise RuntimeError("xhs search entry missing")
             search_btn.click()
             self.driver.random_wait(2)
 
@@ -380,10 +379,9 @@ class XHSNurturing(NurturingBase):
                 ],
                 timeout=5,
                 intent=("输入搜索词", "Input search keyword"),
-                critical=True,
             ).element
             if not search_edit:
-                return
+                raise RuntimeError("xhs search input missing")
 
             search_edit.send_keys(search_word)
             self.driver.random_wait(2, 3)
@@ -391,18 +389,20 @@ class XHSNurturing(NurturingBase):
             # 点击搜索确认
             confirm_btn = self.driver.find_element(
                 locators=[
-                    (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().text("搜索")'),
+                    (AppiumBy.XPATH, '//*[not(self::android.widget.EditText) and (@text="搜索" or @content-desc="搜索") and @clickable="true"]'),
+                    (AppiumBy.XPATH, '//android.widget.Button[@text="搜索" or @content-desc="搜索"]'),
                 ],
                 timeout=5,
                 intent=("点击搜索确认", "Click search confirm"),
             ).element
-            if confirm_btn:
-                confirm_btn.click()
-                self.driver.random_wait(3, 6)
-                logger.info("完成搜索: {}", "Search completed: {}", search_word)
-                self.driver.record(("搜索关键词", "searching keywords"),
-                                   subject=search_word,
-                                   result=("已提交", "Search submitted"))
+            if not confirm_btn:
+                raise RuntimeError("xhs search submit missing")
+            confirm_btn.click()
+            self.driver.random_wait(3, 6)
+            logger.info("完成搜索: {}", "Search completed: {}", search_word)
+            self.driver.record(("搜索关键词", "searching keywords"),
+                               subject=search_word,
+                               result=("已提交", "Search submitted"))
 
             video_tab = self.driver.find_element(
                 locators=[
@@ -527,6 +527,8 @@ class XHSNurturing(NurturingBase):
                     intent=("点击关注 tab", "Click follow tab"),
                     critical=True,
                 ).element
+                if not follow_tab:
+                    raise RuntimeError("xhs follow tab missing")
                 follow_tab.click()
                 self.driver.random_wait(1, 5)
                 logger.info("已进入关注页", "Entered follow page")

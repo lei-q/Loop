@@ -32,9 +32,6 @@ export async function copyFromPhone(ctx: Pick<Ctx, "toast">, serial: string) {
 /** The paste / copy modifier as this computer calls it (⌘ on a Mac, Ctrl elsewhere). */
 export const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl ";
 
-/** What to tell someone who has just taken a phone over: how to tap, type and paste. */
-export const TAKEOVER_HINT = `你在接管：直接在画面上点和滑，右键返回；电脑键盘可以直接打字，中文请用 ${MOD}V 粘贴（或点「粘贴」），${MOD}C 把手机上选中的字复制回电脑。`;
-
 /**
  * While the user has taken over a phone: ⌘V / Ctrl V pastes the computer's clipboard into it,
  * ⌘C / Ctrl C copies the phone's selection to the computer. Ignored while typing in a field.

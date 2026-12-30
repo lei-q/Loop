@@ -16,6 +16,7 @@ fn e(err: anyhow::Error) -> String {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodayView {
+    desktop_bookmarks: Vec<String>,
     cycle: Value,
     sentence: String,
     asks: Vec<view::AskView>,
@@ -27,6 +28,22 @@ pub struct TodayView {
     /// 刚刚处理完: recent finished runs, newest first.
     recent: Vec<view::RunView>,
     updated_at: i64,
+}
+
+#[tauri::command]
+pub fn loop_weekly_review(state: State<'_, AppState>) -> R<Value> {
+    loop_core::summary::weekly_review(&state.engine.store).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_desktop_bookmark(state: State<'_, AppState>, id: String, mark: bool) -> R<()> {
+    desktop_bookmark_impl(&state, id, mark)
+}
+
+pub fn desktop_bookmark_impl(state: &AppState, id: String, mark: bool) -> R<()> {
+    view::desktop_bookmarks(&state.engine.store, Some((&id, mark))).map_err(e)?;
+    state.engine.bus.emit("changed", json!([]));
+    Ok(())
 }
 
 #[tauri::command]
@@ -48,6 +65,7 @@ pub fn today_impl(state: &AppState) -> R<TodayView> {
     recent.truncate(8);
     loop_core::cycle::sync_drafts(s).map_err(e)?;
     Ok(TodayView {
+        desktop_bookmarks: view::desktop_bookmarks(s,None).map_err(e)?,
         cycle: loop_core::cycle::board(s).map_err(e)?,
         done_24h: facts.runs_done,
         failed_24h: facts.runs_failed,
@@ -202,32 +220,32 @@ pub fn step_shot_impl(state: &AppState, path: String) -> R<String> {
 // ---- actions ----
 
 #[tauri::command]
-pub fn loop_send_draft(state: State<'_, AppState>, id: String, text: Option<String>) -> R<Value> {
-    send_draft_impl(&state, id, text)
+pub fn loop_send_draft(state: State<'_, AppState>, id: String, text: Option<String>, reviewed: Option<loop_core::memory::ReviewedDraft>) -> R<Value> {
+    send_draft_impl(&state, id, text, reviewed)
 }
 
 /// `loop_send_draft` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn send_draft_impl(state: &AppState, id: String, text: Option<String>) -> R<Value> {
+pub fn send_draft_impl(state: &AppState, id: String, text: Option<String>, reviewed: Option<loop_core::memory::ReviewedDraft>) -> R<Value> {
     let s = &state.engine.store;
     let kind: String = s.draft_kind(&id).map_err(e)?;
     if kind == "caption" {
         return Err("文案请在「账号 · 内容」里确认（要推素材、排时间）".into());
     }
-    let d = loop_core::memory::confirm(s, &id, text.as_deref()).map_err(e)?;
+    let d = loop_core::memory::confirm_reviewed(s, &id, text.as_deref(), reviewed.as_ref()).map_err(e)?;
     Ok(json!(d))
 }
 
 #[tauri::command]
-pub fn loop_drop_draft(state: State<'_, AppState>, id: String, reason: Option<String>) -> R<()> {
-    drop_draft_impl(&state, id, reason)
+pub fn loop_drop_draft(state: State<'_, AppState>, id: String, reason: Option<String>, reviewed: Option<loop_core::memory::ReviewedDraft>) -> R<()> {
+    drop_draft_impl(&state, id, reason, reviewed)
 }
 
 /// `loop_drop_draft` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn drop_draft_impl(state: &AppState, id: String, reason: Option<String>) -> R<()> {
+pub fn drop_draft_impl(state: &AppState, id: String, reason: Option<String>, reviewed: Option<loop_core::memory::ReviewedDraft>) -> R<()> {
     if state.engine.store.draft_kind(&id).map_err(e)? == "caption" {
         return Err("请在今天按当前审核版本撤回文案".into());
     }
-    loop_core::memory::drop_draft(&state.engine.store, &id, reason.as_deref())
+    loop_core::memory::drop_reviewed(&state.engine.store, &id, reason.as_deref(), reviewed.as_ref())
         .map(|_| ())
         .map_err(e)
 }
@@ -1100,6 +1118,22 @@ pub fn threads_impl(state: &AppState) -> R<Vec<loop_core::chat::ThreadView>> {
     loop_core::chat::threads(&state.engine.store).map_err(e)
 }
 
+#[tauri::command]
+pub fn loop_thread_flag(
+    state: State<'_, AppState>,
+    thread_id: String,
+    flag: String,
+    value: bool,
+) -> R<()> {
+    thread_flag_impl(&state, thread_id, flag, value)
+}
+
+pub fn thread_flag_impl(state: &AppState, thread_id: String, flag: String, value: bool) -> R<()> {
+    loop_core::chat::set_thread_flag(&state.engine.store, &thread_id, &flag, value).map_err(e)?;
+    state.engine.bus.emit("changed", json!([]));
+    Ok(())
+}
+
 pub fn projects_impl(state: &AppState) -> R<Vec<loop_core::chat::ProjectView>> {
     loop_core::chat::projects(&state.engine.store).map_err(e)
 }
@@ -1722,7 +1756,7 @@ async fn timed_chat(
     let t = t?;
     let _ = loop_core::wake::add_cost(s, &tid, t.cost);
     Ok(
-        json!({ "threadId": tid, "messageId": t.mid, "text": t.reply, "action": t.action, "changes": t.changes, "steps": t.steps, "thinking": t.thought, "widget": t.widget }),
+        json!({ "threadId": tid, "messageId": t.mid, "replyStatus": t.reply_status, "text": t.reply, "action": t.action, "changes": t.changes, "steps": t.steps, "thinking": t.thought, "widget": t.widget }),
     )
 }
 
@@ -2033,6 +2067,7 @@ pub(crate) fn chat_request(
 /// What a turn came to.
 pub(crate) struct Turned {
     pub mid: String,
+    pub reply_status: &'static str,
     pub reply: String,
     pub action: Value,
     pub changes: Vec<loop_core::assistant::Change>,
@@ -2258,6 +2293,7 @@ pub(crate) async fn run_turn(
         }
         return Ok(Turned {
             mid: String::new(),
+            reply_status: "quiet",
             reply,
             action,
             changes,
@@ -2267,7 +2303,20 @@ pub(crate) async fn run_turn(
             cost: trace.2,
         });
     }
+    let reply_status = if failed {
+        "failed"
+    } else if modes.stopped {
+        "stopped"
+    } else {
+        "replied"
+    };
     let mut refs = loop_core::chat::loop_refs(&action, &changes, &steps, &thought);
+    if reply_status != "replied" {
+        if !refs.is_object() || refs.get("kind").is_some() {
+            refs = json!({ "action": refs });
+        }
+        refs["replyStatus"] = json!(reply_status);
+    }
     if output_files.is_array() {
         if !refs.is_object() || refs.get("kind").is_some() {
             refs = json!({"action":refs});
@@ -2313,7 +2362,7 @@ pub(crate) async fn run_turn(
             tid,
             "loop",
             &format!("自动提交未完成：{error}"),
-            &Value::Null,
+            &json!({ "action": null, "replyStatus": "failed" }),
         )
         .map_err(e)?;
     }
@@ -2377,6 +2426,7 @@ pub(crate) async fn run_turn(
     }
     Ok(Turned {
         mid,
+        reply_status,
         reply,
         action,
         changes,

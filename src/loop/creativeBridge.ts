@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { isTauri } from "@tauri-apps/api/core";
+import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -7,10 +7,18 @@ import type { SpaceProps } from "../../spaces/sdk";
 import type { Ctx } from "./LoopApp";
 import { invoke } from "./transport";
 import { changeDraft } from "./ui/fileDraft";
+import { documentFrame } from "./windowFrame";
 
 type Api = NonNullable<SpaceProps["creative"]>;
-export function readerApi(toast: SpaceProps["toast"]): Pick<Api, "read" | "photo" | "translate" | "items" | "open"> {
+export function readerApi(toast: SpaceProps["toast"]): Pick<Api, "video" | "read" | "photo" | "translate" | "items" | "open"> {
   return {
+    async video<T>(request: {action:string; [key:string]:unknown}) {
+      const result = await invoke<T>("creative_video", {request});
+      if (request.action === "detail" && result && typeof result === "object" && "path" in result && typeof result.path === "string") {
+        if(isTauri()) result.path = convertFileSrc(result.path);
+      }
+      return result;
+    },
     read: (id, index, refresh) => invoke("creative_read", { id, index, refresh }),
     photo: (id, index, slot) => invoke("creative_photo", { id, index, slot }),
     translate: (id, parts) => invoke("creative_translate", { id, parts }),
@@ -49,6 +57,7 @@ async function createReader(id: number) {
     }
     return await new Promise<boolean>((resolve) => {
       const win = new WebviewWindow(label, {
+        ...documentFrame,
         url: "index.html",
         title: "创意阅读 · Loop",
         visible: false,

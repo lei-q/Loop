@@ -110,14 +110,7 @@ fn propose_inner(
     );
     let mut task_request = json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes});
     if let Some(old_id) = previous {
-        let lineage = phone_task::get(&host.store, old_id)?
-            .brief
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-            .and_then(|brief| brief["recoveryOf"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| old_id.to_owned());
-        task_request["recoveryFrom"] = json!(old_id);
-        task_request["recoveryOf"] = json!(lineage);
+        recovery::link_retry(&mut task_request, &phone_task::get(&host.store, old_id)?);
     }
     let id = phone_task::propose_sma(
         &host.store,

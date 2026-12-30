@@ -11,7 +11,7 @@ export function About({ ctx }: { ctx: Ctx }) {
   return <>
     <SectionHead title="关于" sub="Loop 的版本与更新" />
     <div className="card set-card about-card">
-      <div className="about-brand"><Logo size={28}/><div><h3>Loop</h3><p>你的运营总监</p></div></div>
+      <div className="about-brand"><Logo size={28}/><div><h3>Loop</h3><p>你的运营搭档</p></div></div>
       <p className="dim">把账号、手机、内容和日常执行放在一个工作台里。</p>
     </div>
     <div className="card set-card">

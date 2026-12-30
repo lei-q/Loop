@@ -4,7 +4,10 @@ export type Panel = "phone" | "sidebar" | "capsule" | "orb" | "chat" | "tasks" |
 export type Side = "left" | "right" | "top" | "bottom";
 export type Area = Bounds & { name: string | null; scale: number };
 export type Point = { x: number; y: number };
-export type Layout = Bounds & { area: Area; side: Side | null; pinned: boolean; tabOffset?: number };
+export type Layout = Bounds & {
+  area: Area; side: Side | null; pinned: boolean; tabOffset?: number;
+  preferredPhoneWidth?: number; // logical width before fitting a short monitor
+};
 export const hoverDelay = 300;
 export const leaveDelay = 800;
 export const keyOf = (panel: Panel) => "loop.desktop.layout." + panel;
@@ -53,6 +56,7 @@ export function readLayout(raw: string | null): Layout | null {
     )
       return null;
     if (!Number.isFinite(l.tabOffset)) delete l.tabOffset;
+    if (!Number.isFinite(l.preferredPhoneWidth) || l.preferredPhoneWidth <= 0) delete l.preferredPhoneWidth;
     return l;
   } catch {
     return null;
@@ -63,12 +67,26 @@ export function screenFor(point: Point, areas: Area[], fallback: Area) {
   return areas.find((a) => point.x >= a.x && point.x < right(a) && point.y >= a.y && point.y < bottom(a)) ?? fallback;
 }
 
-function sizeFor(panel: Panel, area: Area, w: number, h: number) {
+// The stream scales, but the header, bezel and tools keep their own size.
+// Insets are measured in logical desktop units, not physical display pixels.
+export type PhoneFit = { aspect: number; insetX: number; insetY: number };
+
+function maxPhoneWidth(area: Area, fit: PhoneFit) {
+  const w = (area.height - fit.insetY * area.scale) * fit.aspect + fit.insetX * area.scale;
+  return Math.min(area.width, Math.max(Math.round(sizes.phone[2] * area.scale), Math.ceil(w)));
+}
+
+function sizeFor(panel: Panel, area: Area, w: number, h: number, fit?: PhoneFit) {
   const s = area.scale;
   const [, , minW, minH] = sizes[panel];
   let width = clamp(w, Math.min(minW * s, area.width), area.width);
   let height = clamp(h, Math.min(minH * s, area.height), area.height);
-  if (panel === "phone") {
+  if (panel === "phone" && fit) {
+    const preferredPhoneWidth = width / s;
+    width = Math.min(width, maxPhoneWidth(area, fit));
+    height = Math.min(area.height, Math.ceil(Math.max(0, width - fit.insetX * s) / fit.aspect + fit.insetY * s));
+    return { width, height, preferredPhoneWidth };
+  } else if (panel === "phone") {
     const size = panelSize(h / s, Math.min(area.height, area.width * 2.5) / s);
     width = Math.round(size.width * s);
     height = Math.round(size.height * s);
@@ -85,9 +103,14 @@ export function align(l: Layout): Layout {
   return { ...l, x: clamp(x, a.x, right(a) - l.width), y: clamp(y, a.y, bottom(a) - l.height) };
 }
 
-export function restorePhoneSize(l: Layout): Layout {
+export function fitPhone(l: Layout, fit: PhoneFit): Layout {
+  const width = l.preferredPhoneWidth ? l.preferredPhoneWidth * l.area.scale : l.width;
+  return align({ ...l, ...sizeFor("phone", l.area, width, l.height, fit) });
+}
+
+export function restorePhoneSize(l: Layout, fit?: PhoneFit): Layout {
   const area = l.area;
-  const normal = restore("phone", null, [area], area);
+  const normal = restore("phone", null, [area], area, undefined, fit);
   return align({ ...normal, pinned: l.pinned, x: l.x + (l.width - normal.width) / 2, y: l.y });
 }
 
@@ -97,6 +120,7 @@ export function restore(
   areas: Area[],
   fallback: Area,
   phoneHeight?: number,
+  fit?: PhoneFit,
 ): Layout {
   const old = saved?.area;
   const area =
@@ -109,13 +133,20 @@ export function restore(
   const box = sizeFor(
     panel,
     area,
-    saved ? saved.width * ratio : w * s,
+    fit && saved?.preferredPhoneWidth ? saved.preferredPhoneWidth * s : saved ? saved.width * ratio : w * s,
     saved
       ? saved.height * ratio
       : panel === "sidebar"
         ? area.height
         : (panel === "phone" && phoneHeight ? phoneHeight : h) * s,
+    fit,
   );
+  // A saved height includes the previous phone's tools and orientation.
+  if (panel === "phone" && saved && !fit) {
+    box.width = clamp(saved.width * ratio, Math.min(sizes.phone[2] * s, area.width), area.width);
+    box.height = clamp(saved.height * ratio, 1, area.height);
+    if (saved.preferredPhoneWidth) box.preferredPhoneWidth = saved.preferredPhoneWidth;
+  }
   const inset = panel === "sidebar" ? 0 : 24;
   const shift = panel === "chat" ? 820 : panel === "tasks" || panel === "todo" ? 410 : 0;
   const y =
@@ -142,9 +173,10 @@ export function restore(
   });
 }
 
-export function movePanel(panel: Panel, start: Layout, grab: Point, cursor: Point, area: Area, snap: boolean): Layout {
+export function movePanel(panel: Panel, start: Layout, grab: Point, cursor: Point, area: Area, snap: boolean, fit?: PhoneFit): Layout {
   const ratio = area.scale / start.area.scale;
-  const size = sizeFor(panel, area, start.width * ratio, start.height * ratio);
+  const width = fit && start.preferredPhoneWidth ? start.preferredPhoneWidth * area.scale : start.width * ratio;
+  const size = sizeFor(panel, area, width, start.height * ratio, fit);
   const box = { ...size, x: cursor.x - grab.x * ratio, y: cursor.y - grab.y * ratio };
   const distances = [box.x - area.x, right(area) - right(box), box.y - area.y, bottom(area) - bottom(box)];
   // Sliding away from one edge at a corner must not immediately dock on
@@ -164,19 +196,23 @@ export function movePanel(panel: Panel, start: Layout, grab: Point, cursor: Poin
   return align({ ...box, area, side, pinned: start.pinned });
 }
 
-export function resize(panel: Panel, start: Layout, edge: Edge, dx: number, dy: number): Layout {
+export function resize(panel: Panel, start: Layout, edge: Edge, dx: number, dy: number, fit?: PhoneFit): Layout {
   const { area } = start;
   const s = area.scale;
   const dw = edge.includes("w") ? -dx : edge.includes("e") ? dx : 0;
   const dh = edge.includes("n") ? -dy : edge.includes("s") ? dy : 0;
   let w = start.width + dw,
     h = start.height + dh;
-  if (panel === "phone") {
+  if (panel === "phone" && fit) {
+    const a = fit.aspect;
+    const delta = edge.length === 2 ? (dw * a + dh) * a / (1 + a * a) : dw || dh * a;
+    w = Math.min(start.width + delta, maxPhoneWidth(area, fit));
+  } else if (panel === "phone") {
     // Pointer coordinates are already physical, so no WebView zoom remains.
     h = resizeDesktop(start, edge, dx, dy, 1, s, { top: area.y, height: area.height }).height;
   }
   if (panel === "orb") w = h = start.width + (Math.abs(dw) > Math.abs(dh) ? dw : dh);
-  const size = sizeFor(panel, area, w, h);
+  const size = sizeFor(panel, area, w, h, fit);
   return align({
     ...start,
     ...size,

@@ -111,7 +111,7 @@ impl Reading {
             cache.put(id, &doc_key(link), &data);
         }
     }
-    fn public(&self) -> Value {
+    pub(super) fn public(&self) -> Value {
         let video_hint =
             self.images.iter().any(|url| {
                 url.starts_with("https://pbs.twimg.com/") && url.contains("video_thumb/")

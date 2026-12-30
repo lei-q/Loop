@@ -83,7 +83,7 @@ def run(page, base):
     expect(sheet.locator(".connect-device[aria-pressed=true]")).to_contain_text("Pixel 2")
     shot(sheet, "phone-many")
     click("无线连接")
-    address = sheet.get_by_label("手机地址")
+    address = sheet.get_by_label("连接地址",exact=True)
     address.fill("invalid")
     submit.click()
     expect(sheet.locator("[role=alert]")).to_be_visible()
@@ -136,7 +136,7 @@ def run(page, base):
     for space, checks in {
         "ops": [('.ops-nav [aria-current]', "横向对比"), ('.ops-back', "数据监测"), ('.ops-nav [aria-current]', "运营日历")],
         "creative": [('dialog[open]', "收录创意"), ('.idea-tools .on', "全部"), ('.idea-tools .on', "精选")],
-        "business": [('.business [aria-current]', title) for title in ("会话", "客户", "跟进日程")],
+        "business": [('.business [aria-current]', title) for title in ("会话", "联系人", "跟进日程")],
         "broadcast": [('.bc-space h1', title) for title in ("准备帖子", "草稿箱", "发布记录")],
     }.items():
         for i, (selector, text) in enumerate(checks):

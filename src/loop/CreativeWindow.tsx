@@ -4,6 +4,8 @@ import Creative from "../../spaces/creative";
 import manifest from "../../spaces/creative/space.json";
 import type { SpaceManifest, SpaceProps } from "../../spaces/sdk";
 import { readerApi, channelName, readingArea } from "./creativeBridge";
+import { WindowControls, dragWindow, useWindowTheme } from "./ui/WindowControls";
+import { nativeLights } from "./windowFrame";
 
 const win = getCurrentWindow();
 const area = readingArea();
@@ -53,6 +55,14 @@ const creative: NonNullable<SpaceProps["creative"]> = {
   ...api,
   fitReader,
   readerId: Number(win.label.slice("reader-".length)),
+  readerBar: (brand, modes, actions) => (
+    <header className={"reading-links reader-bar" + (nativeLights ? " native-lights" : "")} onMouseDown={dragWindow}>
+      {brand}
+      {modes}
+      {actions && <div className="reader-actions">{actions}</div>}
+      <WindowControls inline />
+    </header>
+  ),
   closeReader: () => void win.close(),
   fullscreen: async () => win.setFullscreen(!(await win.isFullscreen())),
   async items(action, id, value) {
@@ -66,9 +76,9 @@ const creative: NonNullable<SpaceProps["creative"]> = {
 };
 
 export function CreativeWindow() {
-  const theme = localStorage.getItem("loop-theme") === "light" ? "light" : "dark";
+  const theme = useWindowTheme();
   return (
-    <div className={"loop " + theme}>
+    <div className={"loop reader-window " + theme}>
       <Creative
         manifest={manifest as SpaceManifest}
         revision={0}

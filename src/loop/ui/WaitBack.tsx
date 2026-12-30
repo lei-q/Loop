@@ -21,8 +21,11 @@ export function waitText(p: Pick<PhoneView, "waitingBack">, secs: number): strin
 }
 
 /** The line for a card or a panel: nothing when the phone is fine. */
-export function WaitBack({ phone, className = "" }: { phone?: Pick<PhoneView, "waitingBack"> | null; className?: string }) {
+export function WaitBack({ phone, className = "", compact }: {
+  phone?: Pick<PhoneView, "waitingBack"> | null; className?: string; compact?: boolean;
+}) {
   const secs = useWaited(phone?.waitingBack?.since);
   if (!phone?.waitingBack) return null;
-  return <div className={`waitback ${className}`} role="status"><span className="pd or" aria-hidden />{waitText(phone, secs)}</div>;
+  const text = compact ? `等待重连 · 已等 ${secs} 秒，最多 ${phone.waitingBack.limitSec} 秒` : waitText(phone, secs);
+  return <div className={`waitback ${className}`} role="status"><span className="pd or" aria-hidden />{text}</div>;
 }

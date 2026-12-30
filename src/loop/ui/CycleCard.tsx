@@ -126,7 +126,12 @@ function Editor({ w, a }: { w: Work; a: Actions }) {
       a.refresh();
     }
   };
-  const act = (name: string, fields = {}) => run("保存中", () => cycle.act(w, name, fields));
+  const act = (name: string, fields = {}) => run("保存中", async () => {
+    const result = await cycle.act(w, name, fields);
+    if (name === "verify" && result.state === "tracking" && result.verification?.trim()) {
+      a.toast(`${w.handle} 发出去了，你已核实公开。`);
+    }
+  });
   const generate = async (current: Work) => {
     if (!current.files.length) current = await cycle.upload(current, await cover(current));
     const result = await cycle.generate(current);
@@ -145,7 +150,7 @@ function Editor({ w, a }: { w: Work; a: Actions }) {
   return (
     <>
       <div className="cy-meta">
-        <b>{phase[s] || s}</b> {!a.grouped && <span>{identity}</span>} <time>{stamp(w.updatedAt)}</time>
+        <b>{s === "idea" ? "这条值得试试" : phase[s] || s}</b> {!a.grouped && <span>{identity}</span>} <time>{stamp(w.updatedAt)}</time>
       </div>
       {a.inline && step>=0 && <ol className="creation-steps" aria-label="创作进度">
         {["选题","制作","审核","分发","核实","复盘"].map((name,index)=>
@@ -430,8 +435,8 @@ function Editor({ w, a }: { w: Work; a: Actions }) {
             )}
             {["tracking", "reviewed", "followup"].includes(s) && (
               <>
-                <small>经用户核实 · {w.verification}</small>
-                {s === "tracking" && <p>等待新的账号快照，无法唯一匹配时请手动记录。</p>}
+                {w.verification?.trim() && <small>经用户核实 · {w.verification}</small>}
+                {s === "tracking" && <p>{a.ops && w.title.trim() ? "等有了新数据，我会试着按标题匹配这篇。匹配不到时可以手动记录。" : "有了新数据，可以在这里补充这篇的表现。"}</p>}
                 <details>
                   <summary>补充实际表现</summary>
                   <div className="cy-line">

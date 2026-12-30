@@ -1,7 +1,6 @@
 .loop .ideas {
   position: relative;
   padding-top: 0;
-  padding-inline: var(--space-inset);
 }
 .ideas dialog header,
 .idea-actions,
@@ -755,9 +754,11 @@
   }
 }
 @container workspace (max-width:850px) {
-  .idea-tools .space-extras { order:1; flex-basis:100%; }
+  .idea-tools .space-extras { flex:1 1 240px; }
   .idea-tools label { flex:1; min-width:152px; }
   .idea-tools input { width:100%; }
+  .idea-tools .space-actions { flex-basis:100%; }
+  .idea-tools .space-actions .pri { margin-inline-start:auto; }
 }
 @container (max-width:600px) {
   .idea-wall {

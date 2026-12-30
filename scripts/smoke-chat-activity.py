@@ -22,13 +22,19 @@ def test(p,url):
     box.fill("请拟定分步操作计划")
     box.press("Enter")
     status=p.locator(".chat-activity")
+    mark=p.locator(".canvas-trigger .loop-mark")
     expect(status).to_contain_text("等待回应")
+    expect(mark).to_have_attribute("data-mood","observing")
     expect(status.locator("time")).to_contain_text("秒")
     p.wait_for_function("typeof window.step==='function'")
     p.evaluate("window.step({thinking:'检查范围'})")
     expect(status).to_contain_text("正在思考")
+    expect(mark).to_have_attribute("data-mood","thinking")
+    expect(p.locator(".cl .lead .loop-mark")).to_have_attribute("data-mood","thinking")
+    assert mark.evaluate("el=>new Set(el.getAnimations({subtree:true}).map(a=>a.effect.getTiming().duration)).size") == 2
     p.evaluate("window.step({step:'读取笔记列表'})")
     expect(status).to_contain_text("读取笔记列表")
+    expect(mark).to_have_attribute("data-mood","observing")
     text="我会先检查本次需要浏览的笔记范围，确认当前账号和话题，然后打开小红书查看已指定的话题，最后整理阅读过的笔记并汇报结果。"
     p.evaluate("text=>window.step({delta:text})",text)
     expect(p.locator(".reply-prose p")).to_have_count(3)
@@ -43,6 +49,7 @@ def test(p,url):
     p.screenshot(path=out/"chat-activity-small.png")
     p.evaluate("window.release()")
     expect(status).to_have_count(0)
+    expect(mark).to_have_attribute("data-mood","waiting")
     print("PASS pending, thinking, tool step, reply, paragraphs, narrow, completion")
 
 with sync_playwright() as pw:

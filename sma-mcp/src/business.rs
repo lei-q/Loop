@@ -137,7 +137,14 @@ pub fn validate(job: &Request) -> Result<()> {
             "每次仅可发送一条原文"
         );
     }
-    if spec.flow == "XHSNurturing" {
+    if matches!(spec.flow.as_str(), "XHSNurturing" | "DouyinNurturing") {
+        for key in ["collect_action_prob", "follow_action_prob", "like_action_prob"] {
+            if key != "like_action_prob" || !spec.gates.iter().any(|g| g == "点赞") {
+                ensure!(p.get(key).is_none_or(|n| n.as_u64() == Some(0)), "此入口未授权互动：{key}");
+            }
+        }
+        ensure!(present("search_keywords") || p["search_action_prob"].as_u64().unwrap_or(0) == 0, "搜索需要关键词");
+        ensure!(!present("search_keywords") || p["search_action_prob"] != 0, "已指定关键词，搜索概率不能为零");
         ensure!(
             p.get("search_keywords").is_none_or(Value::is_string),
             "搜索词格式有误"
@@ -517,7 +524,7 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
             }
         }
     }
-    if spec.flow == "XHSNurturing" {
+    if matches!(spec.flow.as_str(), "XHSNurturing" | "DouyinNurturing") {
         let planned_text = p["search_keywords"]
             .as_str()
             .unwrap_or_default()
@@ -551,6 +558,15 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
         } else {
             "未记录达到设定时长"
         };
+        if spec.flow == "DouyinNurturing" {
+            let rounds = record["rounds"].as_u64().unwrap_or(0);
+            ensure!(record["reached"] == true && rounds > 0 && record["follows"] == 0 && record["likes"].is_u64()
+                && (likes == 0 || spec.gates.iter().any(|g| g == "点赞")), "抖音养号缺少匹配回执");
+            summary.push_str(&format!(
+                "\n任务简报\n时长：{duration}\n实际提交搜索：{searched_text}\n浏览轮数：{rounds}\n点赞双击：{likes} 次（未核实平台状态）"
+            ));
+            return Ok(summary);
+        }
         summary.push_str(&format!(
             "\n任务简报\n时长：{}\n计划搜索：{}\n实际提交搜索：{}\n浏览轮数：{}\n进入内容：{} 篇\n互动：点赞 {}、收藏 {}、关注 {}、评论 {}",
             duration,

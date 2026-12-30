@@ -4,7 +4,7 @@ import os, sys, tempfile, json, time, threading, http.server, functools, socket,
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
-out=Path("output/diagnostic-preview")
+out=Path(os.getenv("LOOP_DIAGNOSTIC_PREVIEW", "output/diagnostic-preview"))
 source=Path("agent/eval/console/server.ts")
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self,*args):pass
@@ -182,6 +182,7 @@ def run(p,base,desktop):
     p.set_viewport_size({"width":1440,"height":960})
     p.goto(desktop+"/?mock")
     p.locator(".rail button").filter(has_text="设置").first.click()
+    click(p,"运行环境与诊断")
     panel=p.locator(".ld")
     click(panel,"连接诊断中心")
     click(panel,"查找中心")

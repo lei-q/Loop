@@ -86,7 +86,11 @@ export interface TraceStep {
   usedAi: boolean; aiModel: string | null; aiMs: number; aiCalls: number; costCny: number; confidence: number | null; summary: string;
 }
 export interface Content { id: string; accountId: string; kind: string; title: string; body: string; media: string[]; status: string; plannedAt: number | null; brief: string }
-export interface TodayView { done24h?:number; failed24h?:number; cycle?:import('./cycle').Board; sentence: string; asks: AskView[]; drafts: DraftView[]; accounts: AccountView[]; recent: RunView[]; updatedAt: number }
+export interface WeeklyReview {
+  since:number;completed:number;prompted:number;failures:number;replies:number;cost:number;
+  repeated:{accountId:string|null;handle:string|null;skill:string;count:number}[];
+}
+export interface TodayView { desktopBookmarks?:string[]; done24h?:number; failed24h?:number; cycle?:import('./cycle').Board; sentence: string; asks: AskView[]; drafts: DraftView[]; accounts: AccountView[]; recent: RunView[]; updatedAt: number }
 export interface AccountDetail {
   account: AccountView | null; jobs: JobView[]; runs: RunView[]; memories: MemoryView[]; persona: any;
   snapshot: { at: number; followers: number | null; posts: any[] } | null; vsUsual: { title: string; engagement: number | null; ratio: number | null }[]; contents: Content[];
@@ -96,7 +100,13 @@ export interface SpaceDef { iconPath?: string; id: string; name: string; short: 
 
 export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; downloaded: number | null; total: number | null; error: string | null; checkedAt: number | null; waiting?: string | null }
 
-export interface ThreadView { memoryAccount?:string|null; planStatus?:string|null; lastMessageId?:string|null; id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[]; projectId?: string | null }
+export type ThreadFlag = "pinned" | "archived";
+export interface ThreadView {
+  id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[];
+  projectId?: string | null; memoryAccount?: string | null; planStatus?: string | null;
+  lastMessageId?: string | null; replyStatus?: "failed" | "stopped" | "replied" | null; taskStatus?: string | null;
+  pinned?: boolean; archived?: boolean;
+}
 export interface ProjectView { id: string; name: string; description: string; createdAt: number; updatedAt: number; threadCount: number }
 export interface ReviewedStep {
   id: string; phoneId: string; handle: string; schedule: string; trust: string; version: number;
@@ -407,6 +417,7 @@ export const loop = {
   posts: () => invoke<PostRow[]>("loop_posts"),
   calendar: (from: number) => invoke<CalItem[]>("loop_calendar", { from }),
   threads: () => invoke<ThreadView[]>("loop_threads"),
+  threadFlag: (threadId: string, flag: ThreadFlag, value: boolean) => invoke<void>("loop_thread_flag", { threadId, flag, value }),
   projects: () => invoke<ProjectView[]>("loop_projects"),
   projectCreate: (name: string, description: string) => invoke<string>("loop_project_create", { name, description }),
   projectUpdate: (id: string, name: string, description: string) => invoke("loop_project_update", { id, name, description }),
@@ -423,7 +434,7 @@ export const loop = {
   resolveGoal:(messageId:string,index:number,accept:boolean)=>invoke<void>("loop_resolve_goal",{messageId,index,accept}),
   chatUndo: (messageId: string, index: number) => invoke<string>("loop_chat_undo", { messageId, index }),
   chat: (threadId: string, text: string, opts: { speech?: import("./desktop/voice").SpeechTiming; modes?: ChatModes; projectId?: string; mentions?: Mention[]; skills?: string[]; files?: string[]; uploads?: ChatUpload[]; streamKey?: string; thinking?: ThinkLevel | null } = {}) =>
-    invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null; widget?: string | null }>(opts.uploads?.length ? "loop_chat_upload" : "loop_chat", {
+    invoke<{ threadId: string; messageId: string; replyStatus?: "replied" | "failed" | "stopped" | "quiet"; text: string; action: ChatAction | null; widget?: string | null }>(opts.uploads?.length ? "loop_chat_upload" : "loop_chat", {
       threadId, projectId: opts.projectId ?? null, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
       uploads: opts.uploads ?? [],
       ...(opts.speech ? { speech: opts.speech } : {}), modes: opts.modes, streamKey: opts.streamKey ?? null, thinking: opts.thinking ?? null,
@@ -575,8 +586,10 @@ export const loop = {
   stepShot: (path: string) => invoke<string>("loop_step_shot", { path }),
   patchSet: (id: string, status: "merged" | "rejected") => invoke<void>("loop_patch_set", { id, status }),
   testVision: () => invoke<{ answered: boolean; ok: boolean; model: string | null; ms: number; reason: string; costCny: number }>("loop_test_vision"),
-  sendDraft: (id: string, text?: string) => invoke("loop_send_draft", { id, text }),
-  dropDraft: (id: string, reason?: string) => invoke("loop_drop_draft", { id, reason }),
+  sendDraft: (reviewed: DraftView, text: string) => invoke("loop_send_draft", { id:reviewed.id, text, reviewed }),
+  dropDraft: (reviewed: DraftView, reason?: string) => invoke("loop_drop_draft", { id:reviewed.id, reason, reviewed }),
+  weeklyReview:()=>invoke<WeeklyReview>("loop_weekly_review"),
+  desktopBookmark:(id:string,mark:boolean)=>invoke<void>("loop_desktop_bookmark",{id,mark}),
   closeAsk: (id: string, done: boolean) => invoke("loop_close_ask", { id, done }),
   takeover: (phoneId: string, take: boolean) => invoke("loop_takeover", { phoneId, take }),
   endSetup: (phoneId: string) => invoke("loop_takeover", { phoneId, take: false, temporary: true }),
