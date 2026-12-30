@@ -16,6 +16,7 @@ const platforms = {
 };
 const [platform, arch] = platforms[target] || [];
 if (!platform) throw new Error(`不支持的 Alma native target: ${target}`);
+const nodeVersion = (process.env.LOOP_ALMA_NODE_VERSION || '22.23.4').replace(/^v/, '');
 for (const file of ['package.json', 'pnpm-lock.yaml']) {
   if (!existsSync(join(almaRoot, file))) throw new Error(`Alma 源码缺少 ${file}`);
 }
@@ -27,9 +28,16 @@ mkdirSync(staging, { recursive: true });
 for (const file of ['package.json', 'pnpm-lock.yaml', '.npmrc']) {
   if (existsSync(join(almaRoot, file))) cpSync(join(almaRoot, file), join(staging, file));
 }
-execFileSync('pnpm', ['install', '--frozen-lockfile', '--prod', '--ignore-scripts'], {
+execFileSync('pnpm', ['install', '--frozen-lockfile', '--prod'], {
   cwd: staging,
-  env: { ...process.env, npm_config_platform: platform, npm_config_arch: arch, npm_config_build_from_source: 'false' },
+  env: {
+    ...process.env,
+    npm_config_platform: platform,
+    npm_config_arch: arch,
+    npm_config_target: nodeVersion,
+    npm_config_runtime: 'node',
+    npm_config_build_from_source: 'false',
+  },
   stdio: 'inherit',
 });
 const modules = join(staging, 'node_modules');
