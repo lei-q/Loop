@@ -141,6 +141,20 @@ async fn alma_loop_skill_catalog_acceptance() -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires a local Alma bundle, loopd and loopback"]
+async fn alma_task_tool_catalog_acceptance() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let mut config = loop_core::settings::Settings::default();
+    config.providers.insert("fixture".into(), loop_core::settings::Provider { name: "Fixture".into(), base_url: alma_client::fixture::fixture_task_model().await?, api_key: "local-fixture-only".into(), ..Default::default() });
+    config.models.insert("chat".into(), loop_core::settings::Route { provider: "fixture".into(), model: "loop-test".into(), protocol: "openai".into(), ..Default::default() });
+    loop_core::settings::save(&state.engine.paths.settings, &config)?;
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(90), chat_impl(&state, String::new(), None, "用子 Agent 检查当前 LOOP 状态".into(), None, None, None, Some("task-catalog".into()), None, None)).await?.map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(answer["text"] == "LOOP 已连接", "Task catalog 回合回复错误 {}", answer["text"]);
+    state.engine.agent.alma.shutdown().await;
+    drop(state); std::fs::remove_dir_all(home)?; Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a local Alma bundle, loopd and loopback"]
 async fn alma_loop_android_tool_call_acceptance() -> anyhow::Result<()> {
     use std::net::Ipv4Addr;
     use tokio::sync::oneshot;
