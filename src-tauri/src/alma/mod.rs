@@ -95,7 +95,10 @@ impl Harness {
             let dev = crate::engine::repo_dir().join(if cfg!(windows) { "target/debug/loopd.exe" } else { "target/debug/loopd" });
             dev.is_file().then_some(dev)
         });
-        if let Some(loopd) = loopd {
+        if let Some(loopd) = loopd
+            && std::env::var_os("LOOP_ANDROID_TOKEN").is_some()
+            && std::env::var_os("LOOP_ANDROID_PORT").is_some()
+        {
             let env = ["LOOP_ANDROID_TOKEN", "LOOP_ANDROID_PORT"]
                 .into_iter()
                 .filter_map(|name| std::env::var(name).ok().map(|value| (name.to_owned(), value)))
@@ -210,15 +213,18 @@ impl Harness {
             let dev = crate::engine::repo_dir().join(if cfg!(windows) { "target/debug/loopd.exe" } else { "target/debug/loopd" });
             dev.is_file().then_some(dev)
         });
-        if let Some(loopd) = loopd {
+        if let Some(loopd) = loopd
+            && std::env::var_os("LOOP_ANDROID_TOKEN").is_some()
+            && std::env::var_os("LOOP_ANDROID_PORT").is_some()
+        {
             let name = format!("loop-android-{tid}");
             let env = ["LOOP_ANDROID_TOKEN", "LOOP_ANDROID_PORT"]
                 .into_iter()
                 .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
                 .collect::<Vec<_>>();
             client.configure_mcp_server_with_env(&name, &loopd.to_string_lossy(), &["android-mcp".into()], &env).await?;
-        client.wait_mcp_tool(&format!("{name}__loop_android_devices")).await?;
-        let android_tools = client.mcp_tool_keys(&name).await?;
+            client.wait_mcp_tool(&format!("{name}__loop_android_devices")).await?;
+            let android_tools = client.mcp_tool_keys(&name).await?;
             for key in &android_tools {
                 if !selected_tools.iter().any(|current| current == key) { selected_tools.push(key.clone()); }
             }
