@@ -236,7 +236,7 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Turn, fixture::{fixture_approval_model, fixture_model, fixture_question_model}};
+    use crate::{Turn, fixture::{fixture_approval_model, fixture_model, fixture_question_model, fixture_task_model}};
     use serde_json::json;
     use tokio_tungstenite::connect_async;
     use tokio_util::sync::CancellationToken;
@@ -473,6 +473,53 @@ mod tests {
         ensure!(client.pending_approvals().await?.as_array().is_some_and(Vec::is_empty));
         client.delete_thread(&thread).await?;
         client.remove_provider("loop-approval").await?;
+        server.shutdown().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_task_subagent_roundtrip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION")
+            .unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let client = server.client();
+        let provider = json!({"id":"loop-task","name":"Loop task","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_task_model().await?,"models":["loop-test"]});
+        client.save_provider(&provider).await?;
+        let thread = client.create_thread("LOOP Task roundtrip", "loop-task:loop-test", None).await?;
+        client.configure_thread(&thread, &[], &["Task".to_owned(), "TaskOutput".to_owned()]).await?;
+        let client_for_turn = client.clone();
+        let thread_for_turn = thread.clone();
+        let task = tokio::spawn(async move {
+            let tools = vec!["Task".to_owned(), "TaskOutput".to_owned()];
+            let turn = Turn {
+                thread_id: &thread_for_turn,
+                request_id: "task-roundtrip-test",
+                parts: vec![json!({"type":"text","text":"请委派子 Agent 检查 LOOP 状态"})],
+                tools: tools.clone(),
+                servers: vec![],
+                user_tools: tools,
+                reasoning: None,
+                context: "",
+            };
+            client_for_turn.generate(turn, CancellationToken::new(), |_, _| {}).await
+        });
+        let reply = timeout(Duration::from_secs(120), task).await??;
+        let reply = reply?;
+        ensure!(!reply.text.is_empty(), "Task 回合没有生成最终回复");
+        let snapshot = client.thread(&thread).await?;
+        let part = snapshot["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .and_then(|message| message["message"]["parts"].as_array())
+            .and_then(|parts| parts.iter().find(|part| part["type"] == "tool-Task"))
+            .or_else(|| { eprintln!("Task snapshot={snapshot}"); None })
+            .context("Alma 没有持久化 Task tool part")?;
+        ensure!(part["state"] == "output-available", "Task 没有完成: {part}");
+        ensure!(part["output"]["status"] == "completed", "Task 终态异常: {part}");
+        client.delete_thread(&thread).await?;
+        client.remove_provider("loop-task").await?;
         server.shutdown().await
     }
 }
