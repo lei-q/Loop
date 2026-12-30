@@ -137,6 +137,26 @@ pub(crate) fn thread_matches(store: &Store, user: &str, id: &str, thread: &str) 
     Ok(row.as_deref() == Some(thread))
 }
 
+#[cfg(test)]
+mod control_scope_tests {
+    use super::*;
+
+    #[test]
+    fn thread_match_rejects_cross_owner_and_cross_thread() -> Result<()> {
+        let store = Store::memory()?;
+        let thread_a = chat::new_thread(&store, "A", &[])?;
+        let thread_b = chat::new_thread(&store, "B", &[])?;
+        store.conn().execute(
+            "INSERT INTO web_work(id,owner,account,source,goal,purpose,route_reason,state,created,updated,thread) VALUES('w','owner-a','acct','https://example.com','goal','research','test','paused',1,1,?1)",
+            [thread_a.as_str()],
+        )?;
+        assert!(thread_matches(&store, "owner-a", "w", &thread_a)?);
+        assert!(!thread_matches(&store, "owner-a", "w", &thread_b)?);
+        assert!(!thread_matches(&store, "owner-b", "w", &thread_a)?);
+        Ok(())
+    }
+}
+
 impl Work {
     pub fn bound(&self, state: &AppState) -> Result<db::Binding> {
         ensure!(
