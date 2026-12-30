@@ -56,7 +56,9 @@ async function targetNode() {
   const temp = mkdtempSync(join(tmpdir(), 'loop-alma-node-'));
   const archivePath = join(temp, archive);
   writeFileSync(archivePath, bytes);
-  if (targetWindows) execFileSync('unzip', ['-q', archivePath, '-d', temp]);
+  if (targetWindows) {
+    execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${archivePath.replaceAll("'", "''")}' -DestinationPath '${temp.replaceAll("'", "''")}' -Force`]);
+  }
   else execFileSync('tar', ['-xzf', archivePath, '-C', temp]);
   const extracted = join(temp, base, targetWindows ? 'node.exe' : 'bin/node');
   if (!existsSync(extracted)) throw new Error(`Node 归档没有目标 runtime: ${archive}`);
