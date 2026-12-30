@@ -1,0 +1,18 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const root = resolve(import.meta.dirname, '..');
+const bundle = resolve(process.env.LOOP_ALMA_BUNDLE || join(root, 'src-tauri', 'resources', 'alma-server'));
+const required = [
+  join('go', process.platform === 'win32' ? 'alma-server.exe' : 'alma-server'),
+  join('runtime', process.platform === 'win32' ? 'node.exe' : 'node'),
+  join('lib', 'server.mjs'),
+  'VERSION',
+];
+for (const relative of required) {
+  const file = join(bundle, relative);
+  if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`Alma bundle 缺少 ${relative}: ${bundle}`);
+}
+const version = readFileSync(join(bundle, 'VERSION'), 'utf8');
+if (!/^alma-server\s+\S+/.test(version)) throw new Error(`Alma bundle VERSION 无效: ${version}`);
+console.log(JSON.stringify({ bundle, version: version.trim(), ok: true }));

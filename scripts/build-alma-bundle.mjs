@@ -30,4 +30,5 @@ for (const name of ['electron/skills/bundled','bin/alma','electron/tts','electro
   if (existsSync(src)) cpSync(src, join(out, 'resources', name === 'bin/alma' ? 'cli/alma' : name.replace('electron/','')), { recursive: true });
 }
 writeFileSync(join(out, 'VERSION'), `alma-server ${version}\n`);
+execFileSync(process.execPath, [join(root, 'scripts', 'verify-alma-bundle.mjs')], { env: { ...process.env, LOOP_ALMA_BUNDLE: out }, stdio: 'inherit' });
 console.log(JSON.stringify({ out, version, host: process.platform, node }));

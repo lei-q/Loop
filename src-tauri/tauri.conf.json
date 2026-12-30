@@ -40,6 +40,7 @@
     ],
     "resources": {
       "resources/scrcpy-server": "resources/scrcpy-server",
+      "resources/alma-server/": "resources/alma-server/",
       "../sma-mcp/plugin/": "resources/sma/",
       "../skills/": "skills/"
     },

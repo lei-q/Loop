@@ -162,6 +162,14 @@ jobs:
             exit 1
           done
 
+      - name: Build hidden Alma harness bundle
+        run: |
+          alma_dir="$RUNNER_TEMP/alma"
+          git clone --depth 1 --branch "$(node -p 'require("./integrations/alma/lock.json").tag')" https://github.com/yetone/alma.git "$alma_dir"
+          test "$(git -C "$alma_dir" rev-parse HEAD)" = "$(node -p 'require("./integrations/alma/lock.json").commit')"
+          LOOP_ALMA_SOURCE="$alma_dir" LOOP_ALMA_BUNDLE_OUT="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" node scripts/build-alma-bundle.mjs
+          node scripts/verify-alma-bundle.mjs
+
       - name: 构建手机引擎并验证握手（loop-engine）
         run: |
           for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
