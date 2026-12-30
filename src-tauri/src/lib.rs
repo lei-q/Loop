@@ -91,6 +91,22 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             computer_task_cmds::stop(state.engine.agent.clone(), state.store.clone(), state.engine.bus.clone(), id).await?;
             Ok(serde_json::json!({"ok":true}))
         }
+        "computer_start" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let goal = args["goal"].as_str().context("goal 缺失")?;
+            anyhow::ensure!(!goal.trim().is_empty(), "goal 不能为空");
+            let workdir = args["folder"].as_str();
+            let result = computer_task_cmds::create_and_start(
+                state.engine.agent.clone(), state.store.clone(), state.engine.paths.settings.clone(),
+                &state.engine.paths.skills, thread, goal, workdir,
+                args["readOnly"].as_bool().unwrap_or(false),
+                args["network"].as_bool().unwrap_or(false),
+                args["video"].as_bool().unwrap_or(false),
+                args.get("deliverables").cloned().unwrap_or_else(|| serde_json::json!([])),
+                state.engine.bus.clone(),
+            )?;
+            Ok(result)
+        }
         _ => anyhow::bail!("Host computer op 不支持: {op}"),
     }
 }
