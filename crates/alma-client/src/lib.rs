@@ -27,6 +27,12 @@ pub struct Capabilities {
 }
 
 impl Client {
+    /// WebSocket endpoint used by the LOOP handoff listener. The caller keeps
+    /// the connection alive while a turn may wait for the user.
+    pub fn handoff_ws_url(&self, kind: &str) -> String {
+        format!("ws://127.0.0.1:{}/ws/handoff/{kind}", self.port)
+    }
+
     fn new(port: u16) -> Result<Self> {
         let http = Http::builder()
             .no_proxy()

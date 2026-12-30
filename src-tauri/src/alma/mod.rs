@@ -11,6 +11,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
+use tokio_tungstenite::connect_async;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -178,6 +179,12 @@ impl Harness {
         for key in client.mcp_tool_keys("loop-domain").await? {
             if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
         }
+        #[cfg(test)]
+        if std::env::var_os("LOOP_ALMA_TEST_APPROVAL").is_some()
+            && !selected_tools.iter().any(|current| current == "run_script")
+        {
+            selected_tools.push("run_script".into());
+        }
         if let Some(owner) = req["browserOwner"].as_str().filter(|x| !x.is_empty()) {
             let name = format!("loop-browser-{owner}");
             let loopd = std::env::var_os("LOOPD_BIN").map(PathBuf::from).or_else(|| {
@@ -228,7 +235,13 @@ impl Harness {
         let handoff_bus = engine.bus.clone();
         let handoff_client = client.clone();
         let handoff_thread = thread.clone();
+        let approval_ws = client.handoff_ws_url("tool-approvals");
+        let question_ws = client.handoff_ws_url("user-questions");
+        let approval_socket = connect_async(approval_ws).await.ok();
+        let question_socket = connect_async(question_ws).await.ok();
         tokio::spawn(async move {
+            let _approval_socket = approval_socket;
+            let _question_socket = question_socket;
             while !handoff_stop.is_cancelled() {
                 if let Ok(value) = handoff_client.pending_approvals().await {
                     for mut item in value.as_array().cloned().unwrap_or_default() {

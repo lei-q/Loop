@@ -119,6 +119,10 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
 
 #[tauri::command]
 async fn alma_approve(state: tauri::State<'_, AppState>, id: String, action: String, reason: Option<String>) -> Result<serde_json::Value, String> {
+    alma_approve_impl(&state, id, action, reason).await
+}
+
+pub(crate) async fn alma_approve_impl(state: &AppState, id: String, action: String, reason: Option<String>) -> Result<serde_json::Value, String> {
     state.engine.agent.alma.approve(&state.engine, &id, &action, reason.as_deref()).await.map_err(|e| format!("{e:#}"))
 }
 
