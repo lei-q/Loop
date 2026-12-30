@@ -4,9 +4,10 @@ import { join, resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
 const bundle = resolve(process.env.LOOP_ALMA_BUNDLE || join(root, 'src-tauri', 'resources', 'alma-server'));
 const target = process.env.LOOP_ALMA_TARGET || `${process.platform}-${process.arch}`;
+const targetWindows = target.startsWith('win32-');
 const required = [
-  join('go', process.platform === 'win32' ? 'alma-server.exe' : 'alma-server'),
-  join('runtime', process.platform === 'win32' ? 'node.exe' : 'node'),
+  join('go', targetWindows ? 'alma-server.exe' : 'alma-server'),
+  join('runtime', targetWindows ? 'node.exe' : 'node'),
   join('lib', 'server.mjs'),
   'VERSION',
 ];
