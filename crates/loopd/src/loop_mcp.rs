@@ -647,6 +647,17 @@ mod tests {
     }
 
     #[test]
+    fn browser_control_is_destructive_and_revision_bound() {
+        let tool = tools()
+            .into_iter()
+            .find(|item| item["name"] == "loop_browser_control")
+            .expect("browser control tool missing");
+        assert_eq!(tool["annotations"]["destructiveHint"], true);
+        assert_eq!(tool["inputSchema"]["required"], serde_json::json!(["workId", "revision", "control"]));
+        assert_eq!(tool["inputSchema"]["properties"]["control"]["enum"], serde_json::json!(["pause", "stop", "resume", "hold", "view"]));
+    }
+
+    #[test]
     fn browser_state_is_hard_scoped_to_owner() -> Result<()> {
         let dir = Fixture::new()?;
         let db = dir.0.join("loop.db");
