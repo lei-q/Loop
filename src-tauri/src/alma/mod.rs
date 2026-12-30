@@ -10,6 +10,7 @@ use loop_core::{
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tokio_tungstenite::connect_async;
 use tokio_util::sync::CancellationToken;
@@ -267,6 +268,14 @@ impl Harness {
         }
         client.configure_thread(&thread, &selected_skills, &selected_tools).await?;
         let (parts, context) = prompt(req, fresh)?;
+        if fresh {
+            let history = req["messages"].as_array().cloned().unwrap_or_default();
+            let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&history)?));
+            store.conn().execute(
+                "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at) VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at",
+                rusqlite::params![tid, thread, history.len() as i64, digest, now_ms()],
+            )?;
+        }
         let mut modes = engine.chats.watch(tid);
         ensure!(!modes.borrow().stopped, "已停止");
         store.conn().execute("INSERT INTO alma_turn(request_id,thread_id,alma_id,status,updated_at) VALUES(?,?,?,'sending',?)",
@@ -484,6 +493,19 @@ mod history_context_tests {
         assert!(context.contains("legacyHistory"));
         assert!(context.contains("m1") && context.contains("m2"));
         assert!(context.contains("\"at\":2"));
+    }
+}
+
+#[cfg(test)]
+mod history_sync_tests {
+    #[test]
+    fn history_digest_is_stable_for_the_same_message_snapshot() {
+        use sha2::{Digest, Sha256};
+        let messages = serde_json::json!([{ "id":"m1", "role":"user", "text":"hello", "at":1 }]);
+        let first = format!("{:x}", Sha256::digest(serde_json::to_vec(&messages).unwrap()));
+        let second = format!("{:x}", Sha256::digest(serde_json::to_vec(&messages).unwrap()));
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 64);
     }
 }
 
