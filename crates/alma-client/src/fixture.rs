@@ -7,6 +7,10 @@ pub async fn fixture_model() -> Result<String> {
     fixture_model_with_tools(false, false, false, false).await
 }
 
+pub async fn fixture_catalog() -> Result<String> {
+    fixture_model_with_tools(false, false, false, false).await
+}
+
 pub async fn fixture_tool_model() -> Result<String> {
     fixture_model_with_tools(true, false, false, false).await
 }
@@ -50,6 +54,13 @@ async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, 
                 let body: Value = serde_json::from_slice(&bytes)?;
                 let has_devices_tool = body["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| { let name = tool["function"]["name"].as_str().or_else(|| tool["name"].as_str()).unwrap_or_default(); if computer { name.ends_with("__loop_computer_capabilities") } else if browser { name.ends_with("__loop_browser_state") } else if domain { name.ends_with("__loop_list_devices") } else { name == "loop_android_devices" || name.ends_with("__loop_android_devices") } }));
                 let has_tool_result = body["messages"].as_array().is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"));
+                if tool_loop {
+                    let names: Vec<_> = body["tools"].as_array().into_iter().flatten().filter_map(|tool| tool["function"]["name"].as_str().or_else(|| tool["name"].as_str())).collect();
+                    let _ = std::fs::write("/private/tmp/loop-alma-tool-names.json", serde_json::to_vec(&names)?);
+                    ensure!(names.iter().any(|name| *name == "Task"));
+                    ensure!(names.iter().any(|name| *name == "TaskOutput"));
+                    ensure!(names.iter().any(|name| *name == "AskUserQuestion"));
+                }
                 let call_tool = tool_loop && has_devices_tool && !has_tool_result;
                 let tool_name = if computer { "loop-computer-thread__loop_computer_capabilities" } else if browser { "loop-browser-owner__loop_browser_state" } else if domain { "loop-domain__loop_list_devices" } else { "loop-android__loop_android_devices" };
                 let final_text = if computer { "LOOP 电脑任务状态已读取" } else if browser { "LOOP 浏览器状态已读取" } else if domain { "LOOP domain 执行器已执行" } else { "LOOP Android 工具已执行" };
