@@ -47,6 +47,10 @@ fn purpose_name(p: Purpose) -> String {
         .to_owned()
 }
 
+fn browser_work_is_read_only(purpose: Purpose) -> bool {
+    matches!(purpose, Purpose::Analytics | Purpose::Overview | Purpose::Research)
+}
+
 pub fn recover(store: &Store) -> Result<usize> {
     Ok(store.conn().execute(
         "UPDATE web_work SET state='paused',revision=revision+1,updated=?1,
@@ -173,6 +177,16 @@ mod control_scope_tests {
             .collect::<rusqlite::Result<_>>()?;
         assert_eq!(rows, vec![("done".into(), 4), ("paused".into(), 1), ("paused".into(), 3)]);
         Ok(())
+    }
+
+    #[test]
+    fn browser_work_rejects_write_purposes() {
+        assert!(browser_work_is_read_only(Purpose::Analytics));
+        assert!(browser_work_is_read_only(Purpose::Overview));
+        assert!(browser_work_is_read_only(Purpose::Research));
+        assert!(!browser_work_is_read_only(Purpose::Interaction));
+        assert!(!browser_work_is_read_only(Purpose::Native));
+        assert!(!browser_work_is_read_only(Purpose::Publish));
     }
 }
 
@@ -443,10 +457,7 @@ pub async fn start(state: &AppState, req: Request, thread: Option<&str>) -> Resu
         "请用 1 至 1200 字描述任务"
     );
     ensure!(
-        matches!(
-            req.purpose,
-            Purpose::Analytics | Purpose::Overview | Purpose::Research
-        ),
+        browser_work_is_read_only(req.purpose),
         "仅支持只读分析。互动走手机，发布请使用分发的预检与确认流程"
     );
     let bindings = db::bindings(store, &user)?;
