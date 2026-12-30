@@ -165,6 +165,7 @@ jobs:
 
       - name: Build hidden Alma harness bundle
         run: |
+          node scripts/check-loop-command-contract.mjs
           alma_dir="$RUNNER_TEMP/alma"
           git clone --depth 1 --branch "$(node -p 'require("./integrations/alma/lock.json").tag')" https://github.com/yetone/alma.git "$alma_dir"
           test "$(git -C "$alma_dir" rev-parse HEAD)" = "$(node -p 'require("./integrations/alma/lock.json").commit')"
