@@ -232,6 +232,7 @@ impl Harness {
             reply=&mut run=>reply,
             _=async {let _=modes.wait_for(|m|m.stopped).await;}=>{stop.cancel();run.await}
         };
+        stop.cancel();
         let status = match &result {
             Ok(_) => "done",
             Err(error) if error.to_string() == "已停止" => "stopped",

@@ -20,7 +20,7 @@ export function useApproval(toast:(t:string,bad?:boolean)=>void) {
   const answer = async (d: ApprovalAnswer) => {
     setBusy(true);
     try {
-      if (cur.operation === "alma") await loop.almaApprove(cur.id, d === "once" ? "allow_once" : d === "always" ? "allow_always" : d === "deny" ? "deny" : "deny_with_reason");
+      if (cur.operation === "alma") await loop.almaApprove(cur.id, d === "once" || d === "thread" ? "allow_once" : d === "always" ? "allow_always" : d === "deny" ? "deny" : "deny_with_reason");
       else await loop.extApprove(cur.id, d);
       setQueue(q=>q.filter(x=>x.id!==cur.id));
     } catch (e) { toast(String(e), true); }
@@ -129,7 +129,7 @@ export function ApprovalDock({request}:{request:Request}) {
   </section>;
   const install = cur.kind === "install";
   const what = cur.level === "exec" ? "执行" : "写入";
-  const once = install || cur.tainted === true; // only this one time: nothing is remembered for the topic or for good
+  const once = install || cur.tainted === true || cur.operation === "alma"; // Alma handoff has no LOOP topic-scoped grant
   return (
     <div className="apv" role="alertdialog" aria-label="需要你允许" aria-live="assertive">
       <div className="apv-h">
