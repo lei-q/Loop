@@ -185,9 +185,6 @@ impl Server {
                     .filter_map(|name| std::env::var(name).ok().map(|value| (name.to_owned(), value)))
                     .collect::<Vec<_>>();
                 server.client.configure_mcp_server_with_env("loop-android", &path.to_string_lossy(), &["android-mcp".into()], &env).await?;
-                let mut domain_env = env;
-                if let Ok(value) = std::env::var("LOOP_SETTINGS") { domain_env.push(("LOOP_SETTINGS".into(), value)); }
-                server.client.configure_mcp_server_with_env("loop-domain", &path.to_string_lossy(), &["loop-mcp".into()], &domain_env).await?;
             }
         }
         Ok(server)
