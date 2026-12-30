@@ -57,6 +57,9 @@ for (const row of rows) {
 const registered = new Set([...dispatch.matchAll(/cmd!\(\s*"([^"]+)"\s*,/g)].map((m) => m[1]));
 const remoteRows = rows.filter((row) => row['dispatch 远端级别'] && row['dispatch 远端级别'] !== '未登记');
 const missing = remoteRows.filter((row) => !registered.has(row['命令'])).map((row) => row['命令']);
+const unlistedDispatchCommands = [...registered]
+  .filter((name) => name !== 'loop_x' && !names.has(name))
+  .sort();
 const report = {
   csvRows: rows.length,
   uniqueCommands: names.size,
@@ -64,6 +67,7 @@ const report = {
   dispatchCommands: registered.size,
   duplicateCommands: [...new Set(duplicate)].sort(),
   missingDispatchCommands: [...new Set(missing)].sort(),
+  unlistedDispatchCommands,
 };
 console.log(JSON.stringify(report, null, 2));
-if (report.duplicateCommands.length || report.missingDispatchCommands.length) process.exitCode = 1;
+if (report.duplicateCommands.length || report.missingDispatchCommands.length || report.unlistedDispatchCommands.length) process.exitCode = 1;

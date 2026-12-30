@@ -340,3 +340,5 @@ loop_relay_save,全平台,pair_cmds,332,未登记,,src/loop/api.ts:596,P6,配对
 loop_rtc_close,,,,Allow,218,src/loop/api.ts:591,P6,配对与远程,移动网关与实时媒体
 loop_rtc_ice,,,,Allow,214,src/loop/api.ts:588,P6,配对与远程,移动网关与实时媒体
 loop_rtc_open,,,,Confirm,203,src/loop/api.ts:590,P6,配对与远程,移动网关与实时媒体
+loop_desktop_bookmark,全平台,dispatch,151,Allow,151,src/loop/api.ts:594,P2,桌面线程,LOOP Host
+loop_thread_flag,全平台,dispatch,249,Allow,249,src/loop/api.ts:420,P2,对话,LOOP Host
