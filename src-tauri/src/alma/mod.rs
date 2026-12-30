@@ -77,6 +77,9 @@ impl Harness {
                 .filter_map(|name| std::env::var(name).ok().map(|value| (name.to_owned(), value)))
                 .collect::<Vec<_>>();
             client.configure_mcp_server_with_env("loop-android", &loopd.to_string_lossy(), &["android-mcp".into()], &env).await?;
+            let mut domain_env = env.clone();
+            if let Ok(value) = std::env::var("LOOP_SETTINGS") { domain_env.push(("LOOP_SETTINGS".into(), value)); }
+            client.configure_mcp_server_with_env("loop-domain", &loopd.to_string_lossy(), &["loop-mcp".into()], &domain_env).await?;
             client.wait_mcp_tool("loop_android_devices").await?;
         }
         *guard = Some(server);
@@ -170,6 +173,10 @@ impl Harness {
         for key in client.mcp_tool_keys("loop-android").await? {
             if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
         }
+        for key in client.mcp_tool_keys("loop-domain").await? {
+            if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
+        }
+        if !mcp_servers.iter().any(|s| s == "loop-domain") { mcp_servers.push("loop-domain".into()); }
         client.configure_thread(&thread, &selected_skills, &selected_tools).await?;
         let (parts, context) = prompt(req, fresh)?;
         let mut modes = engine.chats.watch(tid);

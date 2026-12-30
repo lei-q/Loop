@@ -185,6 +185,9 @@ impl Server {
                     .filter_map(|name| std::env::var(name).ok().map(|value| (name.to_owned(), value)))
                     .collect::<Vec<_>>();
                 server.client.configure_mcp_server_with_env("loop-android", &path.to_string_lossy(), &["android-mcp".into()], &env).await?;
+                let mut domain_env = env;
+                if let Ok(value) = std::env::var("LOOP_SETTINGS") { domain_env.push(("LOOP_SETTINGS".into(), value)); }
+                server.client.configure_mcp_server_with_env("loop-domain", &path.to_string_lossy(), &["loop-mcp".into()], &domain_env).await?;
             }
         }
         Ok(server)
@@ -259,6 +262,12 @@ mod tests {
             env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
+        if std::env::var_os("LOOPD_BIN").is_some() {
+            let tools = client.mcp_tools().await?;
+            let names: Vec<_> = tools["tools"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_str()).collect();
+            assert!(names.iter().any(|name| name.starts_with("loop-domain__loop_run")));
+            assert!(names.iter().any(|name| name.starts_with("loop-android__loop_android_devices")));
+        }
         let capabilities = client.capabilities().await?;
         assert!(capabilities.memory && capabilities.workspaces && capabilities.mcp && capabilities.handoff);
         assert!(client.pending_approvals().await?.is_array());
