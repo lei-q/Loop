@@ -118,7 +118,7 @@ fn settings_path(state: &AppState) -> std::path::PathBuf {
 }
 
 /// What the page lists: every server (secrets masked), whether its command is found, and what is
-/// allowed for good. `harness` says whether the 对话 engine can use them at all (pi only).
+/// allowed for good. Desktop chat uses the Alma adapter for MCP execution.
 #[tauri::command]
 pub async fn loop_mcp_list(state: State<'_, AppState>) -> R<Value> {
     mcp_list_impl(&state).await
@@ -142,11 +142,7 @@ pub async fn mcp_list_impl(state: &AppState) -> R<Value> {
             v["approvedAt"] = json!(approved);
             servers.push(v);
         }
-        let harness = if s.extra.get("harness").and_then(Value::as_str) == Some("ai-sdk") {
-            "ai-sdk"
-        } else {
-            "pi"
-        };
+        let harness = "alma";
         json!({ "servers": servers, "always": mcp::always(&s), "harness": harness, "path": path })
     })
     .await
@@ -507,7 +503,7 @@ pub fn hooks_list_impl(state: &AppState) -> R<Value> {
         .flat_map(|p| p.hooks)
         .collect();
     Ok(
-        json!({ "hooks": plug::hooks(&s), "pluginHooks": from_plugins, "events": plug::EVENTS, "harness": if s.extra.get("harness").and_then(Value::as_str) == Some("ai-sdk") { "ai-sdk" } else { "pi" } }),
+        json!({ "hooks": plug::hooks(&s), "pluginHooks": from_plugins, "events": plug::EVENTS, "harness": "alma" }),
     )
 }
 

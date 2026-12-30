@@ -22,7 +22,7 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
   const [adding, setAdding] = useState<null | "new" | McpServerView>(null);
   const [audit, setAudit] = useState(false);
   const [importing, setImporting] = useState(false);
-  const load = () => loop.mcpList().then(setData).catch((e) => { setData({ servers: [], always: [], harness: "pi", path: "" }); ctx.toast(String(e), true); });
+  const load = () => loop.mcpList().then(setData).catch((e) => { setData({ servers: [], always: [], harness: "alma", path: "" }); ctx.toast(String(e), true); });
   useEffect(() => { load(); }, []);
   const cur = data?.servers.find((s) => s.name === detail) ?? null;
   const on = data?.servers.filter((s) => s.enabled && s.approvedAt).length ?? 0;
@@ -39,13 +39,6 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
         <button className="btn gh" onClick={() => setAudit(true)}>调用记录</button>
         <button className="btn pri" onClick={() => setAdding("new")}><Icon name="plus" size={15}/> 添加</button>
       </SectionHead>
-      {data?.harness === "ai-sdk" && (
-        <div className="inst-warn row2">
-          <span><Icon name="warning" size={14}/> 对话现在用的是旧版引擎，MCP 只在 pi 引擎下生效。</span>
-          <span style={{ flex: 1 }} />
-          <button className="btn sm" onClick={() => act(() => loop.setHarness("pi"), "对话改用 pi 引擎").then(() => {})}>切到 pi</button>
-        </div>
-      )}
       {data && (
         <CardGrid>
           {data.servers.map((s) => {

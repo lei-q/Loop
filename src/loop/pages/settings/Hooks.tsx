@@ -23,7 +23,7 @@ export function Hooks({ ctx }: { ctx: Ctx }) {
   const [data, setData] = useState<HooksList | null>(null);
   const [edit, setEdit] = useState<null | HookDef>(null);
   const [importing, setImporting] = useState(false);
-  const load = () => loop.hooksList().then(setData).catch((e) => { setData({ hooks: [], pluginHooks: [], events: [], harness: "pi" }); ctx.toast(String(e), true); });
+  const load = () => loop.hooksList().then(setData).catch((e) => { setData({ hooks: [], pluginHooks: [], events: [], harness: "alma" }); ctx.toast(String(e), true); });
   useEffect(() => { load(); }, []);
   const act = async (f: () => Promise<unknown>, ok?: string) => { try { await f(); if (ok) ctx.toast(ok); } catch (e) { ctx.toast(String(e), true); } load(); };
   const blank: HookDef = { id: "", event: "PreToolUse", matcher: "", command: "", timeout: 60, enabled: true, origin: "", approvedAt: null };
@@ -51,9 +51,6 @@ export function Hooks({ ctx }: { ctx: Ctx }) {
         <button className="btn gh" onClick={() => setImporting(true)}>从 Claude Code 导入</button>
         <button className="btn pri" onClick={() => setEdit(blank)}><Icon name="plus" size={15}/> 添加</button>
       </SectionHead>
-      {data?.harness === "ai-sdk" && (
-        <div className="inst-warn row2"><span><Icon name="warning" size={14}/> 对话现在用的是旧版引擎，hook 只在 pi 引擎下生效。</span><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => act(() => loop.setHarness("pi"), "对话改用 pi 引擎")}>切到 pi</button></div>
-      )}
       <div className="inst-warn"><Icon name="warning" size={14}/> Hook 用你的身份运行，能读写你电脑上的一切。只加你看得懂、信得过的命令。</div>
       {data && (
         <div className="card set-card">
