@@ -167,6 +167,14 @@ fn check_args(name: &str, args: &mut Value) -> Result<()> {
     Ok(())
 }
 
+fn computer_start_request(mut args: Value, thread: &str) -> Result<Value> {
+    let object = args.as_object_mut().context("工具参数需要是 JSON 对象")?;
+    ensure!(!object.contains_key("threadId"), "threadId 由 LOOP Host 绑定，模型不能传入");
+    object.insert("op".into(), json!("computer_start"));
+    object.insert("threadId".into(), json!(thread));
+    Ok(args)
+}
+
 fn device(config: &Config, phone_id: &str) -> Device {
     Device::new(phone_id.to_owned(), config.mirrors.clone())
 }
@@ -505,9 +513,7 @@ async fn call(state: &State, name: &str, args: Value) -> Result<Value> {
         "loop_computer_tasks" => computer_host(&json!({"op":"computer_tasks","threadId":env::var("LOOP_HOST_THREAD")?})).await,
         "loop_computer_stop" => computer_host(&json!({"op":"computer_stop","id":args["id"],"threadId":env::var("LOOP_HOST_THREAD")?})).await,
         "loop_computer_start" => {
-            let mut request = args;
-            request["op"] = json!("computer_start");
-            request["threadId"] = json!(env::var("LOOP_HOST_THREAD")?);
+            let request = computer_start_request(args, &env::var("LOOP_HOST_THREAD")?)?;
             computer_host(&request).await
         }
         _ => bail!("未知工具 {name}"),
@@ -686,6 +692,19 @@ mod tests {
         assert!(names.contains(&"loop_computer_capabilities".into()));
         assert!(names.contains(&"loop_computer_tasks".into()));
         assert!(names.contains(&"loop_computer_stop".into()));
+    }
+
+    #[test]
+    fn computer_start_binds_host_thread_and_rejects_model_thread() -> Result<()> {
+        let request = computer_start_request(
+            json!({"goal":"读取文件","readOnly":true,"network":false}),
+            "thread-bound",
+        )?;
+        assert_eq!(request["op"], "computer_start");
+        assert_eq!(request["threadId"], "thread-bound");
+        assert_eq!(request["readOnly"], true);
+        assert!(computer_start_request(json!({"goal":"x","threadId":"forged"}), "real").is_err());
+        Ok(())
     }
 
     #[test]

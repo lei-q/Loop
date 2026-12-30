@@ -67,6 +67,8 @@ flowchart TB
 3. General、Mcp、Hooks 改用实际能力和版本状态，移除旧 pi / AI SDK 切换。PhoneEngineCard 将外部路由文件转换为受管的手机用途配置，保留供应商、模型、截图和 UI 树授权。旧客户端调用退役开关得到明确的升级提示。设置页展示 LOOP 版本、Alma 版本、运行状态及失败后的恢复入口。
 4. 业务事件先提交再推送。以原 loop://changed 驱动快照失效，以 loop://errand、computer-task、approval、transfer 等更新具体卡片。跨屏断线恢复时按事件游标补拉，遇到游标过期重新读取业务快照。窗口切换、返回、取消和失败均保留对象、筛选、草稿和任务位置。
 
+Alma 调用电脑任务时必须经过 thread-bound loop_computer_start MCP。LOOP Host 从受认证的本机环境注入当前 threadId，拒绝模型在工具参数中提供或覆盖 threadId，再由 Host 校验话题状态、并发任务和工作目录策略后创建 computer_task。停止与查询沿用同一线程绑定。Codex app-server 仍是当前电脑执行器，替换执行器前不得绕过这层业务状态机。
+
 ### 3.1 对话协议映射
 
 | LOOP 入口 | Alma 服务 | 适配责任 |
