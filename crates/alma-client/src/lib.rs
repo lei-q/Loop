@@ -28,6 +28,22 @@ pub struct Capabilities {
     pub hooks: bool,
 }
 
+impl Capabilities {
+    pub fn missing(&self) -> Vec<&'static str> {
+        [
+            (self.memory, "memory"),
+            (self.workspaces, "workspaces"),
+            (self.mcp, "mcp"),
+            (self.handoff, "handoff"),
+            (self.skills, "skills"),
+            (self.hooks, "hooks"),
+        ]
+        .into_iter()
+        .filter_map(|(ok, name)| (!ok).then_some(name))
+        .collect()
+    }
+}
+
 impl Client {
     /// WebSocket endpoint used by the LOOP handoff listener. The caller keeps
     /// the connection alive while a turn may wait for the user.

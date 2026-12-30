@@ -175,8 +175,8 @@ impl Server {
         server.client.configure().await?;
         let capabilities = server.client.capabilities().await?;
         ensure!(capabilities.version == version, "Alma capability version mismatch");
-        ensure!(capabilities.memory && capabilities.workspaces && capabilities.mcp && capabilities.handoff && capabilities.skills && capabilities.hooks,
-            "Alma 缺少 LOOP 所需 harness 能力");
+        let missing = capabilities.missing();
+        ensure!(missing.is_empty(), "Alma 缺少 LOOP 所需 harness 能力: {}", missing.join(", "));
         if let Some(loopd) = std::env::var_os("LOOPD_BIN") {
             let path = std::path::PathBuf::from(loopd);
             if path.is_file() {
@@ -240,6 +240,14 @@ mod tests {
     use serde_json::json;
     use tokio_tungstenite::connect_async;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn capability_contract_reports_missing_harness_features() {
+        let all = crate::Capabilities { version: "v".into(), memory: true, workspaces: true, mcp: true, handoff: true, skills: true, hooks: true };
+        assert!(all.missing().is_empty());
+        let missing = crate::Capabilities { hooks: false, ..all };
+        assert_eq!(missing.missing(), vec!["hooks"]);
+    }
 
     #[test]
     fn android_gateway_environment_is_scoped() {
