@@ -469,6 +469,24 @@ mod skill_mapping_tests {
     }
 }
 
+#[cfg(test)]
+mod history_context_tests {
+    use super::prompt;
+
+    #[test]
+    fn fresh_alma_prompt_preserves_stable_loop_history_fields() {
+        let req = serde_json::json!({"messages":[
+            {"id":"m1","role":"user","text":"第一条","at":1},
+            {"id":"m2","role":"loop","text":"第二条","at":2},
+            {"id":"m3","role":"user","text":"当前","at":3}
+        ],"attachments":[],"aiSkills":[]});
+        let (_, context) = prompt(&req, true).unwrap();
+        assert!(context.contains("legacyHistory"));
+        assert!(context.contains("m1") && context.contains("m2"));
+        assert!(context.contains("\"at\":2"));
+    }
+}
+
 fn prompt(req: &Value, fresh: bool) -> Result<(Vec<Value>, String)> {
     let messages = req["messages"].as_array().context("缺少话题消息")?;
     let (last, previous) = messages.split_last().context("话题为空")?;
@@ -498,7 +516,20 @@ fn prompt(req: &Value, fresh: bool) -> Result<(Vec<Value>, String)> {
         }
     }
     if fresh && !previous.is_empty() {
-        context.insert("previous".into(), json!(previous));
+        let legacy_history: Vec<_> = previous
+            .iter()
+            .filter_map(|message| {
+                let role = message["role"].as_str()?;
+                let text = message["text"].as_str().unwrap_or_default();
+                Some(json!({
+                    "id": message["id"],
+                    "role": role,
+                    "text": text,
+                    "at": message["at"],
+                }))
+            })
+            .collect();
+        context.insert("legacyHistory".into(), json!(legacy_history));
     }
     let skills: Vec<_> = req["aiSkills"]
         .as_array()
