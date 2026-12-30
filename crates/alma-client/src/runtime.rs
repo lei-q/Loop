@@ -172,6 +172,12 @@ impl Server {
         .context("Alma 健康检查超时")??;
         ensure!(health["version"] == version, "Alma 服务版本校验失败");
         server.client.configure().await?;
+        if let Some(loopd) = std::env::var_os("LOOPD_BIN") {
+            let path = std::path::PathBuf::from(loopd);
+            if path.is_file() {
+                server.client.configure_mcp_server("loop-android", &path.to_string_lossy(), &["android-mcp".into()]).await?;
+            }
+        }
         Ok(server)
     }
 
