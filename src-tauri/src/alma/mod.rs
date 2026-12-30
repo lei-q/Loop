@@ -14,6 +14,29 @@ use tokio::sync::Mutex;
 use tokio_tungstenite::connect_async;
 use tokio_util::sync::CancellationToken;
 
+fn host_bridge_env(thread: &str) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if let Ok(value) = std::env::var("LOOP_HOST_TOKEN") { env.push(("LOOP_HOST_TOKEN".into(), value)); }
+    if let Ok(value) = std::env::var("LOOP_HOST_PORT") { env.push(("LOOP_HOST_PORT".into(), value)); }
+    env.push(("LOOP_HOST_THREAD".into(), thread.into()));
+    env
+}
+
+#[cfg(test)]
+mod host_env_tests {
+    use super::host_bridge_env;
+
+    #[test]
+    fn browser_and_computer_children_get_thread_bound_host_env() {
+        unsafe { std::env::set_var("LOOP_HOST_TOKEN", "token"); std::env::set_var("LOOP_HOST_PORT", "18792"); }
+        let env = host_bridge_env("thread-1");
+        assert!(env.contains(&("LOOP_HOST_TOKEN".into(), "token".into())));
+        assert!(env.contains(&("LOOP_HOST_PORT".into(), "18792".into())));
+        assert!(env.contains(&("LOOP_HOST_THREAD".into(), "thread-1".into())));
+        unsafe { std::env::remove_var("LOOP_HOST_TOKEN"); std::env::remove_var("LOOP_HOST_PORT"); }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Harness {
     server: Mutex<Option<Server>>,
@@ -208,9 +231,7 @@ impl Harness {
                     ("LOOP_BROWSER_OWNER".into(), owner.to_owned()),
                 ];
                 let mut env = env;
-                if let Ok(value) = std::env::var("LOOP_HOST_TOKEN") { env.push(("LOOP_HOST_TOKEN".into(), value)); }
-                if let Ok(value) = std::env::var("LOOP_HOST_PORT") { env.push(("LOOP_HOST_PORT".into(), value)); }
-                env.push(("LOOP_HOST_THREAD".into(), thread.clone()));
+                env.extend(host_bridge_env(&thread));
                 client.configure_mcp_server_with_env(&name, &loopd.to_string_lossy(), &["loop-mcp".into()], &env).await?;
                 for key in client.mcp_tool_keys(&name).await? {
                     if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
@@ -227,9 +248,7 @@ impl Harness {
             dev.is_file().then_some(dev)
         }) {
             let mut env = vec![("LOOP_SETTINGS".into(), engine.paths.settings.to_string_lossy().into_owned())];
-            if let Ok(value) = std::env::var("LOOP_HOST_TOKEN") { env.push(("LOOP_HOST_TOKEN".into(), value)); }
-            if let Ok(value) = std::env::var("LOOP_HOST_PORT") { env.push(("LOOP_HOST_PORT".into(), value)); }
-            env.push(("LOOP_HOST_THREAD".into(), thread.clone()));
+            env.extend(host_bridge_env(&thread));
             client.configure_mcp_server_with_env(&computer_name, &loopd.to_string_lossy(), &["loop-mcp".into()], &env).await?;
             for key in client.mcp_tool_keys(&computer_name).await? { if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); } }
             if !mcp_servers.iter().any(|s| s == &computer_name) { mcp_servers.push(computer_name); }
