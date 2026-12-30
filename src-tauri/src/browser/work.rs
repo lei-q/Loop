@@ -7,7 +7,7 @@ use loop_core::{
     view,
 };
 use route::{Channel, Purpose};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +123,18 @@ pub(super) fn lookup_work(store: &Store, user: &str, id: &str) -> Result<(Work, 
         },
         state,
     ))
+}
+
+pub(crate) fn thread_matches(store: &Store, user: &str, id: &str, thread: &str) -> Result<bool> {
+    let row: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT thread FROM web_work WHERE id=?1 AND owner=?2",
+            params![id, user],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(row.as_deref() == Some(thread))
 }
 
 impl Work {

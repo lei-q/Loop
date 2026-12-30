@@ -136,6 +136,7 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_reject","description":"Reject a pending submission. No phone action is sent.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text,"pendingActionId":text},"required":["runId","pendingActionId"]}}),
         json!({"name":"loop_browser_state","description":"Read LOOP browser bindings and verified login state for the current account scope. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"loop_browser_work","description":"Read LOOP browser task status for the current account scope. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"workId":{"type":"string","minLength":1}}}}),
+        json!({"name":"loop_browser_control","description":"Pause, stop, resume, hold or view a LOOP browser task in this chat thread. Host rechecks owner, thread and revision.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"workId":{"type":"string","minLength":1},"revision":{"type":"integer","minimum":0},"control":{"enum":["pause","stop","resume","hold","view"]}},"required":["workId","revision","control"]}}),
         json!({"name":"loop_computer_capabilities","description":"Read LOOP managed computer task readiness. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"loop_computer_tasks","description":"Read LOOP computer tasks for this chat thread. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"loop_computer_stop","description":"Stop a LOOP computer task in this chat thread through the Host executor.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":text},"required":["id"]}}),
@@ -154,6 +155,7 @@ fn check_args(name: &str, args: &mut Value) -> Result<()> {
         "loop_answer" => &["runId", "answer"],
         "loop_confirm" | "loop_reject" => &["runId", "pendingActionId"],
         "loop_browser_state" | "loop_browser_work" => &[],
+        "loop_browser_control" => &["workId","revision","control"],
         "loop_computer_capabilities" | "loop_computer_tasks" => &[],
         "loop_computer_stop" => &["id"],
         "loop_computer_start" => &["goal"],
@@ -498,6 +500,7 @@ async fn call(state: &State, name: &str, args: Value) -> Result<Value> {
         "loop_reject" => confirm(state, &args, "reject").await,
         "loop_browser_state" => browser_state(),
         "loop_browser_work" => browser_work(&args),
+        "loop_browser_control" => computer_host(&json!({"op":"browser_control","workId":args["workId"],"revision":args["revision"],"control":args["control"],"threadId":env::var("LOOP_HOST_THREAD")?})).await,
         "loop_computer_capabilities" => computer_host(&json!({"op":"computer_capabilities"})).await,
         "loop_computer_tasks" => computer_host(&json!({"op":"computer_tasks","threadId":env::var("LOOP_HOST_THREAD")?})).await,
         "loop_computer_stop" => computer_host(&json!({"op":"computer_stop","id":args["id"],"threadId":env::var("LOOP_HOST_THREAD")?})).await,
@@ -638,7 +641,7 @@ mod tests {
     #[test]
     fn tools_have_the_closed_loop_surface() {
         let names: Vec<_> = tools().into_iter().filter_map(|x| x["name"].as_str().map(str::to_owned)).collect();
-        for name in ["loop_list_devices", "loop_observe", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work", "loop_computer_capabilities", "loop_computer_tasks", "loop_computer_stop", "loop_computer_start"] {
+        for name in ["loop_list_devices", "loop_observe", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work", "loop_browser_control", "loop_computer_capabilities", "loop_computer_tasks", "loop_computer_stop", "loop_computer_start"] {
             assert!(names.contains(&name.to_owned()), "missing {name}");
         }
     }

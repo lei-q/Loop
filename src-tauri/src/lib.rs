@@ -113,6 +113,15 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             )?;
             Ok(result)
         }
+        "browser_control" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let work_id = args["workId"].as_str().context("workId 缺失")?;
+            let revision = args["revision"].as_i64().context("revision 缺失")?;
+            let control: crate::browser::work::Control = serde_json::from_value(args["control"].clone())?;
+            let user = crate::browser::owner(state);
+            anyhow::ensure!(crate::browser::work::thread_matches(&state.store, &user, work_id, thread)?, "浏览器任务不属于当前话题");
+            crate::browser::work::control(state, &user, work_id, revision, control).await
+        }
         _ => anyhow::bail!("Host computer op 不支持: {op}"),
     }
 }
