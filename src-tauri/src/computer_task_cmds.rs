@@ -130,10 +130,7 @@ pub fn create_and_start(
     ) {
         anyhow::bail!("电脑任务运行程序 Codex 正在安装，请等待安装完成后重试");
     }
-    let executable = runtime.path.ok_or_else(|| {
-        let reason = runtime.error.as_deref().unwrap_or("Loop 专用的 Codex 尚未安装");
-        anyhow::anyhow!("{reason}。请在桌面端「设置 → 常用设置 → 电脑任务运行环境」安装 Codex。")
-    })?;
+    let executable = crate::codex_setup::task_executable().map_err(anyhow::Error::msg)?;
     let sources = source_receipts(&store, thread, &deliverables)?;
     let id = computer_task::create(
         &store,

@@ -85,6 +85,121 @@ async fn isolated_workspace(discover:bool) -> anyhow::Result<(AppState, std::pat
 }
 
 #[tokio::test]
+#[ignore = "requires Bun and the isolated fake Codex app-server fixture"]
+#[cfg_attr(not(unix), ignore = "fixture wrapper requires a POSIX shell")]
+async fn loop_computer_readonly_acceptance() -> anyhow::Result<()> {
+    use loop_core::agent::sidecar::Sidecar;
+    use std::time::Duration;
+    use std::{fs, io::Write};
+
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        let workdir = home.join("workdir");
+        fs::create_dir(&workdir)?;
+        let fake = home.join("fake-codex");
+        let fake_js = fake.with_extension("js");
+        fs::write(&fake_js, r#"
+            const readline = require('node:readline');
+            const fs = require('node:fs');
+            readline.createInterface({input: process.stdin}).on('line', line => {
+              const req = JSON.parse(line);
+              if (req.id == null) return;
+              if (req.method === 'initialize') {
+                console.log(JSON.stringify({jsonrpc:'2.0',id:req.id,result:{serverInfo:{version:'fixture'}}}));
+              } else if (req.method === 'thread/start') {
+                fs.writeFileSync(process.env.LOOP_FIXTURE_THREAD, JSON.stringify(req.params));
+                console.log(JSON.stringify({jsonrpc:'2.0',id:req.id,result:{thread:{id:'fixture-thread'}}}));
+              } else if (req.method === 'turn/start') {
+                fs.writeFileSync(process.env.LOOP_FIXTURE_TURN, JSON.stringify(req.params));
+                console.log(JSON.stringify({jsonrpc:'2.0',id:req.id,result:{turn:{id:'fixture-turn'}}}));
+                console.log(JSON.stringify({method:'turn/completed',params:{turn:{id:'fixture-turn',status:'completed',summary:'只读任务完成'}}}));
+              }
+            });
+        "#)?;
+        let wrapper = fake.with_extension("sh");
+        let mut script = fs::File::create(&wrapper)?;
+        writeln!(script, "#!/bin/sh")?;
+        writeln!(script, "exec node '{}' \"$@\"", fake_js.display())?;
+        drop(script);
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = fs::metadata(&wrapper)?.permissions();
+            p.set_mode(0o755);
+            fs::set_permissions(&wrapper, p)?;
+        }
+
+        let mut settings = loop_core::settings::Settings::default();
+        settings.providers.insert("fixture".into(), loop_core::settings::Provider {
+            name: "Fixture".into(), base_url: "https://example.invalid/v1".into(), api_key: "fixture".into(), ..Default::default()
+        });
+        settings.models.insert("computer".into(), loop_core::settings::Route {
+            provider: "fixture".into(), model: "fixture-model".into(), protocol: "openai".into(), ..Default::default()
+        });
+        loop_core::settings::save(&state.engine.paths.settings, &settings)?;
+        let thread_request = home.join("thread.json");
+        let turn_request = home.join("turn.json");
+        unsafe {
+            std::env::set_var("LOOP_FIXTURE_THREAD", &thread_request);
+            std::env::set_var("LOOP_FIXTURE_TURN", &turn_request);
+        }
+        crate::codex_setup::set_task_executable_for_test(Some(wrapper));
+
+        let agent_script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../agent/src/main.ts");
+        let host_store = state.store.clone();
+        let host_bus = state.engine.bus.clone();
+        let host: loop_core::agent::sidecar::Host = std::sync::Arc::new(move |method, params| {
+            let store = host_store.clone();
+            let bus = host_bus.clone();
+            Box::pin(async move {
+                if method == "computer_task_event" {
+                    crate::computer_task_cmds::event(&store, &bus, &params)
+                } else {
+                    anyhow::bail!("fixture 不支持 Host 回调 {method}")
+                }
+            })
+        });
+        let bun = std::env::var_os("LOOP_BUN").unwrap_or_else(|| "bun".into());
+        let sidecar = Sidecar::spawn_with_host(bun.into(), vec![agent_script.to_string_lossy().into_owned()], vec![("LOOP_SETTINGS".into(), state.engine.paths.settings.to_string_lossy().into_owned())], Some(host)).await?;
+        state.engine.agent.set(Some(sidecar));
+
+        let thread = loop_core::chat::new_thread(&state.store, "电脑任务验收", &[])?;
+        let started = crate::computer_task_cmds::create_and_start(
+            state.engine.agent.clone(), state.store.clone(), state.engine.paths.settings.clone(),
+            &state.engine.paths.skills, &thread, "读取隔离工作区", Some(workdir.to_string_lossy().as_ref()),
+            true, false, false, serde_json::Value::Null, state.engine.bus.clone(),
+        )?;
+        let id = started["computerTaskId"].as_str().unwrap().to_owned();
+        for _ in 0..100 {
+            let task = loop_core::computer_task::get(&state.store, &id)?;
+            if matches!(task.status.as_str(), "done" | "failed" | "stopped") {
+                anyhow::ensure!(task.status == "done", "只读电脑任务失败: {:?}", task);
+                anyhow::ensure!(task.codex_thread_id.as_deref() == Some("fixture-thread"));
+                anyhow::ensure!(task.result.as_deref() == Some("只读任务完成"));
+                let thread_params: serde_json::Value = serde_json::from_slice(&fs::read(&thread_request)?)?;
+                anyhow::ensure!(thread_params["sandbox"] == "read-only");
+                anyhow::ensure!(thread_params["config"]["network_access"] == false);
+                let turn_params: serde_json::Value = serde_json::from_slice(&fs::read(&turn_request)?)?;
+                anyhow::ensure!(turn_params["input"][0]["text"].as_str().unwrap_or_default().contains("读取隔离工作区"));
+                anyhow::ensure!(fs::read_dir(&workdir)?.next().is_none(), "只读验收产生了工作区文件");
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        anyhow::bail!("电脑任务在验收窗口内没有结束")
+    }.await;
+    crate::codex_setup::set_task_executable_for_test(None);
+    unsafe {
+        std::env::remove_var("LOOP_FIXTURE_THREAD");
+        std::env::remove_var("LOOP_FIXTURE_TURN");
+    }
+    state.engine.agent.set(None);
+    state.engine.agent.alma.shutdown().await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 #[ignore = "requires a local Alma bundle and loopback"]
 async fn alma_chat_acceptance() -> anyhow::Result<()> {
     let (state,home,_)=isolated_workspace(false).await?;

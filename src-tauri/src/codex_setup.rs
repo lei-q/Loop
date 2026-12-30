@@ -135,6 +135,39 @@ pub fn current() -> CodexState {
     state.clone()
 }
 
+/// Resolve the managed Codex executable used for new computer tasks. Tests may
+/// inject an isolated app-server fixture without changing the installed runtime.
+pub fn task_executable() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(path) = TEST_TASK_EXECUTABLE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap()
+        .clone()
+    {
+        return Ok(path);
+    }
+    let state = current();
+    state.path.map(PathBuf::from).ok_or_else(|| {
+        let reason = state
+            .error
+            .unwrap_or_else(|| "Loop 专用的 Codex 尚未安装".into());
+        format!("{reason}。请在桌面端「设置 → 常用设置 → 电脑任务运行环境」安装 Codex。")
+    })
+}
+
+#[cfg(test)]
+static TEST_TASK_EXECUTABLE: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub fn set_task_executable_for_test(path: Option<PathBuf>) {
+    *TEST_TASK_EXECUTABLE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap() = path;
+}
+
 #[tauri::command]
 pub async fn loop_codex_probe(state: State<'_, AppState>) -> R<CodexState> {
     let st = current();
