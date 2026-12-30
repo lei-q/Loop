@@ -176,6 +176,28 @@ impl Harness {
         for key in client.mcp_tool_keys("loop-domain").await? {
             if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
         }
+        if let Some(owner) = req["browserOwner"].as_str().filter(|x| !x.is_empty()) {
+            let name = format!("loop-browser-{owner}");
+            let loopd = std::env::var_os("LOOPD_BIN").map(PathBuf::from).or_else(|| {
+                let sibling = engine.paths.agent.0.with_file_name(if cfg!(windows) { "loopd.exe" } else { "loopd" });
+                sibling.is_file().then_some(sibling)
+            }).or_else(|| {
+                let dev = crate::engine::repo_dir().join(if cfg!(windows) { "target/debug/loopd.exe" } else { "target/debug/loopd" });
+                dev.is_file().then_some(dev)
+            });
+            if let Some(loopd) = loopd {
+                let env = vec![
+                    ("LOOP_SETTINGS".into(), engine.paths.settings.to_string_lossy().into_owned()),
+                    ("LOOP_DB".into(), store.conn().path().unwrap_or_default().to_owned()),
+                    ("LOOP_BROWSER_OWNER".into(), owner.to_owned()),
+                ];
+                client.configure_mcp_server_with_env(&name, &loopd.to_string_lossy(), &["loop-mcp".into()], &env).await?;
+                for key in client.mcp_tool_keys(&name).await? {
+                    if !selected_tools.iter().any(|current| current == &key) { selected_tools.push(key); }
+                }
+                if !mcp_servers.iter().any(|s| s == &name) { mcp_servers.push(name); }
+            }
+        }
         if !mcp_servers.iter().any(|s| s == "loop-domain") { mcp_servers.push("loop-domain".into()); }
         client.configure_thread(&thread, &selected_skills, &selected_tools).await?;
         let (parts, context) = prompt(req, fresh)?;

@@ -1745,6 +1745,7 @@ async fn timed_chat(
     )
     .map_err(e)?;
     req["submittedMs"] = json!(submitted);
+    req["browserOwner"] = json!(crate::browser::owner(state));
     if let Some(speech) = speech.filter(|v| (submitted-60_000..=submitted).contains(&v.recognized_ms)
         && v.speech_end_ms.is_none_or(|at| (submitted-60_000..=v.recognized_ms).contains(&at))) {
         req["speech"] = json!(speech);

@@ -134,6 +134,8 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_answer","description":"Answer a human assistance request raised by a running Loop task.","annotations":{"readOnlyHint":false},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text,"answer":text},"required":["runId","answer"]}}),
         json!({"name":"loop_confirm","description":"Confirm a pending submission raised by a Loop task. The engine rechecks the original intent and submits once.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text,"pendingActionId":text,"editedText":{"type":"string"}},"required":["runId","pendingActionId"]}}),
         json!({"name":"loop_reject","description":"Reject a pending submission. No phone action is sent.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text,"pendingActionId":text},"required":["runId","pendingActionId"]}}),
+        json!({"name":"loop_browser_state","description":"Read LOOP browser bindings and verified login state for the current account scope. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
+        json!({"name":"loop_browser_work","description":"Read LOOP browser task status for the current account scope. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"workId":{"type":"string","minLength":1}}}}),
     ]
 }
 
@@ -147,6 +149,7 @@ fn check_args(name: &str, args: &mut Value) -> Result<()> {
         "loop_get_run" | "loop_get_trace" | "loop_cancel" => &["runId"],
         "loop_answer" => &["runId", "answer"],
         "loop_confirm" | "loop_reject" => &["runId", "pendingActionId"],
+        "loop_browser_state" | "loop_browser_work" => &[],
         _ => bail!("未知工具 {name}"),
     };
     for key in required {
@@ -168,6 +171,43 @@ async fn list_devices() -> Result<Value> {
     Ok(json!({"devices":devices.into_iter().map(|d| json!({
         "phoneId":d.serial,"state":d.state,"transport":d.transport,"model":d.model
     })).collect::<Vec<_>>() }))
+}
+
+fn browser_store() -> Result<loop_storage::Store> {
+    let path = env::var_os("LOOP_DB").map(PathBuf::from).context("LOOP_DB 未配置")?;
+    loop_storage::Store::open(&path)
+}
+
+fn browser_owner() -> Result<String> {
+    env::var("LOOP_BROWSER_OWNER").context("LOOP_BROWSER_OWNER 未配置")
+}
+
+fn browser_state() -> Result<Value> {
+    let store = browser_store()?;
+    let owner = browser_owner()?;
+    let conn = store.conn();
+    let mut stmt = conn.prepare("SELECT id,platform,account_id,handle,identity,health,detail,interval_min,next_check,profile FROM browser_binding WHERE owner=? ORDER BY platform,profile")?;
+    let rows = stmt.query_map([owner.clone()], |r| Ok(json!({
+        "id":r.get::<_,String>(0)?, "platform":r.get::<_,String>(1)?, "accountId":r.get::<_,Option<String>>(2)?,
+        "handle":r.get::<_,String>(3)?, "identity":r.get::<_,String>(4)?, "health":r.get::<_,String>(5)?,
+        "detail":r.get::<_,String>(6)?, "intervalMin":r.get::<_,i64>(7)?, "nextCheck":r.get::<_,i64>(8)?, "profile":r.get::<_,i64>(9)?
+    })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({"owner":owner,"bindings":rows}))
+}
+
+fn browser_work(args: &Value) -> Result<Value> {
+    let store = browser_store()?;
+    let owner = browser_owner()?;
+    let id = args["workId"].as_str();
+    let conn = store.conn();
+    let mut stmt = if id.is_some() {
+        conn.prepare("SELECT id,account,goal,purpose,state,revision,created,updated,summary,thread FROM web_work WHERE owner=? AND id=?")?
+    } else {
+        conn.prepare("SELECT id,account,goal,purpose,state,revision,created,updated,summary,thread FROM web_work WHERE owner=? ORDER BY updated DESC LIMIT 100")?
+    };
+    let map_row = |r: &rusqlite::Row<'_>| Ok(json!({"id":r.get::<_,String>(0)?,"account":r.get::<_,String>(1)?,"goal":r.get::<_,String>(2)?,"purpose":r.get::<_,String>(3)?,"state":r.get::<_,String>(4)?,"revision":r.get::<_,i64>(5)?,"created":r.get::<_,i64>(6)?,"updated":r.get::<_,i64>(7)?,"summary":r.get::<_,String>(8)?,"thread":r.get::<_,Option<String>>(9)?}));
+    let rows = if let Some(id) = id { stmt.query_map(rusqlite::params![owner,id], map_row)?.collect::<rusqlite::Result<Vec<_>>>()? } else { stmt.query_map([owner], map_row)?.collect::<rusqlite::Result<Vec<_>>>()? };
+    Ok(json!({"work":rows}))
 }
 
 async fn observe(state: &State, args: &Value) -> Result<Value> {
@@ -448,6 +488,8 @@ async fn call(state: &State, name: &str, args: Value) -> Result<Value> {
         "loop_answer" => answer(state, &args).await,
         "loop_confirm" => confirm(state, &args, "confirm").await,
         "loop_reject" => confirm(state, &args, "reject").await,
+        "loop_browser_state" => browser_state(),
+        "loop_browser_work" => browser_work(&args),
         _ => bail!("未知工具 {name}"),
     }
 }
