@@ -23,6 +23,17 @@ const targetParts = {
 if (!targetParts) throw new Error(`不支持的 Alma bundle 目标: ${target}`);
 const [targetGoos, targetGoarch] = targetParts;
 const targetWindows = targetGoos === 'windows';
+function checkTargetModules(dir) {
+  const required = [
+    ['better-sqlite3', 'build/Release/better_sqlite3.node'],
+    ['node-pty', `prebuilds/${target === 'darwin-arm64' ? 'darwin-arm64' : target === 'darwin-x64' ? 'darwin-x64' : target === 'win32-arm64' ? 'win32-arm64' : target === 'win32-x64' ? 'win32-x64' : ''}/pty.node`],
+    ['onnxruntime-node', `bin/napi-v3/${targetGoos === 'windows' ? 'win32' : targetGoos}/${targetGoarch === 'amd64' ? 'x64' : targetGoarch}/onnxruntime_binding.node`],
+  ];
+  const missing = required.filter(([pkg, relative]) => !relative || !existsSync(join(dir, 'node_modules', pkg, relative)));
+  if (missing.length) {
+    throw new Error(`Alma 目标 native modules 不完整 (${target}): ${missing.map(([pkg, relative]) => `${pkg}/${relative}`).join(', ')}`);
+  }
+}
 
 async function targetNode() {
   if (process.env.LOOP_ALMA_NODE) return process.env.LOOP_ALMA_NODE;
@@ -76,6 +87,7 @@ for (const worker of ['messageScan.worker.js','embedding.worker.js','whisper.wor
   if (existsSync(src)) cpSync(src, join(out, 'lib', worker));
 }
 const modules = process.env.LOOP_ALMA_NODE_MODULES || join(almaRoot, 'node_modules');
+if (target !== hostTarget) checkTargetModules(modules);
 if (existsSync(modules)) cpSync(modules, join(out, 'lib', 'node_modules'), { recursive: true });
 for (const name of ['electron/skills/bundled','bin/alma','electron/tts','electron/chrome-extension']) {
   const src = join(almaRoot, name);
