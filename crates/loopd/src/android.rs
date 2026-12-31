@@ -35,10 +35,35 @@ fn persist_android_receipt(tool: &str, args: &Value, result: &Value) {
     let evidence = result.to_string();
     let Ok(conn) = rusqlite::Connection::open(path) else { return; };
     let task_id = active_task_id(&conn, &thread_id, args);
+    let _ = record_task_evidence(&conn, task_id.as_deref(), operation, result);
     let _ = conn.execute(
         "INSERT INTO alma_phone_receipt(id,thread_id,tool,operation,evidence,created_at,phone_task_id) VALUES(?,?,?,?,?,?,?)",
         rusqlite::params![id, thread_id, "android", operation, evidence, loop_core::runlog::now_ms(), task_id],
     );
+}
+
+fn record_task_evidence(conn: &rusqlite::Connection, task_id: Option<&str>, operation: &str, result: &Value) -> rusqlite::Result<()> {
+    let Some(task_id) = task_id else { return Ok(()); };
+    let (steps_raw, history_raw): (String, String) = conn.query_row(
+        "SELECT steps,history FROM errand WHERE id=? AND status IN ('running','asking','need_you','paused')",
+        [task_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let mut steps: Vec<String> = serde_json::from_str(&steps_raw).unwrap_or_default();
+    let mut history: Vec<Value> = serde_json::from_str(&history_raw).unwrap_or_default();
+    let action = matches!(operation, "scroll" | "navigate");
+    let label = if action {
+        format!("已执行 {operation}，结果待核验")
+    } else {
+        format!("已读取 {operation}")
+    };
+    steps.push(label.clone());
+    history.push(json!({"package":result["package"],"action":{"kind":operation,"source":"alma-mcp"},"result":label,"evidence":result}));
+    conn.execute(
+        "UPDATE errand SET steps=?,history=? WHERE id=? AND status IN ('running','asking','need_you','paused')",
+        rusqlite::params![serde_json::to_string(&steps).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&history).unwrap_or_else(|_| "[]".into()), task_id],
+    )?;
+    Ok(())
 }
 
 fn tools() -> Vec<Value> {
@@ -237,6 +262,19 @@ mod tests {
         assert_eq!(active_task_id(&store.conn(), &thread, &json!({"phoneId":"usb","package":""})), None);
         unsafe { std::env::remove_var("LOOP_PHONE_TASK_ID"); }
         assert_ne!(first, second);
+        Ok(())
+    }
+
+    #[test]
+    fn action_receipt_updates_task_evidence_without_finishing_task() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let thread = loop_core::chat::new_thread(&store, "动作回执", &[])?;
+        let task = loop_core::phone_task::create(&store, &thread, "m", "usb", "滚动页面", None)?;
+        record_task_evidence(&store.conn(), Some(&task), "scroll", &json!({"package":"com.example","ok":true}))?;
+        let current = loop_core::phone_task::get(&store, &task)?;
+        assert_eq!(current.status, "running");
+        assert!(current.steps[0].contains("结果待核验"));
+        assert_eq!(current.history[0]["action"]["source"], "alma-mcp");
         Ok(())
     }
     #[tokio::test]
