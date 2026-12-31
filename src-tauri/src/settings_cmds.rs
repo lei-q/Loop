@@ -64,12 +64,28 @@ pub fn loop_set_harness(state: State<'_, AppState>, harness: String) -> R<Value>
 
 #[tauri::command]
 pub fn loop_set_phone_agent_runtime(state: State<'_, AppState>, runtime: String) -> R<Value> {
-    if !["legacy-engine", "alma-mcp"].contains(&runtime.as_str()) { return Err(format!("不支持的手机 Agent runtime：{runtime}")); }
+    validate_phone_agent_runtime(&runtime)?;
     let path = state.engine.paths.settings.clone();
     let mut settings = state.engine.settings();
     settings.extra.insert("phoneAgentRuntime".into(), Value::String(runtime));
     settings::save(&path, &settings).map_err(e)?;
     Ok(view(&settings, &path))
+}
+
+fn validate_phone_agent_runtime(runtime: &str) -> R<()> {
+    if ["legacy-engine", "alma-mcp"].contains(&runtime) { Ok(()) }
+    else { Err(format!("不支持的手机 Agent runtime：{runtime}")) }
+}
+
+#[cfg(test)]
+mod phone_runtime_tests {
+    use super::validate_phone_agent_runtime;
+    #[test]
+    fn accepts_only_known_phone_runtimes() {
+        assert!(validate_phone_agent_runtime("legacy-engine").is_ok());
+        assert!(validate_phone_agent_runtime("alma-mcp").is_ok());
+        assert!(validate_phone_agent_runtime("other").is_err());
+    }
 }
 
 /// `loop_set_harness` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
