@@ -124,6 +124,9 @@ async fn alma_phone_task_host_registers_thread_bound_task_and_rejects_duplicate_
         anyhow::ensure!(started["status"] == "queued");
         let task = loop_core::phone_task::get(&state.store, &id)?;
         anyhow::ensure!(task.thread_id == thread && task.phone_id == "usb-fixture" && task.app.as_deref() == Some("com.example"));
+        let runtime: String = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [&id], |row| row.get(0))?;
+        anyhow::ensure!(runtime == "legacy-engine");
+        anyhow::ensure!(started["runtime"] == "legacy-engine");
         let duplicate = crate::host_bridge_call(&state, serde_json::json!({
             "op":"phone_task_register","threadId":thread,"phoneId":"usb-fixture","package":"com.example","goal":"再次读取"
         })).await;
