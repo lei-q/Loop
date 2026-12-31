@@ -317,6 +317,14 @@ async fn loop_alma_import_thread_attachments(state: tauri::State<'_, AppState>, 
 }
 
 #[tauri::command]
+fn loop_alma_attachment_sync_status(state: tauri::State<'_, AppState>, thread_id: String) -> Result<Vec<serde_json::Value>, String> {
+    let conn = state.engine.store.conn();
+    let mut stmt = conn.prepare("SELECT message_id,local_path,alma_filename,alma_file_path,size,status,error,synced_at FROM alma_attachment_sync WHERE thread_id=? ORDER BY synced_at,local_path").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([thread_id], |row| Ok(serde_json::json!({"messageId":row.get::<_,String>(0)?,"localPath":row.get::<_,String>(1)?,"almaFilename":row.get::<_,Option<String>>(2)?,"almaFilePath":row.get::<_,Option<String>>(3)?,"size":row.get::<_,Option<i64>>(4)?,"status":row.get::<_,String>(5)?,"error":row.get::<_,Option<String>>(6)?,"syncedAt":row.get::<_,i64>(7)?}))).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn loop_alma_history_migration_plan(state: tauri::State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
     crate::alma::history_migration_plan(&state.engine.store).map_err(|e| format!("{e:#}"))
 }
@@ -715,6 +723,7 @@ pub fn run() {
             loop_alma_import_thread_histories,
             loop_alma_import_thread_memories,
             loop_alma_import_thread_attachments,
+            loop_alma_attachment_sync_status,
             loop_alma_history_migration_plan,
             loop_alma_history_migration_progress,
             loop_alma_history_migration_recovery,
