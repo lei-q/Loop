@@ -170,6 +170,20 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             crate::phone_task_cmds::errand_continue_impl(state, id.to_owned()).map_err(anyhow::Error::msg)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"accepted":true}))
         }
+        "phone_task_finish" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let id = args["errandId"].as_str().context("errandId 缺失")?;
+            let status = args["status"].as_str().context("status 缺失")?;
+            anyhow::ensure!(matches!(status, "done" | "failed"), "不支持的终态");
+            let task = loop_core::phone_task::get(&state.store, id)?;
+            anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
+            anyhow::ensure!(runtime.as_deref() == Some("alma-mcp"), "只有 Alma MCP runtime 任务可使用此入口");
+            let receipts = crate::alma::phone_receipt::receipts(&state.store, thread)?;
+            anyhow::ensure!(receipts.iter().any(|receipt| receipt["phoneTaskId"] == id), "缺少绑定手机回执，不能结束任务");
+            loop_core::phone_task::record_engine_run(&state.store, id, &task.steps, status, args["result"].as_str().map(str::to_owned), args["error"].as_str().map(str::to_owned), task.cost_cny)?;
+            Ok(serde_json::json!({"ok":true,"errandId":id,"status":status}))
+        }
         "browser_control" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let work_id = args["workId"].as_str().context("workId 缺失")?;
