@@ -35,6 +35,10 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         .iter()
         .map(|b| json!({ "id": b.id, "name": b.name, "baseUrl": b.base_url, "protocol": b.protocol, "json": b.json, "modelsUrl": b.models_url, "keyUrl": b.key_url, "note": b.note }))
         .collect();
+    let alma_bundle = crate::engine::repo_dir().join("src-tauri/resources/alma-server");
+    let alma_ready = alma_bundle.join("go").join(format!("alma-server{}", std::env::consts::EXE_SUFFIX)).is_file()
+        && alma_bundle.join("runtime").join(format!("node{}", std::env::consts::EXE_SUFFIX)).is_file()
+        && alma_bundle.join("lib/server.mjs").is_file();
     json!({
         "path": path.display().to_string(),
         "caps": caps,
@@ -45,6 +49,7 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         // Desktop chat is routed through LOOP's hidden Alma adapter. Legacy agent settings remain separate.
         "harness": "alma",
         "phoneAgentRuntime": s.extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("legacy-engine"),
+        "phoneAgentRuntimeReady": alma_ready,
         // Applies to the next scheduled review with public research enabled.
         "webResearch": s.web_research(),
     })

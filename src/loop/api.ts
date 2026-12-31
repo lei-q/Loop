@@ -243,7 +243,7 @@ export interface SettingsView {
   vmaos: { configured: boolean; accessKey: string };
   /** Which loop runs the 对话. */
   harness?: "alma" | "pi" | "ai-sdk";
-  phoneAgentRuntime?: "legacy-engine" | "alma-mcp";
+  phoneAgentRuntime?: "legacy-engine" | "alma-mcp"; phoneAgentRuntimeReady?: boolean;
   /** Global web gate for background research. Each plan must opt in separately. */
   webResearch?: boolean;
 }
