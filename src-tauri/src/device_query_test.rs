@@ -167,6 +167,27 @@ async fn alma_phone_runtime_registration_does_not_start_legacy_executor() -> any
 }
 
 #[tokio::test]
+async fn alma_phone_task_finish_requires_a_bound_receipt() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        loop_core::spaces::add_phone(&state.store, "usb-finish", "cn", "完成手机", None)?;
+        let thread = loop_core::chat::new_thread(&state.store, "证据完成", &[])?;
+        let id = loop_core::phone_task::create_from_chat(&state.store, &thread, None, "usb-finish", "读取", Some("com.example"), "", false)?;
+        state.store.conn().execute("INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)", rusqlite::params![id, "alma-mcp", loop_core::runlog::now_ms()])?;
+        let rejected = crate::host_bridge_call(&state, serde_json::json!({"op":"phone_task_finish","threadId":thread,"errandId":id,"status":"done","result":"已完成"})).await;
+        anyhow::ensure!(rejected.is_err(), "没有 receipt 时仍允许完成");
+        let receipt = crate::alma::phone_receipt::read_only_android_receipt("loop_android_observe", &serde_json::json!({"package":"com.example"})).unwrap();
+        crate::alma::phone_receipt::save_receipt_for_task(&state.store, &thread, Some(&id), &receipt)?;
+        let accepted = crate::host_bridge_call(&state, serde_json::json!({"op":"phone_task_finish","threadId":thread,"errandId":id,"status":"done","result":"已读取"})).await?;
+        anyhow::ensure!(accepted["status"] == "done");
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 async fn alma_phone_task_answer_enforces_thread_and_uses_loop_answer_path() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let result = async {
