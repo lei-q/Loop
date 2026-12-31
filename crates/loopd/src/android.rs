@@ -4,18 +4,25 @@ use loop_core::android_bridge::request;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-fn active_task_id(conn: &rusqlite::Connection, thread_id: &str) -> Option<String> {
+fn active_task_id(conn: &rusqlite::Connection, thread_id: &str, args: &Value) -> Option<String> {
     let requested_task = std::env::var("LOOP_PHONE_TASK_ID").ok().filter(|id| !id.is_empty());
-    requested_task.and_then(|task| {
-        conn.query_row(
+    if let Some(task) = requested_task {
+        return conn.query_row(
             "SELECT id FROM errand WHERE id=? AND thread_id=? AND status IN ('running','asking','need_you','paused')",
             rusqlite::params![task, thread_id],
             |row| row.get(0),
-        ).ok()
-    })
+        ).ok();
+    }
+    let phone_id = args["phoneId"].as_str()?;
+    let package = args["package"].as_str();
+    conn.query_row(
+        "SELECT id FROM errand WHERE thread_id=? AND phone_id=? AND status IN ('running','asking','need_you','paused') AND (? IS NULL OR app IS NULL OR app=?) ORDER BY created_at DESC LIMIT 1",
+        rusqlite::params![thread_id, phone_id, package, package],
+        |row| row.get(0),
+    ).ok()
 }
 
-fn persist_android_receipt(tool: &str, result: &Value) {
+fn persist_android_receipt(tool: &str, args: &Value, result: &Value) {
     let Some(operation) = tool.strip_prefix("loop_android_") else { return; };
     if !matches!(operation, "devices" | "observe" | "locate" | "wait" | "diagnose" | "scroll" | "navigate") {
         return;
@@ -27,7 +34,7 @@ fn persist_android_receipt(tool: &str, result: &Value) {
     let id = loop_core::runlog::new_id("alma-phone");
     let evidence = result.to_string();
     let Ok(conn) = rusqlite::Connection::open(path) else { return; };
-    let task_id = active_task_id(&conn, &thread_id);
+    let task_id = active_task_id(&conn, &thread_id, args);
     let _ = conn.execute(
         "INSERT INTO alma_phone_receipt(id,thread_id,tool,operation,evidence,created_at,phone_task_id) VALUES(?,?,?,?,?,?,?)",
         rusqlite::params![id, thread_id, "android", operation, evidence, loop_core::runlog::now_ms(), task_id],
@@ -155,7 +162,8 @@ async fn reply(r: Value) -> Option<Value> {
                         .unwrap_or_else(|| json!({})),
                 )?;
                 let value = request(args).await?;
-                persist_android_receipt(params["name"].as_str().unwrap_or_default(), &value);
+                let call_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                persist_android_receipt(params["name"].as_str().unwrap_or_default(), &call_args, &value);
                 Ok(value)
             }
             .await;
@@ -224,9 +232,9 @@ mod tests {
         let first = loop_core::phone_task::create(&store, &thread, "m1", "usb", "读取一", None)?;
         let second = loop_core::phone_task::create(&store, &thread, "m2", "usb", "读取二", None)?;
         unsafe { std::env::set_var("LOOP_PHONE_TASK_ID", &second); }
-        assert_eq!(active_task_id(&store.conn(), &thread).as_deref(), Some(second.as_str()));
+        assert_eq!(active_task_id(&store.conn(), &thread, &json!({"phoneId":"usb","package":""})).as_deref(), Some(second.as_str()));
         unsafe { std::env::set_var("LOOP_PHONE_TASK_ID", "forged"); }
-        assert_eq!(active_task_id(&store.conn(), &thread), None);
+        assert_eq!(active_task_id(&store.conn(), &thread, &json!({"phoneId":"usb","package":""})), None);
         unsafe { std::env::remove_var("LOOP_PHONE_TASK_ID"); }
         assert_ne!(first, second);
         Ok(())
