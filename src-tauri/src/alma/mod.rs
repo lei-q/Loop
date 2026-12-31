@@ -50,6 +50,14 @@ fn export_thread_for_alma(title: &str, messages: &[loop_core::chat::MessageView]
     json!({"id": title, "title": title, "messages": exported})
 }
 
+#[allow(dead_code)] // P2 bulk import entry consumes this helper when migration execution is enabled.
+fn export_loop_thread(store: &Store, thread_id: &str) -> Result<Value> {
+    let title: String = store.conn().query_row("SELECT title FROM thread WHERE id=?", [thread_id], |row| row.get(0))?;
+    let messages = loop_core::chat::messages(store, thread_id)?;
+    ensure!(!messages.is_empty(), "LOOP 线程没有可导入消息");
+    Ok(export_thread_for_alma(if title.is_empty() { thread_id } else { &title }, &messages))
+}
+
 #[cfg(test)]
 mod host_env_tests {
     use super::host_bridge_env;
@@ -566,6 +574,18 @@ mod history_export_tests {
         assert_eq!(exported["messages"][1]["_parentId"], "m1");
         assert!(exported["messages"][0]["action"].is_null());
         assert!(exported["messages"][0]["widget"].is_null());
+    }
+
+    #[test]
+    fn exports_a_real_loop_thread_from_the_business_store() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let thread = loop_core::chat::new_thread(&store, "迁移测试", &[])?;
+        loop_core::chat::add_message(&store, &thread, "user", "第一条", &serde_json::Value::Null)?;
+        loop_core::chat::add_message(&store, &thread, "loop", "回复", &serde_json::Value::Null)?;
+        let exported = super::export_loop_thread(&store, &thread)?;
+        assert_eq!(exported["title"], "迁移测试");
+        assert_eq!(exported["messages"].as_array().unwrap().len(), 2);
+        Ok(())
     }
 }
 
