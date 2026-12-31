@@ -217,6 +217,10 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             record_alma_phone_task_evidence(&state.store, id, operation, &result)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"operation":operation,"result":result}))
         }
+        "alma_attachment_sync_status" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            Ok(serde_json::to_value(crate::alma::Harness::attachment_sync_status(&state.engine, thread)?)?)
+        }
         "alma_task_status" | "alma_task_resume" | "alma_task_stop" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let task_id = args["taskId"].as_str().context("taskId 缺失")?;

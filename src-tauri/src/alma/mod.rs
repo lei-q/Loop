@@ -248,6 +248,12 @@ impl Harness {
         Ok(json!({"threadId":thread_id,"imported":imported,"skipped":skipped,"errors":errors,"source":"loop"}))
     }
 
+    pub fn attachment_sync_status(engine: &Engine, thread_id: &str) -> Result<Vec<Value>> {
+        let conn = engine.store.conn();
+        let mut stmt = conn.prepare("SELECT message_id,local_path,alma_filename,alma_file_path,size,status,error,synced_at FROM alma_attachment_sync WHERE thread_id=? ORDER BY synced_at,local_path")?;
+        Ok(stmt.query_map([thread_id], |row| Ok(json!({"messageId":row.get::<_,String>(0)?,"localPath":row.get::<_,String>(1)?,"almaFilename":row.get::<_,Option<String>>(2)?,"almaFilePath":row.get::<_,Option<String>>(3)?,"size":row.get::<_,Option<i64>>(4)?,"status":row.get::<_,String>(5)?,"error":row.get::<_,Option<String>>(6)?,"syncedAt":row.get::<_,i64>(7)?})))?.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     async fn ensure_thread_mapping(&self, engine: &Engine, client: &Client, thread_id: &str) -> Result<String> {
         if let Some(id) = engine.store.conn().query_row(
             "SELECT alma_id FROM alma_thread WHERE thread_id=?",

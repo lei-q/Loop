@@ -42,6 +42,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - Alma `/api/attachments/file` 已封装并通过 packaged upload contract，返回 filename/filePath/size。LOOP 线程本地附件到 Alma 的显式迁移入口仍待接入。
 - 新增 `loop_alma_import_thread_attachments` 显式附件迁移入口，逐文件返回 imported/errors，遇到本地文件缺失或读取失败不会误报成功。
 - 附件同步状态已持久化到 `alma_attachment_sync`，按 thread/message/local path 去重，记录 Alma filename/filePath/size 和错误，可重复执行时跳过已 imported 文件。
+- Host 新增 `alma_attachment_sync_status` 回读入口，可按 thread 查询每个本地附件的 Alma 回执和错误。
 - P2 迁移计划现在同时记录 LOOP user、account 和 loop memory 的 digest。记忆变化会重新标记线程需要同步。记忆实体仍由 LOOP 业务库维护，Alma memory 数据写入/回读 API 尚未接入。
 - P2 批量线程导入现在持久化 batchId 和逐线程 pending/imported/skipped/error 进度，可在中断后查询并重试未完成项。
 - P2 增加迁移恢复计划 API，直接返回批次统计和 pending/error 重试列表。
