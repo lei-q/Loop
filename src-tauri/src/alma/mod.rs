@@ -12,6 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 use sha2::{Digest, Sha256};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use tokio::sync::Mutex;
 use tokio_tungstenite::connect_async;
 use tokio_util::sync::CancellationToken;
@@ -55,6 +56,31 @@ fn attachment_snapshot(messages: &[loop_core::chat::MessageView]) -> Value {
     Value::Array(rows)
 }
 
+fn attachment_media_type(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase().as_str() {
+        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif",
+        "webp" => "image/webp", "svg" => "image/svg+xml", "pdf" => "application/pdf",
+        "txt" | "md" | "csv" | "log" => "text/plain", "json" => "application/json",
+        "html" | "htm" => "text/html", "xml" => "application/xml", "zip" => "application/zip",
+        "doc" => "application/msword", "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel", "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint", "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+fn attachment_parts(message: &loop_core::chat::MessageView) -> Vec<Value> {
+    let files = message.meta["localFiles"].as_array()
+        .or_else(|| message.meta["meta"]["localFiles"].as_array());
+    files.into_iter().flatten().filter_map(Value::as_str).filter_map(|file| {
+        let path = std::path::Path::new(file);
+        let bytes = std::fs::read(path).ok()?;
+        let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or("attachment.bin");
+        let media_type = attachment_media_type(path);
+        Some(json!({"type":"file","mediaType":media_type,"filename":filename,"url":format!("data:{media_type};base64,{}", STANDARD.encode(bytes))}))
+    }).collect()
+}
+
 fn memory_snapshot(store: &Store, thread_id: &str) -> Result<Value> {
     let account = loop_core::chat::memory_account(store, thread_id)?;
     let mut rows = Vec::new();
@@ -77,10 +103,12 @@ fn export_thread_for_alma(title: &str, messages: &[loop_core::chat::MessageView]
     let mut parent: Option<String> = None;
     let exported: Vec<Value> = messages.iter().map(|message| {
         let id = message.id.clone();
+        let mut parts = vec![json!({"type":"text","text":message.text})];
+        parts.extend(attachment_parts(message));
         let mut row = json!({
             "id": id,
             "role": if message.role == "loop" { "assistant" } else { message.role.as_str() },
-            "parts": [{"type":"text","text":message.text}],
+            "parts": parts,
             "_dbId": message.id,
         });
         if let Some(parent_id) = &parent { row["_parentId"] = json!(parent_id); }
@@ -393,6 +421,10 @@ impl Harness {
     }
 
     pub async fn chat(&self, engine: &Arc<Engine>, tid: &str, req: &Value) -> Result<Value> {
+        self.chat_with_stop(engine, tid, req, CancellationToken::new()).await
+    }
+
+    pub async fn chat_with_stop(&self, engine: &Arc<Engine>, tid: &str, req: &Value, stop: CancellationToken) -> Result<Value> {
         let settings = loop_core::settings::load(&engine.paths.settings)?;
         let cap = if settings.configured("chat") {
             "chat"
@@ -424,7 +456,7 @@ impl Harness {
             .to_owned();
         client.save_provider(&gateway.descriptor).await?;
         let response = self
-            .send(engine, &client, &gateway.model, tid, &scope, req)
+            .send(engine, &client, &gateway.model, tid, &scope, req, stop)
             .await;
         drop(gateway);
         if let Err(error) = client.remove_provider(&id).await {
@@ -446,7 +478,7 @@ impl Harness {
         Ok(
             json!({"text":reply.text,"model":route.model,"cap":cap,"costCny":cost,
             "usage":{"inputTokens":usage["inputTokens"],"cachedTokens":usage["cachedInputTokens"],"outputTokens":usage["outputTokens"]},
-            "trace":{"harness":"alma","turns":1,"tools":[]},"action":null}),
+            "trace":{"harness":"loop","turns":1,"tools":[]},"action":null}),
         )
     }
 
@@ -468,6 +500,7 @@ impl Harness {
         tid: &str,
         scope: &str,
         req: &Value,
+        _stop: CancellationToken,
     ) -> Result<alma_client::Reply> {
         let store = &engine.store;
         let key = req["streamKey"].as_str();
@@ -647,7 +680,7 @@ impl Harness {
             servers: mcp_servers,
             user_tools: selected_tools,
         };
-        let run = client.generate(turn, stop.clone(), |text, reasoning, reset| {
+        let run = client.generate(turn, _stop.clone(), |text, reasoning, reset| {
             if let Some(key) = key {
                 let mut delta = json!({"key":key,"delta":text,"reset":reset});
                 if !reasoning.is_empty() { delta["thinking"] = json!(reasoning); }
@@ -877,6 +910,22 @@ mod history_export_tests {
         let exported = super::export_loop_thread(&store, &thread)?;
         assert_eq!(exported["title"], "迁移测试");
         assert_eq!(exported["messages"].as_array().unwrap().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn exports_local_attachment_as_alma_file_part() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let thread = loop_core::chat::new_thread(&store, "附件迁移", &[])?;
+        let path = std::env::temp_dir().join(format!("loop-alma-attachment-{}.txt", std::process::id()));
+        std::fs::write(&path, b"attachment body")?;
+        loop_core::chat::add_message(&store, &thread, "user", "请读取附件", &serde_json::json!({"meta":{"localFiles":[path]}}))?;
+        let exported = super::export_loop_thread(&store, &thread)?;
+        let part = &exported["messages"][0]["parts"][1];
+        assert_eq!(part["type"], "file");
+        assert_eq!(part["mediaType"], "text/plain");
+        assert!(part["url"].as_str().unwrap().starts_with("data:text/plain;base64,"));
+        let _ = std::fs::remove_file(path);
         Ok(())
     }
 

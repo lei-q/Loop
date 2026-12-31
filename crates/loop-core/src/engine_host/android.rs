@@ -417,6 +417,115 @@ pub async fn execute(
     result.context("设备请求超时，结果待核对，避免重复操作")?
 }
 
+/// Alma MCP 的底层手机适配器。它只执行已经由 LOOP 工具 schema 限制的
+/// observe/locate/wait/diagnose/scroll/navigate，不启动旧的模型规划循环。
+pub async fn execute_native(
+    device: Device,
+    takeover: Takeover,
+    app: &str,
+    op: Operation,
+) -> Result<Value> {
+    ensure!(!takeover.is_held(), "手机已被接管");
+    ensure!(
+        app.len() <= 255 && app.contains('.') && app.bytes().all(|b| b.is_ascii_alphanumeric() || b"._".contains(&b)),
+        "请提供有效的包名"
+    );
+    let result = tokio::select! {
+        biased;
+        _ = takeover.interrupted() => bail!("手机已被接管，请核对当前页面"),
+        result = tokio::time::timeout(Duration::from_secs(75), run_native(device, takeover.clone(), app, op)) => result,
+    };
+    result.context("设备请求超时，结果待核对，避免重复操作")?
+}
+
+async fn run_native(device: Device, takeover: Takeover, app: &str, op: Operation) -> Result<Value> {
+    if matches!(op, Operation::Diagnose) {
+        let checks = loop_device::diagnostics::diagnose(&device, app, &Default::default()).await?;
+        return Ok(serde_json::to_value(checks)?);
+    }
+    let before = device.observe(ObserveMode::Tree).await;
+    checked(&before, app)?;
+    match op {
+        Operation::Observe => describe(&before, app, None),
+        Operation::Locate { selector } => describe(&before, app, Some(&selector)),
+        Operation::Wait { condition, timeout_ms } => {
+            let root = std::env::temp_dir();
+            let out = root.join(crate::runlog::new_id("alma-native"));
+            std::fs::create_dir_all(&out)?;
+            let mut bridge = ShadowDevice::make(single_dispatch(device), takeover, crate::runlog::new_id("alma-native"), &out.join("host-audit.jsonl"), true)?;
+            bridge.policy = Some(ShadowPolicy::batch(app));
+            bridge.last_frame = Some(before);
+            let serial = bridge.gateway.serial().to_owned();
+            bridge.request("device.waitUntil", &json!({"runId":bridge.run_id,"deviceId":serial,"timeoutMs":timeout_ms,"condition":condition})).await
+        }
+        Operation::Scroll { bounds, direction } => {
+            ensure!(matches!(direction.as_str(), "up" | "down" | "left" | "right"), "不支持的滚动方向");
+            let [left, top, right, bottom] = bounds;
+            ensure!(right > left && bottom > top, "滚动区域无效");
+            ensure!(
+                before.tree.as_ref().is_some_and(|tree| tree.nodes.iter().any(|node| {
+                    node.package == app && node.scrollable && node.bounds.left == left && node.bounds.top == top
+                        && node.bounds.right == right && node.bounds.bottom == bottom
+                })),
+                "滚动区域不是当前页面已观察到的可滚动容器，请先重新读取页面"
+            );
+            let x = (left + right) / 2;
+            let y = (top + bottom) / 2;
+            let dx = ((right - left) / 3).max(80);
+            let dy = ((bottom - top) / 3).max(120);
+            let (x1, y1, x2, y2) = match direction.as_str() {
+                "up" => (x, y + dy, x, y - dy),
+                "down" => (x, y - dy, x, y + dy),
+                "left" => (x + dx, y, x - dx, y),
+                _ => (x - dx, y, x + dx, y),
+            };
+            let result = device.act(&loop_device::device::Action::Swipe { x1, y1, x2, y2, ms: Some(300) }).await?;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let after = device.observe(ObserveMode::Tree).await;
+            checked(&after, app)?;
+            Ok(json!({"operation":"scroll","action":result,"observation":describe(&after, app, None)?}))
+        }
+        Operation::Navigate { keyword, category } => {
+            if let Some(tab) = category.as_deref() {
+                ensure!(app == DOUYIN && keyword.is_some() && CATEGORIES.contains(&tab), "分类仅适用于抖音关键词搜索");
+            }
+            if let Some(word) = keyword.as_deref() {
+                ensure!(!word.trim().is_empty() && word.chars().count() <= 100 && !word.chars().any(char::is_control), "无效搜索词");
+            }
+            if app == "com.xingin.xhs" {
+                device.act(&loop_device::device::Action::OpenSearch { package: app.to_owned(), keyword: None }).await?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let page = device.observe(ObserveMode::Tree).await;
+                checked(&page, app)?;
+                if let Some(word) = keyword.as_deref() {
+                    let field = focused_editable(&page).context("搜索输入框已变化")?;
+                    ensure!(field.text.is_empty() || field.text == word, "搜索框已有其他文字，请手动清空后再试");
+                    if field.text.is_empty() { device.act(&loop_device::device::Action::Text { text: word.to_owned() }).await?; }
+                    device.act(&loop_device::device::Action::Key { code: 66 }).await?;
+                }
+            } else if app == DOUYIN {
+                device.act(&loop_device::device::Action::OpenSearch { package: app.to_owned(), keyword: keyword.clone() }).await?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if let (Some(word), Some(tab)) = (keyword.as_deref(), category.as_deref()) {
+                    let page = device.observe(ObserveMode::Tree).await;
+                    let target = category_tab(&page, word, tab).context("无法唯一识别搜索分类，请重新观察")?;
+                    if !target.selected {
+                        let b = target.bounds;
+                        device.act(&loop_device::device::Action::Tap { x:(b.left+b.right)/2, y:(b.top+b.bottom)/2 }).await?;
+                    }
+                }
+            } else {
+                bail!("仅支持小红书搜索入口、小红书和抖音关键词搜索");
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let after = device.observe(ObserveMode::Tree).await;
+            checked(&after, app)?;
+            Ok(json!({"operation":"navigate","observation":describe(&after, app, None)?}))
+        }
+        Operation::Diagnose | Operation::Watch { .. } => unreachable!(),
+    }
+}
+
 async fn run(
     device: Device,
     takeover: Takeover,

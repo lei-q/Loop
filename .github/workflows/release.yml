@@ -184,6 +184,7 @@ jobs:
           LOOP_ALMA_SOURCE="$alma_dir" LOOP_ALMA_BUNDLE_OUT="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" node scripts/build-alma-bundle.mjs
           LOOP_ALMA_SOURCE="$alma_dir" LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" node scripts/check-alma-lock.mjs
           node scripts/verify-alma-bundle.mjs
+          node scripts/check-macos-identity.mjs
           host_arch="$(uname -m)"
           native=0
           if [ "$alma_target" = darwin-arm64 ] && [ "$host_arch" = arm64 ]; then native=1; fi

@@ -9,6 +9,10 @@ use loop_core::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+fn use_native_phone_executor(settings: &loop_core::settings::Settings) -> bool {
+    settings.extra.get("phoneAgentRuntime").and_then(Value::as_str) == Some("alma-mcp")
+}
+
 pub(crate) fn start(state: AppState) {
     if std::env::var_os("LOOP_ANDROID_TOKEN").is_none() {
         let token = format!("{:032x}", rand::random::<u128>());
@@ -94,11 +98,37 @@ pub(crate) async fn call(state: &AppState, mut args: Value) -> Result<Value> {
         )
     };
     log("request.json")?;
-    let result = android::execute(device, takeover, &root, &out, app, operation).await;
+    let alma_runtime = use_native_phone_executor(&engine.settings());
+    let result = if alma_runtime {
+        android::execute_native(device, takeover, app, operation).await
+    } else {
+        android::execute(device, takeover, &root, &out, app, operation).await
+    };
     log(if result.is_ok() {
         "finished.json"
     } else {
         "failed.json"
     })?;
-    result
+    let mut result = result?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("executor".into(), json!(if alma_runtime { "loop-native" } else { "loop-engine-host" }));
+        object.insert("runtime".into(), json!(if alma_runtime { "alma-mcp" } else { "legacy-engine" }));
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::use_native_phone_executor;
+    use serde_json::json;
+
+    #[test]
+    fn alma_runtime_selects_native_executor() {
+        let mut settings = loop_core::settings::Settings::default();
+        assert!(!use_native_phone_executor(&settings));
+        settings.extra.insert("phoneAgentRuntime".into(), json!("alma-mcp"));
+        assert!(use_native_phone_executor(&settings));
+        settings.extra.insert("phoneAgentRuntime".into(), json!("legacy-engine"));
+        assert!(!use_native_phone_executor(&settings));
+    }
 }

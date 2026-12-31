@@ -2095,6 +2095,16 @@ pub(crate) async fn run_turn(
     fresh: bool,
     req: Value,
 ) -> R<Turned> {
+    run_turn_with_stop(engine, tid, fresh, req, None).await
+}
+
+pub(crate) async fn run_turn_with_stop(
+    engine: &std::sync::Arc<crate::engine::Engine>,
+    tid: &str,
+    fresh: bool,
+    req: Value,
+    stop: Option<tokio_util::sync::CancellationToken>,
+) -> R<Turned> {
     let s = &engine.store;
     let t0 = std::time::Instant::now();
     // What the agent says about how the answer was worked out: written to the 对话 trace once the reply is stored.
@@ -2145,7 +2155,10 @@ pub(crate) async fn run_turn(
         } else {
             let mut req=req;
             let started=crate::support::trace::start(s,&mut req);
-            let response=engine.agent.alma.chat(engine,tid,&req).await;
+            let response = match stop.clone() {
+                Some(stop) => engine.agent.alma.chat_with_stop(engine, tid, &req, stop).await,
+                None => engine.agent.alma.chat(engine, tid, &req).await,
+            };
             engine.agent.note(&response);
             crate::support::trace::finish(s,started,if engine.chats.modes(tid).stopped{"stopped"}else if response.is_err(){"failed"}else{"done"});
             response
@@ -2407,7 +2420,12 @@ pub(crate) async fn run_turn(
             let _ = loop_core::phone_task::stop_with_reason(s, &id, "话题已停止，未启动这项任务");
         } else if task.mode == "sma" {
             if task.status == "asking" {
-                if let Err(error) = crate::phone_task_cmds::start_sma(engine.clone(), &task)
+                let start = if engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str) == Some("alma-mcp") {
+                    crate::phone_task_cmds::start_sma_alma(engine.clone(), &task)
+                } else {
+                    crate::phone_task_cmds::start_sma(engine.clone(), &task)
+                };
+                if let Err(error) = start
                     && loop_core::phone_task::get(s, &id).is_ok_and(|t| t.status == "asking")
                 {
                     loop_core::phone_task::fail(s, &id, &error).map_err(e)?;
@@ -2418,7 +2436,11 @@ pub(crate) async fn run_turn(
                 }
             }
         } else if !task.is_over() {
-            crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), id);
+            if engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str) == Some("alma-mcp") {
+                crate::phone_task_cmds::start_alma_phone_task(engine.clone(), id);
+            } else {
+                crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), id);
+            }
         }
     }
     // Every 8 messages the topic's summary is brought up to date, in the background.

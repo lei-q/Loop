@@ -47,7 +47,7 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         "catalog": catalog,
         "vmaos": { "configured": !s.vmaos.access_key.is_empty() && !s.vmaos.secret_key.is_empty(), "accessKey": settings::mask(&s.vmaos.access_key) },
         // Desktop chat is routed through LOOP's hidden Alma adapter. Legacy agent settings remain separate.
-        "harness": "alma",
+        "harness": "loop",
         "phoneAgentRuntime": s.extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("legacy-engine"),
         "phoneAgentRuntimeReady": alma_ready,
         // Applies to the next scheduled review with public research enabled.

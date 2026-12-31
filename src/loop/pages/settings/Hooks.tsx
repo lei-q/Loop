@@ -23,7 +23,7 @@ export function Hooks({ ctx }: { ctx: Ctx }) {
   const [data, setData] = useState<HooksList | null>(null);
   const [edit, setEdit] = useState<null | HookDef>(null);
   const [importing, setImporting] = useState(false);
-  const load = () => loop.hooksList().then(setData).catch((e) => { setData({ hooks: [], pluginHooks: [], events: [], harness: "alma" }); ctx.toast(String(e), true); });
+  const load = () => loop.hooksList().then(setData).catch((e) => { setData({ hooks: [], pluginHooks: [], events: [], harness: "loop" }); ctx.toast(String(e), true); });
   useEffect(() => { load(); }, []);
   const act = async (f: () => Promise<unknown>, ok?: string) => { try { await f(); if (ok) ctx.toast(ok); } catch (e) { ctx.toast(String(e), true); } load(); };
   const blank: HookDef = { id: "", event: "PreToolUse", matcher: "", command: "", timeout: 60, enabled: true, origin: "", approvedAt: null };

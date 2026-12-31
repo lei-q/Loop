@@ -142,7 +142,7 @@ pub async fn mcp_list_impl(state: &AppState) -> R<Value> {
             v["approvedAt"] = json!(approved);
             servers.push(v);
         }
-        let harness = "alma";
+        let harness = "loop";
         json!({ "servers": servers, "always": mcp::always(&s), "harness": harness, "path": path })
     })
     .await
@@ -503,7 +503,7 @@ pub fn hooks_list_impl(state: &AppState) -> R<Value> {
         .flat_map(|p| p.hooks)
         .collect();
     Ok(
-        json!({ "hooks": plug::hooks(&s), "pluginHooks": from_plugins, "events": plug::EVENTS, "harness": "alma" }),
+        json!({ "hooks": plug::hooks(&s), "pluginHooks": from_plugins, "events": plug::EVENTS, "harness": "loop" }),
     )
 }
 

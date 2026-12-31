@@ -154,7 +154,7 @@ export function General({ ctx }: { ctx: Ctx }) {
         {vision && <div className={`vision-test ${vision.ok ? "up" : "down"}`}>{vision.text}</div>}
       </details>}
       {desktop && <details className="card set-card model-more" hidden={section !== "更多选项"}>
-        <summary>Alma 历史迁移</summary>
+        <summary>LOOP harness 历史迁移</summary>
         <div className="row2"><span className="dim">待同步话题</span><b>{migration.filter(x => x.needsSync).length}</b><span className="dim">附件待迁移 {migration.filter(x => x.attachmentsPending).length}</span><span style={{ flex: 1 }} /><button className="btn sm" disabled={migrationBusy || !migration.some(x => x.needsSync)} onClick={async () => {
           setMigrationBusy(true);
           try { const result = await loop.almaImportThreadHistories(migration.filter(x => x.needsSync).map(x => x.threadId)); const batch = result.find(x => x.batchId)?.batchId ?? ""; setMigrationBatch(batch); if (batch) { setMigrationProgress(await loop.almaHistoryMigrationProgress(batch)); setMigrationRecovery(await loop.almaHistoryMigrationRecovery(batch)); } ctx.toast(`已启动迁移批次 ${batch}`); } catch (e) { ctx.toast(String(e), true); } finally { setMigrationBusy(false); }
@@ -162,7 +162,7 @@ export function General({ ctx }: { ctx: Ctx }) {
         {migrationBatch && <div className="row2"><span className="dim">批次 {migrationBatch}</span><span className="dim">{migrationProgress.filter(x => x.status === "imported").length} 已导入 · {migrationProgress.filter(x => x.status === "error").length} 失败</span><span className="dim">待重试 {migrationRecovery?.retry.length ?? 0}</span><span style={{ flex: 1 }} /><button className="btn sm gh" onClick={async () => { setMigrationProgress(await loop.almaHistoryMigrationProgress(migrationBatch)); setMigrationRecovery(await loop.almaHistoryMigrationRecovery(migrationBatch)); }}>刷新进度</button><button className="btn sm gh" disabled={migrationBusy || !migrationRecovery?.retry.length} onClick={async () => { setMigrationBusy(true); try { await loop.almaHistoryMigrationRetry(migrationBatch); setMigrationProgress(await loop.almaHistoryMigrationProgress(migrationBatch)); setMigrationRecovery(await loop.almaHistoryMigrationRecovery(migrationBatch)); } catch (e) { ctx.toast(String(e), true); } finally { setMigrationBusy(false); } }}>重试未完成</button></div>}
         <div className="row2"><span className="dim">LOOP memory</span><span style={{ flex: 1 }} /><button className="btn sm gh" disabled={migrationBusy || !migration.some(x => x.needsSync)} onClick={async () => { setMigrationBusy(true); try { const rows = migration.filter(x => x.needsSync); let imported = 0; let skipped = 0; for (const row of rows) { const result = await loop.almaImportThreadMemories(row.threadId); imported += result.imported; skipped += result.skipped; } setMemoryMigration(`已导入 ${imported} 条，跳过 ${skipped} 条`); ctx.toast("LOOP memory 已显式同步到 Alma"); } catch (e) { ctx.toast(String(e), true); } finally { setMigrationBusy(false); } }}>同步 LOOP memory 到 Alma</button>{memoryMigration && <span className="dim">{memoryMigration}</span>}</div>
         <div className="row2"><span className="dim">本地附件</span><span style={{ flex: 1 }} /><button className="btn sm gh" disabled={migrationBusy || !migration.some(x => x.attachmentsPending)} onClick={async () => { setMigrationBusy(true); try { const rows = migration.filter(x => x.attachmentsPending); let imported = 0; let errors = 0; for (const row of rows) { const result = await loop.almaImportThreadAttachments(row.threadId); imported += result.imported; errors += result.errors.length; } setAttachmentMigration(`已上传 ${imported} 个，失败 ${errors} 个`); ctx.toast("本地附件同步完成"); } catch (e) { ctx.toast(String(e), true); } finally { setMigrationBusy(false); } }}>同步本地附件到 Alma</button>{attachmentMigration && <span className="dim">{attachmentMigration}</span>}</div>
-        <p className="model-note">LOOP 业务库仍是事实源。附件目前做 digest 审计，memory 同步由用户显式触发，不会由 Alma 覆盖 LOOP memory。</p>
+        <p className="model-note">LOOP 业务库仍是事实源。附件目前做 digest 审计，memory 同步由用户显式触发，不会由 harness 覆盖 LOOP memory。</p>
       </details>}
       {edit && st && <ModelSheet cap={edit} st={st} engine={engine} onSaved={(v) => { setSt(v); setVision(null); if (desktop) load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}
       {desktop && st && <details className="card set-card model-more" hidden={section !== "更多选项"}>
@@ -170,8 +170,8 @@ export function General({ ctx }: { ctx: Ctx }) {
         {engine && <PhoneEngineCard settings={engine} onChange={setEngine} toast={ctx.toast} />}
         <div className="row2">
           <span className="dim">对话 harness</span>
-          <span className="pill on">Alma · {st.harness === "alma" ? "已连接" : "默认适配层"}</span>
-          <span className="dim">LOOP UI、业务库和执行器由 LOOP Host 管理。Alma 负责模型回合、Skill、MCP、handoff 与审批。</span>
+          <span className="pill on">LOOP · {st.harness === "loop" ? "已连接" : "默认适配层"}</span>
+          <span className="dim">LOOP UI、业务库和执行器由 LOOP Host 管理。LOOP harness 负责模型回合、Skill、MCP、handoff 与审批。</span>
           <span style={{ flex: 1 }} />
           <span className="dim">模型进程 {running ? "运行中" : "未启动"}</span>
           <button className="btn sm gh" onClick={async () => {
@@ -181,9 +181,9 @@ export function General({ ctx }: { ctx: Ctx }) {
         </div>
         <div className="row2">
           <span className="dim">手机 Agent runtime</span>
-          <span className="pill on">{st.phoneAgentRuntime === "alma-mcp" ? "Alma MCP 规划" : "Legacy engine 执行"}</span>
-          <span className="seg seg-sm">{(["legacy-engine", "alma-mcp"] as const).map(runtime => <button key={runtime} className={st.phoneAgentRuntime === runtime ? "on" : ""} onClick={async () => { try { setSt(await loop.setPhoneAgentRuntime(runtime)); ctx.toast(runtime === "alma-mcp" ? "已启用 Alma MCP 手机规划" : "已切回 Legacy engine"); } catch (e) { ctx.toast(String(e), true); } }}>{runtime === "alma-mcp" ? "Alma MCP" : "Legacy engine"}</button>)}</span>
-          <span className="dim">Alma MCP 任务不会启动 legacy executor，SMA 在迁移完成前保持 fail-closed。{st.phoneAgentRuntime === "alma-mcp" && !st.phoneAgentRuntimeReady ? " 当前 bundle 未构建，任务登记会被能力门禁拒绝。" : ""}</span>
+          <span className="pill on">{st.phoneAgentRuntime === "alma-mcp" ? "LOOP MCP 规划" : "Legacy engine 执行"}</span>
+          <span className="seg seg-sm">{(["legacy-engine", "alma-mcp"] as const).map(runtime => <button key={runtime} className={st.phoneAgentRuntime === runtime ? "on" : ""} onClick={async () => { try { setSt(await loop.setPhoneAgentRuntime(runtime)); ctx.toast(runtime === "alma-mcp" ? "已启用 LOOP MCP 手机规划" : "已切回 Legacy engine"); } catch (e) { ctx.toast(String(e), true); } }}>{runtime === "alma-mcp" ? "LOOP MCP" : "Legacy engine"}</button>)}</span>
+          <span className="dim">LOOP MCP 任务不会启动 legacy executor，SMA 在迁移完成前保持 fail-closed。{st.phoneAgentRuntime === "alma-mcp" && !st.phoneAgentRuntimeReady ? " 当前 bundle 未构建，任务登记会被能力门禁拒绝。" : ""}</span>
         </div>
         <div className="row2"><button className="btn" onClick={() => { localStorage.setItem("loop-dev", "1"); location.reload(); }}>打开群控与调试页</button><span className="dim" style={{ fontSize: 12 }}>旧的网格墙、Observe、批量操作</span></div>
       </details>}

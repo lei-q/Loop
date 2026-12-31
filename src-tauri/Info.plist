@@ -2,12 +2,22 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>CFBundleName</key>
+  <string>Loop</string>
+  <key>CFBundleDisplayName</key>
+  <string>Loop</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>在录制空间开启电脑麦克风时录入讲解，也用于语音输入和免手动聆听。</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Loop 使用系统语音识别将你的语音转成对话草稿或免手动指令。</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>查找你选择的 LOOP 局域网诊断中心，并在授权范围内发送诊断记录。</string>
+  <key>NSAccessibilityUsageDescription</key>
+  <string>Loop 只在你明确发起电脑操作时读取并控制指定应用，用于完成当前任务。</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Loop 只在你明确发起电脑操作时读取指定窗口，用于核对当前任务结果。</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Loop 可能请求指定应用响应当前任务中的窗口操作。</string>
   <key>NSBonjourServices</key>
   <array><string>_loopdiag._tcp</string></array>
 </dict>

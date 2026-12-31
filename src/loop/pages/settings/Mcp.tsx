@@ -22,7 +22,7 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
   const [adding, setAdding] = useState<null | "new" | McpServerView>(null);
   const [audit, setAudit] = useState(false);
   const [importing, setImporting] = useState(false);
-  const load = () => loop.mcpList().then(setData).catch((e) => { setData({ servers: [], always: [], harness: "alma", path: "" }); ctx.toast(String(e), true); });
+  const load = () => loop.mcpList().then(setData).catch((e) => { setData({ servers: [], always: [], harness: "loop", path: "" }); ctx.toast(String(e), true); });
   useEffect(() => { load(); }, []);
   const cur = data?.servers.find((s) => s.name === detail) ?? null;
   const on = data?.servers.filter((s) => s.enabled && s.approvedAt).length ?? 0;

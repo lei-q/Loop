@@ -242,7 +242,7 @@ export interface SettingsView {
   path: string; caps: CapView[]; locateOverride: boolean; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
   vmaos: { configured: boolean; accessKey: string };
   /** Which loop runs the 对话. */
-  harness?: "alma" | "pi" | "ai-sdk";
+  harness?: "loop" | "pi" | "ai-sdk";
   phoneAgentRuntime?: "legacy-engine" | "alma-mcp"; phoneAgentRuntimeReady?: boolean;
   /** Global web gate for background research. Each plan must opt in separately. */
   webResearch?: boolean;
@@ -763,7 +763,7 @@ export interface McpServerInput {
   description: string; command: string; args: string[]; env: Record<string, string>; cwd: string; url: string; headers: Record<string, string>;
   enabled: boolean; chat: boolean; errand: boolean; approvedAt: number | null; tools: Record<string, RiskLevel>;
 }
-export interface McpList { servers: McpServerView[]; always: { server: string; tool: string }[]; harness: "alma" | "pi" | "ai-sdk"; path: string }
+export interface McpList { servers: McpServerView[]; always: { server: string; tool: string }[]; harness: "loop" | "pi" | "ai-sdk"; path: string }
 export interface McpTool { name: string; title: string; description: string; level: RiskLevel; serverLevel: RiskLevel }
 export type McpTest = { ok: true; tools: McpTool[] } | { ok: false; error: string };
 /** A tool wants to write or run something: the user answers (`closed`: the question is over). */
@@ -787,7 +787,7 @@ export const HOOK_EVENT: Record<HookEvent, { label: string; note: string }> = {
   Notification: { label: "Loop 在等你允许时", note: "比如给手机发条通知" },
 };
 export interface HookDef { id: string; event: HookEvent | string; matcher: string; command: string; timeout: number; enabled: boolean; origin: string; approvedAt: number | null }
-export interface HooksList { hooks: HookDef[]; pluginHooks: HookDef[]; events: HookEvent[]; harness: "alma" | "pi" | "ai-sdk" }
+export interface HooksList { hooks: HookDef[]; pluginHooks: HookDef[]; events: HookEvent[]; harness: "loop" | "pi" | "ai-sdk" }
 export interface PluginView {
   id: string; name: string; version: string; description: string; dir: string;
   skills: { id: string; name: string; description: string }[];

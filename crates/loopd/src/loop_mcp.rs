@@ -1,8 +1,8 @@
 //! High-level MCP bridge for IDE agents.
 //!
-//! This server deliberately exposes tasks through `loop_core::engine_host` instead of
-//! forwarding raw adb or raw tap calls. The engine host and its gateway remain the
-//! only path that can operate a phone.
+//! This server exposes only bounded LOOP Host phone tools. The `loop_phone_task_*`
+//! surface is the Alma runtime path. The legacy `loop_run` surface remains for
+//! explicit legacy-engine clients and is rejected when Alma runtime is selected.
 
 use anyhow::{Context, Result, bail, ensure};
 use loop_core::{engine_host, phone_model, settings};
@@ -92,6 +92,14 @@ fn saved_routes(path: &Path) -> Result<Value> {
         .context("请在 Loop 的「设置 → 用哪个模型 → 手机操作」中启用手机引擎并确认共享选项")
 }
 
+fn legacy_run_allowed(saved: &settings::Settings) -> bool {
+    saved.extra.get("phoneAgentRuntime").and_then(Value::as_str) != Some("alma-mcp")
+}
+
+fn alma_phone_runtime_enabled() -> bool {
+    settings::load(&settings::path()).ok().is_some_and(|saved| !legacy_run_allowed(&saved))
+}
+
 fn config(mirrors: Arc<SessionManager>) -> Result<Config> {
     let cwd = env::current_dir()?;
     // IDE 的当前目录可能是任意项目，不能把用户保存的密钥发给该目录下的 engine。
@@ -132,6 +140,7 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_phone_task_answer","description":"Send a user's assistance answer to a LOOP phone task in the current chat thread.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"answer":text},"required":["errandId","answer"]}}),
         json!({"name":"loop_phone_task_continue","description":"Continue a stopped, paused or checkpointed LOOP phone task in the current chat thread. LOOP revalidates the task before restarting it.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
         json!({"name":"loop_phone_task_finish","description":"Finish an Alma MCP phone task with an evidence-backed result. LOOP requires a bound phone receipt before changing the task terminal state.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"status":{"enum":["done","failed"]},"result":{"type":"string"},"error":{"type":"string"}},"required":["errandId","status"]}}),
+        json!({"name":"loop_sma_task","description":"Start the already registered LOOP SMA task bound to this thread. LOOP validates the script, account, phone and plugin before running it.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
         json!({"name":"loop_phone_task_action","description":"Execute a bounded Alma MCP phone action through LOOP Host. Only scroll and navigate are allowed here.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"operation":{"enum":["scroll","navigate"]},"phoneId":text,"package":text,"bounds":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4},"direction":{"enum":["up","down","left","right"]},"keyword":{"type":"string"},"category":{"enum":["综合","视频","用户","直播"]}},"required":["errandId","operation","phoneId","package"]}}),
         json!({"name":"loop_phone_task_read","description":"Read a phone through LOOP Host and bind the evidence to a task.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"operation":{"enum":["observe","locate","wait","diagnose"]},"phoneId":text,"package":text,"selector":{"type":"object"},"condition":{"type":"object"},"timeoutMs":{"type":"integer"}},"required":["errandId","operation","phoneId","package"]}}),
         json!({"name":"loop_alma_task_status","description":"Read the underlying Alma Task subagent status through LOOP Host.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"taskId":text},"required":["taskId"]}}),
@@ -165,6 +174,7 @@ fn check_args(name: &str, args: &mut Value) -> Result<()> {
         "loop_phone_task_answer" => &["errandId", "answer"],
         "loop_phone_task_continue" => &["errandId"],
         "loop_phone_task_finish" => &["errandId", "status"],
+        "loop_sma_task" => &["errandId"],
         "loop_phone_task_action" => &["errandId", "operation", "phoneId", "package"],
         "loop_phone_task_read" => &["errandId", "operation", "phoneId", "package"],
         "loop_alma_task_status" | "loop_alma_task_resume" | "loop_alma_task_stop" => &["taskId"],
@@ -303,6 +313,11 @@ async fn phone_task_finish_host(args: &Value) -> Result<Value> {
     computer_host(&json!({"op":"phone_task_finish","threadId":thread,"errandId":args["errandId"],"status":args["status"],"result":args["result"],"error":args["error"]})).await
 }
 
+async fn sma_task_host(args: &Value) -> Result<Value> {
+    let thread = env::var("LOOP_HOST_THREAD").context("LOOP_HOST_THREAD 未配置")?;
+    computer_host(&json!({"op":"phone_task_sma_start","threadId":thread,"errandId":args["errandId"]})).await
+}
+
 async fn phone_task_action_host(args: &Value) -> Result<Value> {
     let thread = env::var("LOOP_HOST_THREAD").context("LOOP_HOST_THREAD 未配置")?;
     computer_host(&json!({"op":"phone_task_action","threadId":thread,"errandId":args["errandId"],"operation":args["operation"],"phoneId":args["phoneId"],"package":args["package"],"bounds":args["bounds"],"direction":args["direction"],"keyword":args["keyword"],"category":args["category"]})).await
@@ -330,6 +345,10 @@ async fn diagnose(state: &State, args: &Value) -> Result<Value> {
 }
 
 async fn run_task(state: &State, args: &Value) -> Result<Value> {
+    ensure!(
+        !alma_phone_runtime_enabled(),
+        "当前已启用 Alma MCP 手机 runtime，请使用 loop_phone_task、loop_phone_task_read 和 loop_phone_task_action；loop_run 仍是 legacy-engine 入口"
+    );
     let phone_id = args["phoneId"].as_str().context("phoneId 需要是字符串")?.to_owned();
     let package = args["package"].as_str().context("package 需要是字符串")?.to_owned();
     let goal = args["task"].as_str().context("task 需要是字符串")?.to_owned();
@@ -567,6 +586,7 @@ async fn call(state: &State, name: &str, args: Value) -> Result<Value> {
         "loop_phone_task_answer" => phone_task_answer_host(&args).await,
         "loop_phone_task_continue" => phone_task_continue_host(&args).await,
         "loop_phone_task_finish" => phone_task_finish_host(&args).await,
+        "loop_sma_task" => sma_task_host(&args).await,
         "loop_phone_task_action" => phone_task_action_host(&args).await,
         "loop_phone_task_read" => phone_task_read_host(&args).await,
         "loop_alma_task_status" => alma_task_host(&args, "alma_task_status").await,
@@ -723,6 +743,16 @@ mod tests {
         for name in ["loop_list_devices", "loop_observe", "loop_diagnose", "loop_phone_task", "loop_phone_task_status", "loop_phone_task_answer", "loop_phone_task_continue", "loop_phone_task_finish", "loop_phone_task_action", "loop_phone_task_read", "loop_alma_task_status", "loop_alma_task_resume", "loop_alma_task_stop", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work", "loop_browser_control", "loop_computer_capabilities", "loop_computer_tasks", "loop_computer_stop", "loop_computer_start"] {
             assert!(names.contains(&name.to_owned()), "missing {name}");
         }
+    }
+
+    #[test]
+    fn alma_runtime_rejects_legacy_loop_run_entry() {
+        let mut saved = settings::Settings::default();
+        assert!(legacy_run_allowed(&saved));
+        saved.extra.insert("phoneAgentRuntime".into(), json!("alma-mcp"));
+        assert!(!legacy_run_allowed(&saved));
+        saved.extra.insert("phoneAgentRuntime".into(), json!("legacy-engine"));
+        assert!(legacy_run_allowed(&saved));
     }
 
     #[test]

@@ -140,6 +140,8 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             )?;
             if should_start_legacy_phone_executor(runtime) {
                 crate::phone_task_cmds::drive(state.engine.bus.clone(), state.engine.clone(), id.clone());
+            } else {
+                crate::phone_task_cmds::start_alma_phone_task(state.engine.clone(), id.clone());
             }
             Ok(serde_json::json!({"ok":true,"errandId":id,"status":"queued","runtime":runtime,"threadId":thread,"note":"已登记 LOOP 手机任务，后续执行和核验由 LOOP Host 管理"}))
         }
@@ -183,6 +185,16 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             anyhow::ensure!(receipts.iter().any(|receipt| receipt["phoneTaskId"] == id), "缺少绑定手机回执，不能结束任务");
             loop_core::phone_task::record_engine_run(&state.store, id, &task.steps, status, args["result"].as_str().map(str::to_owned), args["error"].as_str().map(str::to_owned), task.cost_cny)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"status":status}))
+        }
+        "phone_task_sma_start" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let id = args["errandId"].as_str().context("errandId 缺失")?;
+            let task = loop_core::phone_task::get(&state.store, id)?;
+            anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            anyhow::ensure!(task.mode == "sma", "当前任务不是 SMA");
+            anyhow::ensure!(phone_task_runtime(&state.engine.settings()) == "alma-mcp", "只有 Alma MCP runtime 任务可使用此入口");
+            crate::phone_task_cmds::start_sma_alma(state.engine.clone(), &task).map_err(anyhow::Error::msg)?;
+            Ok(serde_json::json!({"ok":true,"errandId":id,"status":"running","runtime":"alma-mcp"}))
         }
         "phone_task_action" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
