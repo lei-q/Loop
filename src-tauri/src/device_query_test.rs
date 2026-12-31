@@ -188,6 +188,26 @@ async fn alma_phone_task_finish_requires_a_bound_receipt() -> anyhow::Result<()>
 }
 
 #[tokio::test]
+async fn alma_phone_task_action_rejects_mismatched_device_and_requires_alma_runtime() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        loop_core::spaces::add_phone(&state.store, "usb-action", "cn", "动作手机", None)?;
+        let thread = loop_core::chat::new_thread(&state.store, "受限动作", &[])?;
+        let id = loop_core::phone_task::create_from_chat(&state.store, &thread, None, "usb-action", "滚动", Some("com.example"), "", false)?;
+        state.store.conn().execute("INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)", rusqlite::params![id, "legacy-engine", loop_core::runlog::now_ms()])?;
+        let rejected_runtime = crate::host_bridge_call(&state, serde_json::json!({"op":"phone_task_action","threadId":thread,"errandId":id,"operation":"scroll","phoneId":"usb-action","package":"com.example","bounds":[0,0,10,10],"direction":"down"})).await;
+        anyhow::ensure!(rejected_runtime.is_err(), "legacy runtime 允许了 Alma 受限动作");
+        state.store.conn().execute("UPDATE alma_phone_task_runtime SET runtime='alma-mcp' WHERE phone_task_id=?", [&id])?;
+        let rejected_phone = crate::host_bridge_call(&state, serde_json::json!({"op":"phone_task_action","threadId":thread,"errandId":id,"operation":"scroll","phoneId":"wrong-phone","package":"com.example","bounds":[0,0,10,10],"direction":"down"})).await;
+        anyhow::ensure!(rejected_phone.is_err(), "设备不匹配时仍允许 Alma 受限动作");
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 async fn alma_phone_task_answer_enforces_thread_and_uses_loop_answer_path() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let result = async {
