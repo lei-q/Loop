@@ -87,6 +87,25 @@ impl Harness {
         }
     }
 
+    #[allow(dead_code)] // P2 migration command will expose this explicit import operation.
+    pub async fn import_thread_history(&self, engine: &Engine, thread_id: &str) -> Result<Value> {
+        let client = self.client(engine).await?;
+        let alma_id: String = engine.store.conn().query_row(
+            "SELECT alma_id FROM alma_thread WHERE thread_id=?",
+            [thread_id],
+            |row| row.get(0),
+        ).context("LOOP 线程还没有 Alma thread 映射")?;
+        let exported = export_loop_thread(&engine.store, thread_id)?;
+        let messages = exported["messages"].as_array().cloned().unwrap_or_default();
+        let digest = history_digest(&messages)?;
+        let result = client.import_thread(&exported).await?;
+        engine.store.conn().execute(
+            "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at) VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at",
+            params![thread_id, alma_id, messages.len() as i64, digest, now_ms()],
+        )?;
+        Ok(result)
+    }
+
     async fn client(&self, engine: &Engine) -> Result<Client> {
         let mut guard = self.server.lock().await;
         if let Some(server) = guard.as_mut()
