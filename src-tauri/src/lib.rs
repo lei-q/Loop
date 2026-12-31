@@ -148,6 +148,14 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             crate::phone_task_cmds::errand_answer_impl(state, id.to_owned(), answer.to_owned()).map_err(anyhow::Error::msg)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"accepted":true}))
         }
+        "phone_task_continue" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let id = args["errandId"].as_str().context("errandId 缺失")?;
+            let task = loop_core::phone_task::get(&state.store, id)?;
+            anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            crate::phone_task_cmds::errand_continue_impl(state, id.to_owned()).map_err(anyhow::Error::msg)?;
+            Ok(serde_json::json!({"ok":true,"errandId":id,"accepted":true}))
+        }
         "browser_control" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let work_id = args["workId"].as_str().context("workId 缺失")?;

@@ -130,6 +130,7 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_phone_task","description":"Register a LOOP phone task in the current chat thread. LOOP keeps ownership, approvals and execution state.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text,"goal":text},"required":["phoneId","package","goal"]}}),
         json!({"name":"loop_phone_task_status","description":"Read a LOOP phone task and its evidence for the current chat thread.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
         json!({"name":"loop_phone_task_answer","description":"Send a user's assistance answer to a LOOP phone task in the current chat thread.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"answer":text},"required":["errandId","answer"]}}),
+        json!({"name":"loop_phone_task_continue","description":"Continue a stopped, paused or checkpointed LOOP phone task in the current chat thread. LOOP revalidates the task before restarting it.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
         json!({"name":"loop_run","description":"Start a high-level phone task in the background. Matching current-page SMA tasks are handed to SMA with Loop's selected phone model. Other tasks pass through Loop's engine host and safety gateway.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text,"task":text,"accountId":text,"maxSteps":integer,"readOnly":{"type":"boolean"}},"required":["phoneId","package","task"]}}),
         json!({"name":"loop_get_run","description":"Get the current status, recent events and result of a Loop task.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text},"required":["runId"]}}),
         json!({"name":"loop_get_trace","description":"Read bounded diagnostic artifacts for a Loop task, including host audit and engine trajectory files.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"runId":text,"maxBytes":{"type":"integer","minimum":1024,"maximum":1048576}},"required":["runId"]}}),
@@ -156,6 +157,7 @@ fn check_args(name: &str, args: &mut Value) -> Result<()> {
         "loop_phone_task" => &["phoneId", "package", "goal"],
         "loop_phone_task_status" => &["errandId"],
         "loop_phone_task_answer" => &["errandId", "answer"],
+        "loop_phone_task_continue" => &["errandId"],
         "loop_run" => &["phoneId", "package", "task"],
         "loop_get_run" | "loop_get_trace" | "loop_cancel" => &["runId"],
         "loop_answer" => &["runId", "answer"],
@@ -279,6 +281,11 @@ async fn phone_task_status_host(args: &Value) -> Result<Value> {
 async fn phone_task_answer_host(args: &Value) -> Result<Value> {
     let thread = env::var("LOOP_HOST_THREAD").context("LOOP_HOST_THREAD 未配置")?;
     computer_host(&json!({"op":"phone_task_answer","threadId":thread,"errandId":args["errandId"],"answer":args["answer"]})).await
+}
+
+async fn phone_task_continue_host(args: &Value) -> Result<Value> {
+    let thread = env::var("LOOP_HOST_THREAD").context("LOOP_HOST_THREAD 未配置")?;
+    computer_host(&json!({"op":"phone_task_continue","threadId":thread,"errandId":args["errandId"]})).await
 }
 
 async fn diagnose(state: &State, args: &Value) -> Result<Value> {
@@ -526,6 +533,7 @@ async fn call(state: &State, name: &str, args: Value) -> Result<Value> {
         "loop_phone_task" => phone_task_host(&args).await,
         "loop_phone_task_status" => phone_task_status_host(&args).await,
         "loop_phone_task_answer" => phone_task_answer_host(&args).await,
+        "loop_phone_task_continue" => phone_task_continue_host(&args).await,
         "loop_run" => run_task(state, &args).await,
         "loop_get_run" => get_run(state, &args).await,
         "loop_get_trace" => trace(state, &args).await,
@@ -674,7 +682,7 @@ mod tests {
     #[test]
     fn tools_have_the_closed_loop_surface() {
         let names: Vec<_> = tools().into_iter().filter_map(|x| x["name"].as_str().map(str::to_owned)).collect();
-        for name in ["loop_list_devices", "loop_observe", "loop_diagnose", "loop_phone_task", "loop_phone_task_status", "loop_phone_task_answer", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work", "loop_browser_control", "loop_computer_capabilities", "loop_computer_tasks", "loop_computer_stop", "loop_computer_start"] {
+        for name in ["loop_list_devices", "loop_observe", "loop_diagnose", "loop_phone_task", "loop_phone_task_status", "loop_phone_task_answer", "loop_phone_task_continue", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work", "loop_browser_control", "loop_computer_capabilities", "loop_computer_tasks", "loop_computer_stop", "loop_computer_start"] {
             assert!(names.contains(&name.to_owned()), "missing {name}");
         }
     }
