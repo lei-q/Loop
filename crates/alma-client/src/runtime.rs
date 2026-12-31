@@ -346,6 +346,24 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
 
     #[tokio::test]
     #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_memory_create_list_read_roundtrip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let client = server.client();
+        let created = client.create_memory("LOOP memory contract", None, None, Some(&json!({"source":"loop-test"}))).await?;
+        let id = created["id"].as_str().or_else(|| created["memory"]["id"].as_str()).context("Alma create memory 缺少 id")?;
+        let listed = client.memories().await?;
+        let rows = listed["memories"].as_array().or_else(|| listed.as_array()).context("Alma memories 响应缺少数组")?;
+        ensure!(rows.iter().any(|row| row["id"] == id), "Alma memories 列表缺少新建 memory");
+        let read = client.memory(id).await?;
+        ensure!(read.to_string().contains("LOOP memory contract"), "Alma memory 回读缺少正文: {read}");
+        server.shutdown().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
     async fn packaged_handoff_question_roundtrip() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;

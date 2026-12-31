@@ -200,6 +200,23 @@ impl Harness {
         Ok(result)
     }
 
+    pub async fn import_thread_memories(&self, engine: &Engine, thread_id: &str) -> Result<Value> {
+        let client = self.client(engine).await?;
+        let memories = memory_snapshot(&engine.store, thread_id)?;
+        let rows = memories.as_array().cloned().unwrap_or_default();
+        let existing = client.memories().await?;
+        let existing = existing["memories"].as_array().cloned().or_else(|| existing.as_array().cloned()).unwrap_or_default();
+        let mut imported = 0usize; let mut skipped = 0usize;
+        for memory in rows {
+            let text = memory["text"].as_str().unwrap_or_default();
+            if text.is_empty() { continue; }
+            if existing.iter().any(|item| item["content"] == text || item["text"] == text) { skipped += 1; continue; }
+            client.create_memory(text, None, None, Some(&json!({"source":"loop","loopMemoryId":memory["id"],"scope":memory["scope"],"accountId":memory["accountId"]}))).await?;
+            imported += 1;
+        }
+        Ok(json!({"threadId":thread_id,"imported":imported,"skipped":skipped,"source":"loop"}))
+    }
+
     async fn ensure_thread_mapping(&self, engine: &Engine, client: &Client, thread_id: &str) -> Result<String> {
         if let Some(id) = engine.store.conn().query_row(
             "SELECT alma_id FROM alma_thread WHERE thread_id=?",

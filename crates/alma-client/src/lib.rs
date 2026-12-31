@@ -239,6 +239,24 @@ impl Client {
         self.request(Method::GET, &thread_path(id)?, None).await
     }
 
+    pub async fn memories(&self) -> Result<Value> {
+        self.request(Method::GET, "memories", None).await
+    }
+
+    pub async fn create_memory(&self, content: &str, thread_id: Option<&str>, message_id: Option<&str>, metadata: Option<&Value>) -> Result<Value> {
+        ensure!(!content.trim().is_empty(), "Alma memory content 不能为空");
+        let mut body = json!({"content":content.trim()});
+        if let Some(thread_id) = thread_id { body["threadId"] = json!(thread_id); }
+        if let Some(message_id) = message_id { body["messageId"] = json!(message_id); }
+        if let Some(metadata) = metadata { body["metadata"] = metadata.clone(); }
+        self.request(Method::POST, "memories", Some(&body)).await
+    }
+
+    pub async fn memory(&self, id: &str) -> Result<Value> {
+        ensure!(!id.trim().is_empty(), "Alma memory ID 不能为空");
+        self.request(Method::GET, &format!("memories/{}", urlencoding::encode(id)), None).await
+    }
+
     pub async fn task_status(&self, task_id: &str) -> Result<Value> {
         ensure!(!task_id.trim().is_empty(), "Alma Task ID 不能为空");
         self.request(Method::GET, &format!("agents/tasks/{}", urlencoding::encode(task_id)), None).await
