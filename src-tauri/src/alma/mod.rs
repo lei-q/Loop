@@ -1006,6 +1006,20 @@ mod history_export_tests {
     }
 
     #[test]
+    fn attachment_sync_rows_preserve_upload_and_error_status() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let thread = loop_core::chat::new_thread(&store, "附件状态", &[])?;
+        let message = loop_core::chat::add_message(&store, &thread, "user", "附件", &serde_json::json!({"localFiles":["/tmp/a.txt"]}))?;
+        store.conn().execute("INSERT INTO alma_attachment_sync(thread_id,message_id,local_path,alma_filename,alma_file_path,size,status,synced_at) VALUES(?,?,?,?,?,?,?,?)", rusqlite::params![thread, message, "/tmp/a.txt", "attachment-a.txt", "/alma/a.txt", 12_i64, "imported", 1_i64])?;
+        store.conn().execute("INSERT INTO alma_attachment_sync(thread_id,message_id,local_path,status,error,synced_at) VALUES(?,?,?,?,?,?)", rusqlite::params![thread, message, "/tmp/missing.txt", "error", "本地附件不存在", 2_i64])?;
+        let imported: String = store.conn().query_row("SELECT status FROM alma_attachment_sync WHERE thread_id=? AND local_path=?", rusqlite::params![thread, "/tmp/a.txt"], |row| row.get(0))?;
+        let error: Option<String> = store.conn().query_row("SELECT error FROM alma_attachment_sync WHERE thread_id=? AND local_path=?", rusqlite::params![thread, "/tmp/missing.txt"], |row| row.get(0))?;
+        assert_eq!(imported, "imported");
+        assert_eq!(error.as_deref(), Some("本地附件不存在"));
+        Ok(())
+    }
+
+    #[test]
     fn migration_recovery_selects_pending_and_error_rows() {
         let rows = vec![
             json!({"threadId":"a","status":"pending"}),
