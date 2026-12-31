@@ -113,6 +113,17 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             )?;
             Ok(result)
         }
+        "phone_task_register" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let phone = args["phoneId"].as_str().context("phoneId 缺失")?;
+            let package = args["package"].as_str().context("package 缺失")?;
+            let goal = args["goal"].as_str().context("goal 缺失")?;
+            anyhow::ensure!(!goal.trim().is_empty(), "goal 不能为空");
+            anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
+            anyhow::ensure!(loop_core::view::phones(&state.store)?.iter().any(|item| item.id == phone), "手机不属于 LOOP");
+            let id = loop_core::phone_task::create_from_chat(&state.store, thread, None, phone, goal, Some(package), "", false)?;
+            Ok(serde_json::json!({"ok":true,"errandId":id,"status":"queued","threadId":thread,"note":"已登记 LOOP 手机任务，后续执行和核验由 LOOP Host 管理"}))
+        }
         "browser_control" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let work_id = args["workId"].as_str().context("workId 缺失")?;
