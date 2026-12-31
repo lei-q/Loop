@@ -2054,6 +2054,7 @@ pub(crate) fn chat_request(
         // A long topic: what it was about before the messages the model sees.
         "threadSummary": if history.len() > 16 { loop_core::chat::summary_of(s, tid).ok().and_then(|x| x.0) } else { None },
         "project": project,
+        "projectId": project_id,
         "thinking": thinking,
         // The MCP servers the user added (on, approved, allowed in the chat) and what is allowed for good.
         "mcp": chat_ext.0,

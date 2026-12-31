@@ -36,6 +36,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 ## 仍未完成
 
 - P2 线程历史/数据迁移已进入显式导入切片。新建 Alma thread 的首轮上下文会注入稳定的 LOOP 历史 id、role、text、at 字段，并以 alma_history_sync 记录 digest。LOOP 业务库 thread 可转换为 Alma import thread，并由 Harness.import_thread_history 仅对已有 Alma 映射的 thread 执行正式 /api/data/import，成功后更新 alma_history_sync。该操作目前不自动触发，完整历史消息、项目、附件、记忆和业务记录的 import/回读矩阵仍未完成。
+- LOOP projectId 已纳入 Alma scope，项目切换会进入独立 workspace，避免跨项目复用同一 memory 边界。项目实体本身仍由 LOOP 业务库维护，Alma 只接收 scope 隔离，不成为项目事实源。
 - P2 线程历史/数据迁移已进入显式导入切片。新建 Alma thread 的首轮上下文会注入稳定的 LOOP 历史 id、role、text、at 字段，并以 alma_history_sync 记录 digest。LOOP 业务库 thread 可转换为 Alma import thread，并由 Harness.import_thread_history 仅对已有 Alma 映射的 thread 执行正式 /api/data/import，成功后更新 alma_history_sync。桌面现有 loop_alma_history_migration_plan 命令可只读列出每个 thread 的消息数、附件数、attachmentsPending、digest、Alma 映射和 needsSync 状态，并优先排列有历史、未同步且已有映射的 thread。loop_alma_import_thread_histories 提供显式批量执行，逐条返回 imported、skipped 或 error，不因单条失败吞掉整批。附件目前只做待迁移审计，不把本地路径直接发送给 Alma。该操作目前不自动触发，完整历史消息、项目、附件、记忆和业务记录的 import/回读矩阵仍未完成。
 - P4 手机任务从旧 engine 切到 Alma 尚未完成。当前已在设置视图显式暴露 phoneAgentRuntime（legacy-engine / alma-mcp）作为迁移开关状态，默认仍是 legacy-engine。当设置为 alma-mcp 时，主对话跳过旧的本地 device_query shortcut，进入 Alma MCP planning 路径；phone_task、engine_host、SMA 和实际动作执行仍保持原执行事实源。只读 Android MCP 回执（devices/observe/locate/wait/diagnose）已归一并持久化到 alma_phone_receipt，同时按当前话题绑定活跃 phone_task，不会伪造 phone_task 完成状态。受限 action、审批、接管和结果证据仍未迁移。
 - Task 子 Agent stop/resume/restart recovery 尚未完成独立生命周期验收。当前停止继承父 Alma generation cancellation。

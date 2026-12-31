@@ -159,6 +159,7 @@ impl Harness {
         let owner = loop_core::chat::memory_account(&engine.store, thread_id)?;
         let scope = json!([
             owner,
+            loop_core::chat::thread_project(&engine.store, thread_id)?,
             provider.extra.get("managedBy"),
             route.provider,
             route.model,
@@ -248,6 +249,7 @@ impl Harness {
         engine.agent.check_budget(owner.as_deref()).await?;
         let scope = json!([
             owner,
+            loop_core::chat::thread_project(&engine.store, tid)?,
             provider.extra.get("managedBy"),
             route.provider,
             route.model,
