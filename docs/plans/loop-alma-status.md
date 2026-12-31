@@ -39,6 +39,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - LOOP projectId 已纳入 Alma scope，项目切换会进入独立 workspace，避免跨项目复用同一 memory 边界。项目实体本身仍由 LOOP 业务库维护，Alma 只接收 scope 隔离，不成为项目事实源。
 - P2 迁移计划现在同时记录 projectId、项目名称/描述 digest 和已同步 project digest。项目背景变化会重新标记线程需要同步，导入成功记录仍由 LOOP 业务库维护。
 - P2 迁移计划还记录附件元数据 digest。附件变化会重新标记线程需要同步，但 Alma 附件实体上传/回读 API 尚未接入，因此 `attachmentsPending` 仍保持真实状态，不把附件审计误报为已迁移。
+- Alma `/api/attachments/file` 已封装并通过 packaged upload contract，返回 filename/filePath/size。LOOP 线程本地附件到 Alma 的显式迁移入口仍待接入。
 - P2 迁移计划现在同时记录 LOOP user、account 和 loop memory 的 digest。记忆变化会重新标记线程需要同步。记忆实体仍由 LOOP 业务库维护，Alma memory 数据写入/回读 API 尚未接入。
 - P2 批量线程导入现在持久化 batchId 和逐线程 pending/imported/skipped/error 进度，可在中断后查询并重试未完成项。
 - P2 增加迁移恢复计划 API，直接返回批次统计和 pending/error 重试列表。

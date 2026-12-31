@@ -364,6 +364,19 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
 
     #[tokio::test]
     #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_attachment_file_upload_roundtrip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let response = server.client().upload_attachment_file("loop-test.txt", "text/plain", b"loop attachment").await?;
+        ensure!(response["filename"].is_string() && response["filePath"].is_string(), "附件回执缺少 filename/filePath: {response}");
+        ensure!(response["size"] == 15, "附件大小异常: {response}");
+        server.shutdown().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
     async fn packaged_handoff_question_roundtrip() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;

@@ -257,6 +257,19 @@ impl Client {
         self.request(Method::GET, &format!("memories/{}", urlencoding::encode(id)), None).await
     }
 
+    pub async fn upload_attachment_file(&self, filename: &str, mime_type: &str, bytes: &[u8]) -> Result<Value> {
+        ensure!(!filename.trim().is_empty(), "附件文件名不能为空");
+        ensure!(!bytes.is_empty(), "附件内容不能为空");
+        let response = self.http.post(format!("http://127.0.0.1:{}/api/attachments/file", self.port))
+            .header("content-type", mime_type)
+            .header("x-alma-filename", urlencoding::encode(filename).to_string())
+            .body(bytes.to_vec()).send().await.context("上传 Alma 附件失败")?;
+        let status = response.status();
+        let data = response.bytes().await?;
+        ensure!(status.is_success(), "Alma 附件上传失败 ({status}): {}", String::from_utf8_lossy(&data));
+        serde_json::from_slice(&data).context("Alma 附件上传回执格式无效")
+    }
+
     pub async fn task_status(&self, task_id: &str) -> Result<Value> {
         ensure!(!task_id.trim().is_empty(), "Alma Task ID 不能为空");
         self.request(Method::GET, &format!("agents/tasks/{}", urlencoding::encode(task_id)), None).await
