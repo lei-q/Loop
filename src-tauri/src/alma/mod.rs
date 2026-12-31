@@ -823,6 +823,28 @@ mod history_export_tests {
         assert_ne!(super::history_digest(std::slice::from_ref(&first))?, super::history_digest(std::slice::from_ref(&second))?);
         Ok(())
     }
+
+    #[test]
+    fn project_change_marks_history_as_needing_sync() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let thread = loop_core::chat::new_thread(&store, "项目变化", &[])?;
+        loop_core::chat::add_message(&store, &thread, "user", "历史", &serde_json::Value::Null)?;
+        let project = loop_core::chat::create_project(&store, "初始项目", "背景一")?;
+        loop_core::chat::set_thread_project(&store, &thread, Some(&project))?;
+        let row = super::history_migration_plan(&store)?.into_iter().find(|row| row["threadId"] == thread).unwrap();
+        store.conn().execute(
+            "INSERT INTO alma_thread(thread_id,alma_id,scope,created_at) VALUES(?,?,?,?)",
+            rusqlite::params![thread, "alma-project", "scope", 1],
+        )?;
+        store.conn().execute(
+            "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at,project_id,project_digest,attachment_digest) VALUES(?,?,?,?,?,?,?,?)",
+            rusqlite::params![thread, "alma-project", row["messageCount"].as_i64(), row["historyDigest"].as_str(), 1_i64, project, row["projectDigest"].as_str(), row["attachmentDigest"].as_str()],
+        )?;
+        store.conn().execute("UPDATE chat_project SET description='背景二' WHERE id=?", [&project])?;
+        let changed = super::history_migration_plan(&store)?.into_iter().find(|item| item["threadId"] == thread).unwrap();
+        assert_eq!(changed["needsSync"], true);
+        Ok(())
+    }
 }
 
 fn prompt(req: &Value, fresh: bool) -> Result<(Vec<Value>, String)> {
