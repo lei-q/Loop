@@ -144,6 +144,11 @@ pub(crate) async fn alma_question_answer_impl(state: &AppState, id: String, acti
     state.engine.agent.alma.answer_question(&state.engine, &id, &action, answers.as_deref()).await.map_err(|e| format!("{e:#}"))
 }
 
+#[tauri::command]
+async fn loop_alma_import_thread_history(state: tauri::State<'_, AppState>, thread_id: String) -> Result<serde_json::Value, String> {
+    state.engine.agent.alma.import_thread_history(&state.engine, &thread_id).await.map_err(|e| format!("{e:#}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == loop_core::worker::FLAG) {
@@ -514,6 +519,7 @@ pub fn run() {
             ext_cmds::loop_ext_approve,
             alma_approve,
             alma_question_answer,
+            loop_alma_import_thread_history,
             ext_cmds::loop_permission_remove,
             ext_cmds::loop_audit_tail,
             ext_cmds::loop_audit_clear,
