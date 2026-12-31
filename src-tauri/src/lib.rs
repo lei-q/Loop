@@ -206,8 +206,11 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let task_id = args["taskId"].as_str().context("taskId 缺失")?;
             anyhow::ensure!(!task_id.is_empty(), "taskId 不能为空");
             let client = state.engine.agent.alma.client_for_health(&state.engine).await?;
+            let detail = client.task_status(task_id).await?;
+            let parent = detail["task"]["parentThreadId"].as_str().or_else(|| detail["parentThreadId"].as_str());
+            anyhow::ensure!(parent == Some(thread), "Alma Task 不属于当前话题");
             let result = match op {
-                "alma_task_status" => client.task_status(task_id).await?,
+                "alma_task_status" => detail,
                 "alma_task_resume" => client.resume_task(task_id, args["prompt"].as_str()).await?,
                 "alma_task_stop" => client.stop_task(task_id).await?,
                 _ => unreachable!(),
