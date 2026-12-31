@@ -141,6 +141,29 @@ async fn alma_phone_task_host_registers_thread_bound_task_and_rejects_duplicate_
 }
 
 #[tokio::test]
+async fn alma_phone_task_answer_enforces_thread_and_uses_loop_answer_path() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        loop_core::spaces::add_phone(&state.store, "usb-answer", "cn", "回答手机", None)?;
+        let thread = loop_core::chat::new_thread(&state.store, "需要回答", &[])?;
+        let id = loop_core::phone_task::create_from_chat(&state.store, &thread, None, "usb-answer", "处理登录", Some("com.example"), "", false)?;
+        state.store.conn().execute(
+            "UPDATE errand SET status='need_you',question=? WHERE id=?",
+            rusqlite::params![serde_json::json!({"kind":"need_you","assistance":"login","text":"请完成登录"}).to_string(), id],
+        )?;
+        let other = loop_core::chat::new_thread(&state.store, "其他话题", &[])?;
+        let rejected = crate::host_bridge_call(&state, serde_json::json!({"op":"phone_task_answer","threadId":other,"errandId":id,"answer":"好了"})).await;
+        anyhow::ensure!(rejected.is_err(), "跨话题人工回答未被拒绝");
+        let accepted = crate::host_bridge_call(&state, serde_json::json!({"op":"phone_task_answer","threadId":thread,"errandId":id,"answer":"好了"})).await;
+        anyhow::ensure!(accepted.is_ok() && accepted.unwrap()["accepted"] == true);
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 #[ignore = "requires Bun and the isolated fake Codex app-server fixture"]
 #[cfg_attr(not(unix), ignore = "fixture wrapper requires a POSIX shell")]
 async fn loop_computer_readonly_acceptance() -> anyhow::Result<()> {
