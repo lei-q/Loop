@@ -52,13 +52,18 @@ fn record_task_evidence(conn: &rusqlite::Connection, task_id: Option<&str>, oper
     let mut steps: Vec<String> = serde_json::from_str(&steps_raw).unwrap_or_default();
     let mut history: Vec<Value> = serde_json::from_str(&history_raw).unwrap_or_default();
     let action = matches!(operation, "scroll" | "navigate");
-    let label = if action {
+    let unknown = result["outcome_unknown"] == true
+        || result["outcomeUnknown"] == true
+        || result["error_code"].as_str().is_some_and(|code| code.ends_with("_unknown") || code == "device_offline");
+    let label = if unknown {
+        format!("{operation} 结果未知，请先核对手机")
+    } else if action {
         format!("已执行 {operation}，结果待核验")
     } else {
         format!("已读取 {operation}")
     };
     steps.push(label.clone());
-    history.push(json!({"package":result["package"],"action":{"kind":operation,"source":"alma-mcp"},"result":label,"evidence":result}));
+    history.push(json!({"package":result["package"],"action":{"kind":operation,"source":"alma-mcp","outcomeUnknown":unknown},"result":label,"evidence":result}));
     conn.execute(
         "UPDATE errand SET steps=?,history=? WHERE id=? AND status IN ('running','asking','need_you','paused')",
         rusqlite::params![serde_json::to_string(&steps).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&history).unwrap_or_else(|_| "[]".into()), task_id],
@@ -275,6 +280,19 @@ mod tests {
         assert_eq!(current.status, "running");
         assert!(current.steps[0].contains("结果待核验"));
         assert_eq!(current.history[0]["action"]["source"], "alma-mcp");
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_action_receipt_is_explicitly_marked_for_verification() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let thread = loop_core::chat::new_thread(&store, "未知回执", &[])?;
+        let task = loop_core::phone_task::create(&store, &thread, "m", "usb", "导航", None)?;
+        record_task_evidence(&store.conn(), Some(&task), "navigate", &json!({"outcome_unknown":true,"error_code":"device_offline"}))?;
+        let current = loop_core::phone_task::get(&store, &task)?;
+        assert!(current.steps[0].contains("结果未知"));
+        assert_eq!(current.history[0]["action"]["outcomeUnknown"], true);
+        assert_eq!(current.status, "running");
         Ok(())
     }
     #[tokio::test]
