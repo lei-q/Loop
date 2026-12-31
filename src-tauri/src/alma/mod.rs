@@ -136,6 +136,8 @@ impl Harness {
         let messages = exported["messages"].as_array().cloned().unwrap_or_default();
         let digest = history_digest(&messages)?;
         let result = client.import_thread(&exported).await?;
+        let snapshot = client.thread(&alma_id).await?;
+        verify_imported_thread(&snapshot, &messages)?;
         engine.store.conn().execute(
             "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at) VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at",
             params![thread_id, alma_id, messages.len() as i64, digest, now_ms()],
@@ -512,6 +514,20 @@ impl Harness {
     }
 }
 
+fn verify_imported_thread(snapshot: &Value, expected: &[Value]) -> Result<()> {
+    let rows = snapshot["messages"].as_array().context("Alma 回读线程缺少 messages")?;
+    let ids: std::collections::HashSet<&str> = rows
+        .iter()
+        .filter_map(|row| row["message"]["id"].as_str().or_else(|| row["id"].as_str()))
+        .collect();
+    ensure!(rows.len() >= expected.len(), "Alma 回读消息数量不足：期望 {}，实际 {}", expected.len(), rows.len());
+    for message in expected {
+        let id = message["id"].as_str().context("导入消息缺少 ID")?;
+        ensure!(ids.contains(id), "Alma 回读缺少消息 {id}");
+    }
+    Ok(())
+}
+
 async fn thread_for(
     client: &Client,
     store: &Store,
@@ -674,6 +690,7 @@ mod history_sync_tests {
 mod history_export_tests {
     use super::export_thread_for_alma;
     use loop_core::chat::MessageView;
+    use serde_json::json;
 
     #[test]
     fn exports_loop_messages_with_parent_chain_and_without_ui_only_fields() {
@@ -712,6 +729,16 @@ mod history_export_tests {
         assert_eq!(row["messageCount"], 1);
         assert_eq!(row["needsSync"], true);
         assert!(row["almaId"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn verifies_imported_thread_ids_before_marking_sync() -> anyhow::Result<()> {
+        let expected = vec![json!({"id":"m1"}), json!({"id":"m2"})];
+        let snapshot = json!({"messages":[{"message":{"id":"m1"}},{"message":{"id":"m2"}}]});
+        super::verify_imported_thread(&snapshot, &expected)?;
+        let missing = json!({"messages":[{"message":{"id":"m1"}}]});
+        assert!(super::verify_imported_thread(&missing, &expected).is_err());
         Ok(())
     }
 
