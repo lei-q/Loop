@@ -42,6 +42,12 @@ fn persist_android_receipt(tool: &str, args: &Value, result: &Value) {
     );
 }
 
+fn action_outcome_unknown(result: &Value) -> bool {
+    result["outcome_unknown"] == true
+        || result["outcomeUnknown"] == true
+        || result["error_code"].as_str().is_some_and(|code| code.ends_with("_unknown") || code == "device_offline")
+}
+
 fn record_task_evidence(conn: &rusqlite::Connection, task_id: Option<&str>, operation: &str, result: &Value) -> rusqlite::Result<()> {
     let Some(task_id) = task_id else { return Ok(()); };
     let (steps_raw, history_raw): (String, String) = conn.query_row(
@@ -52,9 +58,7 @@ fn record_task_evidence(conn: &rusqlite::Connection, task_id: Option<&str>, oper
     let mut steps: Vec<String> = serde_json::from_str(&steps_raw).unwrap_or_default();
     let mut history: Vec<Value> = serde_json::from_str(&history_raw).unwrap_or_default();
     let action = matches!(operation, "scroll" | "navigate");
-    let unknown = result["outcome_unknown"] == true
-        || result["outcomeUnknown"] == true
-        || result["error_code"].as_str().is_some_and(|code| code.ends_with("_unknown") || code == "device_offline");
+    let unknown = action_outcome_unknown(result);
     let label = if unknown {
         format!("{operation} 结果未知，请先核对手机")
     } else if action {
@@ -294,6 +298,13 @@ mod tests {
         assert_eq!(current.history[0]["action"]["outcomeUnknown"], true);
         assert_eq!(current.status, "running");
         Ok(())
+    }
+
+    #[test]
+    fn restricted_action_unknown_outcomes_are_not_success_evidence() {
+        assert!(action_outcome_unknown(&json!({"outcome_unknown":true})));
+        assert!(action_outcome_unknown(&json!({"error_code":"device_offline"})));
+        assert!(!action_outcome_unknown(&json!({"ok":true})));
     }
     #[tokio::test]
     async fn tools_are_limited_to_the_read_only_surface() {
