@@ -208,6 +208,27 @@ async fn alma_phone_task_action_rejects_mismatched_device_and_requires_alma_runt
 }
 
 #[tokio::test]
+async fn alma_phone_task_replay_finishes_only_after_receipt_without_legacy_run() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        loop_core::spaces::add_phone(&state.store, "usb-replay", "cn", "回放手机", None)?;
+        let thread = loop_core::chat::new_thread(&state.store, "回放", &[])?;
+        let id = loop_core::phone_task::create_from_chat(&state.store, &thread, None, "usb-replay", "观察页面", Some("com.example"), "", false)?;
+        state.store.conn().execute("INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)", rusqlite::params![id, "alma-mcp", loop_core::runlog::now_ms()])?;
+        anyhow::ensure!(loop_core::phone_task::get(&state.store, &id)?.run_id.is_none());
+        let receipt = crate::alma::phone_receipt::read_only_android_receipt("loop_android_observe", &serde_json::json!({"package":"com.example","foreground":"com.example"})).unwrap();
+        crate::alma::phone_receipt::save_receipt_for_task(&state.store, &thread, Some(&id), &receipt)?;
+        loop_core::phone_task::record_engine_run(&state.store, &id, &["已读取 observe".into()], "done", Some("已读取当前页面".into()), None, 0.)?;
+        let task = loop_core::phone_task::get(&state.store, &id)?;
+        anyhow::ensure!(task.status == "done" && task.run_id.is_none() && task.result.as_deref() == Some("已读取当前页面"));
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 async fn alma_phone_task_answer_enforces_thread_and_uses_loop_answer_path() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let result = async {
