@@ -201,6 +201,19 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             crate::alma::phone_receipt::save_receipt_for_task(&state.store, thread, Some(id), &receipt)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"operation":operation,"result":result}))
         }
+        "alma_task_status" | "alma_task_resume" | "alma_task_stop" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let task_id = args["taskId"].as_str().context("taskId 缺失")?;
+            anyhow::ensure!(!task_id.is_empty(), "taskId 不能为空");
+            let client = state.engine.agent.alma.client_for_health(&state.engine).await?;
+            let result = match op {
+                "alma_task_status" => client.task_status(task_id).await?,
+                "alma_task_resume" => client.resume_task(task_id, args["prompt"].as_str()).await?,
+                "alma_task_stop" => client.stop_task(task_id).await?,
+                _ => unreachable!(),
+            };
+            Ok(serde_json::json!({"threadId":thread,"taskId":task_id,"operation":op,"result":result}))
+        }
         "browser_control" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let work_id = args["workId"].as_str().context("workId 缺失")?;

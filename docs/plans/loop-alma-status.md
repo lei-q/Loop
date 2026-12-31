@@ -58,7 +58,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - 已补 Host 回归：legacy runtime 和设备不匹配时均拒绝受限动作。
 - Android 受限动作回归确认 `outcome_unknown`/`device_offline` 不会被视为成功证据。
 - 已补 Host 回归：无 receipt 的 Alma task finish 会被拒绝，写入绑定 receipt 后才允许 done。
-- Task 子 Agent stop/resume/restart recovery 尚未完成独立生命周期验收。当前停止继承父 Alma generation cancellation。
+- Alma Task 子 Agent 已增加 thread-bound status/resume/stop Host 工具，底层复用 Alma v0.4.3172 的 `/api/agents/tasks/:taskId`、`/resume` 和 `/api/subagents/:taskId/stop`。独立 packaged stop/resume/restart 生命周期回归仍待补齐。
 - packaged Alma 到 loopd 到 Host 到 computer task 的完整多进程 computer_start fixture 仍需稳定化。Host、MCP 和 Codex 各层已有独立强证据。
 - 真实平台账号下的浏览器登录、发布核验和多平台选择器验收尚未完成。
 - SMA、云机、relay、移动端统一 Alma 调度尚未完成。

@@ -239,6 +239,22 @@ impl Client {
         self.request(Method::GET, &thread_path(id)?, None).await
     }
 
+    pub async fn task_status(&self, task_id: &str) -> Result<Value> {
+        ensure!(!task_id.trim().is_empty(), "Alma Task ID 不能为空");
+        self.request(Method::GET, &format!("agents/tasks/{}", urlencoding::encode(task_id)), None).await
+    }
+
+    pub async fn resume_task(&self, task_id: &str, prompt: Option<&str>) -> Result<Value> {
+        ensure!(!task_id.trim().is_empty(), "Alma Task ID 不能为空");
+        let body = prompt.map(|text| json!({"prompt":text}));
+        self.request(Method::POST, &format!("agents/tasks/{}/resume", urlencoding::encode(task_id)), body.as_ref()).await
+    }
+
+    pub async fn stop_task(&self, task_id: &str) -> Result<Value> {
+        ensure!(!task_id.trim().is_empty(), "Alma Task ID 不能为空");
+        self.request(Method::POST, &format!("subagents/{}/stop", urlencoding::encode(task_id)), Some(&json!({}))).await
+    }
+
     pub async fn run_status(&self, id: &str) -> Result<Value> {
         self.request(
             Method::GET,
