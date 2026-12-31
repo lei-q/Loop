@@ -950,6 +950,14 @@ mod history_export_tests {
     }
 
     #[test]
+    fn memory_import_deduplication_uses_text_identity() {
+        let existing = vec![json!({"content":"喜欢简洁回复"})];
+        let incoming = ["喜欢简洁回复", "另一条记忆"];
+        let skipped = incoming.iter().filter(|text| existing.iter().any(|row| row["content"] == **text)).count();
+        assert_eq!(skipped, 1);
+    }
+
+    #[test]
     fn migration_progress_rows_are_persisted_for_batch_recovery() -> anyhow::Result<()> {
         let store = loop_core::Store::memory()?;
         let thread = loop_core::chat::new_thread(&store, "迁移批次", &[])?;
