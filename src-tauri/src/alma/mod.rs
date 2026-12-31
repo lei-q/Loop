@@ -220,16 +220,28 @@ impl Harness {
     pub async fn import_thread_attachments(&self, engine: &Engine, thread_id: &str) -> Result<Value> {
         let client = self.client(engine).await?;
         let messages = loop_core::chat::messages(&engine.store, thread_id)?;
-        let mut imported = 0usize; let skipped = 0usize; let mut errors = Vec::new();
+        let mut imported = 0usize; let mut skipped = 0usize; let mut errors = Vec::new();
         for message in messages {
             for path in message.meta["localFiles"].as_array().into_iter().flatten().filter_map(|value| value.as_str()) {
                 let path = std::path::Path::new(path);
                 if !path.is_file() { errors.push(json!({"path":path,"error":"本地附件不存在"})); continue; }
                 let bytes = match std::fs::read(path) { Ok(bytes) => bytes, Err(error) => { errors.push(json!({"path":path,"error":error.to_string()})); continue; } };
                 let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or("attachment.bin");
+                let path_text = path.to_string_lossy().to_string();
+                let message_id = message.id.clone();
+                if let Ok(status) = engine.store.conn().query_row("SELECT status FROM alma_attachment_sync WHERE thread_id=? AND message_id=? AND local_path=?", rusqlite::params![thread_id, message_id, path_text], |row| row.get::<_, String>(0)) {
+                    if status == "imported" { skipped += 1; continue; }
+                }
                 match client.upload_attachment_file(filename, "application/octet-stream", &bytes).await {
-                    Ok(_) => imported += 1,
-                    Err(error) => errors.push(json!({"path":path,"error":format!("{error:#}")})),
+                    Ok(upload) => {
+                        engine.store.conn().execute("INSERT INTO alma_attachment_sync(thread_id,message_id,local_path,alma_filename,alma_file_path,size,status,synced_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(thread_id,message_id,local_path) DO UPDATE SET alma_filename=excluded.alma_filename,alma_file_path=excluded.alma_file_path,size=excluded.size,status=excluded.status,error=NULL,synced_at=excluded.synced_at", rusqlite::params![thread_id, message_id, path_text, upload["filename"].as_str(), upload["filePath"].as_str(), upload["size"].as_i64(), "imported", loop_core::runlog::now_ms()])?;
+                        imported += 1;
+                    }
+                    Err(error) => {
+                        let message = format!("{error:#}");
+                        engine.store.conn().execute("INSERT INTO alma_attachment_sync(thread_id,message_id,local_path,status,error,synced_at) VALUES(?,?,?,?,?,?) ON CONFLICT(thread_id,message_id,local_path) DO UPDATE SET status=excluded.status,error=excluded.error,synced_at=excluded.synced_at", rusqlite::params![thread_id, message_id, path_text, "error", message, loop_core::runlog::now_ms()])?;
+                        errors.push(json!({"path":path,"error":message}));
+                    }
                 }
             }
         }
