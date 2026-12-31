@@ -199,6 +199,7 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let result = loop_core::android_bridge::request(request).await?;
             let receipt = serde_json::json!({"tool":"android","operation":operation,"readOnly":false,"evidence":result});
             crate::alma::phone_receipt::save_receipt_for_task(&state.store, thread, Some(id), &receipt)?;
+            record_alma_phone_task_evidence(&state.store, id, operation, &result)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"operation":operation,"result":result}))
         }
         "phone_task_read" => {
@@ -213,6 +214,7 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let result = loop_core::android_bridge::request(request).await?;
             let receipt = serde_json::json!({"tool":"android","operation":operation,"readOnly":true,"evidence":result});
             crate::alma::phone_receipt::save_receipt_for_task(&state.store, thread, Some(id), &receipt)?;
+            record_alma_phone_task_evidence(&state.store, id, operation, &result)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"operation":operation,"result":result}))
         }
         "alma_task_status" | "alma_task_resume" | "alma_task_stop" => {
@@ -242,6 +244,16 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
         }
         _ => anyhow::bail!("Host computer op 不支持: {op}"),
     }
+}
+
+fn record_alma_phone_task_evidence(store: &loop_core::Store, task_id: &str, operation: &str, result: &serde_json::Value) -> anyhow::Result<()> {
+    let task = loop_core::phone_task::get(store, task_id)?;
+    let unknown = result["outcome_unknown"] == true || result["outcomeUnknown"] == true || result["error_code"].as_str().is_some_and(|code| code == "device_offline" || code.ends_with("_unknown"));
+    let label = if unknown { format!("{operation} 结果未知，请先核对手机") } else if matches!(operation, "scroll" | "navigate") { format!("已执行 {operation}，结果待核验") } else { format!("已读取 {operation}") };
+    let mut steps = task.steps; steps.push(label.clone());
+    let mut history = task.history; history.push(serde_json::json!({"package":task.app,"action":{"kind":operation,"source":"alma-mcp-host","outcomeUnknown":unknown},"result":label,"evidence":result}));
+    store.conn().execute("UPDATE errand SET steps=?,history=? WHERE id=? AND status IN ('running','asking','need_you','paused')", rusqlite::params![serde_json::to_string(&steps)?, serde_json::to_string(&history)?, task_id])?;
+    Ok(())
 }
 
 fn phone_task_runtime(settings: &loop_core::settings::Settings) -> &'static str {
