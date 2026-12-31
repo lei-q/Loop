@@ -535,6 +535,20 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_task_recovery_routes_have_locked_contract() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let client = server.client();
+        assert!(client.task_status("missing-task").await.is_err());
+        assert!(client.resume_task("missing-task", Some("继续")).await.is_err());
+        assert!(client.stop_task("missing-task").await.is_err());
+        server.shutdown().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
     async fn packaged_skill_catalog_contains_loop_bundle() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
