@@ -212,6 +212,12 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
             "INSERT OR IGNORE INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
             rusqlite::params![id, runtime, loop_core::runlog::now_ms()],
         );
+        if runtime == "alma-mcp" {
+            let _ = s.conn().execute(
+                "UPDATE errand SET history=json_insert(history,'$[#]',json(?)) WHERE id=?",
+                rusqlite::params![json!({"kind":"runtime","runtime":"alma-mcp","executor":"loop-engine-host","note":"Alma planning 已启用，底层动作仍由 LOOP executor 执行"}).to_string(), id],
+            );
+        }
         if start.mode == "browser" { return; }
         let phone = start.phone_id.clone();
         let gw = match take_phone(&engine, &phone).await {
