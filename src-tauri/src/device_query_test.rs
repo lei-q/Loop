@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Context;
 
 async fn isolated_phones() -> anyhow::Result<(AppState, std::path::PathBuf, usize)> {
     isolated_workspace(true).await
@@ -103,6 +104,35 @@ async fn browser_control_host_bridge_enforces_thread_and_stops_work() -> anyhow:
         })).await?;
         let status: String = state.store.conn().query_row("SELECT state FROM web_work WHERE id='browser-test'", [], |r| r.get(0))?;
         anyhow::ensure!(status == "stopped");
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
+async fn alma_phone_task_host_registers_thread_bound_task_and_rejects_duplicate_phone() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        loop_core::spaces::add_phone(&state.store, "usb-fixture", "cn", "测试手机", None)?;
+        let thread = loop_core::chat::new_thread(&state.store, "Alma 手机任务", &[])?;
+        let started = crate::host_bridge_call(&state, serde_json::json!({
+            "op":"phone_task_register","threadId":thread,"phoneId":"usb-fixture","package":"com.example","goal":"读取当前页面"
+        })).await?;
+        let id = started["errandId"].as_str().context("缺少 errandId")?.to_owned();
+        anyhow::ensure!(started["status"] == "queued");
+        let task = loop_core::phone_task::get(&state.store, &id)?;
+        anyhow::ensure!(task.thread_id == thread && task.phone_id == "usb-fixture" && task.app.as_deref() == Some("com.example"));
+        let duplicate = crate::host_bridge_call(&state, serde_json::json!({
+            "op":"phone_task_register","threadId":thread,"phoneId":"usb-fixture","package":"com.example","goal":"再次读取"
+        })).await;
+        anyhow::ensure!(duplicate.is_err(), "重复手机任务未被拒绝");
+        let other_thread = loop_core::chat::new_thread(&state.store, "另一个话题", &[])?;
+        let cross = crate::host_bridge_call(&state, serde_json::json!({
+            "op":"phone_task_register","threadId":other_thread,"phoneId":"missing-phone","package":"com.example","goal":"越权"
+        })).await;
+        anyhow::ensure!(cross.is_err(), "不存在的 LOOP 手机未被拒绝");
         Ok::<(), anyhow::Error>(())
     }.await;
     drop(state);
