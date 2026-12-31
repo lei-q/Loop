@@ -62,6 +62,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - LOOP MCP recovery 工具已补 taskId 参数契约测试，缺少 taskId 会在 Host 调用前拒绝。
 - packaged Alma route contract 已验证 status/resume/stop 三个 Task recovery endpoint。
 - packaged Alma contract matrix 当前为 9/9，包含 Task recovery route contract。完整 background Task stop/resume/restart lifecycle 仍未完成。
+- packaged background Task fixture 已能真实创建 taskId、回读 status，并验证 stop 在任务已自然结束时返回上游定义的 `is not running` 409。完整人工中断后 resume lifecycle 仍待覆盖。
 - Host recovery 会先回读 Task detail 并校验 parentThreadId，跨话题 Task 不允许 status/resume/stop。
 - packaged Alma 到 loopd 到 Host 到 computer task 的完整多进程 computer_start fixture 仍需稳定化。Host、MCP 和 Codex 各层已有独立强证据。
 - 真实平台账号下的浏览器登录、发布核验和多平台选择器验收尚未完成。

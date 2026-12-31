@@ -535,6 +535,40 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_background_task_stop_and_status_roundtrip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        unsafe { env::set_var("LOOP_FIXTURE_TASK_BACKGROUND", "1") };
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let client = server.client();
+        let provider = json!({"id":"loop-task-bg","name":"Loop task background","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_task_model().await?,"models":["loop-test"]});
+        client.save_provider(&provider).await?;
+        let thread = client.create_thread("LOOP background Task", "loop-task-bg:loop-test", None).await?;
+        client.configure_thread(&thread, &[], &["Task".to_owned(), "TaskOutput".to_owned()]).await?;
+        let tools = vec!["Task".to_owned(), "TaskOutput".to_owned()];
+        let turn = Turn { thread_id: &thread, request_id: "task-background-test", parts: vec![json!({"type":"text","text":"请后台委派子 Agent 检查 LOOP 状态"})], tools: tools.clone(), servers: vec![], user_tools: tools, reasoning: None, context: "" };
+        let _ = timeout(Duration::from_secs(120), client.generate(turn, CancellationToken::new(), |_, _, _| {})).await??;
+        let snapshot = client.thread(&thread).await?;
+        let part = snapshot["messages"].as_array().and_then(|messages| messages.iter().rev().find_map(|message| message["message"]["parts"].as_array().and_then(|parts| parts.iter().find(|part| part["type"] == "tool-Task")))).context("没有 Task tool part")?;
+        let task_id = part["output"]["taskId"].as_str().or_else(|| part["output"]["result"]["taskId"].as_str()).context("background Task 缺少 taskId")?;
+        let status_before = client.task_status(task_id).await?;
+        let stop = client.stop_task(task_id).await;
+        if let Err(error) = &stop {
+            ensure!(error.to_string().contains("is not running"), "Task stop 失败: {error:#}");
+        }
+        let status_after = client.task_status(task_id).await?;
+        ensure!(status_before["task"]["id"] == task_id || status_before["id"] == task_id, "Task status 没有返回同一 task");
+        ensure!(status_after["task"].is_object() || status_after["id"] == task_id, "stop 后 Task status 格式异常: {status_after}");
+        client.delete_thread(&thread).await?;
+        client.remove_provider("loop-task-bg").await?;
+        server.shutdown().await?;
+        unsafe { env::remove_var("LOOP_FIXTURE_TASK_BACKGROUND") };
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
     async fn packaged_task_recovery_routes_have_locked_contract() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;

@@ -100,7 +100,11 @@ async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, 
                 let call_tool = (tool_loop || task || skill_requested) && has_devices_tool && !has_tool_result;
                 let tool_name = if task { "Task" } else if skill_requested { "Skill" } else if computer { "loop-computer-thread__loop_computer_capabilities" } else if browser { "loop-browser-owner__loop_browser_state" } else if domain { "loop-domain__loop_list_devices" } else { "loop-android__loop_android_devices" };
                 let final_text = if task { "LOOP 已连接" } else if skill_requested { "Skill tool 已加载 LOOP Android 内容" } else if computer { "LOOP 电脑任务状态已读取" } else if browser { "LOOP 浏览器状态已读取" } else if domain { "LOOP domain 执行器已执行" } else { "LOOP Android 工具已执行" };
-                let task_args = r#"{"description":"检查 LOOP 状态","prompt":"读取当前 LOOP 状态并返回一句简短结论","subagent_type":"general-purpose"}"#;
+                let task_args = if std::env::var_os("LOOP_FIXTURE_TASK_BACKGROUND").is_some() {
+                    r#"{"description":"后台检查 LOOP 状态","prompt":"后台读取当前 LOOP 状态并保持运行","subagent_type":"general-purpose","run_in_background":true}"#
+                } else {
+                    r#"{"description":"检查 LOOP 状态","prompt":"读取当前 LOOP 状态并返回一句简短结论","subagent_type":"general-purpose"}"#
+                };
                 let skill_args = if skill_name == "phone-execution" { r#"{"skill":"phone-execution"}"# } else { r#"{"skill":"loop-android"}"# };
                 let question_args = r#"{"questions":[{"header":"选择方式","question":"请选择继续方式","options":[{"label":"继续","description":"继续当前回合"},{"label":"停止","description":"停止当前回合"}]}]}"#;
                 let approval_args = if approval_tool.as_deref() == Some("run_script") { "{\"description\":\"LOOP handoff fixture approval\",\"code\":\"console.log('loop-handoff-fixture')\",\"language\":\"javascript\"}" } else { "{}" };
