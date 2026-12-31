@@ -217,6 +217,25 @@ impl Harness {
         Ok(json!({"threadId":thread_id,"imported":imported,"skipped":skipped,"source":"loop"}))
     }
 
+    pub async fn import_thread_attachments(&self, engine: &Engine, thread_id: &str) -> Result<Value> {
+        let client = self.client(engine).await?;
+        let messages = loop_core::chat::messages(&engine.store, thread_id)?;
+        let mut imported = 0usize; let skipped = 0usize; let mut errors = Vec::new();
+        for message in messages {
+            for path in message.meta["localFiles"].as_array().into_iter().flatten().filter_map(|value| value.as_str()) {
+                let path = std::path::Path::new(path);
+                if !path.is_file() { errors.push(json!({"path":path,"error":"本地附件不存在"})); continue; }
+                let bytes = match std::fs::read(path) { Ok(bytes) => bytes, Err(error) => { errors.push(json!({"path":path,"error":error.to_string()})); continue; } };
+                let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or("attachment.bin");
+                match client.upload_attachment_file(filename, "application/octet-stream", &bytes).await {
+                    Ok(_) => imported += 1,
+                    Err(error) => errors.push(json!({"path":path,"error":format!("{error:#}")})),
+                }
+            }
+        }
+        Ok(json!({"threadId":thread_id,"imported":imported,"skipped":skipped,"errors":errors,"source":"loop"}))
+    }
+
     async fn ensure_thread_mapping(&self, engine: &Engine, client: &Client, thread_id: &str) -> Result<String> {
         if let Some(id) = engine.store.conn().query_row(
             "SELECT alma_id FROM alma_thread WHERE thread_id=?",

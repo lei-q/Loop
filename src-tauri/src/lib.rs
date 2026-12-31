@@ -308,6 +308,11 @@ async fn loop_alma_import_thread_memories(state: tauri::State<'_, AppState>, thr
 }
 
 #[tauri::command]
+async fn loop_alma_import_thread_attachments(state: tauri::State<'_, AppState>, thread_id: String) -> Result<serde_json::Value, String> {
+    state.engine.agent.alma.import_thread_attachments(&state.engine, &thread_id).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 fn loop_alma_history_migration_plan(state: tauri::State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
     crate::alma::history_migration_plan(&state.engine.store).map_err(|e| format!("{e:#}"))
 }
@@ -705,6 +710,7 @@ pub fn run() {
             loop_alma_import_thread_history,
             loop_alma_import_thread_histories,
             loop_alma_import_thread_memories,
+            loop_alma_import_thread_attachments,
             loop_alma_history_migration_plan,
             loop_alma_history_migration_progress,
             loop_alma_history_migration_recovery,
