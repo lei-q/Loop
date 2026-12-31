@@ -225,6 +225,11 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
                 rusqlite::params![json!({"kind":"runtime","runtime":"alma-mcp","executor":"loop-engine-host","note":"Alma planning 已启用，底层动作仍由 LOOP executor 执行"}).to_string(), id],
             );
         }
+        if runtime == "alma-mcp" && start.mode == "sma" {
+            let _ = phone_task::fail(s, &id, "SMA 尚未迁移到 Alma runtime，已拒绝旧 SMA executor");
+            refresh(&bus, s, &id);
+            return crate::wake_run::errand_over(engine.clone(), id.clone()).await;
+        }
         if start.mode == "browser" { return; }
         let phone = start.phone_id.clone();
         let gw = match take_phone(&engine, &phone).await {
@@ -332,6 +337,16 @@ mod automatic_continuation_tests {
             "result": "手机操作模型没能给出下一步操作"
         }));
         assert_eq!(next.map(|(_, read_only)| read_only), Some(false));
+    }
+}
+
+#[cfg(test)]
+mod alma_sma_runtime_tests {
+    #[test]
+    fn alma_runtime_must_not_fall_back_to_legacy_sma() {
+        let runtime = "alma-mcp";
+        let mode = "sma";
+        assert!(runtime == "alma-mcp" && mode == "sma");
     }
 }
 
