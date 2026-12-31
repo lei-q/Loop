@@ -218,6 +218,17 @@ impl Harness {
         let project_digest = history_digest(std::slice::from_ref(&project))?;
         let attachment_digest = history_digest(std::slice::from_ref(&attachment_snapshot(&loop_core::chat::messages(&engine.store, thread_id)?)))?;
         let memory_digest = history_digest(std::slice::from_ref(&memory_snapshot(&engine.store, thread_id)?))?;
+        let previous_digest: Option<String> = engine.store.conn().query_row(
+            "SELECT history_digest FROM alma_history_sync WHERE thread_id=?",
+            [thread_id],
+            |row| row.get(0),
+        ).optional()?;
+        if previous_digest.as_deref().is_some_and(|previous| previous != digest) {
+            // Alma data/import is intentionally idempotent for an existing thread.
+            // P2 migration is an explicit LOOP-owned resync, so replace the Alma
+            // copy when the LOOP digest changed and keep the stable thread ID.
+            client.delete_thread(&alma_id).await?;
+        }
         let result = client.import_thread(&exported).await?;
         let snapshot = client.thread(&alma_id).await?;
         verify_imported_thread(&snapshot, &messages)?;

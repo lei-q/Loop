@@ -137,6 +137,7 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_diagnose","description":"Run a bounded health diagnosis for an app on a phone.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text},"required":["phoneId","package"]}}),
         json!({"name":"loop_phone_task","description":"Register a LOOP phone task in the current chat thread. LOOP keeps ownership, approvals and execution state.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text,"goal":text},"required":["phoneId","package","goal"]}}),
         json!({"name":"loop_phone_task_status","description":"Read a LOOP phone task and its evidence for the current chat thread.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
+        json!({"name":"loop_sma_status","description":"Read the validated LOOP SMA script, account binding, progress and checkpoint for the current chat thread. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
         json!({"name":"loop_phone_task_answer","description":"Send a user's assistance answer to a LOOP phone task in the current chat thread.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"answer":text},"required":["errandId","answer"]}}),
         json!({"name":"loop_phone_task_continue","description":"Continue a stopped, paused or checkpointed LOOP phone task in the current chat thread. LOOP revalidates the task before restarting it.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
         json!({"name":"loop_phone_task_finish","description":"Finish an Alma MCP phone task with an evidence-backed result. LOOP requires a bound phone receipt before changing the task terminal state.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"status":{"enum":["done","failed"]},"result":{"type":"string"},"error":{"type":"string"}},"required":["errandId","status"]}}),
@@ -171,6 +172,7 @@ fn check_args(name: &str, args: &mut Value) -> Result<()> {
         "loop_diagnose" => &["phoneId", "package"],
         "loop_phone_task" => &["phoneId", "package", "goal"],
         "loop_phone_task_status" => &["errandId"],
+        "loop_sma_status" => &["errandId"],
         "loop_phone_task_answer" => &["errandId", "answer"],
         "loop_phone_task_continue" => &["errandId"],
         "loop_phone_task_finish" => &["errandId", "status"],
@@ -296,6 +298,11 @@ async fn phone_task_host(args: &Value) -> Result<Value> {
 async fn phone_task_status_host(args: &Value) -> Result<Value> {
     let thread = env::var("LOOP_HOST_THREAD").context("LOOP_HOST_THREAD 未配置")?;
     computer_host(&json!({"op":"phone_task_status","threadId":thread,"errandId":args["errandId"]})).await
+}
+
+async fn sma_status_host(args: &Value) -> Result<Value> {
+    let thread = env::var("LOOP_HOST_THREAD").context("LOOP_HOST_THREAD 未配置")?;
+    computer_host(&json!({"op":"sma_task_status","threadId":thread,"errandId":args["errandId"]})).await
 }
 
 async fn phone_task_answer_host(args: &Value) -> Result<Value> {
@@ -583,6 +590,7 @@ async fn call(state: &State, name: &str, args: Value) -> Result<Value> {
         "loop_diagnose" => diagnose(state, &args).await,
         "loop_phone_task" => phone_task_host(&args).await,
         "loop_phone_task_status" => phone_task_status_host(&args).await,
+        "loop_sma_status" => sma_status_host(&args).await,
         "loop_phone_task_answer" => phone_task_answer_host(&args).await,
         "loop_phone_task_continue" => phone_task_continue_host(&args).await,
         "loop_phone_task_finish" => phone_task_finish_host(&args).await,
@@ -740,7 +748,7 @@ mod tests {
     #[test]
     fn tools_have_the_closed_loop_surface() {
         let names: Vec<_> = tools().into_iter().filter_map(|x| x["name"].as_str().map(str::to_owned)).collect();
-        for name in ["loop_list_devices", "loop_observe", "loop_diagnose", "loop_phone_task", "loop_phone_task_status", "loop_phone_task_answer", "loop_phone_task_continue", "loop_phone_task_finish", "loop_phone_task_action", "loop_phone_task_read", "loop_alma_task_status", "loop_alma_task_resume", "loop_alma_task_stop", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work", "loop_browser_control", "loop_computer_capabilities", "loop_computer_tasks", "loop_computer_stop", "loop_computer_start"] {
+        for name in ["loop_list_devices", "loop_observe", "loop_diagnose", "loop_phone_task", "loop_phone_task_status", "loop_sma_status", "loop_phone_task_answer", "loop_phone_task_continue", "loop_phone_task_finish", "loop_phone_task_action", "loop_phone_task_read", "loop_alma_task_status", "loop_alma_task_resume", "loop_alma_task_stop", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work", "loop_browser_control", "loop_computer_capabilities", "loop_computer_tasks", "loop_computer_stop", "loop_computer_start"] {
             assert!(names.contains(&name.to_owned()), "missing {name}");
         }
     }

@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use loop_device::{
-    device::{Device, Observation, ObserveMode},
+    device::{Device, Observation, ObserveMode, normalize_input_text},
     uitree::{Node, UiTree},
 };
 use serde::Deserialize;
@@ -333,7 +333,8 @@ async fn dispatch<P: Phone>(
             action["kind"] == "key"
                 && action["key"] == "ENTER"
                 && xhs_search_input(&frame)
-                && focused_editable(&frame).is_some_and(|n| request["keyword"] == n.text)
+                && focused_editable(&frame)
+                    .is_some_and(|n| request["keyword"] == normalize_input_text(&n.text))
         }
         _ => false,
     };
@@ -499,8 +500,9 @@ async fn run_native(device: Device, takeover: Takeover, app: &str, op: Operation
                 checked(&page, app)?;
                 if let Some(word) = keyword.as_deref() {
                     let field = focused_editable(&page).context("搜索输入框已变化")?;
-                    ensure!(field.text.is_empty() || field.text == word, "搜索框已有其他文字，请手动清空后再试");
-                    if field.text.is_empty() { device.act(&loop_device::device::Action::Text { text: word.to_owned() }).await?; }
+                    let current = normalize_input_text(&field.text);
+                    ensure!(current.is_empty() || current == word, "搜索框已有其他文字，请手动清空后再试");
+                    if current.is_empty() { device.act(&loop_device::device::Action::Text { text: word.to_owned() }).await?; }
                     device.act(&loop_device::device::Action::Key { code: 66 }).await?;
                 }
             } else if app == DOUYIN {
@@ -642,11 +644,12 @@ async fn run(
                         return Ok(json!({"app":app,"destination":"search"}));
                     };
                     let field = focused_editable(&page).context("搜索输入框已变化")?;
+                    let current = normalize_input_text(&field.text);
                     ensure!(
-                        field.text.is_empty() || field.text == word,
+                        current.is_empty() || current == word,
                         "搜索框已有其他文字，请手动清空后再试"
                     );
-                    if field.text.is_empty() {
+                    if current.is_empty() {
                         dispatch(
                             &mut bridge,
                             root,

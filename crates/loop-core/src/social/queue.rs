@@ -5,7 +5,7 @@ use crate::{
     runlog::{new_id, now_ms},
 };
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -123,18 +123,27 @@ pub fn cancel(store: &Store, id: &str) -> Result<()> {
 
 pub fn next(store: &Store) -> Result<Option<Due>> {
     let c = store.conn();
-    let mut stmt=c.prepare("SELECT id,post,fingerprint,origin,planned_at FROM broadcast_queue WHERE planned_at<=?1 AND error IS NULL ORDER BY planned_at,rowid LIMIT 1")?;
-    let mut rows = stmt.query([now_ms()])?;
-    let Some(r) = rows.next()? else {
-        return Ok(None);
-    };
-    Ok(Some(Due {
-        id: r.get(0)?,
-        post: serde_json::from_str(&r.get::<_, String>(1)?)?,
-        fingerprint: r.get(2)?,
-        origin: r.get(3)?,
-        planned_at: r.get(4)?,
-    }))
+    loop {
+        let mut stmt=c.prepare("SELECT id,post,fingerprint,origin,planned_at,publish_zone FROM broadcast_queue WHERE planned_at<=?1 AND error IS NULL ORDER BY planned_at,rowid LIMIT 1")?;
+        let mut rows = stmt.query([now_ms()])?;
+        let Some(r) = rows.next()? else { return Ok(None); };
+        let id: String = r.get(0)?;
+        let post: Post = serde_json::from_str(&r.get::<_, String>(1)?)?;
+        let account = post.account_ids.first().cloned().unwrap_or_default();
+        let stored_zone: String = r.get(5)?;
+        let current_zone: Option<String> = c.query_row(
+            "SELECT coalesce(a.publish_zone,p.timezone) FROM account a JOIN phone p ON p.id=a.phone_id WHERE a.id=? AND a.removed_at IS NULL
+             UNION ALL SELECT CASE WHEN platform IN ('weibo','xhs','douyin','channels','zhihu','bilibili','kuaishou') THEN 'Asia/Shanghai' ELSE 'UTC' END
+             FROM browser_binding WHERE id=? AND account_id IS NULL",
+            rusqlite::params![account, account], |row| row.get(0),
+        ).optional()?;
+        if current_zone.as_deref() != Some(stored_zone.as_str()) || current_zone.as_deref().is_none_or(str::is_empty) {
+            let reason = if current_zone.is_none() { "账号已移除，请重新核对排期" } else { "账号发布时区已变化，请重新核对排期" };
+            c.execute("UPDATE broadcast_queue SET error=?2 WHERE id=?1", params![id, reason])?;
+            continue;
+        }
+        return Ok(Some(Due { id, post, fingerprint: r.get(2)?, origin: r.get(3)?, planned_at: r.get(4)? }));
+    }
 }
 
 pub fn fail(store: &Store, id: &str, reason: &str) -> Result<()> {
@@ -221,6 +230,30 @@ mod tests {
         assert!(next(&s).unwrap().is_none());
         assert_eq!(list(&s).unwrap()[0].error.as_deref(), Some("检查失败"));
         schedule(&s, &[copy(&a, at)], None).unwrap();
+    }
+
+    #[test]
+    fn due_schedule_is_rejected_when_account_zone_changes() {
+        let s = Store::memory().unwrap();
+        let account = s.add_phone_account("P", "cn", "@测试").unwrap();
+        let at = now_ms() + 60_000;
+        let post = copy(&account, at);
+        schedule(&s, &[post], None).unwrap();
+        s.conn().execute("UPDATE broadcast_queue SET planned_at=0", []).unwrap();
+        s.set_publish_zone(&account, "JP", "Asia/Tokyo").unwrap();
+        assert!(next(&s).unwrap().is_none());
+        assert_eq!(list(&s).unwrap()[0].error.as_deref(), Some("账号发布时区已变化，请重新核对排期"));
+    }
+
+    #[test]
+    fn due_schedule_is_rejected_when_account_is_removed() {
+        let s = Store::memory().unwrap();
+        let account = s.add_phone_account("P", "cn", "@测试").unwrap();
+        schedule(&s, &[copy(&account, now_ms() + 60_000)], None).unwrap();
+        s.conn().execute("UPDATE broadcast_queue SET planned_at=0", []).unwrap();
+        s.conn().execute("UPDATE account SET removed_at=1 WHERE id=?", [&account]).unwrap();
+        assert!(next(&s).unwrap().is_none());
+        assert_eq!(list(&s).unwrap()[0].error.as_deref(), Some("账号已移除，请重新核对排期"));
     }
 
     #[test]

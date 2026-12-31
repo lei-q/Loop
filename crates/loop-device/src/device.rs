@@ -177,7 +177,13 @@ fn note_command(id: &str) -> Result<String> {
 fn text_confirmed(tree: &UiTree, expected: &str, package: Option<&str>) -> bool {
     tree.nodes.iter().any(|n| n.focused && n.enabled && !n.password
         && n.class.ends_with("EditText") && package.is_none_or(|p| n.package == p)
-        && n.text == expected)
+        && normalize_input_text(&n.text) == expected)
+}
+
+pub fn normalize_input_text(text: &str) -> &str {
+    text.strip_prefix("搜索, ")
+        .or_else(|| text.strip_prefix("搜索，"))
+        .unwrap_or(text)
 }
 
 impl Device {
@@ -805,7 +811,8 @@ fn paste_verified(before: Option<&UiTree>, after: &UiTree, text: &str) -> Result
     anyhow::ensure!(before.package == current.package && before.id == current.id && before.class == current.class
         && (!current.id.is_empty() || before.bounds == current.bounds), "输入过程中焦点发生变化");
     if before.text.is_empty() && current.text.is_empty() && !text.is_empty() { return Ok(false); }
-    anyhow::ensure!(current.text == text || (current.text != before.text && current.text.contains(text)), "无法核对输入结果");
+    let current_text = normalize_input_text(&current.text);
+    anyhow::ensure!(current_text == text || (current.text != before.text && current_text.contains(text)), "无法核对输入结果");
     Ok(true)
 }
 
@@ -881,17 +888,37 @@ fn extract_xml(out: &str) -> Option<&str> {
 }
 
 fn parse_focus(out: &str) -> Option<String> {
-    for key in ["mCurrentFocus", "mFocusedApp"] {
-        for line in out.lines().filter(|l| l.contains(key)) {
-            if let Some(tok) = line
-                .split(|c: char| c.is_whitespace() || c == '}' || c == '{')
+    let candidate = |key: &str| {
+        out.lines().filter(|l| l.contains(key)).find_map(|line| {
+            line.split(|c: char| c.is_whitespace() || c == '}' || c == '{')
                 .find(|t| t.contains('/') && t.contains('.') && !t.starts_with("Window"))
-            {
-                return Some(tok.to_string());
-            }
-        }
+                .map(str::to_owned)
+        })
+    };
+
+    let current = candidate("mCurrentFocus");
+    let focused_app = candidate("mFocusedApp");
+    if current
+        .as_deref()
+        .is_some_and(|focus| !is_transient_system_focus(focus))
+    {
+        return current;
     }
-    None
+    focused_app.or(current)
+}
+
+fn is_transient_system_focus(focus: &str) -> bool {
+    let (package, activity) = focus.split_once('/').unwrap_or((focus, ""));
+    package == "android"
+        || package == "com.android.systemui"
+        || package.contains("inputmethod")
+        || package == "com.android.launcher3"
+        || activity.contains("NotificationShade")
+        || activity.contains("StatusBar")
+        || activity.contains("InputMethod")
+        || activity.contains("Keyboard")
+        || activity.ends_with("IME")
+        || activity.ends_with("ImeService")
 }
 
 fn parse_wm_size(out: &str) -> Option<(u32, u32)> {
@@ -950,6 +977,27 @@ mod tests {
     }
 
     #[test]
+    fn prefers_focused_app_when_system_overlay_has_current_focus() {
+        let out = "mCurrentFocus=Window{a u0 com.android.systemui/com.android.systemui.statusbar.phone.NotificationShade}\n  mFocusedApp=ActivityRecord{x u0 com.xingin.xhs/.index.v2.IndexActivityV2 t12}";
+        assert_eq!(
+            parse_focus(out).as_deref(),
+            Some("com.xingin.xhs/.index.v2.IndexActivityV2")
+        );
+
+        let keyboard = "mCurrentFocus=Window{a u0 com.sohu.inputmethod.sogou.xiaomi/.SogouIME}\n  mFocusedApp=ActivityRecord{x u0 com.xingin.xhs/.index.v2.IndexActivityV2 t12}";
+        assert_eq!(
+            parse_focus(keyboard).as_deref(),
+            Some("com.xingin.xhs/.index.v2.IndexActivityV2")
+        );
+
+        let permission = "mCurrentFocus=Window{a u0 com.android.permissioncontroller/.PermissionControllerActivity}\n  mFocusedApp=ActivityRecord{x u0 com.xingin.xhs/.index.v2.IndexActivityV2 t12}";
+        assert_eq!(
+            parse_focus(permission).as_deref(),
+            Some("com.android.permissioncontroller/.PermissionControllerActivity")
+        );
+    }
+
+    #[test]
     fn note_route_is_package_bound_and_id_only() {
         let id = "6b28e5d70000000000d03092";
         assert!(note_command(id).unwrap().ends_with("-p com.xingin.xhs"));
@@ -970,6 +1018,13 @@ mod tests {
             tree.nodes[0].focused=false;
             assert!(!text_confirmed(&tree,expected,None));
         }
+    }
+
+    #[test]
+    fn normalizes_xhs_search_placeholder_prefix() {
+        assert_eq!(normalize_input_text("搜索, "), "");
+        assert_eq!(normalize_input_text("搜索，咖啡"), "咖啡");
+        assert_eq!(normalize_input_text("咖啡"), "咖啡");
     }
 
     #[test]

@@ -76,6 +76,33 @@ fn start_host_bridge(state: AppState) {
     });
 }
 
+fn redact_sma_value(value: &serde_json::Value, key: Option<&str>) -> serde_json::Value {
+    if let Some(key) = key {
+        let key = key.to_ascii_lowercase();
+        if ["token", "password", "cookie", "authorization", "secret", "hash", "path", "file", "localfiles"].iter().any(|needle| key.contains(needle)) {
+            return serde_json::Value::String("[redacted]".into());
+        }
+    }
+    match value {
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter().map(|(name, child)| (name.clone(), redact_sma_value(child, Some(name)))).collect(),
+        ),
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items.iter().map(|child| redact_sma_value(child, key)).collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn sma_checkpoint_summary(value: Option<&serde_json::Value>) -> serde_json::Value {
+    let Some(value) = value else { return serde_json::Value::Null; };
+    let mut summary = serde_json::Map::new();
+    for key in ["kind", "status", "phase", "step", "label", "outcome", "outcomeUnknown", "verifyOnly", "submitted"] {
+        if let Some(child) = value.get(key) { summary.insert(key.into(), child.clone()); }
+    }
+    serde_json::Value::Object(summary)
+}
+
 async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
     let op = args["op"].as_str().unwrap_or_default();
     match op {
@@ -121,7 +148,7 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let goal = args["goal"].as_str().context("goal 缺失")?;
             anyhow::ensure!(!goal.trim().is_empty(), "goal 不能为空");
             anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
-            if state.engine.settings().extra.get("phoneAgentRuntime").and_then(serde_json::Value::as_str) == Some("alma-mcp") {
+            if state.engine.settings().extra.get("phoneAgentRuntime").and_then(serde_json::Value::as_str).unwrap_or("alma-mcp") == "alma-mcp" {
                 let client = state.engine.agent.alma.client_for_health(&state.engine).await?;
                 let capabilities = client.capabilities().await?;
                 anyhow::ensure!(capabilities.missing().is_empty(), "Alma harness 能力未就绪: {}", capabilities.missing().join(", "));
@@ -154,6 +181,27 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let receipts: Vec<_> = receipts.into_iter().filter(|receipt| receipt["phoneTaskId"] == id).collect();
             let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
             Ok(serde_json::json!({"errandId":id,"runtime":runtime,"status":task.status,"phoneId":task.phone_id,"package":task.app,"goal":task.goal,"steps":task.steps,"question":task.question,"result":task.result,"error":task.error,"receipts":receipts}))
+        }
+        "sma_task_status" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let id = args["errandId"].as_str().context("errandId 缺失")?;
+            let task = loop_core::phone_task::get(&state.store, id)?;
+            anyhow::ensure!(task.thread_id == thread, "SMA 任务不属于当前话题");
+            anyhow::ensure!(task.mode == "sma", "当前任务不是 SMA");
+            let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
+            let brief: serde_json::Value = task.brief.as_deref().and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();
+            let job = brief.get("job").cloned().unwrap_or_default();
+            let checkpoint = sma_checkpoint_summary(task.history.last());
+            let params = redact_sma_value(&job["params"], None);
+            let allow = job["allow"].as_array().cloned().unwrap_or_default();
+            Ok(serde_json::json!({
+                "errandId":id, "runtime":runtime, "status":task.status,
+                "phoneId":task.phone_id, "package":task.app, "goal":task.goal,
+                "accountId":job["account"], "script":job["script"],
+                "params":params, "allow":allow, "executor":if runtime.as_deref() == Some("alma-mcp") { "sma-deterministic" } else { "legacy-engine" },
+                "steps":task.steps, "checkpoint":checkpoint,
+                "result":task.result, "error":task.error
+            }))
         }
         "phone_task_answer" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
@@ -192,7 +240,19 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
             anyhow::ensure!(task.mode == "sma", "当前任务不是 SMA");
-            anyhow::ensure!(phone_task_runtime(&state.engine.settings()) == "alma-mcp", "只有 Alma MCP runtime 任务可使用此入口");
+            let runtime: Option<String> = state
+                .store
+                .conn()
+                .query_row(
+                    "SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            anyhow::ensure!(
+                runtime.as_deref().unwrap_or(phone_task_runtime(&state.engine.settings())) == "alma-mcp",
+                "只有 Alma MCP runtime 任务可使用此入口"
+            );
             crate::phone_task_cmds::start_sma_alma(state.engine.clone(), &task).map_err(anyhow::Error::msg)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"status":"running","runtime":"alma-mcp"}))
         }
@@ -273,7 +333,7 @@ fn record_alma_phone_task_evidence(store: &loop_core::Store, task_id: &str, oper
 }
 
 fn phone_task_runtime(settings: &loop_core::settings::Settings) -> &'static str {
-    if settings.extra.get("phoneAgentRuntime").and_then(serde_json::Value::as_str) == Some("alma-mcp") { "alma-mcp" } else { "legacy-engine" }
+    if settings.extra.get("phoneAgentRuntime").and_then(serde_json::Value::as_str).unwrap_or("alma-mcp") == "legacy-engine" { "legacy-engine" } else { "alma-mcp" }
 }
 
 fn should_start_legacy_phone_executor(runtime: &str) -> bool {
@@ -1026,5 +1086,37 @@ impl std::io::Write for Tee {
     fn flush(&mut self) -> std::io::Result<()> {
         let _ = std::io::stderr().flush();
         self.0.flush()
+    }
+}
+
+#[cfg(test)]
+mod sma_status_tests {
+    use super::{redact_sma_value, sma_checkpoint_summary};
+    use serde_json::json;
+
+    #[test]
+    fn redacts_sma_paths_hashes_and_tokens_recursively() {
+        let value = redact_sma_value(&json!({
+            "folder_name": "LoopPost",
+            "filePath": "/tmp/private.png",
+            "hashes": ["abc"],
+            "comment_list": "公开内容",
+            "authToken": "secret"
+        }), None);
+        assert_eq!(value["filePath"], "[redacted]");
+        assert_eq!(value["hashes"], "[redacted]");
+        assert_eq!(value["authToken"], "[redacted]");
+        assert_eq!(value["comment_list"], "公开内容");
+    }
+
+    #[test]
+    fn checkpoint_summary_keeps_phase_fields_only() {
+        let summary = sma_checkpoint_summary(Some(&json!({
+            "phase": "observe", "status": "running", "label": "读取页面",
+            "comment": "不应输出", "path": "/tmp/private"
+        })));
+        assert_eq!(summary["phase"], "observe");
+        assert!(summary.get("comment").is_none());
+        assert!(summary.get("path").is_none());
     }
 }

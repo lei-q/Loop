@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 fn use_native_phone_executor(settings: &loop_core::settings::Settings) -> bool {
-    settings.extra.get("phoneAgentRuntime").and_then(Value::as_str) == Some("alma-mcp")
+    settings.extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("alma-mcp") == "alma-mcp"
 }
 
 pub(crate) fn start(state: AppState) {

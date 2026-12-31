@@ -453,7 +453,7 @@ impl Engine {
             wake_queue: Default::default(),
         });
         for task in pending {
-            crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), task);
+            crate::phone_task_cmds::start_recovered_phone_task(engine.clone(), task);
         }
         // Claim durable chat errands after every startup. The database is the
         // queue, so a lost chat turn or process-local pending map cannot lose work.

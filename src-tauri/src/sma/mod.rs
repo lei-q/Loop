@@ -162,6 +162,10 @@ fn binding(store: &Store, task: &PhoneTask, serial: &str) -> Result<Request> {
 }
 
 pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Result<()> {
+    drive_with_stop(engine, task, serial, None).await
+}
+
+pub async fn drive_with_stop(engine: &Arc<Engine>, task: &PhoneTask, serial: &str, external_stop: Option<CancellationToken>) -> Result<()> {
     let store = &engine.store;
     let job = binding(store, task, serial)?;
     let held = engine.orch.takeover(&task.phone_id);
@@ -239,6 +243,7 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
             biased;
             _=control=>{stop.cancel();run.await},
             _=watch=>{stop.cancel();run.await},
+            _=async { if let Some(token) = external_stop.as_ref() { token.cancelled().await; } } => { stop.cancel(); run.await },
             r=&mut run=>r,
         }
     };

@@ -2,7 +2,7 @@ use crate::gateway::{GateError, Gateway, Takeover};
 use crate::phone::{BoxFut, Phone};
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use loop_device::device::{ActResult, Action, Device, Observation, ObserveMode, SearchRouteUnavailable, search_route};
+use loop_device::device::{ActResult, Action, Device, Observation, ObserveMode, SearchRouteUnavailable, normalize_input_text, search_route};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -1254,7 +1254,7 @@ fn shadow_action(
             let focused = focused_editable(frame)?;
             let text = raw["text"].as_str()?;
             // 清空由 clear_focused 单独处理，不能派发空文本。
-            if xhs_search_input(frame) && (text == focused.text ||
+            if xhs_search_input(frame) && (text == normalize_input_text(&focused.text) ||
                 text.to_ascii_lowercase().contains("xiaohongshu.com/") ||
                 text.to_ascii_lowercase().contains("xhslink.com/")) {
                 return None;

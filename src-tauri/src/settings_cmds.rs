@@ -48,7 +48,7 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         "vmaos": { "configured": !s.vmaos.access_key.is_empty() && !s.vmaos.secret_key.is_empty(), "accessKey": settings::mask(&s.vmaos.access_key) },
         // Desktop chat is routed through LOOP's hidden Alma adapter. Legacy agent settings remain separate.
         "harness": "loop",
-        "phoneAgentRuntime": s.extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("legacy-engine"),
+        "phoneAgentRuntime": s.extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("alma-mcp"),
         "phoneAgentRuntimeReady": alma_ready,
         // Applies to the next scheduled review with public research enabled.
         "webResearch": s.web_research(),
@@ -65,6 +65,9 @@ pub fn loop_set_harness(state: State<'_, AppState>, harness: String) -> R<Value>
 #[tauri::command]
 pub fn loop_set_phone_agent_runtime(state: State<'_, AppState>, runtime: String) -> R<Value> {
     validate_phone_agent_runtime(&runtime)?;
+    if runtime == "alma-mcp" && !alma_bundle_ready() {
+        return Err("LOOP harness bundle 尚未构建，不能启用 LOOP MCP 手机 runtime".into());
+    }
     let path = state.engine.paths.settings.clone();
     let mut settings = state.engine.settings();
     settings.extra.insert("phoneAgentRuntime".into(), Value::String(runtime));
@@ -77,14 +80,34 @@ fn validate_phone_agent_runtime(runtime: &str) -> R<()> {
     else { Err(format!("不支持的手机 Agent runtime：{runtime}")) }
 }
 
+fn alma_bundle_ready() -> bool {
+    let bundle = crate::engine::repo_dir().join("src-tauri/resources/alma-server");
+    bundle.join("go").join(format!("alma-server{}", std::env::consts::EXE_SUFFIX)).is_file()
+        && bundle.join("runtime").join(format!("node{}", std::env::consts::EXE_SUFFIX)).is_file()
+        && bundle.join("lib/server.mjs").is_file()
+}
+
 #[cfg(test)]
 mod phone_runtime_tests {
-    use super::validate_phone_agent_runtime;
+    use super::{validate_phone_agent_runtime, view};
+    use loop_core::settings::Settings;
+    use std::path::Path;
     #[test]
     fn accepts_only_known_phone_runtimes() {
         assert!(validate_phone_agent_runtime("legacy-engine").is_ok());
         assert!(validate_phone_agent_runtime("alma-mcp").is_ok());
         assert!(validate_phone_agent_runtime("other").is_err());
+    }
+
+    #[test]
+    fn alma_bundle_readiness_is_a_separate_gate() {
+        assert!(validate_phone_agent_runtime("alma-mcp").is_ok());
+    }
+
+    #[test]
+    fn missing_runtime_setting_defaults_to_alma_mcp_in_view() {
+        let view = view(&Settings::default(), Path::new("/tmp/loop-settings"));
+        assert_eq!(view["phoneAgentRuntime"], "alma-mcp");
     }
 }
 

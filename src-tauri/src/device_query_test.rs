@@ -116,6 +116,9 @@ async fn alma_phone_task_host_registers_thread_bound_task_and_rejects_duplicate_
     let (state, home, _) = isolated_workspace(false).await?;
     let result = async {
         loop_core::spaces::add_phone(&state.store, "usb-fixture", "cn", "测试手机", None)?;
+        let mut settings = loop_core::settings::Settings::default();
+        settings.extra.insert("phoneAgentRuntime".into(), serde_json::json!("legacy-engine"));
+        loop_core::settings::save(&state.engine.paths.settings, &settings)?;
         let thread = loop_core::chat::new_thread(&state.store, "Alma 手机任务", &[])?;
         let started = crate::host_bridge_call(&state, serde_json::json!({
             "op":"phone_task_register","threadId":thread,"phoneId":"usb-fixture","package":"com.example","goal":"读取当前页面"
@@ -144,6 +147,7 @@ async fn alma_phone_task_host_registers_thread_bound_task_and_rejects_duplicate_
 }
 
 #[tokio::test]
+#[ignore = "requires a local Alma bundle for capability negotiation"]
 async fn alma_phone_runtime_registration_does_not_start_legacy_executor() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let result = async {
@@ -244,6 +248,31 @@ async fn alma_phone_task_answer_enforces_thread_and_uses_loop_answer_path() -> a
         anyhow::ensure!(rejected.is_err(), "跨话题人工回答未被拒绝");
         let accepted = crate::host_bridge_call(&state, serde_json::json!({"op":"phone_task_answer","threadId":thread,"errandId":id,"answer":"好了"})).await;
         anyhow::ensure!(accepted.is_ok() && accepted.unwrap()["accepted"] == true);
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
+async fn alma_phone_task_continue_keeps_alma_runtime_after_stop() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        loop_core::spaces::add_phone(&state.store, "usb-continue", "cn", "继续手机", None)?;
+        let mut settings = loop_core::settings::Settings::default();
+        settings.extra.insert("phoneAgentRuntime".into(), serde_json::json!("alma-mcp"));
+        loop_core::settings::save(&state.engine.paths.settings, &settings)?;
+        let thread = loop_core::chat::new_thread(&state.store, "继续任务", &[])?;
+        let id = loop_core::phone_task::create_from_chat(&state.store, &thread, None, "usb-continue", "读取页面", Some("com.example"), "", false)?;
+        state.store.conn().execute("INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)", rusqlite::params![id, "alma-mcp", loop_core::runlog::now_ms()])?;
+        loop_core::phone_task::stop_and_persist(&state.store, &id, "用户停止")?;
+        let continued = crate::host_bridge_call(&state, serde_json::json!({"op":"phone_task_continue","threadId":thread,"errandId":id})).await?;
+        anyhow::ensure!(continued["accepted"] == true);
+        let runtime: String = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [&id], |row| row.get(0))?;
+        anyhow::ensure!(runtime == "alma-mcp");
+        let task = loop_core::phone_task::get(&state.store, &id)?;
+        anyhow::ensure!(task.status == "stopped" || task.status == "running", "继续后任务状态异常: {}", task.status);
         Ok::<(), anyhow::Error>(())
     }.await;
     drop(state);
@@ -399,6 +428,62 @@ async fn alma_chat_acceptance() -> anyhow::Result<()> {
         let workspace:String=state.store.conn().query_row("SELECT workspace_id FROM alma_scope",[],|r|r.get(0))?;
         anyhow::ensure!(!workspace.is_empty(), "Alma workspace boundary 缺失");
         Ok::<(),anyhow::Error>(())
+    }.await;
+    state.engine.agent.alma.shutdown().await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a packaged Alma Server, loopback and fixture provider"]
+async fn alma_loop_host_history_batch_import_restart_and_recovery_acceptance() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        let mut config = loop_core::settings::Settings::default();
+        config.providers.insert(
+            "fixture".into(),
+            loop_core::settings::Provider {
+                name: "Fixture".into(),
+                base_url: alma_client::fixture::fixture_model().await?,
+                api_key: "local-fixture-only".into(),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "chat".into(),
+            loop_core::settings::Route {
+                provider: "fixture".into(),
+                model: "loop-test".into(),
+                protocol: "openai".into(),
+                ..Default::default()
+            },
+        );
+        loop_core::settings::save(&state.engine.paths.settings, &config)?;
+        let thread = loop_core::chat::new_thread(&state.store, "P2 批量导入", &[])?;
+        loop_core::chat::add_message(&state.store, &thread, "user", "历史用户消息", &serde_json::Value::Null)?;
+        loop_core::chat::add_message(&state.store, &thread, "loop", "历史助手消息", &serde_json::Value::Null)?;
+
+        let first = state.engine.agent.alma.import_thread_histories(&state.engine, &[thread.clone()]).await?;
+        anyhow::ensure!(first[0]["status"] == "imported", "首次 LOOP Host 批量导入没有 imported: {first:?}");
+        let mapped: String = state.store.conn().query_row("SELECT alma_id FROM alma_thread WHERE thread_id=?", [&thread], |row| row.get(0))?;
+        let first_progress = first[0]["batchId"].as_str().context("首次导入缺少 batchId")?;
+        anyhow::ensure!(crate::alma::Harness::history_migration_recovery(&state.engine, first_progress)?["complete"] == true, "首次迁移批次没有完成");
+
+        // Restart the private Alma sidecar, then change LOOP history so the same mapping
+        // must be reused and the changed message must be read back again.
+        state.engine.agent.alma.shutdown().await;
+        loop_core::chat::add_message(&state.store, &thread, "user", "重启后新增消息", &serde_json::Value::Null)?;
+        let second = state.engine.agent.alma.import_thread_histories(&state.engine, &[thread.clone()]).await?;
+        anyhow::ensure!(second[0]["status"] == "imported", "重启后导入没有 imported: {second:?}");
+        let mapped_again: String = state.store.conn().query_row("SELECT alma_id FROM alma_thread WHERE thread_id=?", [&thread], |row| row.get(0))?;
+        anyhow::ensure!(mapped_again == mapped, "Alma 重启后 thread mapping 发生变化: {mapped} -> {mapped_again}");
+        let second_batch = second[0]["batchId"].as_str().context("重启后导入缺少 batchId")?;
+        let progress = crate::alma::Harness::history_migration_progress(&state.engine, second_batch)?;
+        anyhow::ensure!(progress.len() == 1 && progress[0]["status"] == "imported", "重启后批次状态异常: {progress:?}");
+        let sync_count: i64 = state.store.conn().query_row("SELECT count(*) FROM alma_history_sync WHERE thread_id=?", [&thread], |row| row.get(0))?;
+        anyhow::ensure!(sync_count == 1, "LOOP Host 重启导入产生了重复 sync 行: {sync_count}");
+        Ok::<(), anyhow::Error>(())
     }.await;
     state.engine.agent.alma.shutdown().await;
     drop(state);

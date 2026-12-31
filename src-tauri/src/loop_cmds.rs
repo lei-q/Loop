@@ -2067,6 +2067,14 @@ pub(crate) fn chat_request(
     }))
 }
 
+fn alma_native_passthrough(settings: &loop_core::settings::Settings) -> bool {
+    settings
+        .extra
+        .get("almaNativePassthrough")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
 /// What a turn came to.
 pub(crate) struct Turned {
     pub mid: String,
@@ -2117,7 +2125,11 @@ pub(crate) async fn run_turn_with_stop(
     let submitted = req["submittedMs"].as_i64();
     let speech = req["speech"].clone();
     let root = engine.paths.settings.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let alma_phone_runtime = engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str) == Some("alma-mcp");
+    let alma_phone_runtime = engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("alma-mcp") == "alma-mcp";
+    // Alma-native passthrough keeps the conversation turn in Alma so it can
+    // plan, discover tools and delegate to LOOP Host. Local shortcuts remain
+    // available as an explicit compatibility switch for older installations.
+    let alma_passthrough = alma_native_passthrough(&engine.settings());
     let local = if alma_phone_runtime {
         None
     } else {
@@ -2131,11 +2143,12 @@ pub(crate) async fn run_turn_with_stop(
     let mut instant = None;
     let chat = if engine.chats.modes(tid).stopped {
         Ok(json!({}))
-    } else if !crate::phone_engine_settings::explicitly_disabled(&engine.settings())
+    } else if !alma_passthrough
+        && !crate::phone_engine_settings::explicitly_disabled(&engine.settings())
         && let Some(answer) = crate::phone_tools::instant::answer(&engine.phone_host(), tid, &req).map_err(e)? {
         instant = answer["instantTask"].as_str().map(str::to_owned);
         Ok(answer)
-    } else if let Some(answer) =
+    } else if !alma_passthrough && let Some(answer) =
         crate::sma::recovery::local_resume(&engine.phone_host(), tid, &req).map_err(e)?
     {
         Ok(answer)
@@ -2420,7 +2433,7 @@ pub(crate) async fn run_turn_with_stop(
             let _ = loop_core::phone_task::stop_with_reason(s, &id, "话题已停止，未启动这项任务");
         } else if task.mode == "sma" {
             if task.status == "asking" {
-                let start = if engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str) == Some("alma-mcp") {
+                let start = if crate::phone_task_cmds::phone_task_runtime(&engine, &id) == "alma-mcp" {
                     crate::phone_task_cmds::start_sma_alma(engine.clone(), &task)
                 } else {
                     crate::phone_task_cmds::start_sma(engine.clone(), &task)
@@ -2436,7 +2449,7 @@ pub(crate) async fn run_turn_with_stop(
                 }
             }
         } else if !task.is_over() {
-            if engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str) == Some("alma-mcp") {
+            if crate::phone_task_cmds::phone_task_runtime(&engine, &id) == "alma-mcp" {
                 crate::phone_task_cmds::start_alma_phone_task(engine.clone(), id);
             } else {
                 crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), id);
@@ -3148,6 +3161,23 @@ mod social_app_tests {
         assert!(store.ends_with("'market://details?id=com.tencent.mm'"));
         let (_, open) = social_command("wechat", SocialAction::Open).unwrap();
         assert!(open.ends_with("-p com.tencent.mm"));
+    }
+}
+
+#[cfg(test)]
+mod alma_passthrough_tests {
+    use super::alma_native_passthrough;
+    use serde_json::json;
+
+    #[test]
+    fn passthrough_is_on_by_default_and_can_be_disabled_for_compatibility() {
+        let settings = loop_core::settings::Settings::default();
+        assert!(alma_native_passthrough(&settings));
+        let mut legacy = settings.clone();
+        legacy.extra.insert("almaNativePassthrough".into(), json!(false));
+        assert!(!alma_native_passthrough(&legacy));
+        legacy.extra.insert("almaNativePassthrough".into(), json!(true));
+        assert!(alma_native_passthrough(&legacy));
     }
 }
 

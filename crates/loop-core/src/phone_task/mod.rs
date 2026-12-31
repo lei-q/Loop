@@ -606,6 +606,22 @@ pub fn stop_with_reason(store: &Store, id: &str, reason: &'static str) -> Result
     Ok(false)
 }
 
+/// Persist a stopped terminal state immediately, then signal an active executor.
+/// Alma generations can outlive the local task future, so callers that need a
+/// user-visible stop boundary use this instead of waiting for executor cleanup.
+pub fn stop_and_persist(store: &Store, id: &str, reason: &'static str) -> Result<bool> {
+    let active_run = stop_with_reason(store, id, reason)?;
+    let mut task = get(store, id)?;
+    if !task.is_over() {
+        task.status = "stopped".into();
+        task.error = Some(reason.into());
+        task.question = None;
+        task.ended_at = Some(now_ms());
+        save(store, &task)?;
+    }
+    Ok(active_run)
+}
+
 /// It could not start (phone busy, unreachable …): mark it failed and say why in the thread.
 pub fn fail(store: &Store, id: &str, reason: &str) -> Result<()> {
     let mut e = get(store, id)?;

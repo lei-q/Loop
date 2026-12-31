@@ -609,6 +609,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_and_persist_wins_over_a_late_alma_completion() -> Result<()> {
+        let s = Store::memory()?;
+        s.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&s, "停止竞态", &[])?;
+        let id = create(&s, &thread, "m1", "fake", "读取当前页面", None)?;
+        assert!(!stop_and_persist(&s, &id, "用户已停止")?);
+        let stopped = get(&s, &id)?;
+        assert_eq!(stopped.status, "stopped");
+        assert_eq!(stopped.error.as_deref(), Some("用户已停止"));
+        assert!(stopped.ended_at.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn publish_receipt_finishes_without_a_depth_question() -> Result<()> {
         let s = Store::memory()?;
         s.ensure_dev_phone("fake")?;
