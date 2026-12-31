@@ -16,9 +16,14 @@ fn persist_read_only_receipt(tool: &str, result: &Value) {
     let id = loop_core::runlog::new_id("alma-phone");
     let evidence = result.to_string();
     let Ok(conn) = rusqlite::Connection::open(path) else { return; };
+    let task_id: Option<String> = conn.query_row(
+        "SELECT id FROM errand WHERE thread_id=? AND status IN ('running','asking','need_you','paused') ORDER BY created_at DESC LIMIT 1",
+        rusqlite::params![thread_id],
+        |row| row.get(0),
+    ).ok();
     let _ = conn.execute(
-        "INSERT INTO alma_phone_receipt(id,thread_id,tool,operation,evidence,created_at) VALUES(?,?,?,?,?,?)",
-        rusqlite::params![id, thread_id, "android", operation, evidence, loop_core::runlog::now_ms()],
+        "INSERT INTO alma_phone_receipt(id,thread_id,tool,operation,evidence,created_at,phone_task_id) VALUES(?,?,?,?,?,?,?)",
+        rusqlite::params![id, thread_id, "android", operation, evidence, loop_core::runlog::now_ms(), task_id],
     );
 }
 
