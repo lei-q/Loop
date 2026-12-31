@@ -58,6 +58,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - `alma-mcp` 新增 `loop_phone_task_finish` 证据门禁，只有同话题任务存在绑定 phone receipt 时才能写入 done/failed 终态。
 - 已补 executor 回放测试：Alma MCP 任务不产生 legacy run_id，绑定 receipt 后才可写入 done 和结果。
 - `alma-mcp` 新增 `loop_phone_task_action`，仅允许 scroll/navigate 受限动作，经 LOOP Host 校验 task、设备和应用后调用 Android bridge，并写入绑定 receipt。
+- `alma-mcp` 新增 `loop_phone_task_read`，统一通过 Host 执行 observe/locate/wait/diagnose，并将只读证据绑定到指定 phone task。
 - 已补 Host 回归：legacy runtime 和设备不匹配时均拒绝受限动作。
 - Android 受限动作回归确认 `outcome_unknown`/`device_offline` 不会被视为成功证据。
 - 已补 Host 回归：无 receipt 的 Alma task finish 会被拒绝，写入绑定 receipt 后才允许 done。

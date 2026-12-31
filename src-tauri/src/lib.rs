@@ -201,6 +201,20 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             crate::alma::phone_receipt::save_receipt_for_task(&state.store, thread, Some(id), &receipt)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"operation":operation,"result":result}))
         }
+        "phone_task_read" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let id = args["errandId"].as_str().context("errandId 缺失")?;
+            let operation = args["operation"].as_str().context("operation 缺失")?;
+            anyhow::ensure!(matches!(operation, "observe" | "locate" | "wait" | "diagnose"), "只允许只读手机操作");
+            let task = loop_core::phone_task::get(&state.store, id)?;
+            anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            anyhow::ensure!(task.phone_id == args["phoneId"].as_str().unwrap_or_default() && task.app.as_deref().is_none_or(|app| app == args["package"].as_str().unwrap_or_default()), "手机任务设备或应用不匹配");
+            let request = serde_json::json!({"tool":operation,"phoneId":args["phoneId"],"package":args["package"],"selector":args["selector"],"condition":args["condition"],"timeoutMs":args["timeoutMs"]});
+            let result = loop_core::android_bridge::request(request).await?;
+            let receipt = serde_json::json!({"tool":"android","operation":operation,"readOnly":true,"evidence":result});
+            crate::alma::phone_receipt::save_receipt_for_task(&state.store, thread, Some(id), &receipt)?;
+            Ok(serde_json::json!({"ok":true,"errandId":id,"operation":operation,"result":result}))
+        }
         "alma_task_status" | "alma_task_resume" | "alma_task_stop" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let task_id = args["taskId"].as_str().context("taskId 缺失")?;
