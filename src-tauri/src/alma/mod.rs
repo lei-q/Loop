@@ -58,6 +58,29 @@ fn export_loop_thread(store: &Store, thread_id: &str) -> Result<Value> {
     Ok(export_thread_for_alma(if title.is_empty() { thread_id } else { &title }, &messages))
 }
 
+pub fn history_migration_plan(store: &Store) -> Result<Vec<Value>> {
+    let threads = loop_core::chat::threads(store)?;
+    threads.into_iter().map(|thread| {
+        let messages = loop_core::chat::messages(store, &thread.id)?;
+        let snapshot: Vec<Value> = messages.iter().map(|message| json!({"id":message.id,"role":message.role,"text":message.text,"at":message.at})).collect();
+        let digest = history_digest(&snapshot)?;
+        let mapped: Option<(String, String)> = store.conn().query_row(
+            "SELECT alma_id,scope FROM alma_thread WHERE thread_id=?", [&thread.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let synced: Option<(i64, String, i64)> = store.conn().query_row(
+            "SELECT message_count,history_digest,synced_at FROM alma_history_sync WHERE thread_id=?", [&thread.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        Ok(json!({
+            "threadId":thread.id,"title":thread.title,"messageCount":messages.len(),"historyDigest":digest,
+            "almaId":mapped.as_ref().map(|v| &v.0),"scope":mapped.as_ref().map(|v| &v.1),
+            "syncedMessageCount":synced.as_ref().map(|v| v.0),"syncedDigest":synced.as_ref().map(|v| &v.1),
+            "syncedAt":synced.as_ref().map(|v| v.2),"needsSync":synced.as_ref().is_none_or(|v| v.1 != digest)
+        }))
+    }).collect()
+}
+
 #[cfg(test)]
 mod host_env_tests {
     use super::host_bridge_env;
@@ -604,6 +627,19 @@ mod history_export_tests {
         let exported = super::export_loop_thread(&store, &thread)?;
         assert_eq!(exported["title"], "迁移测试");
         assert_eq!(exported["messages"].as_array().unwrap().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn migration_plan_marks_unsynced_business_threads() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let thread = loop_core::chat::new_thread(&store, "计划", &[])?;
+        loop_core::chat::add_message(&store, &thread, "user", "迁移", &serde_json::Value::Null)?;
+        let plan = super::history_migration_plan(&store)?;
+        let row = plan.iter().find(|row| row["threadId"] == thread).unwrap();
+        assert_eq!(row["messageCount"], 1);
+        assert_eq!(row["needsSync"], true);
+        assert!(row["almaId"].is_null());
         Ok(())
     }
 }
