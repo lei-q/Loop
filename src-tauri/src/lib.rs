@@ -121,7 +121,13 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             anyhow::ensure!(!goal.trim().is_empty(), "goal 不能为空");
             anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
             anyhow::ensure!(loop_core::view::phones(&state.store)?.iter().any(|item| item.id == phone), "手机不属于 LOOP");
+            let active: bool = state.store.conn().query_row(
+                "SELECT EXISTS(SELECT 1 FROM errand WHERE thread_id=? AND phone_id=? AND status IN ('running','asking','need_you','paused'))",
+                rusqlite::params![thread, phone], |row| row.get(0),
+            )?;
+            anyhow::ensure!(!active, "当前话题已有这部手机的活跃任务，请先等待或停止原任务");
             let id = loop_core::phone_task::create_from_chat(&state.store, thread, None, phone, goal, Some(package), "", false)?;
+            crate::phone_task_cmds::drive(state.engine.bus.clone(), state.engine.clone(), id.clone());
             Ok(serde_json::json!({"ok":true,"errandId":id,"status":"queued","threadId":thread,"note":"已登记 LOOP 手机任务，后续执行和核验由 LOOP Host 管理"}))
         }
         "browser_control" => {
