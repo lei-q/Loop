@@ -278,6 +278,25 @@ impl Harness {
         Ok(json!({"batchId":batch_id,"total":rows.len(),"imported":imported,"skipped":skipped,"retry":retry,"complete":retry.is_empty() && !rows.is_empty()}))
     }
 
+    pub async fn retry_history_migration(&self, engine: &Engine, batch_id: &str) -> Result<Vec<Value>> {
+        let rows = Self::history_migration_progress(engine, batch_id)?;
+        let retry: Vec<String> = rows.iter().filter_map(|row| matches!(row["status"].as_str(), Some("pending" | "error")).then(|| row["threadId"].as_str().map(str::to_owned)).flatten()).collect();
+        for thread_id in &retry { engine.store.conn().execute("UPDATE alma_history_migration SET status='pending',error=NULL,updated_at=? WHERE batch_id=? AND thread_id=?", params![now_ms(), batch_id, thread_id])?; }
+        let plan = history_migration_plan(&engine.store)?;
+        let mut results = Vec::new();
+        for thread_id in retry {
+            if plan.iter().all(|item| item["threadId"].as_str() != Some(thread_id.as_str())) {
+                engine.store.conn().execute("UPDATE alma_history_migration SET status='error',error=?,updated_at=? WHERE batch_id=? AND thread_id=?", params!["LOOP 线程不存在", now_ms(), batch_id, thread_id])?;
+                results.push(json!({"threadId":thread_id,"status":"error","error":"LOOP 线程不存在","batchId":batch_id})); continue;
+            }
+            match self.import_thread_history(engine, &thread_id).await {
+                Ok(result) => { engine.store.conn().execute("UPDATE alma_history_migration SET status='imported',updated_at=? WHERE batch_id=? AND thread_id=?", params![now_ms(), batch_id, thread_id])?; results.push(json!({"threadId":thread_id,"status":"imported","result":result,"batchId":batch_id})); }
+                Err(error) => { let message=format!("{error:#}"); engine.store.conn().execute("UPDATE alma_history_migration SET status='error',error=?,updated_at=? WHERE batch_id=? AND thread_id=?", params![message, now_ms(), batch_id, thread_id])?; results.push(json!({"threadId":thread_id,"status":"error","error":message,"batchId":batch_id})); }
+            }
+        }
+        Ok(results)
+    }
+
     async fn client(&self, engine: &Engine) -> Result<Client> {
         let mut guard = self.server.lock().await;
         if let Some(server) = guard.as_mut()
