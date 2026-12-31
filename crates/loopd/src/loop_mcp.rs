@@ -737,6 +737,18 @@ mod tests {
     }
 
     #[test]
+    fn phone_task_read_is_read_only_and_requires_task_scope() -> Result<()> {
+        let tool = tools().into_iter().find(|item| item["name"] == "loop_phone_task_read").expect("read tool missing");
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["annotations"]["destructiveHint"], Value::Null);
+        assert_eq!(tool["inputSchema"]["required"], json!(["errandId","operation","phoneId","package"]));
+        assert_eq!(tool["inputSchema"]["properties"]["operation"]["enum"], json!(["observe","locate","wait","diagnose"]));
+        let mut args = json!({"errandId":"e","operation":"scroll","phoneId":"p","package":"a"});
+        check_args("loop_phone_task_read", &mut args).is_ok().then_some(()).context("read tool argument check failed")?;
+        Ok(())
+    }
+
+    #[test]
     fn browser_control_is_destructive_and_revision_bound() {
         let tool = tools()
             .into_iter()
