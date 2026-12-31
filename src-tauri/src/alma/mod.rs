@@ -60,7 +60,7 @@ fn export_loop_thread(store: &Store, thread_id: &str) -> Result<Value> {
 
 pub fn history_migration_plan(store: &Store) -> Result<Vec<Value>> {
     let threads = loop_core::chat::threads(store)?;
-    threads.into_iter().map(|thread| {
+    let mut plan: Vec<Value> = threads.into_iter().map(|thread| {
         let messages = loop_core::chat::messages(store, &thread.id)?;
         let snapshot: Vec<Value> = messages.iter().map(|message| json!({"id":message.id,"role":message.role,"text":message.text,"at":message.at})).collect();
         let digest = history_digest(&snapshot)?;
@@ -78,7 +78,18 @@ pub fn history_migration_plan(store: &Store) -> Result<Vec<Value>> {
             "syncedMessageCount":synced.as_ref().map(|v| v.0),"syncedDigest":synced.as_ref().map(|v| &v.1),
             "syncedAt":synced.as_ref().map(|v| v.2),"needsSync":synced.as_ref().is_none_or(|v| v.1 != digest)
         }))
-    }).collect()
+    }).collect::<Result<_>>()?;
+    plan.sort_by(|left, right| {
+        let priority = |row: &Value| {
+            (
+                row["messageCount"].as_u64().unwrap_or_default() > 0,
+                row["needsSync"].as_bool().unwrap_or(false),
+                row["almaId"].is_string(),
+            )
+        };
+        priority(right).cmp(&priority(left))
+    });
+    Ok(plan)
 }
 
 #[cfg(test)]
@@ -640,6 +651,19 @@ mod history_export_tests {
         assert_eq!(row["messageCount"], 1);
         assert_eq!(row["needsSync"], true);
         assert!(row["almaId"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn migration_plan_prioritizes_nonempty_unsynced_mapped_threads() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let empty = loop_core::chat::new_thread(&store, "空", &[])?;
+        let nonempty = loop_core::chat::new_thread(&store, "有历史", &[])?;
+        loop_core::chat::add_message(&store, &nonempty, "user", "迁移", &serde_json::Value::Null)?;
+        store.conn().execute("INSERT INTO alma_thread(thread_id,alma_id,scope,created_at) VALUES(?,?,?,?)", rusqlite::params![nonempty, "alma-1", "scope", 1])?;
+        let plan = super::history_migration_plan(&store)?;
+        assert_eq!(plan[0]["threadId"], nonempty);
+        assert_eq!(plan.last().unwrap()["threadId"], empty);
         Ok(())
     }
 }
