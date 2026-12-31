@@ -23,9 +23,19 @@ pub fn save_receipt(store: &loop_core::Store, thread_id: &str, receipt: &Value) 
     Ok(id)
 }
 
+pub fn receipts(store: &loop_core::Store, thread_id: &str) -> anyhow::Result<Vec<Value>> {
+    let conn = store.conn();
+    let mut stmt = conn.prepare("SELECT id,tool,operation,evidence,created_at FROM alma_phone_receipt WHERE thread_id=? ORDER BY created_at,id")?;
+    let rows = stmt.query_map([thread_id], |row| {
+        let evidence: String = row.get(3)?;
+        Ok(json!({"id":row.get::<_,String>(0)?,"tool":row.get::<_,String>(1)?,"operation":row.get::<_,String>(2)?,"evidence":serde_json::from_str::<Value>(&evidence).unwrap_or(Value::Null),"createdAt":row.get::<_,i64>(4)?}))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{read_only_android_receipt, save_receipt};
+    use super::{read_only_android_receipt, receipts, save_receipt};
 
     #[test]
     fn normalizes_android_read_only_tools_without_granting_actions() {
@@ -44,6 +54,7 @@ mod tests {
         let id = save_receipt(&store, &thread, &receipt)?;
         let operation: String = store.conn().query_row("SELECT operation FROM alma_phone_receipt WHERE id=?", [&id], |row| row.get(0))?;
         assert_eq!(operation, "devices");
+        assert_eq!(receipts(&store, &thread)?.len(), 1);
         Ok(())
     }
 }

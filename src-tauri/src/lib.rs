@@ -159,6 +159,11 @@ fn loop_alma_history_migration_plan(state: tauri::State<'_, AppState>) -> Result
     crate::alma::history_migration_plan(&state.engine.store).map_err(|e| format!("{e:#}"))
 }
 
+#[tauri::command]
+fn loop_alma_phone_receipts(state: tauri::State<'_, AppState>, thread_id: String) -> Result<Vec<serde_json::Value>, String> {
+    crate::alma::phone_receipt::receipts(&state.engine.store, &thread_id).map_err(|e| format!("{e:#}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == loop_core::worker::FLAG) {
@@ -532,6 +537,7 @@ pub fn run() {
             loop_alma_import_thread_history,
             loop_alma_import_thread_histories,
             loop_alma_history_migration_plan,
+            loop_alma_phone_receipts,
             ext_cmds::loop_permission_remove,
             ext_cmds::loop_audit_tail,
             ext_cmds::loop_audit_clear,

@@ -431,6 +431,7 @@ export const loop = {
   almaImportThreadHistory: (threadId: string) => invoke<{ threads: { imported: number; skipped: number } }>("loop_alma_import_thread_history", { threadId }),
   almaImportThreadHistories: (threadIds: string[]) => invoke<Array<{ threadId: string; status: "imported" | "skipped" | "error"; reason?: string; error?: string }>>("loop_alma_import_thread_histories", { threadIds }),
   almaHistoryMigrationPlan: () => invoke<Array<{ threadId: string; title: string; messageCount: number; attachmentCount: number; attachmentsPending: boolean; historyDigest: string; almaId?: string; scope?: string; syncedMessageCount?: number; syncedDigest?: string; syncedAt?: number; needsSync: boolean }>>("loop_alma_history_migration_plan"),
+  almaPhoneReceipts: (threadId: string) => invoke<Array<{ id: string; tool: string; operation: string; evidence: unknown; createdAt: number }>>("loop_alma_phone_receipts", { threadId }),
   confirmPlan: (plan: {messageId: string; threadId: string; cancel: boolean; extra: boolean; steps: ReviewedStep[]; prior: string[]}) =>
     invoke<NonNullable<ChatAction["submissions"]>>("loop_confirm_plan", { plan }),
   actionDone: (messageId: string) => invoke("loop_action_done", { messageId }),

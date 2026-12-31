@@ -4,6 +4,24 @@ use loop_core::android_bridge::request;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+fn persist_read_only_receipt(tool: &str, result: &Value) {
+    let Some(operation) = tool.strip_prefix("loop_android_") else { return; };
+    if !matches!(operation, "devices" | "observe" | "locate" | "wait" | "diagnose") {
+        return;
+    }
+    let (Some(path), Ok(thread_id)) = (
+        std::env::var_os("LOOP_DB").map(std::path::PathBuf::from),
+        std::env::var("LOOP_PHONE_RECEIPT_THREAD"),
+    ) else { return; };
+    let id = loop_core::runlog::new_id("alma-phone");
+    let evidence = result.to_string();
+    let Ok(conn) = rusqlite::Connection::open(path) else { return; };
+    let _ = conn.execute(
+        "INSERT INTO alma_phone_receipt(id,thread_id,tool,operation,evidence,created_at) VALUES(?,?,?,?,?,?)",
+        rusqlite::params![id, thread_id, "android", operation, evidence, loop_core::runlog::now_ms()],
+    );
+}
+
 fn tools() -> Vec<Value> {
     let mut result = Vec::new();
     let text = json!({"type":"string","minLength":1});
@@ -112,7 +130,7 @@ async fn reply(r: Value) -> Option<Value> {
         Some("tools/list") => json!({"tools":tools()}),
         Some("tools/call") => {
             let params = &r["params"];
-            let result = async {
+            let result: anyhow::Result<Value> = async {
                 let tool = params["name"]
                     .as_str()
                     .and_then(|s| s.strip_prefix("loop_android_"))
@@ -124,7 +142,9 @@ async fn reply(r: Value) -> Option<Value> {
                         .cloned()
                         .unwrap_or_else(|| json!({})),
                 )?;
-                request(args).await
+                let value = request(args).await?;
+                persist_read_only_receipt(params["name"].as_str().unwrap_or_default(), &value);
+                Ok(value)
             }
             .await;
             match result {

@@ -1,5 +1,5 @@
 mod provider;
-mod phone_receipt;
+pub(crate) mod phone_receipt;
 
 use crate::engine::Engine;
 use alma_client::{Client, Server, Turn};
@@ -320,6 +320,11 @@ impl Harness {
             let env = ["LOOP_ANDROID_TOKEN", "LOOP_ANDROID_PORT"]
                 .into_iter()
                 .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+                .chain(std::iter::once((
+                    "LOOP_DB".into(),
+                    store.conn().path().unwrap_or_default().to_owned(),
+                )))
+                .chain(std::iter::once(("LOOP_PHONE_RECEIPT_THREAD".into(), tid.to_owned())))
                 .collect::<Vec<_>>();
             client.configure_mcp_server_with_env(&name, &loopd.to_string_lossy(), &["android-mcp".into()], &env).await?;
             client.wait_mcp_tool("loop_android_devices").await?;
