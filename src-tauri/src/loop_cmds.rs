@@ -2106,9 +2106,14 @@ pub(crate) async fn run_turn(
     let submitted = req["submittedMs"].as_i64();
     let speech = req["speech"].clone();
     let root = engine.paths.settings.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let local = loop_core::device_query::answer(s, engine.mirrors.clone(), tid, &req, root, || engine.skill_files())
-        .await
-        .map_err(e)?;
+    let alma_phone_runtime = engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str) == Some("alma-mcp");
+    let local = if alma_phone_runtime {
+        None
+    } else {
+        loop_core::device_query::answer(s, engine.mirrors.clone(), tid, &req, root, || engine.skill_files())
+            .await
+            .map_err(e)?
+    };
     let user_turn = req["wake"].is_null() && local.is_none();
     let mut observation = None;
     let mut report = None;
