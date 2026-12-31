@@ -139,6 +139,15 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let receipts: Vec<_> = receipts.into_iter().filter(|receipt| receipt["phoneTaskId"] == id).collect();
             Ok(serde_json::json!({"errandId":id,"status":task.status,"phoneId":task.phone_id,"package":task.app,"goal":task.goal,"steps":task.steps,"question":task.question,"result":task.result,"error":task.error,"receipts":receipts}))
         }
+        "phone_task_answer" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let id = args["errandId"].as_str().context("errandId 缺失")?;
+            let answer = args["answer"].as_str().context("answer 缺失")?;
+            let task = loop_core::phone_task::get(&state.store, id)?;
+            anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            crate::phone_task_cmds::errand_answer_impl(state, id.to_owned(), answer.to_owned()).map_err(anyhow::Error::msg)?;
+            Ok(serde_json::json!({"ok":true,"errandId":id,"accepted":true}))
+        }
         "browser_control" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let work_id = args["workId"].as_str().context("workId 缺失")?;
