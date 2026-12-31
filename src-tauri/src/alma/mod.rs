@@ -346,6 +346,10 @@ impl Harness {
                     store.conn().path().unwrap_or_default().to_owned(),
                 )))
                 .chain(std::iter::once(("LOOP_PHONE_RECEIPT_THREAD".into(), tid.to_owned())))
+                .chain(std::iter::once((
+                    "LOOP_PHONE_TASK_ID".into(),
+                    req["latestTask"]["id"].as_str().unwrap_or_default().to_owned(),
+                )))
                 .collect::<Vec<_>>();
             client.configure_mcp_server_with_env(&name, &loopd.to_string_lossy(), &["android-mcp".into()], &env).await?;
             client.wait_mcp_tool("loop_android_devices").await?;
