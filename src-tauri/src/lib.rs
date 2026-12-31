@@ -699,6 +699,7 @@ pub fn run() {
             settings_cmds::loop_set_web_research,
             settings_cmds::loop_phone_engine_settings,
             settings_cmds::loop_set_phone_engine,
+            settings_cmds::loop_set_phone_agent_runtime,
             settings_cmds::loop_save_phone_model,
             settings_cmds::loop_reset_locate,
             settings_cmds::loop_idle_learning,

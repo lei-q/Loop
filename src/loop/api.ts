@@ -367,6 +367,7 @@ export const loop = {
   setHarness: (harness: "pi" | "ai-sdk") => invoke<SettingsView>("loop_set_harness", { harness }),
   setWebResearch: (enabled: boolean) => invoke<SettingsView>("loop_set_web_research", { enabled }),
   phoneEngineSettings: () => desktopSetting<PhoneEngineSettingsView>("loop_phone_engine_settings"),
+  setPhoneAgentRuntime: (runtime: "legacy-engine" | "alma-mcp") => desktopSetting<SettingsView>("loop_set_phone_agent_runtime", { runtime }),
   setPhoneEngine: (enabled: boolean, routesPath: string | null, acknowledged: boolean) =>
     desktopSetting<PhoneEngineSettingsView>("loop_set_phone_engine", { enabled, routesPath, acknowledged }),
   savePhoneModel: (route: RouteCfg, provider: ProviderInput, shareUiTree: boolean, screenshots: boolean) =>

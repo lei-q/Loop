@@ -178,7 +178,8 @@ export function General({ ctx }: { ctx: Ctx }) {
         <div className="row2">
           <span className="dim">手机 Agent runtime</span>
           <span className="pill on">{st.phoneAgentRuntime === "alma-mcp" ? "Alma MCP 规划" : "Legacy engine 执行"}</span>
-          <span className="dim">P4 将先迁只读观察和规划，再迁受限动作与执行回执。当前执行器保持原路径。</span>
+          <span className="seg seg-sm">{(["legacy-engine", "alma-mcp"] as const).map(runtime => <button key={runtime} className={st.phoneAgentRuntime === runtime ? "on" : ""} onClick={async () => { try { setSt(await loop.setPhoneAgentRuntime(runtime)); ctx.toast(runtime === "alma-mcp" ? "已启用 Alma MCP 手机规划" : "已切回 Legacy engine"); } catch (e) { ctx.toast(String(e), true); } }}>{runtime === "alma-mcp" ? "Alma MCP" : "Legacy engine"}</button>)}</span>
+          <span className="dim">Alma MCP 任务不会启动 legacy executor，SMA 在迁移完成前保持 fail-closed。</span>
         </div>
         <div className="row2"><button className="btn" onClick={() => { localStorage.setItem("loop-dev", "1"); location.reload(); }}>打开群控与调试页</button><span className="dim" style={{ fontSize: 12 }}>旧的网格墙、Observe、批量操作</span></div>
       </details>}

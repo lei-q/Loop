@@ -57,6 +57,16 @@ pub fn loop_set_harness(state: State<'_, AppState>, harness: String) -> R<Value>
     set_harness_impl(&state, harness)
 }
 
+#[tauri::command]
+pub fn loop_set_phone_agent_runtime(state: State<'_, AppState>, runtime: String) -> R<Value> {
+    if !["legacy-engine", "alma-mcp"].contains(&runtime.as_str()) { return Err(format!("不支持的手机 Agent runtime：{runtime}")); }
+    let path = state.engine.paths.settings.clone();
+    let mut settings = state.engine.settings();
+    settings.extra.insert("phoneAgentRuntime".into(), Value::String(runtime));
+    settings::save(&path, &settings).map_err(e)?;
+    Ok(view(&settings, &path))
+}
+
 /// `loop_set_harness` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn set_harness_impl(state: &AppState, harness: String) -> R<Value> {
     if !["pi", "ai-sdk"].contains(&harness.as_str()) {
