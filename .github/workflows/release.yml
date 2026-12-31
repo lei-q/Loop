@@ -169,6 +169,7 @@ jobs:
           alma_dir="$RUNNER_TEMP/alma"
           git clone --depth 1 --branch "$(node -p 'require("./integrations/alma/lock.json").tag')" https://github.com/yetone/alma.git "$alma_dir"
           test "$(git -C "$alma_dir" rev-parse HEAD)" = "$(node -p 'require("./integrations/alma/lock.json").commit')"
+          LOOP_ALMA_CANDIDATE="$alma_dir" LOOP_ALMA_UPGRADE_REPORT="$RUNNER_TEMP/alma-upgrade-report.json" node scripts/check-alma-upgrade.mjs
           LOOP_ALMA_SOURCE="$alma_dir" node scripts/check-alma-lock.mjs
           target="$(echo "${{ matrix.targets }}" | cut -d, -f1)"
           case "$target" in
