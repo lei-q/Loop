@@ -241,12 +241,12 @@ impl Harness {
             let row = plan.iter().find(|item| item["threadId"].as_str() == Some(thread_id.as_str()));
             let Some(row) = row else {
                 engine.store.conn().execute("UPDATE alma_history_migration SET status='error',error=?,updated_at=? WHERE batch_id=? AND thread_id=?", params!["LOOP 线程不存在", now_ms(), batch_id, thread_id])?;
-                results.push(json!({"threadId":thread_id,"status":"error","error":"LOOP 线程不存在"}));
+                results.push(json!({"threadId":thread_id,"status":"error","error":"LOOP 线程不存在","batchId":batch_id}));
                 continue;
             };
             if row["needsSync"] == false {
                 engine.store.conn().execute("UPDATE alma_history_migration SET status='skipped',updated_at=? WHERE batch_id=? AND thread_id=?", params![now_ms(), batch_id, thread_id])?;
-                results.push(json!({"threadId":thread_id,"status":"skipped","reason":"历史已经同步"}));
+                results.push(json!({"threadId":thread_id,"status":"skipped","reason":"历史已经同步","batchId":batch_id}));
                 continue;
             }
             match self.import_thread_history(engine, thread_id).await {

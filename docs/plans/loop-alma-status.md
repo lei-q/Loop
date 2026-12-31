@@ -43,6 +43,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - P2 批量线程导入现在持久化 batchId 和逐线程 pending/imported/skipped/error 进度，可在中断后查询并重试未完成项。
 - P2 增加迁移恢复计划 API，直接返回批次统计和 pending/error 重试列表。
 - P2 支持使用原 batchId 重试 pending/error thread，重试结果继续写回同一批次。
+- LOOP 设置页「更多选项」已提供 Alma 历史迁移面板，可启动待同步话题批次、查看进度并重试未完成项。
 - P2 线程历史/数据迁移已进入显式导入切片。新建 Alma thread 的首轮上下文会注入稳定的 LOOP 历史 id、role、text、at 字段，并以 alma_history_sync 记录 digest。LOOP 业务库 thread 可转换为 Alma import thread，并由 Harness.import_thread_history 仅对已有 Alma 映射的 thread 执行正式 /api/data/import，成功后更新 alma_history_sync。桌面现有 loop_alma_history_migration_plan 命令可只读列出每个 thread 的消息数、附件数、attachmentsPending、digest、Alma 映射和 needsSync 状态，并优先排列有历史、未同步且已有映射的 thread。loop_alma_import_thread_histories 提供显式批量执行，逐条返回 imported、skipped 或 error，不因单条失败吞掉整批。附件目前只做待迁移审计，不把本地路径直接发送给 Alma。该操作目前不自动触发，完整历史消息、项目、附件、记忆和业务记录的 import/回读矩阵仍未完成。
 - P4 手机任务从旧 engine 切到 Alma 尚未完成。当前已在设置视图显式暴露 phoneAgentRuntime（legacy-engine / alma-mcp）作为迁移开关状态，默认仍是 legacy-engine。当设置为 alma-mcp 时，主对话跳过旧的本地 device_query shortcut，进入 Alma MCP planning 路径。Alma 可通过 LOOP Host 登记标准 phone_task，任务进入现有 executor 和 TaskSession 生命周期，并通过 thread-bound 工具读取状态、steps、question、result、error 和 Android receipts，提交人工回答或请求继续恢复。只读 Android MCP 回执（devices/observe/locate/wait/diagnose）已归一并持久化到 alma_phone_receipt，受限 scroll/navigate 已纳入 destructive 工具契约，结果未知会保留为待核验证据。旧 engine、SMA、完整受限 action 执行验收和默认 runtime 切换仍未完成。
 - 当 `phoneAgentRuntime=alma-mcp` 时，LOOP Host 在登记手机任务前强制执行 Alma capability negotiation。能力不完整时任务登记失败，不会静默回退旧 runtime。

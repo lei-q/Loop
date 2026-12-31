@@ -25,10 +25,18 @@ export function General({ ctx }: { ctx: Ctx }) {
   const [testing, setTesting] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [vision, setVision] = useState<{ ok: boolean; text: string } | null>(null);
+  const [migration, setMigration] = useState<Awaited<ReturnType<typeof loop.almaHistoryMigrationPlan>>>([]);
+  const [migrationBatch, setMigrationBatch] = useState("");
+  const [migrationProgress, setMigrationProgress] = useState<Awaited<ReturnType<typeof loop.almaHistoryMigrationProgress>>>([]);
+  const [migrationBusy, setMigrationBusy] = useState(false);
   const load = () => loop.usage().then((u) => setRunning(u.agentRunning)).catch((e) => ctx.toast(String(e), true));
   useEffect(() => {
     loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true));
     if (desktop) load();
+  }, [desktop]);
+  useEffect(() => {
+    if (!desktop) return;
+    loop.almaHistoryMigrationPlan().then(setMigration).catch(() => setMigration([]));
   }, [desktop]);
 
   // 其他能力也能修改共用的供应商地址，保存后要重新检查手机授权。
@@ -141,6 +149,15 @@ export function General({ ctx }: { ctx: Ctx }) {
           <button className="btn sm gh" disabled={testing || resetting} title="用一张示例屏幕让模型找「我」，看它能不能用" onClick={testVision}>{testing ? "测试中…" : "测试"}</button>
         </div>
         {vision && <div className={`vision-test ${vision.ok ? "up" : "down"}`}>{vision.text}</div>}
+      </details>}
+      {desktop && <details className="card set-card model-more" hidden={section !== "更多选项"}>
+        <summary>Alma 历史迁移</summary>
+        <div className="row2"><span className="dim">待同步话题</span><b>{migration.filter(x => x.needsSync).length}</b><span className="dim">附件待迁移 {migration.filter(x => x.attachmentsPending).length}</span><span style={{ flex: 1 }} /><button className="btn sm" disabled={migrationBusy || !migration.some(x => x.needsSync)} onClick={async () => {
+          setMigrationBusy(true);
+          try { const result = await loop.almaImportThreadHistories(migration.filter(x => x.needsSync).map(x => x.threadId)); const batch = result.find(x => x.batchId)?.batchId ?? ""; setMigrationBatch(batch); if (batch) setMigrationProgress(await loop.almaHistoryMigrationProgress(batch)); ctx.toast(`已启动迁移批次 ${batch}`); } catch (e) { ctx.toast(String(e), true); } finally { setMigrationBusy(false); }
+        }}>{migrationBusy ? "迁移中…" : "导入待同步话题"}</button></div>
+        {migrationBatch && <div className="row2"><span className="dim">批次 {migrationBatch}</span><span className="dim">{migrationProgress.filter(x => x.status === "imported").length} 已导入 · {migrationProgress.filter(x => x.status === "error").length} 失败</span><span style={{ flex: 1 }} /><button className="btn sm gh" onClick={async () => setMigrationProgress(await loop.almaHistoryMigrationProgress(migrationBatch))}>刷新进度</button><button className="btn sm gh" disabled={migrationBusy || !migrationProgress.some(x => x.status === "pending" || x.status === "error")} onClick={async () => { setMigrationBusy(true); try { await loop.almaHistoryMigrationRetry(migrationBatch); setMigrationProgress(await loop.almaHistoryMigrationProgress(migrationBatch)); } catch (e) { ctx.toast(String(e), true); } finally { setMigrationBusy(false); } }}>重试未完成</button></div>}
+        <p className="model-note">LOOP 业务库仍是事实源。附件和 memory 目前做 digest 审计，未伪造为已上传到 Alma。</p>
       </details>}
       {edit && st && <ModelSheet cap={edit} st={st} engine={engine} onSaved={(v) => { setSt(v); setVision(null); if (desktop) load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}
       {desktop && st && <details className="card set-card model-more" hidden={section !== "更多选项"}>
