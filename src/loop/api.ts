@@ -428,6 +428,7 @@ export const loop = {
   mergeThreads: (source:string, target:string) => invoke("loop_merge_threads", {source,target}),
   deleteThread: (threadId: string) => invoke("loop_delete_thread", { threadId }),
   almaImportThreadHistory: (threadId: string) => invoke<{ threads: { imported: number; skipped: number } }>("loop_alma_import_thread_history", { threadId }),
+  almaImportThreadHistories: (threadIds: string[]) => invoke<Array<{ threadId: string; status: "imported" | "skipped" | "error"; reason?: string; error?: string }>>("loop_alma_import_thread_histories", { threadIds }),
   almaHistoryMigrationPlan: () => invoke<Array<{ threadId: string; title: string; messageCount: number; historyDigest: string; almaId?: string; scope?: string; syncedMessageCount?: number; syncedDigest?: string; syncedAt?: number; needsSync: boolean }>>("loop_alma_history_migration_plan"),
   confirmPlan: (plan: {messageId: string; threadId: string; cancel: boolean; extra: boolean; steps: ReviewedStep[]; prior: string[]}) =>
     invoke<NonNullable<ChatAction["submissions"]>>("loop_confirm_plan", { plan }),

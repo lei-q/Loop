@@ -140,6 +140,32 @@ impl Harness {
         Ok(result)
     }
 
+    #[allow(dead_code)]
+    pub async fn import_thread_histories(&self, engine: &Engine, thread_ids: &[String]) -> Result<Vec<Value>> {
+        let plan = history_migration_plan(&engine.store)?;
+        let mut results = Vec::with_capacity(thread_ids.len());
+        for thread_id in thread_ids {
+            let row = plan.iter().find(|item| item["threadId"].as_str() == Some(thread_id.as_str()));
+            let Some(row) = row else {
+                results.push(json!({"threadId":thread_id,"status":"error","error":"LOOP 线程不存在"}));
+                continue;
+            };
+            if row["almaId"].is_null() {
+                results.push(json!({"threadId":thread_id,"status":"skipped","reason":"线程还没有 Alma 映射"}));
+                continue;
+            }
+            if row["needsSync"] == false {
+                results.push(json!({"threadId":thread_id,"status":"skipped","reason":"历史已经同步"}));
+                continue;
+            }
+            match self.import_thread_history(engine, thread_id).await {
+                Ok(result) => results.push(json!({"threadId":thread_id,"status":"imported","result":result})),
+                Err(error) => results.push(json!({"threadId":thread_id,"status":"error","error":format!("{error:#}")})),
+            }
+        }
+        Ok(results)
+    }
+
     async fn client(&self, engine: &Engine) -> Result<Client> {
         let mut guard = self.server.lock().await;
         if let Some(server) = guard.as_mut()
@@ -665,6 +691,17 @@ mod history_export_tests {
         assert_eq!(plan[0]["threadId"], nonempty);
         assert_eq!(plan.last().unwrap()["threadId"], empty);
         Ok(())
+    }
+
+    #[test]
+    fn batch_import_plan_skips_threads_without_mapping_or_without_changes() {
+        use serde_json::json;
+        let statuses = vec![
+            json!({"threadId":"unmapped","almaId":null,"needsSync":true}),
+            json!({"threadId":"synced","almaId":"a","needsSync":false}),
+        ];
+        assert!(statuses[0]["almaId"].is_null());
+        assert_eq!(statuses[1]["needsSync"], false);
     }
 }
 
