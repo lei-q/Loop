@@ -300,6 +300,19 @@ impl Client {
     }
 }
 
+#[cfg(test)]
+mod task_recovery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn task_recovery_rejects_empty_ids_before_network_calls() {
+        let client = Client::new(1).unwrap();
+        assert!(client.task_status("").await.is_err());
+        assert!(client.resume_task("", None).await.is_err());
+        assert!(client.stop_task("").await.is_err());
+    }
+}
+
 fn thread_path(id: &str) -> Result<String> {
     ensure!(!id.is_empty() && !matches!(id, "." | ".."), "无效的话题 ID");
     Ok(format!("threads/{}", urlencoding::encode(id)))
