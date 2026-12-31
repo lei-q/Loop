@@ -33,6 +33,18 @@ fn history_changed(messages: &[Value], synced_digest: Option<&str>) -> Result<bo
     Ok(history_digest(messages)? != synced)
 }
 
+fn project_snapshot(store: &Store, thread_id: &str) -> Result<Value> {
+    let Some(project_id) = loop_core::chat::thread_project(store, thread_id)? else {
+        return Ok(Value::Null);
+    };
+    let project: Option<(String, String)> = store.conn().query_row(
+        "SELECT name,description FROM chat_project WHERE id=?", [project_id.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?;
+    let Some((name, description)) = project else { return Ok(Value::Null); };
+    Ok(json!({"id":project_id,"name":name,"description":description}))
+}
+
 #[allow(dead_code)] // P2 import path consumes this converter when bulk migration is enabled.
 fn export_thread_for_alma(title: &str, messages: &[loop_core::chat::MessageView]) -> Value {
     let mut parent: Option<String> = None;
@@ -69,19 +81,23 @@ pub fn history_migration_plan(store: &Store) -> Result<Vec<Value>> {
         }).sum();
         let snapshot: Vec<Value> = messages.iter().map(|message| json!({"id":message.id,"role":message.role,"text":message.text,"at":message.at})).collect();
         let digest = history_digest(&snapshot)?;
+        let project = project_snapshot(store, &thread.id)?;
+        let project_digest = history_digest(std::slice::from_ref(&project))?;
         let mapped: Option<(String, String)> = store.conn().query_row(
             "SELECT alma_id,scope FROM alma_thread WHERE thread_id=?", [&thread.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
-        let synced: Option<(i64, String, i64)> = store.conn().query_row(
-            "SELECT message_count,history_digest,synced_at FROM alma_history_sync WHERE thread_id=?", [&thread.id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        let synced: Option<(i64, String, i64, Option<String>, String)> = store.conn().query_row(
+            "SELECT message_count,history_digest,synced_at,project_id,project_digest FROM alma_history_sync WHERE thread_id=?", [&thread.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).optional()?;
         Ok(json!({
             "threadId":thread.id,"title":thread.title,"messageCount":messages.len(),"attachmentCount":attachment_count,"attachmentsPending":attachment_count > 0,"historyDigest":digest,
+            "project":project,"projectDigest":project_digest,
             "almaId":mapped.as_ref().map(|v| &v.0),"scope":mapped.as_ref().map(|v| &v.1),
             "syncedMessageCount":synced.as_ref().map(|v| v.0),"syncedDigest":synced.as_ref().map(|v| &v.1),
-            "syncedAt":synced.as_ref().map(|v| v.2),"needsSync":synced.as_ref().is_none_or(|v| v.1 != digest)
+            "syncedAt":synced.as_ref().map(|v| v.2),"syncedProjectId":synced.as_ref().and_then(|v| v.3.clone()),
+            "syncedProjectDigest":synced.as_ref().map(|v| &v.4),"needsSync":synced.as_ref().is_none_or(|v| v.1 != digest || v.4 != project_digest)
         }))
     }).collect::<Result<_>>()?;
     plan.sort_by(|left, right| {
@@ -135,12 +151,15 @@ impl Harness {
         exported["id"] = json!(alma_id);
         let messages = exported["messages"].as_array().cloned().unwrap_or_default();
         let digest = history_digest(&messages)?;
+        let project = project_snapshot(&engine.store, thread_id)?;
+        let project_id = project["id"].as_str();
+        let project_digest = history_digest(std::slice::from_ref(&project))?;
         let result = client.import_thread(&exported).await?;
         let snapshot = client.thread(&alma_id).await?;
         verify_imported_thread(&snapshot, &messages)?;
         engine.store.conn().execute(
-            "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at) VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at",
-            params![thread_id, alma_id, messages.len() as i64, digest, now_ms()],
+            "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at,project_id,project_digest) VALUES(?,?,?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at,project_id=excluded.project_id,project_digest=excluded.project_digest",
+            params![thread_id, alma_id, messages.len() as i64, digest, now_ms(), project_id, project_digest],
         )?;
         Ok(result)
     }
@@ -422,14 +441,16 @@ impl Harness {
         if fresh {
             let history = req["messages"].as_array().cloned().unwrap_or_default();
             let digest = history_digest(&history)?;
-            let previous: Option<String> = store.conn().query_row(
-                "SELECT history_digest FROM alma_history_sync WHERE thread_id=?",
-                [tid], |row| row.get(0)
+            let previous: Option<(String, String)> = store.conn().query_row(
+                "SELECT history_digest,project_digest FROM alma_history_sync WHERE thread_id=?",
+                [tid], |row| Ok((row.get(0)?, row.get(1)?))
             ).optional()?;
-            if history_changed(&history, previous.as_deref())? {
+            let project = project_snapshot(store, tid)?;
+            let project_digest = history_digest(std::slice::from_ref(&project))?;
+            if history_changed(&history, previous.as_ref().map(|v| v.0.as_str()))? || previous.as_ref().is_none_or(|v| v.1 != project_digest) {
                 store.conn().execute(
-                    "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at) VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at",
-                    rusqlite::params![tid, thread, history.len() as i64, digest, now_ms()],
+                    "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at,project_id,project_digest) VALUES(?,?,?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at,project_id=excluded.project_id,project_digest=excluded.project_digest",
+                    rusqlite::params![tid, thread, history.len() as i64, digest, now_ms(), project["id"].as_str(), project_digest],
                 )?;
             }
         }

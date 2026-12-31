@@ -152,6 +152,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0061_alma_history_sync", include_str!("migrations/0061_alma_history_sync.sql")),
     ("0062_alma_phone_receipt", include_str!("migrations/0062_alma_phone_receipt.sql")),
     ("0063_alma_phone_receipt_task", include_str!("migrations/0063_alma_phone_receipt_task.sql")),
+    ("0064_alma_history_project", include_str!("migrations/0064_alma_history_project.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
