@@ -718,6 +718,17 @@ mod tests {
     }
 
     #[test]
+    fn alma_task_recovery_tools_require_task_ids() -> Result<()> {
+        for name in ["loop_alma_task_status", "loop_alma_task_resume", "loop_alma_task_stop"] {
+            let mut args = json!({});
+            assert!(check_args(name, &mut args).is_err(), "{name} 允许缺少 taskId");
+            let mut valid = json!({"taskId":"task-1"});
+            check_args(name, &mut valid)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn browser_control_is_destructive_and_revision_bound() {
         let tool = tools()
             .into_iter()
