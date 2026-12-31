@@ -184,6 +184,23 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             loop_core::phone_task::record_engine_run(&state.store, id, &task.steps, status, args["result"].as_str().map(str::to_owned), args["error"].as_str().map(str::to_owned), task.cost_cny)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"status":status}))
         }
+        "phone_task_action" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let id = args["errandId"].as_str().context("errandId 缺失")?;
+            let operation = args["operation"].as_str().context("operation 缺失")?;
+            anyhow::ensure!(matches!(operation, "scroll" | "navigate"), "只允许 scroll 或 navigate");
+            let task = loop_core::phone_task::get(&state.store, id)?;
+            anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
+            anyhow::ensure!(runtime.as_deref() == Some("alma-mcp"), "只有 Alma MCP runtime 任务可使用受限动作");
+            anyhow::ensure!(task.phone_id == args["phoneId"].as_str().unwrap_or_default() && task.app.as_deref().is_none_or(|app| app == args["package"].as_str().unwrap_or_default()), "手机任务设备或应用不匹配");
+            let mut request = serde_json::json!({"tool":operation,"phoneId":args["phoneId"],"package":args["package"]});
+            for key in ["bounds","direction","keyword","category"] { if !args[key].is_null() { request[key] = args[key].clone(); } }
+            let result = loop_core::android_bridge::request(request).await?;
+            let receipt = serde_json::json!({"tool":"android","operation":operation,"readOnly":false,"evidence":result});
+            crate::alma::phone_receipt::save_receipt_for_task(&state.store, thread, Some(id), &receipt)?;
+            Ok(serde_json::json!({"ok":true,"errandId":id,"operation":operation,"result":result}))
+        }
         "browser_control" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let work_id = args["workId"].as_str().context("workId 缺失")?;

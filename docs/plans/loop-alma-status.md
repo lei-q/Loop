@@ -52,6 +52,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - `alma-mcp` 任务启动时会在 LOOP history 记录 `runtime=alma-mcp`、`executor=loop-engine-host`，显式保留 Alma planning 与 LOOP 实际动作 executor 的边界。
 - `alma-mcp` Host 注册不会自动启动 legacy phone executor，避免 Alma MCP 与旧执行器双重占用同一手机。
 - `alma-mcp` 新增 `loop_phone_task_finish` 证据门禁，只有同话题任务存在绑定 phone receipt 时才能写入 done/failed 终态。
+- `alma-mcp` 新增 `loop_phone_task_action`，仅允许 scroll/navigate 受限动作，经 LOOP Host 校验 task、设备和应用后调用 Android bridge，并写入绑定 receipt。
 - 已补 Host 回归：无 receipt 的 Alma task finish 会被拒绝，写入绑定 receipt 后才允许 done。
 - Task 子 Agent stop/resume/restart recovery 尚未完成独立生命周期验收。当前停止继承父 Alma generation cancellation。
 - packaged Alma 到 loopd 到 Host 到 computer task 的完整多进程 computer_start fixture 仍需稳定化。Host、MCP 和 Codex 各层已有独立强证据。
