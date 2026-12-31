@@ -120,6 +120,11 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let goal = args["goal"].as_str().context("goal 缺失")?;
             anyhow::ensure!(!goal.trim().is_empty(), "goal 不能为空");
             anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
+            if state.engine.settings().extra.get("phoneAgentRuntime").and_then(serde_json::Value::as_str) == Some("alma-mcp") {
+                let client = state.engine.agent.alma.client_for_health(&state.engine).await?;
+                let capabilities = client.capabilities().await?;
+                anyhow::ensure!(capabilities.missing().is_empty(), "Alma harness 能力未就绪: {}", capabilities.missing().join(", "));
+            }
             anyhow::ensure!(loop_core::view::phones(&state.store)?.iter().any(|item| item.id == phone), "手机不属于 LOOP");
             let active: bool = state.store.conn().query_row(
                 "SELECT EXISTS(SELECT 1 FROM errand WHERE thread_id=? AND phone_id=? AND status IN ('running','asking','need_you','paused'))",

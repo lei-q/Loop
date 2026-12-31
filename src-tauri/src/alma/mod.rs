@@ -146,6 +146,9 @@ pub(crate) struct Harness {
 }
 
 impl Harness {
+    pub async fn client_for_health(&self, engine: &Engine) -> Result<Client> {
+        self.client(engine).await
+    }
     pub async fn shutdown(&self) {
         if let Some(server) = self.server.lock().await.take()
             && let Err(error) = server.shutdown().await
