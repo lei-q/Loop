@@ -16,6 +16,10 @@ use std::time::Duration;
 use tauri::State;
 
 type R<T> = Result<T, String>;
+
+fn alma_runtime_rejects_sma(runtime: &str, mode: &str) -> bool {
+    runtime == "alma-mcp" && mode == "sma"
+}
 fn e(err: anyhow::Error) -> String {
     format!("{err:#}")
 }
@@ -225,7 +229,7 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
                 rusqlite::params![json!({"kind":"runtime","runtime":"alma-mcp","executor":"loop-engine-host","note":"Alma planning 已启用，底层动作仍由 LOOP executor 执行"}).to_string(), id],
             );
         }
-        if runtime == "alma-mcp" && start.mode == "sma" {
+        if alma_runtime_rejects_sma(runtime, &start.mode) {
             let _ = phone_task::fail(s, &id, "SMA 尚未迁移到 Alma runtime，已拒绝旧 SMA executor");
             refresh(&bus, s, &id);
             return crate::wake_run::errand_over(engine.clone(), id.clone()).await;
@@ -342,11 +346,13 @@ mod automatic_continuation_tests {
 
 #[cfg(test)]
 mod alma_sma_runtime_tests {
+    use super::alma_runtime_rejects_sma;
+
     #[test]
     fn alma_runtime_must_not_fall_back_to_legacy_sma() {
-        let runtime = "alma-mcp";
-        let mode = "sma";
-        assert!(runtime == "alma-mcp" && mode == "sma");
+        assert!(alma_runtime_rejects_sma("alma-mcp", "sma"));
+        assert!(!alma_runtime_rejects_sma("legacy-engine", "sma"));
+        assert!(!alma_runtime_rejects_sma("alma-mcp", "do"));
     }
 }
 

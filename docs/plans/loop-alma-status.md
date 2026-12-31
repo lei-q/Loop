@@ -49,6 +49,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - 当 `phoneAgentRuntime=alma-mcp` 时，LOOP Host 在登记手机任务前强制执行 Alma capability negotiation。能力不完整时任务登记失败，不会静默回退旧 runtime。
 - 当前 phone task 的 runtime 归属已持久化到 `alma_phone_task_runtime`，并在任务状态回读中返回。现阶段 `alma-mcp` 表示 Alma planning/MCP 控制路径，底层手机动作仍由 LOOP engine_host/TaskSession 执行，不能误报为旧 engine 已下线。
 - `alma-mcp` 模式下 SMA 任务会被明确拒绝，不会静默回退 legacy SMA executor。SMA Alma runtime 迁移完成前保持 fail-closed。
+- SMA runtime 分流已抽成纯策略函数并覆盖 Alma/legacy/do 三种组合回归。
 - 所有 phone_task executor 入口都会补写 runtime 归属，包含旧卡片启动和 Alma Host 注册，避免历史任务状态回读缺少 runtime。
 - `alma-mcp` 任务启动时会在 LOOP history 记录 `runtime=alma-mcp`、`executor=loop-engine-host`，显式保留 Alma planning 与 LOOP 实际动作 executor 的边界。
 - `alma-mcp` Host 注册不会自动启动 legacy phone executor，避免 Alma MCP 与旧执行器双重占用同一手机。
