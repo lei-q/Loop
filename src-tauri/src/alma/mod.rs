@@ -129,12 +129,10 @@ impl Harness {
     #[allow(dead_code)] // P2 migration command will expose this explicit import operation.
     pub async fn import_thread_history(&self, engine: &Engine, thread_id: &str) -> Result<Value> {
         let client = self.client(engine).await?;
-        let alma_id: String = engine.store.conn().query_row(
-            "SELECT alma_id FROM alma_thread WHERE thread_id=?",
-            [thread_id],
-            |row| row.get(0),
-        ).context("LOOP 线程还没有 Alma thread 映射")?;
+        let alma_id = self.ensure_thread_mapping(engine, &client, thread_id).await?;
         let exported = export_loop_thread(&engine.store, thread_id)?;
+        let mut exported = exported;
+        exported["id"] = json!(alma_id);
         let messages = exported["messages"].as_array().cloned().unwrap_or_default();
         let digest = history_digest(&messages)?;
         let result = client.import_thread(&exported).await?;
@@ -143,6 +141,31 @@ impl Harness {
             params![thread_id, alma_id, messages.len() as i64, digest, now_ms()],
         )?;
         Ok(result)
+    }
+
+    async fn ensure_thread_mapping(&self, engine: &Engine, client: &Client, thread_id: &str) -> Result<String> {
+        if let Some(id) = engine.store.conn().query_row(
+            "SELECT alma_id FROM alma_thread WHERE thread_id=?",
+            [thread_id],
+            |row| row.get::<_, String>(0),
+        ).optional()? {
+            return Ok(id);
+        }
+        let settings = loop_core::settings::load(&engine.paths.settings)?;
+        let cap = if settings.configured("chat") { "chat" } else { "reply" };
+        ensure!(settings.configured(cap), "请先在设置中配置对话模型，才能迁移线程历史");
+        let route = settings.route(cap).context("对话模型未配置")?;
+        let provider = settings.providers.get(&route.provider).context("模型供应商未配置")?;
+        let owner = loop_core::chat::memory_account(&engine.store, thread_id)?;
+        let scope = json!([
+            owner,
+            provider.extra.get("managedBy"),
+            route.provider,
+            route.model,
+            provider.base_url
+        ]).to_string();
+        let (alma_id, _) = thread_for(client, &engine.store, thread_id, &scope, &route.model).await?;
+        Ok(alma_id)
     }
 
     #[allow(dead_code)]
@@ -155,10 +178,6 @@ impl Harness {
                 results.push(json!({"threadId":thread_id,"status":"error","error":"LOOP 线程不存在"}));
                 continue;
             };
-            if row["almaId"].is_null() {
-                results.push(json!({"threadId":thread_id,"status":"skipped","reason":"线程还没有 Alma 映射"}));
-                continue;
-            }
             if row["needsSync"] == false {
                 results.push(json!({"threadId":thread_id,"status":"skipped","reason":"历史已经同步"}));
                 continue;
