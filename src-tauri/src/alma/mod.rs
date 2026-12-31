@@ -954,6 +954,18 @@ mod history_export_tests {
         assert_eq!(retry.len(), 2);
         assert_eq!(rows.iter().filter(|row| row["status"] == "imported").count(), 1);
     }
+
+    #[test]
+    fn migration_retry_excludes_imported_and_skipped_rows() {
+        let rows = vec![
+            json!({"threadId":"pending","status":"pending"}),
+            json!({"threadId":"error","status":"error"}),
+            json!({"threadId":"imported","status":"imported"}),
+            json!({"threadId":"skipped","status":"skipped"}),
+        ];
+        let retry: Vec<_> = rows.iter().filter_map(|row| matches!(row["status"].as_str(), Some("pending" | "error")).then(|| row["threadId"].as_str().unwrap())).collect();
+        assert_eq!(retry, ["pending", "error"]);
+    }
 }
 
 fn prompt(req: &Value, fresh: bool) -> Result<(Vec<Value>, String)> {
