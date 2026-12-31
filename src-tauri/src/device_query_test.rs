@@ -144,6 +144,29 @@ async fn alma_phone_task_host_registers_thread_bound_task_and_rejects_duplicate_
 }
 
 #[tokio::test]
+async fn alma_phone_runtime_registration_does_not_start_legacy_executor() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        loop_core::spaces::add_phone(&state.store, "usb-alma", "cn", "Alma 手机", None)?;
+        let mut settings = loop_core::settings::Settings::default();
+        settings.extra.insert("phoneAgentRuntime".into(), serde_json::json!("alma-mcp"));
+        loop_core::settings::save(&state.engine.paths.settings, &settings)?;
+        let thread = loop_core::chat::new_thread(&state.store, "Alma runtime", &[])?;
+        let started = crate::host_bridge_call(&state, serde_json::json!({
+            "op":"phone_task_register","threadId":thread,"phoneId":"usb-alma","package":"com.example","goal":"只读观察"
+        })).await?;
+        let id = started["errandId"].as_str().context("缺少 errandId")?;
+        anyhow::ensure!(started["runtime"] == "alma-mcp");
+        let task = loop_core::phone_task::get(&state.store, id)?;
+        anyhow::ensure!(task.run_id.is_none(), "Alma runtime 注册不应启动 legacy executor");
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 async fn alma_phone_task_answer_enforces_thread_and_uses_loop_answer_path() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let result = async {

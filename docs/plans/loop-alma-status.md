@@ -50,6 +50,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - 当前 phone task 的 runtime 归属已持久化到 `alma_phone_task_runtime`，并在任务状态回读中返回。现阶段 `alma-mcp` 表示 Alma planning/MCP 控制路径，底层手机动作仍由 LOOP engine_host/TaskSession 执行，不能误报为旧 engine 已下线。
 - 所有 phone_task executor 入口都会补写 runtime 归属，包含旧卡片启动和 Alma Host 注册，避免历史任务状态回读缺少 runtime。
 - `alma-mcp` 任务启动时会在 LOOP history 记录 `runtime=alma-mcp`、`executor=loop-engine-host`，显式保留 Alma planning 与 LOOP 实际动作 executor 的边界。
+- `alma-mcp` Host 注册不会自动启动 legacy phone executor，避免 Alma MCP 与旧执行器双重占用同一手机。
 - Task 子 Agent stop/resume/restart recovery 尚未完成独立生命周期验收。当前停止继承父 Alma generation cancellation。
 - packaged Alma 到 loopd 到 Host 到 computer task 的完整多进程 computer_start fixture 仍需稳定化。Host、MCP 和 Codex 各层已有独立强证据。
 - 真实平台账号下的浏览器登录、发布核验和多平台选择器验收尚未完成。

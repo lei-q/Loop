@@ -133,12 +133,14 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             )?;
             anyhow::ensure!(!active, "当前话题已有这部手机的活跃任务，请先等待或停止原任务");
             let id = loop_core::phone_task::create_from_chat(&state.store, thread, None, phone, goal, Some(package), "", false)?;
-            let runtime = if state.engine.settings().extra.get("phoneAgentRuntime").and_then(serde_json::Value::as_str) == Some("alma-mcp") { "alma-mcp" } else { "legacy-engine" };
+            let runtime = phone_task_runtime(&state.engine.settings());
             state.store.conn().execute(
                 "INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
                 rusqlite::params![id, runtime, loop_core::runlog::now_ms()],
             )?;
-            crate::phone_task_cmds::drive(state.engine.bus.clone(), state.engine.clone(), id.clone());
+            if should_start_legacy_phone_executor(runtime) {
+                crate::phone_task_cmds::drive(state.engine.bus.clone(), state.engine.clone(), id.clone());
+            }
             Ok(serde_json::json!({"ok":true,"errandId":id,"status":"queued","runtime":runtime,"threadId":thread,"note":"已登记 LOOP 手机任务，后续执行和核验由 LOOP Host 管理"}))
         }
         "phone_task_status" => {
@@ -178,6 +180,24 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             crate::browser::work::control(state, &user, work_id, revision, control).await
         }
         _ => anyhow::bail!("Host computer op 不支持: {op}"),
+    }
+}
+
+fn phone_task_runtime(settings: &loop_core::settings::Settings) -> &'static str {
+    if settings.extra.get("phoneAgentRuntime").and_then(serde_json::Value::as_str) == Some("alma-mcp") { "alma-mcp" } else { "legacy-engine" }
+}
+
+fn should_start_legacy_phone_executor(runtime: &str) -> bool {
+    runtime == "legacy-engine"
+}
+
+#[cfg(test)]
+mod phone_runtime_tests {
+    use super::should_start_legacy_phone_executor;
+    #[test]
+    fn alma_runtime_does_not_start_legacy_executor() {
+        assert!(!should_start_legacy_phone_executor("alma-mcp"));
+        assert!(should_start_legacy_phone_executor("legacy-engine"));
     }
 }
 
