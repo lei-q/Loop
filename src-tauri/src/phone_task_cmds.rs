@@ -207,6 +207,11 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
         let Ok(start) = phone_task::get(s, &id) else {
             return;
         };
+        let runtime = if engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str) == Some("alma-mcp") { "alma-mcp" } else { "legacy-engine" };
+        let _ = s.conn().execute(
+            "INSERT OR IGNORE INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
+            rusqlite::params![id, runtime, loop_core::runlog::now_ms()],
+        );
         if start.mode == "browser" { return; }
         let phone = start.phone_id.clone();
         let gw = match take_phone(&engine, &phone).await {

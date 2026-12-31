@@ -46,6 +46,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - P4 手机任务从旧 engine 切到 Alma 尚未完成。当前已在设置视图显式暴露 phoneAgentRuntime（legacy-engine / alma-mcp）作为迁移开关状态，默认仍是 legacy-engine。当设置为 alma-mcp 时，主对话跳过旧的本地 device_query shortcut，进入 Alma MCP planning 路径。Alma 可通过 LOOP Host 登记标准 phone_task，任务进入现有 executor 和 TaskSession 生命周期，并通过 thread-bound 工具读取状态、steps、question、result、error 和 Android receipts，提交人工回答或请求继续恢复。只读 Android MCP 回执（devices/observe/locate/wait/diagnose）已归一并持久化到 alma_phone_receipt，受限 scroll/navigate 已纳入 destructive 工具契约，结果未知会保留为待核验证据。旧 engine、SMA、完整受限 action 执行验收和默认 runtime 切换仍未完成。
 - 当 `phoneAgentRuntime=alma-mcp` 时，LOOP Host 在登记手机任务前强制执行 Alma capability negotiation。能力不完整时任务登记失败，不会静默回退旧 runtime。
 - 当前 phone task 的 runtime 归属已持久化到 `alma_phone_task_runtime`，并在任务状态回读中返回。现阶段 `alma-mcp` 表示 Alma planning/MCP 控制路径，底层手机动作仍由 LOOP engine_host/TaskSession 执行，不能误报为旧 engine 已下线。
+- 所有 phone_task executor 入口都会补写 runtime 归属，包含旧卡片启动和 Alma Host 注册，避免历史任务状态回读缺少 runtime。
 - Task 子 Agent stop/resume/restart recovery 尚未完成独立生命周期验收。当前停止继承父 Alma generation cancellation。
 - packaged Alma 到 loopd 到 Host 到 computer task 的完整多进程 computer_start fixture 仍需稳定化。Host、MCP 和 Codex 各层已有独立强证据。
 - 真实平台账号下的浏览器登录、发布核验和多平台选择器验收尚未完成。
