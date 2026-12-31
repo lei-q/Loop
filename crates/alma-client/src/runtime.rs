@@ -238,7 +238,7 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Turn, fixture::{fixture_approval_model, fixture_model, fixture_question_model, fixture_skill_model, fixture_task_model}};
+use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_model, fixture_model, fixture_question_model, fixture_skill_model, fixture_task_model}};
     use serde_json::json;
     use tokio_tungstenite::connect_async;
     use tokio_util::sync::CancellationToken;
@@ -553,10 +553,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
         let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
-        unsafe { env::set_var("LOOP_FIXTURE_TASK_BACKGROUND", "1") };
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
-        let provider = json!({"id":"loop-task-bg","name":"Loop task background","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_task_model().await?,"models":["loop-test"]});
+        let provider = json!({"id":"loop-task-bg","name":"Loop task background","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_background_task_model().await?,"models":["loop-test"]});
         client.save_provider(&provider).await?;
         let thread = client.create_thread("LOOP background Task", "loop-task-bg:loop-test", None).await?;
         client.configure_thread(&thread, &[], &["Task".to_owned(), "TaskOutput".to_owned()]).await?;
@@ -577,7 +576,6 @@ mod tests {
         client.delete_thread(&thread).await?;
         client.remove_provider("loop-task-bg").await?;
         server.shutdown().await?;
-        unsafe { env::remove_var("LOOP_FIXTURE_TASK_BACKGROUND") };
         Ok(())
     }
 

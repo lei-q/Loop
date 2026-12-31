@@ -4,45 +4,46 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 pub async fn fixture_model() -> Result<String> {
-    fixture_model_with_tools(false, false, false, false, false, false, false, false).await
+    fixture_model_with_tools(false, false, false, false, false, false, false, false, false).await
 }
 
 pub async fn fixture_catalog() -> Result<String> {
-    fixture_model_with_tools(false, false, false, false, false, false, false, false).await
+    fixture_model_with_tools(false, false, false, false, false, false, false, false, false).await
 }
 
 pub async fn fixture_tool_model() -> Result<String> {
-    fixture_model_with_tools(true, false, false, false, false, false, false, false).await
+    fixture_model_with_tools(true, false, false, false, false, false, false, false, false).await
 }
 
 pub async fn fixture_domain_tool_model() -> Result<String> {
-    fixture_model_with_tools(true, true, false, false, false, false, false, false).await
+    fixture_model_with_tools(true, true, false, false, false, false, false, false, false).await
 }
 
 pub async fn fixture_browser_tool_model() -> Result<String> {
-    fixture_model_with_tools(true, false, true, false, false, false, false, false).await
+    fixture_model_with_tools(true, false, true, false, false, false, false, false, false).await
 }
 
 pub async fn fixture_computer_tool_model() -> Result<String> {
-    fixture_model_with_tools(true, false, false, true, false, false, false, false).await
+    fixture_model_with_tools(true, false, false, true, false, false, false, false, false).await
 }
 
-pub async fn fixture_skill_model() -> Result<String> { fixture_model_with_tools(false, false, false, false, true, false, false, false).await }
+pub async fn fixture_skill_model() -> Result<String> { fixture_model_with_tools(false, false, false, false, true, false, false, false, false).await }
 
-pub async fn fixture_task_model() -> Result<String> { fixture_model_with_tools(false, false, false, false, false, true, false, false).await }
+pub async fn fixture_task_model() -> Result<String> { fixture_model_with_tools(false, false, false, false, false, true, false, false, false).await }
+pub async fn fixture_background_task_model() -> Result<String> { fixture_model_with_tools(false, false, false, false, false, true, false, false, true).await }
 
 /// A model fixture that calls Alma's native AskUserQuestion tool once, then
 /// completes after the tool result is present. Used by the LOOP handoff E2E.
 pub async fn fixture_question_model() -> Result<String> {
-    fixture_model_with_tools(false, false, false, false, false, false, true, false).await
+    fixture_model_with_tools(false, false, false, false, false, false, true, false, false).await
 }
 
 /// A model fixture that calls one configured destructive MCP tool once.
 pub async fn fixture_approval_model() -> Result<String> {
-    fixture_model_with_tools(false, false, false, false, false, false, false, true).await
+    fixture_model_with_tools(false, false, false, false, false, false, false, true, false).await
 }
 
-async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, computer: bool, skill: bool, task: bool, question: bool, approval: bool) -> Result<String> {
+async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, computer: bool, skill: bool, task: bool, question: bool, approval: bool, background_task: bool) -> Result<String> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}/v1", listener.local_addr()?);
     tokio::spawn(async move {
@@ -100,7 +101,7 @@ async fn fixture_model_with_tools(tool_loop: bool, domain: bool, browser: bool, 
                 let call_tool = (tool_loop || task || skill_requested) && has_devices_tool && !has_tool_result;
                 let tool_name = if task { "Task" } else if skill_requested { "Skill" } else if computer { "loop-computer-thread__loop_computer_capabilities" } else if browser { "loop-browser-owner__loop_browser_state" } else if domain { "loop-domain__loop_list_devices" } else { "loop-android__loop_android_devices" };
                 let final_text = if task { "LOOP 已连接" } else if skill_requested { "Skill tool 已加载 LOOP Android 内容" } else if computer { "LOOP 电脑任务状态已读取" } else if browser { "LOOP 浏览器状态已读取" } else if domain { "LOOP domain 执行器已执行" } else { "LOOP Android 工具已执行" };
-                let task_args = if std::env::var_os("LOOP_FIXTURE_TASK_BACKGROUND").is_some() {
+                let task_args = if background_task {
                     r#"{"description":"后台检查 LOOP 状态","prompt":"后台读取当前 LOOP 状态并保持运行","subagent_type":"general-purpose","run_in_background":true}"#
                 } else {
                     r#"{"description":"检查 LOOP 状态","prompt":"读取当前 LOOP 状态并返回一句简短结论","subagent_type":"general-purpose"}"#
