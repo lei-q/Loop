@@ -55,6 +55,23 @@ fn attachment_snapshot(messages: &[loop_core::chat::MessageView]) -> Value {
     Value::Array(rows)
 }
 
+fn memory_snapshot(store: &Store, thread_id: &str) -> Result<Value> {
+    let account = loop_core::chat::memory_account(store, thread_id)?;
+    let mut rows = Vec::new();
+    for scope in [loop_core::memory::Scope::User, loop_core::memory::Scope::Loop] {
+        for memory in loop_core::memory::list(store, scope, &["active"])? {
+            rows.push(json!({"scope":scope.as_str(),"id":memory.id,"text":memory.text,"kind":memory.kind,"accountId":memory.account_id}));
+        }
+    }
+    if let Some(account) = account {
+        for memory in loop_core::memory::account_rows(store, &account)? {
+            rows.push(json!({"scope":"account","id":memory.id,"text":memory.text,"kind":memory.kind,"accountId":account}));
+        }
+    }
+    rows.sort_by(|left, right| left.to_string().cmp(&right.to_string()));
+    Ok(Value::Array(rows))
+}
+
 #[allow(dead_code)] // P2 import path consumes this converter when bulk migration is enabled.
 fn export_thread_for_alma(title: &str, messages: &[loop_core::chat::MessageView]) -> Value {
     let mut parent: Option<String> = None;
@@ -94,22 +111,24 @@ pub fn history_migration_plan(store: &Store) -> Result<Vec<Value>> {
         let project = project_snapshot(store, &thread.id)?;
         let project_digest = history_digest(std::slice::from_ref(&project))?;
         let attachment_digest = history_digest(std::slice::from_ref(&attachment_snapshot(&messages)))?;
+        let memory_digest = history_digest(std::slice::from_ref(&memory_snapshot(store, &thread.id)?))?;
         let mapped: Option<(String, String)> = store.conn().query_row(
             "SELECT alma_id,scope FROM alma_thread WHERE thread_id=?", [&thread.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
-        let synced: Option<(i64, String, i64, Option<String>, String, String)> = store.conn().query_row(
-            "SELECT message_count,history_digest,synced_at,project_id,project_digest,attachment_digest FROM alma_history_sync WHERE thread_id=?", [&thread.id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+        let synced: Option<(i64, String, i64, Option<String>, String, String, String)> = store.conn().query_row(
+            "SELECT message_count,history_digest,synced_at,project_id,project_digest,attachment_digest,memory_digest FROM alma_history_sync WHERE thread_id=?", [&thread.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
         ).optional()?;
         Ok(json!({
             "threadId":thread.id,"title":thread.title,"messageCount":messages.len(),"attachmentCount":attachment_count,"attachmentsPending":attachment_count > 0,"historyDigest":digest,
             "project":project,"projectDigest":project_digest,
             "attachmentDigest":attachment_digest,
+            "memoryDigest":memory_digest,
             "almaId":mapped.as_ref().map(|v| &v.0),"scope":mapped.as_ref().map(|v| &v.1),
             "syncedMessageCount":synced.as_ref().map(|v| v.0),"syncedDigest":synced.as_ref().map(|v| &v.1),
             "syncedAt":synced.as_ref().map(|v| v.2),"syncedProjectId":synced.as_ref().and_then(|v| v.3.clone()),
-            "syncedProjectDigest":synced.as_ref().map(|v| &v.4),"syncedAttachmentDigest":synced.as_ref().map(|v| &v.5),"needsSync":synced.as_ref().is_none_or(|v| v.1 != digest || v.4 != project_digest || v.5 != attachment_digest)
+            "syncedProjectDigest":synced.as_ref().map(|v| &v.4),"syncedAttachmentDigest":synced.as_ref().map(|v| &v.5),"syncedMemoryDigest":synced.as_ref().map(|v| &v.6),"needsSync":synced.as_ref().is_none_or(|v| v.1 != digest || v.4 != project_digest || v.5 != attachment_digest || v.6 != memory_digest)
         }))
     }).collect::<Result<_>>()?;
     plan.sort_by(|left, right| {
@@ -170,12 +189,13 @@ impl Harness {
         let project_id = project["id"].as_str();
         let project_digest = history_digest(std::slice::from_ref(&project))?;
         let attachment_digest = history_digest(std::slice::from_ref(&attachment_snapshot(&loop_core::chat::messages(&engine.store, thread_id)?)))?;
+        let memory_digest = history_digest(std::slice::from_ref(&memory_snapshot(&engine.store, thread_id)?))?;
         let result = client.import_thread(&exported).await?;
         let snapshot = client.thread(&alma_id).await?;
         verify_imported_thread(&snapshot, &messages)?;
         engine.store.conn().execute(
-            "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at,project_id,project_digest,attachment_digest) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at,project_id=excluded.project_id,project_digest=excluded.project_digest,attachment_digest=excluded.attachment_digest",
-            params![thread_id, alma_id, messages.len() as i64, digest, now_ms(), project_id, project_digest, attachment_digest],
+            "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at,project_id,project_digest,attachment_digest,memory_digest) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at,project_id=excluded.project_id,project_digest=excluded.project_digest,attachment_digest=excluded.attachment_digest,memory_digest=excluded.memory_digest",
+            params![thread_id, alma_id, messages.len() as i64, digest, now_ms(), project_id, project_digest, attachment_digest, memory_digest],
         )?;
         Ok(result)
     }
@@ -847,6 +867,19 @@ mod history_export_tests {
         store.conn().execute("UPDATE chat_project SET description='背景二' WHERE id=?", [&project])?;
         let changed = super::history_migration_plan(&store)?.into_iter().find(|item| item["threadId"] == thread).unwrap();
         assert_eq!(changed["needsSync"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn memory_snapshot_changes_when_loop_memory_changes() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let thread = loop_core::chat::new_thread(&store, "记忆摘要", &[])?;
+        let first = super::memory_snapshot(&store, &thread)?;
+        loop_core::memory::add_new(&store, &loop_core::memory::NewMemory {
+            scope: loop_core::memory::Scope::User, subject: None, account_id: None, kind: "preference", source: "you", status: "active", text: "喜欢简洁回复", meta: serde_json::json!({}), valid_until: None,
+        }, "you", "test")?;
+        let second = super::memory_snapshot(&store, &thread)?;
+        assert_ne!(super::history_digest(std::slice::from_ref(&first))?, super::history_digest(std::slice::from_ref(&second))?);
         Ok(())
     }
 }
