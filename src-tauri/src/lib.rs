@@ -215,6 +215,11 @@ fn loop_alma_history_migration_plan(state: tauri::State<'_, AppState>) -> Result
 }
 
 #[tauri::command]
+fn loop_alma_history_migration_progress(state: tauri::State<'_, AppState>, batch_id: String) -> Result<Vec<serde_json::Value>, String> {
+    crate::alma::Harness::history_migration_progress(&state.engine, &batch_id).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 fn loop_alma_phone_receipts(state: tauri::State<'_, AppState>, thread_id: String) -> Result<Vec<serde_json::Value>, String> {
     crate::alma::phone_receipt::receipts(&state.engine.store, &thread_id).map_err(|e| format!("{e:#}"))
 }
@@ -592,6 +597,7 @@ pub fn run() {
             loop_alma_import_thread_history,
             loop_alma_import_thread_histories,
             loop_alma_history_migration_plan,
+            loop_alma_history_migration_progress,
             loop_alma_phone_receipts,
             ext_cmds::loop_permission_remove,
             ext_cmds::loop_audit_tail,

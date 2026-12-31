@@ -228,24 +228,46 @@ impl Harness {
 
     #[allow(dead_code)]
     pub async fn import_thread_histories(&self, engine: &Engine, thread_ids: &[String]) -> Result<Vec<Value>> {
+        let batch_id = new_id("alma-migration");
+        {
+            let conn = engine.store.conn();
+            for thread_id in thread_ids {
+                conn.execute("INSERT INTO alma_history_migration(batch_id,thread_id,status,updated_at) VALUES(?,?,?,?)", params![batch_id, thread_id, "pending", now_ms()])?;
+            }
+        }
         let plan = history_migration_plan(&engine.store)?;
         let mut results = Vec::with_capacity(thread_ids.len());
         for thread_id in thread_ids {
             let row = plan.iter().find(|item| item["threadId"].as_str() == Some(thread_id.as_str()));
             let Some(row) = row else {
+                engine.store.conn().execute("UPDATE alma_history_migration SET status='error',error=?,updated_at=? WHERE batch_id=? AND thread_id=?", params!["LOOP 线程不存在", now_ms(), batch_id, thread_id])?;
                 results.push(json!({"threadId":thread_id,"status":"error","error":"LOOP 线程不存在"}));
                 continue;
             };
             if row["needsSync"] == false {
+                engine.store.conn().execute("UPDATE alma_history_migration SET status='skipped',updated_at=? WHERE batch_id=? AND thread_id=?", params![now_ms(), batch_id, thread_id])?;
                 results.push(json!({"threadId":thread_id,"status":"skipped","reason":"历史已经同步"}));
                 continue;
             }
             match self.import_thread_history(engine, thread_id).await {
-                Ok(result) => results.push(json!({"threadId":thread_id,"status":"imported","result":result})),
-                Err(error) => results.push(json!({"threadId":thread_id,"status":"error","error":format!("{error:#}")})),
+                Ok(result) => {
+                    engine.store.conn().execute("UPDATE alma_history_migration SET status='imported',updated_at=? WHERE batch_id=? AND thread_id=?", params![now_ms(), batch_id, thread_id])?;
+                    results.push(json!({"threadId":thread_id,"status":"imported","result":result,"batchId":batch_id}));
+                }
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    engine.store.conn().execute("UPDATE alma_history_migration SET status='error',error=?,updated_at=? WHERE batch_id=? AND thread_id=?", params![message, now_ms(), batch_id, thread_id])?;
+                    results.push(json!({"threadId":thread_id,"status":"error","error":message,"batchId":batch_id}));
+                }
             }
         }
         Ok(results)
+    }
+
+    pub fn history_migration_progress(engine: &Engine, batch_id: &str) -> Result<Vec<Value>> {
+        let conn = engine.store.conn();
+        let mut stmt = conn.prepare("SELECT thread_id,status,error,updated_at FROM alma_history_migration WHERE batch_id=? ORDER BY updated_at,thread_id")?;
+        Ok(stmt.query_map([batch_id], |row| Ok(json!({"threadId":row.get::<_,String>(0)?,"status":row.get::<_,String>(1)?,"error":row.get::<_,Option<String>>(2)?,"updatedAt":row.get::<_,i64>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     async fn client(&self, engine: &Engine) -> Result<Client> {
@@ -880,6 +902,17 @@ mod history_export_tests {
         }, "you", "test")?;
         let second = super::memory_snapshot(&store, &thread)?;
         assert_ne!(super::history_digest(std::slice::from_ref(&first))?, super::history_digest(std::slice::from_ref(&second))?);
+        Ok(())
+    }
+
+    #[test]
+    fn migration_progress_rows_are_persisted_for_batch_recovery() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let thread = loop_core::chat::new_thread(&store, "迁移批次", &[])?;
+        let batch = "batch-test";
+        store.conn().execute("INSERT INTO alma_history_migration(batch_id,thread_id,status,updated_at) VALUES(?,?,?,?)", rusqlite::params![batch, thread, "pending", 1_i64])?;
+        let status: String = store.conn().query_row("SELECT status FROM alma_history_migration WHERE batch_id=? AND thread_id=?", rusqlite::params![batch, thread], |row| row.get(0))?;
+        assert_eq!(status, "pending");
         Ok(())
     }
 }
