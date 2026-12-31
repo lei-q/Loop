@@ -23,6 +23,10 @@ fn host_bridge_env(thread: &str) -> Vec<(String, String)> {
     env
 }
 
+fn history_digest(messages: &[Value]) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(messages)?)))
+}
+
 #[cfg(test)]
 mod host_env_tests {
     use super::host_bridge_env;
@@ -270,7 +274,7 @@ impl Harness {
         let (parts, context) = prompt(req, fresh)?;
         if fresh {
             let history = req["messages"].as_array().cloned().unwrap_or_default();
-            let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&history)?));
+            let digest = history_digest(&history)?;
             store.conn().execute(
                 "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at) VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at",
                 rusqlite::params![tid, thread, history.len() as i64, digest, now_ms()],
@@ -500,12 +504,14 @@ mod history_context_tests {
 mod history_sync_tests {
     #[test]
     fn history_digest_is_stable_for_the_same_message_snapshot() {
-        use sha2::{Digest, Sha256};
+        use crate::alma::history_digest;
         let messages = serde_json::json!([{ "id":"m1", "role":"user", "text":"hello", "at":1 }]);
-        let first = format!("{:x}", Sha256::digest(serde_json::to_vec(&messages).unwrap()));
-        let second = format!("{:x}", Sha256::digest(serde_json::to_vec(&messages).unwrap()));
+        let first = history_digest(messages.as_array().unwrap()).unwrap();
+        let second = history_digest(messages.as_array().unwrap()).unwrap();
         assert_eq!(first, second);
         assert_eq!(first.len(), 64);
+        let changed = serde_json::json!([{ "id":"m1", "role":"user", "text":"changed", "at":1 }]);
+        assert_ne!(first, history_digest(changed.as_array().unwrap()).unwrap());
     }
 }
 
