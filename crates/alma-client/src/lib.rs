@@ -222,6 +222,19 @@ impl Client {
         Ok(id.to_owned())
     }
 
+    pub async fn import_thread(&self, thread: &Value) -> Result<Value> {
+        ensure!(thread["id"].as_str().is_some_and(|id| !id.is_empty()), "Alma 导入线程缺少 ID");
+        ensure!(thread["messages"].as_array().is_some(), "Alma 导入线程缺少 messages");
+        let response = self.request(
+            Method::POST,
+            "data/import",
+            Some(&json!({"data":{"threads":[thread]}})),
+        ).await?;
+        let result = response.get("results").cloned().unwrap_or_default();
+        ensure!(result["threads"]["imported"].is_number() && result["threads"]["skipped"].is_number(), "Alma 导入线程回执格式无效: {response}");
+        Ok(result)
+    }
+
     pub async fn thread(&self, id: &str) -> Result<Value> {
         self.request(Method::GET, &thread_path(id)?, None).await
     }

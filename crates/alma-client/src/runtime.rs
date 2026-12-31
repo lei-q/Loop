@@ -598,6 +598,35 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_thread_import_preserves_ids_and_is_idempotent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
+        let client = server.client();
+        let thread = json!({
+            "id":"loop-import-thread",
+            "title":"LOOP imported history",
+            "messages":[
+                {"id":"loop-import-user","role":"user","parts":[{"type":"text","text":"历史第一条"}],"_dbId":"loop-import-user"},
+                {"id":"loop-import-assistant","role":"assistant","parts":[{"type":"text","text":"历史回复"}],"_dbId":"loop-import-assistant","_parentId":"loop-import-user"}
+            ]
+        });
+        let first = client.import_thread(&thread).await?;
+        ensure!(first["threads"]["imported"] == 1, "首次导入没有创建线程: {first}");
+        let second = client.import_thread(&thread).await?;
+        ensure!(second["threads"]["skipped"] == 1, "重复导入没有幂等跳过: {second}");
+        let snapshot = client.thread("loop-import-thread").await?;
+        ensure!(snapshot["id"] == "loop-import-thread", "导入线程 ID 变化: {snapshot}");
+        let messages = snapshot["messages"].as_array().context("导入线程缺少 messages")?;
+        ensure!(messages.iter().any(|message| message["message"]["id"] == "loop-import-user"), "用户消息 ID 未保留: {snapshot}");
+        ensure!(messages.iter().any(|message| message["message"]["id"] == "loop-import-assistant"), "助手消息 ID 未保留: {snapshot}");
+        client.delete_thread("loop-import-thread").await?;
+        server.shutdown().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
     async fn packaged_hooks_contract_is_available() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;

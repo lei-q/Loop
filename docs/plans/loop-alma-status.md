@@ -35,7 +35,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 
 ## 仍未完成
 
-- P2 线程历史/数据迁移已开始第一条切片。新建 Alma thread 的首轮上下文会注入稳定的 LOOP 历史 id、role、text、at 字段，并有单元回归。完整历史消息、项目、附件、记忆和业务记录的 Alma import/回读矩阵仍未完成。
+- P2 线程历史/数据迁移已开始第一条切片。新建 Alma thread 的首轮上下文会注入稳定的 LOOP 历史 id、role、text、at 字段，并以 alma_history_sync 记录 digest。alma-client 已通过 packaged data import roundtrip，验证正式 /api/data/import 能保留 thread/message ID，重复导入返回 skipped。完整历史消息、项目、附件、记忆和业务记录的 import/回读矩阵仍未完成。
 - P4 手机任务从旧 engine 切到 Alma 尚未完成。当前 Alma 可以选择 Android/domain MCP，LOOP engine_host、手机任务状态机和 SMA 仍是执行事实源。
 - Task 子 Agent stop/resume/restart recovery 尚未完成独立生命周期验收。当前停止继承父 Alma generation cancellation。
 - packaged Alma 到 loopd 到 Host 到 computer task 的完整多进程 computer_start fixture 仍需稳定化。Host、MCP 和 Codex 各层已有独立强证据。
