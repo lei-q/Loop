@@ -32,6 +32,24 @@ fn history_changed(messages: &[Value], synced_digest: Option<&str>) -> Result<bo
     Ok(history_digest(messages)? != synced)
 }
 
+#[allow(dead_code)] // P2 import path consumes this converter when bulk migration is enabled.
+fn export_thread_for_alma(title: &str, messages: &[loop_core::chat::MessageView]) -> Value {
+    let mut parent: Option<String> = None;
+    let exported: Vec<Value> = messages.iter().map(|message| {
+        let id = message.id.clone();
+        let mut row = json!({
+            "id": id,
+            "role": if message.role == "loop" { "assistant" } else { message.role.as_str() },
+            "parts": [{"type":"text","text":message.text}],
+            "_dbId": message.id,
+        });
+        if let Some(parent_id) = &parent { row["_parentId"] = json!(parent_id); }
+        parent = Some(id);
+        row
+    }).collect();
+    json!({"id": title, "title": title, "messages": exported})
+}
+
 #[cfg(test)]
 mod host_env_tests {
     use super::host_bridge_env;
@@ -527,6 +545,27 @@ mod history_sync_tests {
         assert!(history_changed(messages.as_array().unwrap(), None).unwrap());
         assert!(!history_changed(messages.as_array().unwrap(), Some(&first)).unwrap());
         assert!(history_changed(changed.as_array().unwrap(), Some(&first)).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod history_export_tests {
+    use super::export_thread_for_alma;
+    use loop_core::chat::MessageView;
+
+    #[test]
+    fn exports_loop_messages_with_parent_chain_and_without_ui_only_fields() {
+        let messages = vec![
+            MessageView { id:"m1".into(), role:"user".into(), text:"hello".into(), action:serde_json::Value::Null, meta:serde_json::Value::Null, changes:serde_json::Value::Null, steps:serde_json::Value::Null, thinking:serde_json::Value::Null, widget:Some("ui".into()), tools:serde_json::Value::Null, at:1 },
+            MessageView { id:"m2".into(), role:"loop".into(), text:"world".into(), action:serde_json::json!({"kind":"do"}), meta:serde_json::Value::Null, changes:serde_json::Value::Null, steps:serde_json::Value::Null, thinking:serde_json::Value::Null, widget:None, tools:serde_json::Value::Null, at:2 },
+        ];
+        let exported = export_thread_for_alma("loop-thread", &messages);
+        assert_eq!(exported["id"], "loop-thread");
+        assert_eq!(exported["messages"][0]["role"], "user");
+        assert_eq!(exported["messages"][1]["role"], "assistant");
+        assert_eq!(exported["messages"][1]["_parentId"], "m1");
+        assert!(exported["messages"][0]["action"].is_null());
+        assert!(exported["messages"][0]["widget"].is_null());
     }
 }
 
