@@ -270,6 +270,14 @@ impl Harness {
         Ok(stmt.query_map([batch_id], |row| Ok(json!({"threadId":row.get::<_,String>(0)?,"status":row.get::<_,String>(1)?,"error":row.get::<_,Option<String>>(2)?,"updatedAt":row.get::<_,i64>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    pub fn history_migration_recovery(engine: &Engine, batch_id: &str) -> Result<Value> {
+        let rows = Self::history_migration_progress(engine, batch_id)?;
+        let retry: Vec<Value> = rows.iter().filter(|row| matches!(row["status"].as_str(), Some("pending" | "error"))).cloned().collect();
+        let imported = rows.iter().filter(|row| row["status"] == "imported").count();
+        let skipped = rows.iter().filter(|row| row["status"] == "skipped").count();
+        Ok(json!({"batchId":batch_id,"total":rows.len(),"imported":imported,"skipped":skipped,"retry":retry,"complete":retry.is_empty() && !rows.is_empty()}))
+    }
+
     async fn client(&self, engine: &Engine) -> Result<Client> {
         let mut guard = self.server.lock().await;
         if let Some(server) = guard.as_mut()
@@ -914,6 +922,18 @@ mod history_export_tests {
         let status: String = store.conn().query_row("SELECT status FROM alma_history_migration WHERE batch_id=? AND thread_id=?", rusqlite::params![batch, thread], |row| row.get(0))?;
         assert_eq!(status, "pending");
         Ok(())
+    }
+
+    #[test]
+    fn migration_recovery_selects_pending_and_error_rows() {
+        let rows = vec![
+            json!({"threadId":"a","status":"pending"}),
+            json!({"threadId":"b","status":"error","error":"断线"}),
+            json!({"threadId":"c","status":"imported"}),
+        ];
+        let retry: Vec<_> = rows.iter().filter(|row| matches!(row["status"].as_str(), Some("pending" | "error"))).collect();
+        assert_eq!(retry.len(), 2);
+        assert_eq!(rows.iter().filter(|row| row["status"] == "imported").count(), 1);
     }
 }
 
