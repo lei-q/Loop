@@ -262,6 +262,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_bundle_server_files_fail_with_build_instruction() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = dir.path().join("profile");
+        let error = match Server::launch(dir.path(), &profile, locked_version()).await {
+            Ok(_) => panic!("缺少 bundle 文件时不应启动"),
+            Err(error) => error,
+        };
+        let text = error.to_string();
+        assert!(text.contains("Alma bundle 缺少 Go server") || text.contains("缺少 Alma 服务包"));
+        assert!(text.contains("build-alma-bundle.mjs") || text.contains("缺少 Alma 服务包"));
+        Ok(())
+    }
+
+    #[tokio::test]
     #[ignore = "requires a packaged Alma Server and loopback"]
     async fn packaged_server() -> Result<()> {
         let dir = tempfile::tempdir()?;
