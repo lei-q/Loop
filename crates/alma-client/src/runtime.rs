@@ -51,6 +51,8 @@ impl Server {
         let runtime = bundle.join("runtime");
         let node = runtime.join(format!("node{}", env::consts::EXE_SUFFIX));
         let entry = bundle.join("lib/server.mjs");
+        ensure!(go.is_file(), "Alma bundle 缺少 Go server: {}。请先运行 node scripts/build-alma-bundle.mjs", go.display());
+        ensure!(entry.is_file(), "Alma bundle 缺少 Node server: {}。请先运行 node scripts/build-alma-bundle.mjs", entry.display());
         let mut header = Vec::new();
         File::open(&entry)?.take(512).read_to_end(&mut header)?;
         let stamp = format!("// alma-version: {version}");
@@ -297,7 +299,7 @@ mod tests {
         let mut chunks = Vec::new();
         let answer = timeout(
             Duration::from_secs(25),
-            client.generate(ask("test-1"), CancellationToken::new(), |text, reset| {
+            client.generate(ask("test-1"), CancellationToken::new(), |text, _reasoning, reset| {
                 if reset {
                     chunks.clear();
                 }
@@ -311,7 +313,7 @@ mod tests {
         let stop = CancellationToken::new();
         let stopped = timeout(
             Duration::from_secs(25),
-            client.generate(ask("test-2"), stop.clone(), |_, _| stop.cancel()),
+            client.generate(ask("test-2"), stop.clone(), |_, _, _| stop.cancel()),
         )
         .await?;
         assert_eq!(stopped.unwrap_err().to_string(), "已停止");
@@ -363,7 +365,7 @@ mod tests {
                 context: "",
             };
             client_for_turn
-                .generate(turn, stop_for_turn, |_, _| {})
+                .generate(turn, stop_for_turn, |_, _, _| {})
                 .await
         });
         let mut request_id = None;
@@ -449,7 +451,7 @@ mod tests {
                 reasoning: None,
                 context: "",
             };
-            client_for_turn.generate(turn, CancellationToken::new(), |_, _| {}).await
+            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}).await
         });
         let mut request_id = None;
         for _ in 0..120 {
@@ -510,7 +512,7 @@ mod tests {
                 reasoning: None,
                 context: "",
             };
-            client_for_turn.generate(turn, CancellationToken::new(), |_, _| {}).await
+            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}).await
         });
         let reply = timeout(Duration::from_secs(120), task).await??;
         let reply = reply?;
@@ -581,7 +583,7 @@ mod tests {
                 reasoning: None,
                 context: "",
             };
-            client_for_turn.generate(turn, CancellationToken::new(), |_, _| {}).await
+            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}).await
         });
         let reply = timeout(Duration::from_secs(120), task).await??;
         let reply = reply?;

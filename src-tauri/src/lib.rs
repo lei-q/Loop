@@ -56,6 +56,7 @@ mod wake_run;
 mod window_frame;
 
 use anyhow::Context;
+use rusqlite::OptionalExtension;
 use commands::AppState;
 use loop_core::Store;
 use loop_device::{adb, scrcpy::SessionManager, ws};
@@ -132,8 +133,13 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             )?;
             anyhow::ensure!(!active, "当前话题已有这部手机的活跃任务，请先等待或停止原任务");
             let id = loop_core::phone_task::create_from_chat(&state.store, thread, None, phone, goal, Some(package), "", false)?;
+            let runtime = if state.engine.settings().extra.get("phoneAgentRuntime").and_then(serde_json::Value::as_str) == Some("alma-mcp") { "alma-mcp" } else { "legacy-engine" };
+            state.store.conn().execute(
+                "INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
+                rusqlite::params![id, runtime, loop_core::runlog::now_ms()],
+            )?;
             crate::phone_task_cmds::drive(state.engine.bus.clone(), state.engine.clone(), id.clone());
-            Ok(serde_json::json!({"ok":true,"errandId":id,"status":"queued","threadId":thread,"note":"已登记 LOOP 手机任务，后续执行和核验由 LOOP Host 管理"}))
+            Ok(serde_json::json!({"ok":true,"errandId":id,"status":"queued","runtime":runtime,"threadId":thread,"note":"已登记 LOOP 手机任务，后续执行和核验由 LOOP Host 管理"}))
         }
         "phone_task_status" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
@@ -142,7 +148,8 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
             let receipts = crate::alma::phone_receipt::receipts(&state.store, thread)?;
             let receipts: Vec<_> = receipts.into_iter().filter(|receipt| receipt["phoneTaskId"] == id).collect();
-            Ok(serde_json::json!({"errandId":id,"status":task.status,"phoneId":task.phone_id,"package":task.app,"goal":task.goal,"steps":task.steps,"question":task.question,"result":task.result,"error":task.error,"receipts":receipts}))
+            let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
+            Ok(serde_json::json!({"errandId":id,"runtime":runtime,"status":task.status,"phoneId":task.phone_id,"package":task.app,"goal":task.goal,"steps":task.steps,"question":task.question,"result":task.result,"error":task.error,"receipts":receipts}))
         }
         "phone_task_answer" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;

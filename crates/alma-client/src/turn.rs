@@ -21,6 +21,8 @@ pub struct Turn<'a> {
 #[derive(Debug)]
 pub struct Reply {
     pub text: String,
+    pub reasoning: String,
+    pub parts: Vec<Value>,
     pub message_id: String,
     pub usage: Value,
 }
@@ -33,6 +35,14 @@ fn text_of(parts: &[Value]) -> String {
         .collect()
 }
 
+fn reasoning_of(parts: &[Value]) -> String {
+    parts
+        .iter()
+        .filter(|part| part["type"] == "reasoning")
+        .filter_map(|part| part["text"].as_str())
+        .collect()
+}
+
 #[derive(Default)]
 struct Stream {
     id: String,
@@ -40,6 +50,7 @@ struct Stream {
     seq: u64,
     parts: Vec<Value>,
     shown: String,
+    shown_reasoning: String,
 }
 
 impl Stream {
@@ -115,16 +126,18 @@ impl Stream {
         true
     }
 
-    fn render(&mut self, text: String, emit: &mut impl FnMut(&str, bool)) {
-        if self.shown == text {
+    fn render(&mut self, parts: &[Value], emit: &mut impl FnMut(&str, &str, bool)) {
+        let text = text_of(parts);
+        let reasoning = reasoning_of(parts);
+        if self.shown == text && self.shown_reasoning == reasoning {
             return;
         }
-        if let Some(suffix) = text.strip_prefix(&self.shown) {
-            emit(suffix, false);
-        } else {
-            emit(&text, true);
-        }
+        let reset = !text.starts_with(&self.shown) || !reasoning.starts_with(&self.shown_reasoning);
+        let text_delta = if reset { &text } else { text.strip_prefix(&self.shown).unwrap_or(&text) };
+        let reasoning_delta = if reset { &reasoning } else { reasoning.strip_prefix(&self.shown_reasoning).unwrap_or(&reasoning) };
+        emit(text_delta, reasoning_delta, reset);
         self.shown = text;
+        self.shown_reasoning = reasoning;
     }
 }
 
@@ -138,8 +151,11 @@ fn reply_for(thread: &Value, request: &str) -> Option<Reply> {
         .take_while(|m| m["message"]["role"] != "user")
         .filter(|m| m["message"]["role"] == "assistant")
         .last()?;
+    let parts = msg["message"]["parts"].as_array()?.to_vec();
     Some(Reply {
-        text: text_of(msg["message"]["parts"].as_array()?),
+        text: text_of(&parts),
+        reasoning: reasoning_of(&parts),
+        parts,
         message_id: msg["id"].as_str()?.to_owned(),
         usage: msg["metadata"]["usage"].clone(),
     })
@@ -150,7 +166,7 @@ impl Client {
         &self,
         turn: Turn<'_>,
         stop: CancellationToken,
-        mut emit: impl FnMut(&str, bool),
+        mut emit: impl FnMut(&str, &str, bool),
     ) -> Result<Reply> {
         let tid = turn.thread_id;
         ensure!(
@@ -204,7 +220,7 @@ impl Client {
                         ensure!(status["state"] == "done", "Alma 回复中断，请核对话题记录");
                         let reply = reply_for(&snapshot, turn.request_id)
                             .context("Alma 请求状态未明，请核对话题记录")?;
-                        stream.render(reply.text.clone(), &mut emit);
+                        stream.render(&reply.parts, &mut emit);
                         return Ok(reply);
                     }
                     accepted = snapshot["messages"].as_array().is_some_and(|rows| {
@@ -240,7 +256,7 @@ impl Client {
                     let mut reply =
                         reply_for(&snapshot, turn.request_id).context("Alma 未保存本轮回复")?;
                     reply.usage = data["usage"].clone();
-                    stream.render(reply.text.clone(), &mut emit);
+                    stream.render(&reply.parts, &mut emit);
                     return Ok(reply);
                 }
                 "message_added" | "message_updated"
@@ -266,7 +282,43 @@ impl Client {
                 }
                 _ => continue,
             }
-            stream.render(text_of(&stream.parts), &mut emit);
+            let parts = stream.parts.clone();
+            stream.render(&parts, &mut emit);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separates_reasoning_and_text_parts() {
+        let parts = vec![
+            json!({"type":"reasoning","text":"先分析"}),
+            json!({"type":"text","text":"最终答案"}),
+        ];
+        assert_eq!(text_of(&parts), "最终答案");
+        assert_eq!(reasoning_of(&parts), "先分析");
+    }
+
+    #[test]
+    fn stream_render_emits_reasoning_without_mixing_into_body() {
+        let mut stream = Stream {
+            parts: vec![
+                json!({"type":"reasoning","text":"思考"}),
+                json!({"type":"text","text":"正文"}),
+            ],
+            ..Default::default()
+        };
+        let mut body = String::new();
+        let mut thinking = String::new();
+        let parts = stream.parts.clone();
+        stream.render(&parts, &mut |text, reasoning, _reset| {
+            body.push_str(text);
+            thinking.push_str(reasoning);
+        });
+        assert_eq!(body, "正文");
+        assert_eq!(thinking, "思考");
     }
 }

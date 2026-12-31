@@ -47,6 +47,8 @@ agent/dist/
 
 # compiled model process (built by scripts/build-agent.sh)
 src-tauri/binaries/
+src-tauri/resources/alma-server/*
+!src-tauri/resources/alma-server/.gitkeep
 soak/
 soak.db*
 dist-local/

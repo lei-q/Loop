@@ -524,9 +524,10 @@ impl Harness {
             servers: mcp_servers,
             user_tools: selected_tools,
         };
-        let run = client.generate(turn, stop.clone(), |text, reset| {
+        let run = client.generate(turn, stop.clone(), |text, reasoning, reset| {
             if let Some(key) = key {
                 let mut delta = json!({"key":key,"delta":text,"reset":reset});
+                if !reasoning.is_empty() { delta["thinking"] = json!(reasoning); }
                 engine.chats.apply(&mut delta);
                 engine.bus.emit("chat-delta", delta);
             }
