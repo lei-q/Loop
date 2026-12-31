@@ -4,9 +4,9 @@ use loop_core::android_bridge::request;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-fn persist_read_only_receipt(tool: &str, result: &Value) {
+fn persist_android_receipt(tool: &str, result: &Value) {
     let Some(operation) = tool.strip_prefix("loop_android_") else { return; };
-    if !matches!(operation, "devices" | "observe" | "locate" | "wait" | "diagnose") {
+    if !matches!(operation, "devices" | "observe" | "locate" | "wait" | "diagnose" | "scroll" | "navigate") {
         return;
     }
     let (Some(path), Ok(thread_id)) = (
@@ -39,7 +39,7 @@ fn tools() -> Vec<Value> {
             required.extend(["phoneId", "package"]);
         }
         result.push(json!({"name":format!("loop_android_{name}"),"description":description,
-            "annotations":{"readOnlyHint":!matches!(name,"scroll"|"navigate"),"destructiveHint":false},
+            "annotations":{"readOnlyHint":!matches!(name,"scroll"|"navigate"),"destructiveHint":matches!(name,"scroll"|"navigate")},
             "inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required}}));
     };
     add(
@@ -148,7 +148,7 @@ async fn reply(r: Value) -> Option<Value> {
                         .unwrap_or_else(|| json!({})),
                 )?;
                 let value = request(args).await?;
-                persist_read_only_receipt(params["name"].as_str().unwrap_or_default(), &value);
+                persist_android_receipt(params["name"].as_str().unwrap_or_default(), &value);
                 Ok(value)
             }
             .await;
@@ -227,5 +227,11 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(denied["result"]["isError"], true);
+        let list = tools();
+        let scroll = list.iter().find(|tool| tool["name"] == "loop_android_scroll").unwrap();
+        assert_eq!(scroll["annotations"]["readOnlyHint"], false);
+        assert_eq!(scroll["annotations"]["destructiveHint"], true);
+        let navigate = list.iter().find(|tool| tool["name"] == "loop_android_navigate").unwrap();
+        assert_eq!(navigate["annotations"]["destructiveHint"], true);
     }
 }
