@@ -62,6 +62,10 @@ pub fn history_migration_plan(store: &Store) -> Result<Vec<Value>> {
     let threads = loop_core::chat::threads(store)?;
     let mut plan: Vec<Value> = threads.into_iter().map(|thread| {
         let messages = loop_core::chat::messages(store, &thread.id)?;
+        let attachment_count: usize = messages.iter().map(|message| {
+            message.meta["files"].as_array().map_or(0, Vec::len)
+                + message.meta["localFiles"].as_array().map_or(0, Vec::len)
+        }).sum();
         let snapshot: Vec<Value> = messages.iter().map(|message| json!({"id":message.id,"role":message.role,"text":message.text,"at":message.at})).collect();
         let digest = history_digest(&snapshot)?;
         let mapped: Option<(String, String)> = store.conn().query_row(
@@ -73,7 +77,7 @@ pub fn history_migration_plan(store: &Store) -> Result<Vec<Value>> {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()?;
         Ok(json!({
-            "threadId":thread.id,"title":thread.title,"messageCount":messages.len(),"historyDigest":digest,
+            "threadId":thread.id,"title":thread.title,"messageCount":messages.len(),"attachmentCount":attachment_count,"attachmentsPending":attachment_count > 0,"historyDigest":digest,
             "almaId":mapped.as_ref().map(|v| &v.0),"scope":mapped.as_ref().map(|v| &v.1),
             "syncedMessageCount":synced.as_ref().map(|v| v.0),"syncedDigest":synced.as_ref().map(|v| &v.1),
             "syncedAt":synced.as_ref().map(|v| v.2),"needsSync":synced.as_ref().is_none_or(|v| v.1 != digest)
@@ -702,6 +706,18 @@ mod history_export_tests {
         ];
         assert!(statuses[0]["almaId"].is_null());
         assert_eq!(statuses[1]["needsSync"], false);
+    }
+
+    #[test]
+    fn migration_plan_marks_attachments_without_forwarding_local_paths() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        let thread = loop_core::chat::new_thread(&store, "附件", &[])?;
+        loop_core::chat::add_message(&store, &thread, "user", "有图", &serde_json::json!({"meta":{"files":["a.png"]},"localFiles":["/private/a.png"]}))?;
+        let plan = super::history_migration_plan(&store)?;
+        let row = plan.iter().find(|row| row["threadId"] == thread).unwrap();
+        assert_eq!(row["attachmentCount"], 1);
+        assert_eq!(row["attachmentsPending"], true);
+        Ok(())
     }
 }
 
