@@ -51,6 +51,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - 所有 phone_task executor 入口都会补写 runtime 归属，包含旧卡片启动和 Alma Host 注册，避免历史任务状态回读缺少 runtime。
 - `alma-mcp` 任务启动时会在 LOOP history 记录 `runtime=alma-mcp`、`executor=loop-engine-host`，显式保留 Alma planning 与 LOOP 实际动作 executor 的边界。
 - `alma-mcp` Host 注册不会自动启动 legacy phone executor，避免 Alma MCP 与旧执行器双重占用同一手机。
+- LOOP UI 任务卡启动入口也遵循同一规则：`alma-mcp` 只登记任务，`legacy-engine` 才自动启动旧 drive。
 - `alma-mcp` 新增 `loop_phone_task_finish` 证据门禁，只有同话题任务存在绑定 phone receipt 时才能写入 done/failed 终态。
 - `alma-mcp` 新增 `loop_phone_task_action`，仅允许 scroll/navigate 受限动作，经 LOOP Host 校验 task、设备和应用后调用 Android bridge，并写入绑定 receipt。
 - 已补 Host 回归：legacy runtime 和设备不匹配时均拒绝受限动作。

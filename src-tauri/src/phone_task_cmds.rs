@@ -50,7 +50,14 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
     )
     .map_err(e)?;
     loop_core::chat::action_set(s, &message_id, "errandId", json!(id)).map_err(e)?;
-    drive(engine.bus.clone(), engine, id.clone());
+    let runtime = if engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str) == Some("alma-mcp") { "alma-mcp" } else { "legacy-engine" };
+    s.conn().execute(
+        "INSERT OR IGNORE INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
+        rusqlite::params![id, runtime, loop_core::runlog::now_ms()],
+    ).map_err(|err| err.to_string())?;
+    if runtime == "legacy-engine" {
+        drive(engine.bus.clone(), engine, id.clone());
+    }
     Ok(id)
 }
 
