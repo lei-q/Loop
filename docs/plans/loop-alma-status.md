@@ -61,7 +61,7 @@ release workflow 在 native runner 执行全部 packaged_ Alma contract tests，
 - Alma Task 子 Agent 已增加 thread-bound status/resume/stop Host 工具，底层复用 Alma v0.4.3172 的 `/api/agents/tasks/:taskId`、`/resume` 和 `/api/subagents/:taskId/stop`。上游契约中 running resume 返回 409，缺少 parent context 也返回 409，LOOP 不自行伪造恢复上下文。独立 packaged stop/resume/restart 生命周期回归仍待补齐。
 - LOOP MCP recovery 工具已补 taskId 参数契约测试，缺少 taskId 会在 Host 调用前拒绝。
 - packaged Alma route contract 已验证 status/resume/stop 三个 Task recovery endpoint。
-- packaged Alma contract matrix 当前为 9/9，包含 Task recovery route contract。完整 background Task stop/resume/restart lifecycle 仍未完成。
+- packaged Alma contract matrix 当前为 10/10，包含 foreground Task、background Task stop/status 和 Task recovery route contract。人工中断后 resume lifecycle 仍待覆盖。
 - packaged background Task fixture 已能真实创建 taskId、回读 status，并验证 stop 在任务已自然结束时返回上游定义的 `is not running` 409。完整人工中断后 resume lifecycle 仍待覆盖。
 - Task fixture 已改为显式 background 参数，不再使用进程级环境变量，避免 foreground/background packaged tests 互相污染。
 - Host recovery 会先回读 Task detail 并校验 parentThreadId，跨话题 Task 不允许 status/resume/stop。
