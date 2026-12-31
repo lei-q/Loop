@@ -27,6 +27,11 @@ fn history_digest(messages: &[Value]) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(messages)?)))
 }
 
+fn history_changed(messages: &[Value], synced_digest: Option<&str>) -> Result<bool> {
+    let Some(synced) = synced_digest else { return Ok(true); };
+    Ok(history_digest(messages)? != synced)
+}
+
 #[cfg(test)]
 mod host_env_tests {
     use super::host_bridge_env;
@@ -275,10 +280,16 @@ impl Harness {
         if fresh {
             let history = req["messages"].as_array().cloned().unwrap_or_default();
             let digest = history_digest(&history)?;
-            store.conn().execute(
-                "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at) VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at",
-                rusqlite::params![tid, thread, history.len() as i64, digest, now_ms()],
-            )?;
+            let previous: Option<String> = store.conn().query_row(
+                "SELECT history_digest FROM alma_history_sync WHERE thread_id=?",
+                [tid], |row| row.get(0)
+            ).optional()?;
+            if history_changed(&history, previous.as_deref())? {
+                store.conn().execute(
+                    "INSERT INTO alma_history_sync(thread_id,alma_id,message_count,history_digest,synced_at) VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET alma_id=excluded.alma_id,message_count=excluded.message_count,history_digest=excluded.history_digest,synced_at=excluded.synced_at",
+                    rusqlite::params![tid, thread, history.len() as i64, digest, now_ms()],
+                )?;
+            }
         }
         let mut modes = engine.chats.watch(tid);
         ensure!(!modes.borrow().stopped, "已停止");
@@ -502,6 +513,7 @@ mod history_context_tests {
 
 #[cfg(test)]
 mod history_sync_tests {
+    use crate::alma::history_changed;
     #[test]
     fn history_digest_is_stable_for_the_same_message_snapshot() {
         use crate::alma::history_digest;
@@ -512,6 +524,9 @@ mod history_sync_tests {
         assert_eq!(first.len(), 64);
         let changed = serde_json::json!([{ "id":"m1", "role":"user", "text":"changed", "at":1 }]);
         assert_ne!(first, history_digest(changed.as_array().unwrap()).unwrap());
+        assert!(history_changed(messages.as_array().unwrap(), None).unwrap());
+        assert!(!history_changed(messages.as_array().unwrap(), Some(&first)).unwrap());
+        assert!(history_changed(changed.as_array().unwrap(), Some(&first)).unwrap());
     }
 }
 
