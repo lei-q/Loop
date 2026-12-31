@@ -130,6 +130,15 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             crate::phone_task_cmds::drive(state.engine.bus.clone(), state.engine.clone(), id.clone());
             Ok(serde_json::json!({"ok":true,"errandId":id,"status":"queued","threadId":thread,"note":"已登记 LOOP 手机任务，后续执行和核验由 LOOP Host 管理"}))
         }
+        "phone_task_status" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            let id = args["errandId"].as_str().context("errandId 缺失")?;
+            let task = loop_core::phone_task::get(&state.store, id)?;
+            anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            let receipts = crate::alma::phone_receipt::receipts(&state.store, thread)?;
+            let receipts: Vec<_> = receipts.into_iter().filter(|receipt| receipt["phoneTaskId"] == id).collect();
+            Ok(serde_json::json!({"errandId":id,"status":task.status,"phoneId":task.phone_id,"package":task.app,"goal":task.goal,"steps":task.steps,"question":task.question,"result":task.result,"error":task.error,"receipts":receipts}))
+        }
         "browser_control" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let work_id = args["workId"].as_str().context("workId 缺失")?;
