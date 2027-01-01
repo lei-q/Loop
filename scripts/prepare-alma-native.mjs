@@ -52,7 +52,10 @@ writeFileSync(join(staging, 'package.json'), JSON.stringify(packageJson, null, 2
 for (const file of ['pnpm-lock.yaml', '.npmrc']) {
   if (existsSync(join(almaRoot, file))) cpSync(join(almaRoot, file), join(staging, file));
 }
-execFileSync('pnpm', ['install', '--frozen-lockfile', '--prod'], {
+// Windows exposes pnpm through the generated .cmd shim. Node's spawn APIs do
+// not resolve that shim when it is invoked by its bare command name.
+const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+execFileSync(pnpm, ['install', '--frozen-lockfile', '--prod'], {
   cwd: staging,
   env: {
     ...process.env,
@@ -66,6 +69,9 @@ execFileSync('pnpm', ['install', '--frozen-lockfile', '--prod'], {
 });
 const modules = join(staging, 'node_modules');
 if (!existsSync(modules)) throw new Error(`目标 Alma native modules 未生成: ${modules}`);
-cpSync(modules, out, { recursive: true });
+// Keep symlinks verbatim: the default cpSync resolves relative links (pnpm's
+// node_modules/.bin entries) to absolute paths inside this staging directory,
+// which is deleted on the next line and would leave the copied modules broken.
+cpSync(modules, out, { recursive: true, verbatimSymlinks: true });
 rmSync(staging, { recursive: true, force: true });
 console.log(JSON.stringify({ ok: true, target, out }));
