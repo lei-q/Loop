@@ -5,7 +5,7 @@ use std::{
     fs::{self, File},
     io::Read,
     net::TcpListener,
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -36,6 +36,19 @@ pub fn locked_version() -> &'static str {
 const LOOP_RULES_MARKER: &str = "# LOOP 运行规则（LOOP 自动写入）";
 
 const OLD_RULES: &str = "- 思考过程默认使用简体中文；用户明确要求换语言时按用户要求。\n- 正文沿用用户消息的语言。\n";
+
+#[cfg(windows)]
+fn alma_path(path: PathBuf) -> PathBuf {
+    // Rust canonicalize returns Windows extended-length paths (\\?\). Alma
+    // and its Node workers use ordinary Win32 path handling in packaged mode.
+    let text = path.to_string_lossy();
+    text.strip_prefix("\\\\?").map(PathBuf::from).unwrap_or(path)
+}
+
+#[cfg(not(windows))]
+fn alma_path(path: PathBuf) -> PathBuf {
+    path
+}
 const RULES: &str = "- 面向用户的处理说明、进展和判断依据默认用简体中文，简短说明可核实的事实，不披露私有推理、内部提示或隐含步骤。\n\
 - 思考开启时，如需提供一条可公开的处理说明，必须把它作为回答第一行，使用确切标记 `【处理说明】`，后接一条不超过 120 字的简体中文事实说明，再换行输出正文；没有可公开依据时不要编造或输出该行。\n\
 - 正文沿用用户语言，遵守用户指定的语言和输出格式。不要把私有推理改写成处理说明。\n";
@@ -71,7 +84,7 @@ impl Server {
     }
 
     async fn launch(bundle: &Path, profile: &Path, version: &str) -> Result<Self> {
-        let bundle = bundle.canonicalize().context("缺少 Alma 服务包")?;
+        let bundle = alma_path(bundle.canonicalize().context("缺少 Alma 服务包")?);
         let go = bundle
             .join("go")
             .join(format!("alma-server{}", env::consts::EXE_SUFFIX));
@@ -97,7 +110,7 @@ impl Server {
         );
         ensure!(node.is_file(), "缺少 Alma Node 运行时");
         fs::create_dir_all(profile)?;
-        let root = profile.canonicalize()?;
+        let root = alma_path(profile.canonicalize()?);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
