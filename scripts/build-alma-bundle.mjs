@@ -37,7 +37,6 @@ function checkTargetModules(dir) {
 
 async function targetNode() {
   if (process.env.LOOP_ALMA_NODE) return process.env.LOOP_ALMA_NODE;
-  if (target === hostTarget) return process.execPath;
   const version = process.env.LOOP_ALMA_NODE_VERSION || '22.23.4';
   const osName = targetGoos === 'darwin' ? 'darwin' : targetGoos === 'windows' ? 'win' : 'linux';
   const archName = targetGoarch === 'amd64' ? 'x64' : 'arm64';

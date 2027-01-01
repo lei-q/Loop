@@ -296,13 +296,20 @@ async fn host_bridge_call(
             let account = args["accountId"].as_str();
             if op == "phone_task_target" {
                 // 旧 loop_run 直接调用引擎，先在宿主只读核对账号和真实设备，不登记第二条任务。
-                anyhow::ensure!(runtime == "legacy-engine", "请使用 loop_phone_task 登记手机任务");
+                anyhow::ensure!(
+                    runtime == "legacy-engine",
+                    "请使用 loop_phone_task 登记手机任务"
+                );
                 let device = loop_core::view::phones(&state.store)?
                     .into_iter()
                     .find(|item| item.id == phone)
                     .context("手机不属于 LOOP，请使用绑定的手机 ID")?;
                 let account = loop_core::phone_task::chat_target(
-                    &state.store.conn(), thread, account, phone, Some(package),
+                    &state.store.conn(),
+                    thread,
+                    account,
+                    phone,
+                    Some(package),
                 )?;
                 return Ok(serde_json::json!({"accountId":account, "serial":device.serial}));
             }

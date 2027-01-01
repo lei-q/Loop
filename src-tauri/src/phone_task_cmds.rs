@@ -877,10 +877,9 @@ mod alma_phone_cancellation_tests {
             "",
             false,
         )?;
-        store.conn().execute(
-            "UPDATE errand SET status='running' WHERE id=?1",
-            [&id],
-        )?;
+        store
+            .conn()
+            .execute("UPDATE errand SET status='running' WHERE id=?1", [&id])?;
         assert!(alma_turn_left_task_active("running", false));
         assert!(fail_unfinished_alma_task(
             &store,

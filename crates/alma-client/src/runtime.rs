@@ -35,14 +35,17 @@ pub fn locked_version() -> &'static str {
 
 const LOOP_RULES_MARKER: &str = "# LOOP 运行规则（LOOP 自动写入）";
 
-const OLD_RULES: &str = "- 思考过程默认使用简体中文；用户明确要求换语言时按用户要求。\n- 正文沿用用户消息的语言。\n";
+const OLD_RULES: &str =
+    "- 思考过程默认使用简体中文；用户明确要求换语言时按用户要求。\n- 正文沿用用户消息的语言。\n";
 
 #[cfg(windows)]
 fn alma_path(path: PathBuf) -> PathBuf {
     // Rust canonicalize returns Windows extended-length paths (\\?\). Alma
     // and its Node workers use ordinary Win32 path handling in packaged mode.
     let text = path.to_string_lossy();
-    text.strip_prefix("\\\\?\\").map(PathBuf::from).unwrap_or(path)
+    text.strip_prefix("\\\\?\\")
+        .map(PathBuf::from)
+        .unwrap_or(path)
 }
 
 #[cfg(not(windows))]
@@ -384,31 +387,53 @@ mod tests {
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
         let server = Server::start(Path::new(&bundle), dir.path()).await?;
         let client = server.client();
-        let settings = client.request(reqwest::Method::GET, "settings", None).await?;
+        let settings = client
+            .request(reqwest::Method::GET, "settings", None)
+            .await?;
         let workspace = client.create_session_workspace("LOOP 记忆范围").await?;
-        let info = client.request(reqwest::Method::GET, &format!("workspaces/{workspace}"), None).await?;
-        let path = Path::new(info["path"].as_str().context("missing workspace path")?).canonicalize()?;
+        let info = client
+            .request(
+                reqwest::Method::GET,
+                &format!("workspaces/{workspace}"),
+                None,
+            )
+            .await?;
+        let path =
+            Path::new(info["path"].as_str().context("missing workspace path")?).canonicalize()?;
         let root = dir.path().canonicalize()?;
         ensure!(path.starts_with(&root), "session outside private runtime");
-        eprintln!("test session: {:?}; language: {}", path.strip_prefix(&root)?, settings["general"]["language"]);
+        eprintln!(
+            "test session: {:?}; language: {}",
+            path.strip_prefix(&root)?,
+            settings["general"]["language"]
+        );
         fs::write(path.join("AGENTS.md"), "LOOP_WORKSPACE_ONLY")?;
         let provider = json!({"id":"loop-test","name":"Loop test","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_model().await?,"models":["loop-test"]});
         client.save_provider(&provider).await?;
-        let id = client.create_thread("LOOP 临时测试", "loop-test:loop-test", Some(&workspace)).await?;
+        let id = client
+            .create_thread("LOOP 临时测试", "loop-test:loop-test", Some(&workspace))
+            .await?;
         let turn = Turn {
             thread_id: &id,
             request_id: "workspace-rules",
             parts: vec![json!({"type":"text", "text":"LOOP_WORKSPACE_RULES_PROBE"})],
             context: "",
             reasoning: None,
-            tools: vec![], servers: vec![], user_tools: vec![],
+            tools: vec![],
+            servers: vec![],
+            user_tools: vec![],
         };
-        let reply = timeout(Duration::from_secs(25), client.generate(
-            turn, CancellationToken::new(), |_, _, _| {}, |_| {},
-        )).await??;
+        let reply = timeout(
+            Duration::from_secs(25),
+            client.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}),
+        )
+        .await??;
         server.shutdown().await?;
         let checks: serde_json::Value = serde_json::from_str(&reply.text)?;
-        assert_eq!(checks, json!({"profile":true,"workspace":true,"chinese":true,"public":true}));
+        assert_eq!(
+            checks,
+            json!({"profile":true,"workspace":true,"chinese":true,"public":true})
+        );
         assert_eq!(settings["general"]["language"], "zh");
         Ok(())
     }
@@ -1099,9 +1124,9 @@ mod tests {
             "Alma hooks config 结构异常: {hooks}"
         );
         ensure!(
-            hooks["configPath"]
-                .as_str()
-                .is_some_and(|path| path.replace('\\', "/").ends_with("/.config/alma/hooks.json")),
+            hooks["configPath"].as_str().is_some_and(|path| path
+                .replace('\\', "/")
+                .ends_with("/.config/alma/hooks.json")),
             "Alma hooks configPath 异常: {hooks}"
         );
         server.shutdown().await

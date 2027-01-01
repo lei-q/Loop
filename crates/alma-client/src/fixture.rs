@@ -90,71 +90,46 @@ async fn fixture_model_with_tools(
                 let mut bytes = vec![0; len];
                 reader.read_exact(&mut bytes).await?;
                 let body: Value = serde_json::from_slice(&bytes)?;
-                let has_devices_tool = body["tools"].as_array().is_some_and(|tools| {
-                    tools.iter().any(|tool| {
-                        let name = tool["function"]["name"]
-                            .as_str()
-                            .or_else(|| tool["name"].as_str())
-                            .unwrap_or_default();
-                        if task {
-                            name == "Task"
-                        } else if computer {
-                            name.ends_with("__loop_computer_capabilities")
-                        } else if browser {
-                            name.ends_with("__loop_browser_state")
-                        } else if domain {
-                            name.ends_with("__loop_list_devices")
-                        } else if skill {
-                            name == "Skill"
-                        } else {
-                            name == "loop_android_devices"
-                                || name.ends_with("__loop_android_devices")
-                        }
-                    })
-                });
-                let has_tool_result = body["messages"].as_array().is_some_and(|messages| {
-                    messages.iter().any(|message| message["role"] == "tool")
-                });
-                if tool_loop || skill {
-                    let names: Vec<_> = body["tools"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|tool| {
-                            tool["function"]["name"]
-                                .as_str()
-                                .or_else(|| tool["name"].as_str())
-                        })
-                        .collect();
-                    if skill {
-                        ensure!(names.iter().any(|name| *name == "Skill"));
+                // Reproduce the production miss: auto-selection suggests only local tools.
+                // The video turn must still receive the thread's actual MCP start tool.
+                if computer
+                    && body["stream"] != true
+                    && body["tools"].as_array().is_none_or(Vec::is_empty)
+                {
+                    let prompt = body["messages"].to_string();
+                    let selection = if prompt.contains("skill selection assistant") {
+                        json!({"skillIds": []})
                     } else {
-                        ensure!(names.iter().any(|name| *name == "AskUserQuestion"));
-                    }
+                        json!({"tools": ["Bash", "Read"]})
+                    };
+                    let response = json!({"id":"fixture", "model":"loop-test", "object":"chat.completion",
+                        "choices":[{"index":0, "message":{"role":"assistant", "content":selection.to_string()}, "finish_reason":"stop"}]}).to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response}").as_bytes()).await?;
+                    return Ok(());
                 }
-                let has_question_tool = body["tools"].as_array().is_some_and(|tools| {
-                    tools.iter().any(|tool| {
-                        let name = tool["function"]["name"]
+                let names = body["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|tool| {
+                        tool["function"]["name"]
                             .as_str()
                             .or_else(|| tool["name"].as_str())
-                            .unwrap_or_default();
-                        name == "AskUserQuestion"
                     })
-                });
-                let call_question = question && has_question_tool && !has_tool_result;
-                let approval_tool =
-                    body["tools"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find_map(|tool| {
-                            let name = tool["function"]["name"]
-                                .as_str()
-                                .or_else(|| tool["name"].as_str())
-                                .unwrap_or_default();
-                            (name == "run_script" || name.contains("fixture_approval"))
-                                .then_some(name.to_owned())
-                        });
+                    .collect::<Vec<_>>();
+                let messages = body["messages"].as_array().into_iter().flatten();
+                let has_tool_result = messages.clone().any(|message| message["role"] == "tool");
+                if skill {
+                    ensure!(names.contains(&"Skill"));
+                } else if tool_loop {
+                    ensure!(names.contains(&"AskUserQuestion"));
+                }
+                let call_question =
+                    question && names.contains(&"AskUserQuestion") && !has_tool_result;
+                let approval_tool = names
+                    .iter()
+                    .copied()
+                    .find(|name| *name == "run_script" || name.contains("fixture_approval"));
                 let call_approval = approval && approval_tool.is_some() && !has_tool_result;
                 let user_text = body["messages"]
                     .as_array()
@@ -185,25 +160,45 @@ async fn fixture_model_with_tools(
                 let skill_requested = skill
                     && (user_text.contains("loop-android")
                         || user_text.contains("phone-execution"));
-                let call_tool =
-                    (tool_loop || task || skill_requested) && has_devices_tool && !has_tool_result;
-                let tool_name = if task {
+                let video = computer && user_text.contains("制作一条口播短视频");
+                let expected = if task {
                     "Task"
                 } else if skill_requested {
                     "Skill"
+                } else if video {
+                    "loop_computer_start"
                 } else if computer {
-                    "loop-computer-thread__loop_computer_capabilities"
+                    "loop_computer_capabilities"
                 } else if browser {
-                    "loop-browser-owner__loop_browser_state"
+                    "loop_browser_state"
                 } else if domain {
-                    "loop-domain__loop_list_devices"
+                    "loop_list_devices"
                 } else {
-                    "loop-android__loop_android_devices"
+                    "loop_android_devices"
                 };
+                // Server IDs carry the current thread. Only call an actual advertised tool.
+                let tool_name = names
+                    .iter()
+                    .copied()
+                    .find(|name| name.rsplit("__").next() == Some(expected));
+                let call_tool = (tool_loop || task || skill_requested)
+                    && tool_name.is_some()
+                    && !has_tool_result;
                 let final_text = if task {
                     "LOOP 已连接"
                 } else if skill_requested {
                     "Skill tool 已加载 LOOP Android 内容"
+                } else if video {
+                    if messages.clone().any(|message| {
+                        message["role"] == "tool"
+                            && message["content"].to_string().contains("computerTaskId")
+                    }) {
+                        "视频任务已登记"
+                    } else if has_tool_result {
+                        "视频任务启动未返回任务编号"
+                    } else {
+                        "缺少 loop_computer_start"
+                    }
                 } else if computer {
                     "LOOP 电脑任务状态已读取"
                 } else if browser {
@@ -223,8 +218,17 @@ async fn fixture_model_with_tools(
                 } else {
                     r#"{"skill":"loop-android"}"#
                 };
+                let tool_args = if video {
+                    r#"{"goal":"制作一条口播短视频","video":true}"#
+                } else if task {
+                    task_args
+                } else if skill_requested {
+                    skill_args
+                } else {
+                    "{}"
+                };
                 let question_args = r#"{"questions":[{"header":"选择方式","question":"请选择继续方式","options":[{"label":"继续","description":"继续当前回合"},{"label":"停止","description":"停止当前回合"}]}]}"#;
-                let approval_args = if approval_tool.as_deref() == Some("run_script") {
+                let approval_args = if approval_tool == Some("run_script") {
                     "{\"description\":\"LOOP handoff fixture approval\",\"code\":\"console.log('loop-handoff-fixture')\",\"language\":\"javascript\"}"
                 } else {
                     "{}"
@@ -232,9 +236,9 @@ async fn fixture_model_with_tools(
                 let message = if call_question {
                     json!({"role":"assistant","content":null,"tool_calls":[{"id":"call-question","type":"function","function":{"name":"AskUserQuestion","arguments":question_args}}]})
                 } else if call_approval {
-                    json!({"role":"assistant","content":null,"tool_calls":[{"id":"call-approval","type":"function","function":{"name":approval_tool.as_deref().unwrap(),"arguments":approval_args}}]})
+                    json!({"role":"assistant","content":null,"tool_calls":[{"id":"call-approval","type":"function","function":{"name":approval_tool.unwrap(),"arguments":approval_args}}]})
                 } else if call_tool {
-                    json!({"role":"assistant","content":null,"tool_calls":[{"id":if task { "call-task" } else if skill { "call-skill" } else { "call-loop-tool" },"type":"function","function":{"name":tool_name,"arguments":if task { task_args } else if skill { skill_args } else { "{}" }}}]})
+                    json!({"role":"assistant","content":null,"tool_calls":[{"id":if task { "call-task" } else if skill { "call-skill" } else { "call-loop-tool" },"type":"function","function":{"name":tool_name,"arguments":tool_args}}]})
                 } else if question && has_tool_result {
                     json!({"role":"assistant","content":"用户选择已收到，LOOP 回合继续完成"})
                 } else if approval && has_tool_result {
@@ -262,7 +266,8 @@ async fn fixture_model_with_tools(
                 let chunks = if user_text.contains("LOOP_WORKSPACE_RULES_PROBE") {
                     // Inspect only a synthetic request. Never echo the provider prompt or paths.
                     let wire = body["messages"].to_string();
-                    let rules = wire.split_once("<project_instructions>")
+                    let rules = wire
+                        .split_once("<project_instructions>")
                         .and_then(|(_, rest)| rest.split_once("</project_instructions>"))
                         .map_or("", |(rules, _)| rules);
                     let checks = json!({
@@ -282,7 +287,7 @@ async fn fixture_model_with_tools(
                     ]
                 } else if call_approval {
                     vec![
-                        json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-approval","type":"function","function":{"name":approval_tool.as_deref().unwrap(),"arguments":approval_args}}]},"finish_reason":"tool_calls"}]}),
+                        json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-approval","type":"function","function":{"name":approval_tool.unwrap(),"arguments":approval_args}}]},"finish_reason":"tool_calls"}]}),
                         json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
                     ]
                 } else if call_tool {
@@ -293,15 +298,8 @@ async fn fixture_model_with_tools(
                     } else {
                         "call-loop-tool"
                     };
-                    let args = if task {
-                        task_args
-                    } else if skill_requested {
-                        skill_args
-                    } else {
-                        "{}"
-                    };
                     vec![
-                        json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":call_id,"type":"function","function":{"name":tool_name,"arguments":args}}]},"finish_reason":"tool_calls"}]}),
+                        json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":call_id,"type":"function","function":{"name":tool_name,"arguments":tool_args}}]},"finish_reason":"tool_calls"}]}),
                         json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
                     ]
                 } else if skill_requested && has_tool_result {

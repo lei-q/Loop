@@ -221,6 +221,33 @@ impl Client {
         Ok(created["id"].as_str().unwrap_or(name).to_owned())
     }
 
+    /// Remove disposable LOOP MCP entries after a turn. The Alma manager is
+    /// refreshed on the next turn or process start, while the on-disk config
+    /// is kept free of stale per-topic servers immediately.
+    pub fn remove_mcp_servers(&self, names: &[String]) -> Result<usize> {
+        let Some(path) = &self.mcp_config else {
+            return Ok(0);
+        };
+        let _guard = self
+            .mcp_config_lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MCP 配置锁已损坏"))?;
+        let mut document = read_mcp_config(path)?;
+        let Some(servers) = document["mcpServers"].as_object_mut() else {
+            return Ok(0);
+        };
+        let mut removed = 0;
+        for name in names {
+            if servers.remove(name).is_some() {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            write_mcp_config(path, &document)?;
+        }
+        Ok(removed)
+    }
+
     pub async fn refresh_mcp(&self) -> Result<Value> {
         self.request(Method::POST, "mcp-client/refresh", Some(&json!({})))
             .await
@@ -660,7 +687,10 @@ impl Client {
             self.set_tool_model(None).await?;
         }
         for provider in providers.iter().filter(|p| temporary_gateway(p)) {
-            if let Some(id) = provider["id"].as_str().filter(|id| temporary_provider_id(id)) {
+            if let Some(id) = provider["id"]
+                .as_str()
+                .filter(|id| temporary_provider_id(id))
+            {
                 self.remove_provider(id).await?;
             }
         }
@@ -686,7 +716,10 @@ fn temporary_gateway(provider: &Value) -> bool {
 
 fn temporary_provider_id(id: &str) -> bool {
     id.strip_prefix("loop-").is_some_and(|nonce| {
-        nonce.len() == 32 && nonce.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        nonce.len() == 32
+            && nonce
+                .bytes()
+                .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
     })
 }
 
@@ -707,6 +740,11 @@ fn read_mcp_config(path: &Path) -> Result<Value> {
 fn write_mcp_config(path: &Path, value: &Value) -> Result<bool> {
     let bytes = serde_json::to_vec_pretty(value)?;
     if fs::read(path).ok().as_deref() == Some(bytes.as_slice()) {
+        #[cfg(unix)]
+        if path.exists() {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
         return Ok(false);
     }
     if let Some(parent) = path.parent() {
@@ -715,6 +753,11 @@ fn write_mcp_config(path: &Path, value: &Value) -> Result<bool> {
     let tmp = path.with_extension("json.loop-tmp");
     fs::write(&tmp, &bytes)?;
     fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
     Ok(true)
 }
 

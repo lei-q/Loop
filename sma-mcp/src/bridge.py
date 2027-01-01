@@ -373,7 +373,23 @@ def check_xhs_identity(driver, expected):
     try:
         unique_element(driver, '//*[@content-desc="我" or @text="我"]').click()
     except TimeoutException as exc:
-        raise TimeoutError('小红书发布流程在「账号入口」等待超时') from exc
+        # Some XHS builds expose the bottom tab only in pixels and omit both
+        # text/content-desc from the accessibility tree. Give the normal tree
+        # lookup its full 8-second window first, then capture one fresh screen
+        # and use the shared OCR locator to recover the visible tab coordinate.
+        try:
+            visual = driver.find_ocr(
+                texts=['我'],
+                intent=('OCR 查找小红书账号入口', 'OCR locate Xiaohongshu account tab'),
+            )
+        except Exception:
+            visual = None
+        if visual is None or not visual.found:
+            raise TimeoutError('小红书发布流程在「账号入口」等待超时') from exc
+        try:
+            driver.tap_by_adb(*visual.point)
+        except Exception as tap_error:
+            raise TimeoutError('小红书发布流程在「账号入口」点击失败') from tap_error
     def matches(session):
         tree = ET.fromstring(session.page_source)
         names = set()

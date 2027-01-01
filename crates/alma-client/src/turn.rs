@@ -81,7 +81,11 @@ fn visible_text(text: &str, enabled: bool, complete: bool) -> (&str, &str) {
     }
     let Some(rest) = text.strip_prefix(SUMMARY_PREFIX) else {
         // A split marker must not flash in the body. Always flush on completion.
-        return if !complete && SUMMARY_PREFIX.starts_with(text) { ("", "") } else { (text, "") };
+        return if !complete && SUMMARY_PREFIX.starts_with(text) {
+            ("", "")
+        } else {
+            (text, "")
+        };
     };
     let (line, body) = rest.split_once('\n').unwrap_or((rest, ""));
     let summary = line.trim();
@@ -91,7 +95,8 @@ fn visible_text(text: &str, enabled: bool, complete: bool) -> (&str, &str) {
     if body.trim().is_empty() {
         return if complete { (text, "") } else { ("", "") };
     }
-    if !summary.contains(['\r', '<', '>']) && summary.chars().any(|c| ('一'..='鿿').contains(&c)) {
+    if !summary.contains(['\r', '<', '>']) && summary.chars().any(|c| ('一'..='鿿').contains(&c))
+    {
         (body, summary)
     } else {
         (text, "")
@@ -118,14 +123,30 @@ impl Stream {
         // turn those into another "正在判断" or expose raw server messages.
         let tool = kind == "tool_analysis_progress";
         let label = match (data["stage"].as_str(), data["message"].as_str()) {
-            (Some("failed" | "error"), _) | (_, Some("Skill analysis failed" | "Tool analysis failed")) => {
-                if tool { "工具分析失败" } else { "技能分析失败" }
+            (Some("failed" | "error"), _)
+            | (_, Some("Skill analysis failed" | "Tool analysis failed")) => {
+                if tool {
+                    "工具分析失败"
+                } else {
+                    "技能分析失败"
+                }
             }
-            (Some("timeout"), _) | (_, Some("Skill analysis timed out" | "Tool analysis timed out")) => {
-                if tool { "工具分析超时" } else { "技能分析超时" }
+            (Some("timeout"), _)
+            | (_, Some("Skill analysis timed out" | "Tool analysis timed out")) => {
+                if tool {
+                    "工具分析超时"
+                } else {
+                    "技能分析超时"
+                }
             }
             (Some("ready"), _) => return None,
-            _ => if tool { "正在判断需要哪些工具" } else { "正在判断需要哪些技能" },
+            _ => {
+                if tool {
+                    "正在判断需要哪些工具"
+                } else {
+                    "正在判断需要哪些技能"
+                }
+            }
         };
         self.analysis_steps.insert(label).then_some(label)
     }
@@ -210,15 +231,24 @@ impl Stream {
         emit: &mut impl FnMut(&str, &str, bool),
     ) -> bool {
         let raw = text_of(parts);
-        let raw_reasoning = if enabled { private_reasoning_of(parts) } else { String::new() };
+        let raw_reasoning = if enabled {
+            private_reasoning_of(parts)
+        } else {
+            String::new()
+        };
         let (text, summary) = visible_text(&raw, enabled, complete);
-        if self.shown == text && self.shown_summary == summary && self.shown_reasoning == raw_reasoning {
+        if self.shown == text
+            && self.shown_summary == summary
+            && self.shown_reasoning == raw_reasoning
+        {
             return false;
         }
         // A reset replaces only the body. The host timeline is append-only, so
         // a corrected body must not emit the same public explanation twice.
         let delta = text.strip_prefix(&self.shown);
-        let reasoning = raw_reasoning.strip_prefix(&self.shown_reasoning).unwrap_or(&raw_reasoning);
+        let reasoning = raw_reasoning
+            .strip_prefix(&self.shown_reasoning)
+            .unwrap_or(&raw_reasoning);
         let explanation = if self.shown_summary == summary {
             reasoning.to_owned()
         } else if reasoning.is_empty() {
@@ -300,7 +330,11 @@ fn reply_for(
     let parts: Vec<_> = msg["message"]["parts"].as_array()?.clone();
     let raw = text_of(&parts);
     let (text, summary) = split_public_summary(&raw, summary_enabled);
-    let reasoning = if summary_enabled { private_reasoning_of(&parts) } else { String::new() };
+    let reasoning = if summary_enabled {
+        private_reasoning_of(&parts)
+    } else {
+        String::new()
+    };
     Some(Reply {
         text: text.to_owned(),
         public_summary: format!("{reasoning}{summary}"),
@@ -459,8 +493,9 @@ impl Client {
                     if status["state"] != "running" {
                         ensure!(!stopping, "已停止");
                         ensure!(status["state"] == "done", "Alma 回复中断，请核对话题记录");
-                        let reply = reply_for(&snapshot, turn.request_id, &saved, tid, summary_enabled)
-                            .context("Alma 请求状态未明，请核对话题记录")?;
+                        let reply =
+                            reply_for(&snapshot, turn.request_id, &saved, tid, summary_enabled)
+                                .context("Alma 请求状态未明，请核对话题记录")?;
                         if let Some(error) = pending_error {
                             return Err(error);
                         }
@@ -535,8 +570,9 @@ impl Client {
                             segment(&id, &text)?;
                         }
                     }
-                    let mut reply = reply_for(&snapshot, turn.request_id, &saved, tid, summary_enabled)
-                        .context("Alma 未保存本轮回复")?;
+                    let mut reply =
+                        reply_for(&snapshot, turn.request_id, &saved, tid, summary_enabled)
+                            .context("Alma 未保存本轮回复")?;
                     reply.usage = data["usage"].clone();
                     stream.render(&reply.parts, summary_enabled, true, &mut emit);
                     if let Some(error) = pending_error {
@@ -610,13 +646,34 @@ mod tests {
         });
         for request_id in ["first", "next"] {
             let turn = Turn {
-                thread_id: "thread", request_id, parts: vec![], context: "", reasoning: None,
-                tools: vec![], servers: vec![], user_tools: vec![],
+                thread_id: "thread",
+                request_id,
+                parts: vec![],
+                context: "",
+                reasoning: None,
+                tools: vec![],
+                servers: vec![],
+                user_tools: vec![],
             };
             let mut steps = Vec::new();
-            let result = client.generate(turn, CancellationToken::new(), |_, _, _| {}, |s| steps.push(s.to_owned())).await;
+            let result = client
+                .generate(
+                    turn,
+                    CancellationToken::new(),
+                    |_, _, _| {},
+                    |s| steps.push(s.to_owned()),
+                )
+                .await;
             assert!(result.unwrap_err().to_string().contains("test end"));
-            assert_eq!(steps, ["正在判断需要哪些技能", "正在判断需要哪些工具", "技能分析失败", "工具分析超时"]);
+            assert_eq!(
+                steps,
+                [
+                    "正在判断需要哪些技能",
+                    "正在判断需要哪些工具",
+                    "技能分析失败",
+                    "工具分析超时"
+                ]
+            );
         }
         server.await??;
         Ok(())
@@ -645,10 +702,13 @@ mod tests {
         };
         stream.render(&parts[..1], true, true, &mut emit);
         stream.render(&parts, true, true, &mut emit);
-        assert_eq!(emitted, [
-            ("".into(), "Private model output".into(), false),
-            ("Answer in English.".into(), String::new(), false),
-        ]);
+        assert_eq!(
+            emitted,
+            [
+                ("".into(), "Private model output".into(), false),
+                ("Answer in English.".into(), String::new(), false),
+            ]
+        );
     }
 
     #[test]
@@ -686,8 +746,14 @@ mod tests {
     fn explicit_chinese_public_summary_is_extracted_once() {
         let (body, summary) = split_public_summary("【处理说明】已核对本轮工具回执\n正文", true);
         assert_eq!((body, summary), ("正文", "已核对本轮工具回执"));
-        assert_eq!(split_public_summary("【处理说明】English\nAnswer", true), ("【处理说明】English\nAnswer", ""));
-        assert_eq!(split_public_summary("【处理说明】已核对\n正文", false), ("【处理说明】已核对\n正文", ""));
+        assert_eq!(
+            split_public_summary("【处理说明】English\nAnswer", true),
+            ("【处理说明】English\nAnswer", "")
+        );
+        assert_eq!(
+            split_public_summary("【处理说明】已核对\n正文", false),
+            ("【处理说明】已核对\n正文", "")
+        );
     }
 
     #[test]
@@ -703,11 +769,20 @@ mod tests {
         stream.render(&parts, true, true, &mut |text, summary, reset| {
             emitted.push((text.to_owned(), summary.to_owned(), reset));
         });
-        assert_eq!(historical, (
-            "最终结论： [查看明细](https://example.invalid/detail)",
-            "已核对 **3 个账号**，见 `回执`",
-        ));
-        assert_eq!(emitted, vec![(historical.0.to_owned(),
-            "private chain of thought已核对 **3 个账号**，见 `回执`".to_owned(), false)]);
+        assert_eq!(
+            historical,
+            (
+                "最终结论： [查看明细](https://example.invalid/detail)",
+                "已核对 **3 个账号**，见 `回执`",
+            )
+        );
+        assert_eq!(
+            emitted,
+            vec![(
+                historical.0.to_owned(),
+                "private chain of thought已核对 **3 个账号**，见 `回执`".to_owned(),
+                false
+            )]
+        );
     }
 }

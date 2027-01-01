@@ -455,7 +455,13 @@ fn selected_resources_use_current_user_ids_not_old_labels_or_receipts() -> Resul
     let current = selected_resources(&s.conn(), &tid)?;
     assert_eq!(current.account_ids, ["a", "b"]);
     assert_eq!(current.phone_ids, ["p"]);
-    add_message(&s, &tid, "user", "另一个", &json!({"meta":{"mentions":["绵绵"]}}))?;
+    add_message(
+        &s,
+        &tid,
+        "user",
+        "另一个",
+        &json!({"meta":{"mentions":["绵绵"]}}),
+    )?;
     add_message(&s, &tid, "loop", "回执", &refs)?;
     assert_eq!(selected_resources(&s.conn(), &tid)?, Selection::default());
     let id = s.add_phone_account("p", "cn", "绵绵")?;

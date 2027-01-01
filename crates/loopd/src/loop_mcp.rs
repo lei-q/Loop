@@ -1,8 +1,8 @@
 //! High-level MCP bridge for IDE agents.
 //!
-//! This server exposes only bounded LOOP Host phone tools. The `loop_phone_task_*`
-//! surface is the Alma runtime path. The legacy `loop_run` surface remains for
-//! explicit legacy-engine clients and is rejected when Alma runtime is selected.
+//! Alma registers the computer tools separately from phone and browser tools.
+//! Standalone IDE clients keep the full catalog. The legacy `loop_run` surface
+//! remains for explicit legacy-engine clients and is rejected in Alma mode.
 
 use anyhow::{Context, Result, bail, ensure};
 use loop_core::{engine_host, phone_model, settings};
@@ -53,6 +53,7 @@ struct RunState {
 #[derive(Clone)]
 struct State {
     config: Config,
+    tools: Vec<Value>,
     runs: Arc<Mutex<HashMap<String, Arc<RunState>>>>,
 }
 
@@ -153,6 +154,23 @@ fn config(mirrors: Arc<SessionManager>) -> Result<Config> {
     })
 }
 
+// A client can call a tool by name without asking for tools/list first.
+// Keep the same catalog for discovery and dispatch.
+fn scoped_tools(scope: &str) -> Result<Vec<Value>> {
+    let mut catalog = tools();
+    let computer = match scope {
+        "" => return Ok(catalog),
+        "computer" => true,
+        "domain" | "browser" => false,
+        _ => bail!("未知的 LOOP_MCP_SCOPE: {scope}"),
+    };
+    catalog.retain(|tool| {
+        let name = tool["name"].as_str().expect("MCP tool name");
+        name.starts_with("loop_computer_") == computer
+    });
+    Ok(catalog)
+}
+
 fn tools() -> Vec<Value> {
     let text = json!({"type":"string","minLength":1});
     let integer = json!({"type":"integer","minimum":1});
@@ -186,10 +204,36 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_browser_state","description":"Read LOOP browser bindings and verified login state for the current account scope. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"loop_browser_work","description":"Read LOOP browser task status for the current account scope. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"workId":{"type":"string","minLength":1}}}}),
         json!({"name":"loop_browser_control","description":"Pause, stop, resume, hold or view a LOOP browser task in this chat thread. Host rechecks owner, thread and revision.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"workId":{"type":"string","minLength":1},"revision":{"type":"integer","minimum":0},"control":{"enum":["pause","stop","resume","hold","view"]}},"required":["workId","revision","control"]}}),
-        json!({"name":"loop_computer_capabilities","description":"Read LOOP managed computer task readiness. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
-        json!({"name":"loop_computer_tasks","description":"Read LOOP computer tasks for this chat thread. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
-        json!({"name":"loop_computer_stop","description":"Stop a LOOP computer task in this chat thread through the Host executor.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":text},"required":["id"]}}),
-        json!({"name":"loop_computer_start","description":"Start a LOOP managed computer task in this chat thread. Host validates the configured Codex runtime and workspace policy.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"goal":text,"folder":{"type":"string"},"readOnly":{"type":"boolean"},"network":{"type":"boolean"},"video":{"type":"boolean"},"deliverables":{"type":"array"}},"required":["goal"]}}),
+        json!({"name":"loop_computer_capabilities","description":"只读检查 LOOP 托管的 Codex 是否已安装、电脑任务模型是否已配置。","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
+        json!({"name":"loop_computer_tasks","description":"只读查询当前话题的 Codex 电脑任务、进度、交付文件和失败原因。启动回执不明确时先查任务，避免重复提交。","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
+        json!({"name":"loop_computer_stop","description":"按任务 ID 停止当前话题的 Codex 电脑任务。","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":text},"required":["id"]}}),
+        json!({
+            "name":"loop_computer_start",
+            "description":"交给 LOOP 托管的 Codex 制作或剪辑视频、添加特效和包装动画、处理本地文件、生成表格或运行脚本。交付成片设 video=true，只读检查设 readOnly=true。返回 computerTaskId 表示已排队，等待完成回执后再交付。",
+            "annotations":{"destructiveHint":true},
+            "inputSchema":{
+                "type":"object", "additionalProperties":false, "required":["goal"],
+                "properties":{
+                    "goal":{"type":"string","minLength":1,"description":"最终目标、授权素材路径、输出要求和验收标准。"},
+                    "folder":{"type":"string","description":"用户指定的工作目录，默认使用 LOOP 独立工作区。"},
+                    "readOnly":{"type":"boolean","description":"只读时省略 deliverables 和 video。"},
+                    "network":{"type":"boolean","description":"任务需要联网时设为 true。"},
+                    "video":{"type":"boolean","description":"制作视频或动画成片时设为 true，仅编写文案、脚本或分镜时省略。"},
+                    "deliverables":{
+                        "type":"array","minItems":1,"maxItems":24,"description":"创建或修改的文件，视频成片和只读任务省略。",
+                        "items":{
+                            "type":"object","required":["path"],
+                            "properties":{
+                                "path":{"type":"string","minLength":1,"description":"工作区内的相对路径。"},
+                                "fields":{"type":"array","items":text},
+                                "minRows":integer,
+                                "sourceTaskId":{"type":"string","minLength":1,"description":"从手机清单导出时填写已完成的手机任务 ID。"}
+                            }
+                        }
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -457,11 +501,21 @@ async fn run_task(state: &State, args: &Value) -> Result<Value> {
         let target = computer_host(&json!({
             "op":"phone_task_target", "threadId":thread, "phoneId":phone_id,
             "package":package, "accountId":args["accountId"]
-        })).await?;
-        let serial = target["serial"].as_str().filter(|s| !s.is_empty()).context("手机未连接")?;
-        (serial.to_owned(), target["accountId"].as_str().unwrap_or("mcp").to_owned())
+        }))
+        .await?;
+        let serial = target["serial"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("手机未连接")?;
+        (
+            serial.to_owned(),
+            target["accountId"].as_str().unwrap_or("mcp").to_owned(),
+        )
     } else {
-        (phone_id, args["accountId"].as_str().unwrap_or("mcp").to_owned())
+        (
+            phone_id,
+            args["accountId"].as_str().unwrap_or("mcp").to_owned(),
+        )
     };
     if let Some(script) = loop_core::sma::goal(&goal, Some(&package))
         .filter(|script| script.spec().flow == "XHSPublicOpinion" && resume_current_goal(&goal))
@@ -794,7 +848,12 @@ async fn confirm(state: &State, args: &Value, kind: &str) -> Result<Value> {
     Ok(json!({"runId":id,"pendingActionId":pending,"accepted":true,"action":kind}))
 }
 
-async fn call(state: &State, name: &str, args: Value) -> Result<Value> {
+async fn call(state: &State, name: &str, mut args: Value) -> Result<Value> {
+    ensure!(
+        state.tools.iter().any(|tool| tool["name"] == name),
+        "未知工具 {name}"
+    );
+    check_args(name, &mut args)?;
     match name {
         "loop_capabilities" => capabilities_host().await,
         "loop_list_devices" => list_devices().await,
@@ -844,18 +903,15 @@ async fn reply(state: &State, request: Value) -> Value {
             json!({"protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"loop-mcp","version":env!("CARGO_PKG_VERSION")}}),
         ),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools":tools()})),
+        "tools/list" => Ok(json!({"tools":state.tools})),
         "tools/call" => {
             let params = &request["params"];
             let name = params["name"].as_str().unwrap_or_default();
-            let mut args = params
+            let args = params
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match check_args(name, &mut args) {
-                Ok(()) => call(state, name, args).await.map(text_result),
-                Err(error) => Err(error),
-            }
+            call(state, name, args).await.map(text_result)
         }
         "notifications/initialized" => return Value::Null,
         _ => Err(anyhow::anyhow!("Method not found")),
@@ -872,8 +928,10 @@ async fn reply(state: &State, request: Value) -> Value {
 }
 
 pub async fn mcp(mirrors: Arc<SessionManager>) -> Result<()> {
+    let scope = env::var_os("LOOP_MCP_SCOPE").unwrap_or_default();
     let state = State {
         config: config(mirrors)?,
+        tools: scoped_tools(&scope.to_string_lossy())?,
         runs: Arc::new(Mutex::new(HashMap::new())),
     };
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -1031,7 +1089,9 @@ mod tests {
         let mut saved = settings::Settings::default();
         assert!(legacy_run_allowed(&saved, false));
         assert!(!legacy_run_allowed(&saved, true));
-        saved.extra.insert("phoneAgentRuntime".into(), json!("unknown"));
+        saved
+            .extra
+            .insert("phoneAgentRuntime".into(), json!("unknown"));
         assert!(!legacy_run_allowed(&saved, true));
         saved
             .extra
@@ -1246,15 +1306,58 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn computer_tools_are_present_for_thread_bound_host_bridge() {
-        let names: Vec<_> = tools()
-            .into_iter()
-            .filter_map(|x| x["name"].as_str().map(str::to_owned))
+    #[tokio::test]
+    async fn computer_scope_limits_both_discovery_and_direct_calls() -> Result<()> {
+        let dir = Fixture::new()?;
+        let mut state = State {
+            config: config(SessionManager::new(dir.0.join("unused")))?,
+            tools: scoped_tools("computer")?,
+            runs: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let reply_list = reply(&state, list.clone()).await;
+        let computer = reply_list["result"]["tools"].as_array().unwrap();
+        let names: Vec<_> = computer
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert!(names.contains(&"loop_computer_capabilities".into()));
-        assert!(names.contains(&"loop_computer_tasks".into()));
-        assert!(names.contains(&"loop_computer_stop".into()));
+        assert_eq!(
+            names,
+            [
+                "loop_computer_capabilities",
+                "loop_computer_tasks",
+                "loop_computer_stop",
+                "loop_computer_start",
+            ]
+        );
+        let direct_call = |name| {
+            json!({
+                "jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":name}
+            })
+        };
+        let denied = reply(&state, direct_call("loop_phone_task")).await;
+        assert_eq!(denied["result"]["isError"], true);
+        assert_eq!(
+            denied["result"]["content"][0]["text"],
+            "未知工具 loop_phone_task"
+        );
+        let full = scoped_tools("")?;
+        assert_eq!(full, tools());
+        for scope in ["domain", "browser"] {
+            state.tools = scoped_tools(scope)?;
+            let other = reply(&state, list.clone()).await;
+            let catalog = other["result"]["tools"].as_array().unwrap();
+            assert_eq!(catalog.len() + computer.len(), full.len());
+            assert!(catalog.iter().all(|tool| !computer.contains(tool)));
+            let denied = reply(&state, direct_call("loop_computer_start")).await;
+            assert_eq!(denied["result"]["isError"], true);
+            assert_eq!(
+                denied["result"]["content"][0]["text"],
+                "未知工具 loop_computer_start"
+            );
+        }
+        assert!(scoped_tools("typo").is_err());
+        Ok(())
     }
 
     #[test]
@@ -1293,6 +1396,7 @@ mod tests {
         });
         let state = State {
             config: config(SessionManager::new(dir.0.join("unused")))?,
+            tools: scoped_tools("computer")?,
             runs: Arc::new(Mutex::new(HashMap::new())),
         };
         let response = reply(&state, json!({

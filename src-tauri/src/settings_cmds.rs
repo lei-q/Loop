@@ -35,16 +35,7 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         .iter()
         .map(|b| json!({ "id": b.id, "name": b.name, "baseUrl": b.base_url, "protocol": b.protocol, "json": b.json, "modelsUrl": b.models_url, "keyUrl": b.key_url, "note": b.note }))
         .collect();
-    let alma_bundle = crate::engine::repo_dir().join("src-tauri/resources/alma-server");
-    let alma_ready = alma_bundle
-        .join("go")
-        .join(format!("alma-server{}", std::env::consts::EXE_SUFFIX))
-        .is_file()
-        && alma_bundle
-            .join("runtime")
-            .join(format!("node{}", std::env::consts::EXE_SUFFIX))
-            .is_file()
-        && alma_bundle.join("lib/server.mjs").is_file();
+    let alma_ready = alma_bundle_ready();
     json!({
         "path": path.display().to_string(),
         "caps": caps,
@@ -102,16 +93,26 @@ fn validate_phone_agent_runtime(runtime: &str) -> R<()> {
 }
 
 fn alma_bundle_ready() -> bool {
-    let bundle = crate::engine::repo_dir().join("src-tauri/resources/alma-server");
-    bundle
-        .join("go")
-        .join(format!("alma-server{}", std::env::consts::EXE_SUFFIX))
-        .is_file()
-        && bundle
-            .join("runtime")
-            .join(format!("node{}", std::env::consts::EXE_SUFFIX))
-            .is_file()
+    let Some(bundle) = alma_bundle_path() else {
+        return false;
+    };
+    bundle.join("go").join(format!("alma-server{}", std::env::consts::EXE_SUFFIX)).is_file()
+        && bundle.join("runtime").join(format!("node{}", std::env::consts::EXE_SUFFIX)).is_file()
         && bundle.join("lib/server.mjs").is_file()
+}
+
+fn alma_bundle_path() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("LOOP_ALMA_BUNDLE") {
+        candidates.push(std::path::PathBuf::from(path));
+    }
+    let repo = crate::engine::repo_dir();
+    candidates.push(repo.join("src-tauri/resources/alma-server"));
+    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|path| path.parent().map(std::path::Path::to_path_buf)) {
+        candidates.push(exe_dir.join("resources/alma-server"));
+        candidates.push(exe_dir.join("../Resources/alma-server"));
+    }
+    candidates.into_iter().find(|path| path.is_dir())
 }
 
 #[cfg(test)]

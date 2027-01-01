@@ -1705,9 +1705,12 @@ async fn timed_chat(
     if text.is_empty() && files.is_empty() {
         return Err("说点什么".into());
     }
-    if mentions.as_deref().unwrap_or_default().iter().any(|m| {
-        !matches!(m.kind.as_str(), "account" | "phone") || m.id.trim().is_empty()
-    }) {
+    if mentions
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|m| !matches!(m.kind.as_str(), "account" | "phone") || m.id.trim().is_empty())
+    {
         return Err("指定的资源类型或 ID 无效，请重新选择。".into());
     }
     let mut selected = mentions
@@ -2014,7 +2017,7 @@ pub(crate) fn chat_history(s: &loop_core::Store, tid: &str) -> anyhow::Result<Ve
             if !done.is_empty() {
                 text = format!("{text}\n（当时的改动：{}）", done.join("；"));
             }
-            let mut out = json!({ "role": m.role, "text": text });
+            let mut out = json!({ "id": m.id, "role": m.role, "text": text, "at": m.at });
             // Never resurrect a revoked reference or a superseded persona from a tool transcript.
             // The visible answer remains in the user's history. Identity data is read afresh.
             if recent.contains(&m.id)
@@ -2070,6 +2073,8 @@ fn memory_tools_are_not_replayed_after_revocation() -> anyhow::Result<()> {
         history[0]["calls"],
         json!([{"name":"get_phone","result":"电量"}])
     );
+    assert_eq!(history[0]["id"], msg);
+    assert!(history[0]["at"].as_i64().is_some());
     assert_eq!(history[0]["text"], "已查过");
     Ok(())
 }
@@ -2286,7 +2291,7 @@ pub(crate) fn chat_request(
         "threadId": tid,
         "researchEpoch": research_epoch,
         // A long topic: what it was about before the messages the model sees.
-        "threadSummary": if history.len() > 16 { loop_core::chat::summary_of(s, tid).ok().and_then(|x| x.0) } else { None },
+        "threadSummary": if history.len() > 16 { crate::alma::history_summary(s, tid).ok().flatten() } else { None },
         "project": project,
         "projectId": project_id,
         "thinking": thinking,

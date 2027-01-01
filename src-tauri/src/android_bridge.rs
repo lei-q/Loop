@@ -156,7 +156,9 @@ mod tests {
         let mut settings = loop_core::settings::Settings::default();
         // 与设置页、宿主登记一致：只有显式选择旧引擎才走 legacy。
         assert!(use_native_phone_executor(&settings));
-        settings.extra.insert("phoneAgentRuntime".into(), json!("unknown"));
+        settings
+            .extra
+            .insert("phoneAgentRuntime".into(), json!("unknown"));
         assert!(use_native_phone_executor(&settings));
         settings
             .extra

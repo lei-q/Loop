@@ -406,11 +406,15 @@ pub fn chat_target(
         .optional()?
         .ok_or_else(|| anyhow!("账号或绑定手机已移除，请重新选择"))?;
     let platform = crate::social::platform(&platform)?;
-    anyhow::ensure!(phone == bound, "任务手机与账号绑定不一致，请使用手机 {bound}");
+    anyhow::ensure!(
+        phone == bound,
+        "任务手机与账号绑定不一致，请使用手机 {bound}"
+    );
     anyhow::ensure!(
         app.is_none_or(|pkg| pkg == platform.package),
         "该账号属于{}，请使用 {}，不能切换到其他平台",
-        platform.name, platform.package
+        platform.name,
+        platform.package
     );
     Ok(Some(id.to_owned()))
 }
@@ -430,7 +434,9 @@ pub fn create_from_chat(
 ) -> Result<String> {
     let mut conn = store.conn();
     let tx = conn.transaction()?;
-    let id = create_from_chat_tx(&tx, thread_id, account_id, phone_id, goal, app, brief, explore)?;
+    let id = create_from_chat_tx(
+        &tx, thread_id, account_id, phone_id, goal, app, brief, explore,
+    )?;
     tx.commit()?;
     Ok(id)
 }
@@ -448,10 +454,15 @@ pub fn create_from_chat_with_runtime(
     explore: bool,
     runtime: &str,
 ) -> Result<String> {
-    anyhow::ensure!(matches!(runtime, "alma-mcp" | "legacy-engine"), "未知手机 runtime");
+    anyhow::ensure!(
+        matches!(runtime, "alma-mcp" | "legacy-engine"),
+        "未知手机 runtime"
+    );
     let mut conn = store.conn();
     let tx = conn.transaction()?;
-    let id = create_from_chat_tx(&tx, thread_id, account_id, phone_id, goal, app, brief, explore)?;
+    let id = create_from_chat_tx(
+        &tx, thread_id, account_id, phone_id, goal, app, brief, explore,
+    )?;
     tx.execute(
         "INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
         params![id, runtime, crate::runlog::now_ms()],

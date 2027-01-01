@@ -48,6 +48,7 @@ jobs:
           : > "src-tauri/binaries/loop-agent-$triple$ext"
           : > "src-tauri/binaries/loop-engine-$triple$ext"
           cargo check -p echo-hand
+          cargo test --locked -p echo-hand --lib
           cargo test --locked -p echo-hand --test core_ipc
 
   agent:
@@ -79,6 +80,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Script tests
+        run: node --test scripts/*.test.mjs
 
   # The phone app, on hosted runners: the Android and Xcode toolchains come from .github/actions/mobile-env.
   android:

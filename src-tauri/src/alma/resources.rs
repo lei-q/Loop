@@ -1,7 +1,10 @@
 //! Rebuild from live bindings for each Alma turn. Never write this snapshot to global memory.
 use anyhow::Result;
 use loop_core::{
-    Store, chat::{self, Selection}, social, view::{self, AccountView, PhoneView},
+    Store,
+    chat::{self, Selection},
+    social,
+    view::{self, AccountView, PhoneView},
 };
 use serde_json::{Value, json};
 
@@ -39,12 +42,18 @@ pub(crate) fn snapshot(
             "phoneId":bound.then_some(&account.phone_id),
         }));
     }
-    let devices: Vec<_> = phones.iter()
-        .filter(|p| directory || phone_ids.contains(&p.id) || rows.iter().any(|a| a["phoneId"] == p.id))
+    let devices: Vec<_> = phones
+        .iter()
+        .filter(|p| {
+            directory || phone_ids.contains(&p.id) || rows.iter().any(|a| a["phoneId"] == p.id)
+        })
         .map(|p| json!({"phoneId":p.id,"name":p.name}))
         .collect();
-    let status = if missing || rows.len() < account_ids.len()
-        || phone_ids.iter().any(|id| !phones.iter().any(|p| &p.id == id))
+    let status = if missing
+        || rows.len() < account_ids.len()
+        || phone_ids
+            .iter()
+            .any(|id| !phones.iter().any(|p| &p.id == id))
     {
         "missing"
     } else if conflict {
@@ -70,7 +79,11 @@ pub(crate) fn steering(store: &Store, tid: &str, mentions: &[Value]) -> Result<V
     if selected.account_ids.is_empty() && selected.phone_ids.is_empty() {
         return Ok(Value::Null);
     }
-    Ok(snapshot(&selected, &view::accounts(store)?, &view::phones(store)?))
+    Ok(snapshot(
+        &selected,
+        &view::accounts(store)?,
+        &view::phones(store)?,
+    ))
 }
 
 #[cfg(test)]
@@ -79,7 +92,11 @@ mod tests {
 
     fn current(store: &Store, tid: &str) -> Result<Value> {
         let selected = chat::selected_resources(&store.conn(), tid)?;
-        Ok(snapshot(&selected, &view::accounts(store)?, &view::phones(store)?))
+        Ok(snapshot(
+            &selected,
+            &view::accounts(store)?,
+            &view::phones(store)?,
+        ))
     }
 
     #[test]
@@ -88,19 +105,33 @@ mod tests {
         let xhs = s.add_phone_account("p1", "cn", "绵绵")?;
         let dy = s.add_platform_account("p1", "cn", "绵绵", "douyin")?;
         s.add_phone_account("p2", "cn", "旁人")?;
-        s.conn().execute_batch("UPDATE phone SET endpoint='adb:secret-serial',exit_ip='secret-ip' WHERE id='p1';
-            UPDATE account SET profile_bio='secret-bio';")?;
+        s.conn().execute_batch(
+            "UPDATE phone SET endpoint='adb:secret-serial',exit_ip='secret-ip' WHERE id='p1';
+            UPDATE account SET profile_bio='secret-bio';",
+        )?;
         let tid = chat::select_topic(&s, "", "浏览", Some(&xhs), None)?;
         let mention = json!({"kind":"account","id":xhs});
-        chat::add_message(&s, &tid, "user", "浏览10分钟", &json!({"resourceRefs":[mention]}))?;
+        chat::add_message(
+            &s,
+            &tid,
+            "user",
+            "浏览10分钟",
+            &json!({"resourceRefs":[mention]}),
+        )?;
         let first = current(&s, &tid)?;
         assert_eq!(first["status"], "account");
-        assert_eq!(first["accounts"], json!([{"accountId":xhs,"handle":"绵绵","platform":"xhs",
-            "platformName":"小红书","package":"com.xingin.xhs","phoneId":"p1"}]));
+        assert_eq!(
+            first["accounts"],
+            json!([{"accountId":xhs,"handle":"绵绵","platform":"xhs",
+            "platformName":"小红书","package":"com.xingin.xhs","phoneId":"p1"}])
+        );
         for private in [dy.as_str(), "douyin", "旁人", "p2", "secret-"] {
             assert!(!first.to_string().contains(private));
         }
-        s.conn().execute("UPDATE account SET phone_id='p2',handle='新名',platform='weibo' WHERE id=?1", [&xhs])?;
+        s.conn().execute(
+            "UPDATE account SET phone_id='p2',handle='新名',platform='weibo' WHERE id=?1",
+            [&xhs],
+        )?;
         chat::add_message(&s, &tid, "user", "继续", &Value::Null)?;
         let next = current(&s, &tid)?;
         assert_eq!(next["accounts"][0]["phoneId"], "p2");
@@ -110,9 +141,11 @@ mod tests {
         assert_eq!(steering(&s, &tid, &[mention])?, next);
         let wrong_phone = json!({"kind":"phone","id":"p1"});
         assert_eq!(steering(&s, &tid, &[wrong_phone])?["status"], "conflict");
-        s.conn().execute("UPDATE phone SET removed_at=1 WHERE id='p2'", [])?;
+        s.conn()
+            .execute("UPDATE phone SET removed_at=1 WHERE id='p2'", [])?;
         assert_eq!(current(&s, &tid)?["status"], "missing");
-        s.conn().execute("UPDATE account SET removed_at=1 WHERE id=?1", [&xhs])?;
+        s.conn()
+            .execute("UPDATE account SET removed_at=1 WHERE id=?1", [&xhs])?;
         assert_eq!(current(&s, &tid)?["accounts"], json!([]));
         Ok(())
     }
@@ -138,7 +171,7 @@ mod tests {
         chat::add_message(&s, &tid, "user", "对比", &multi)?;
         let both = current(&s, &tid)?;
         assert_eq!(both["status"], "multiple");
-        assert_eq!(both["selectedAccountIds"], json!([a,b]));
+        assert_eq!(both["selectedAccountIds"], json!([a, b]));
         assert!(!both.to_string().contains("旁人"));
         Ok(())
     }
