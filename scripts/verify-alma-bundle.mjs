@@ -23,7 +23,11 @@ if (!existsSync(modules) || !statSync(modules).isDirectory()) {
   throw new Error(`Alma bundle 缺少 lib/node_modules: ${bundle}`);
 }
 const nativePackages = ['better-sqlite3', 'node-pty', 'onnxruntime-node', 'sharp', '@fugood/whisper.node'];
-for (const packageName of nativePackages) {
+// sharp may load its platform implementation through the package's vendor
+// layout without exposing a top-level .node file. The bundle build already
+// validates the three hard native dependencies below by exact target path.
+const binaryRequiredPackages = ['better-sqlite3', 'node-pty', 'onnxruntime-node', '@fugood/whisper.node'];
+for (const packageName of binaryRequiredPackages) {
   const packageDir = join(modules, packageName);
   if (!existsSync(packageDir) || !statSync(packageDir).isDirectory()) {
     throw new Error(`Alma bundle 缺少 native package ${packageName}: ${packageDir}`);
