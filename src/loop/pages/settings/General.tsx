@@ -30,12 +30,17 @@ export function General({ ctx }: { ctx: Ctx }) {
   const [migrationProgress, setMigrationProgress] = useState<Awaited<ReturnType<typeof loop.almaHistoryMigrationProgress>>>([]);
   const [migrationRecovery, setMigrationRecovery] = useState<Awaited<ReturnType<typeof loop.almaHistoryMigrationRecovery>> | null>(null);
   const [migrationBusy, setMigrationBusy] = useState(false);
+  const [almaCatalog, setAlmaCatalog] = useState<{ skills: any; hooks: any; hooksPath: any; mcpServers: any } | null>(null);
   const [memoryMigration, setMemoryMigration] = useState("");
   const [attachmentMigration, setAttachmentMigration] = useState("");
   const load = () => loop.usage().then((u) => setRunning(u.agentRunning)).catch((e) => ctx.toast(String(e), true));
   useEffect(() => {
     loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true));
     if (desktop) load();
+  }, [desktop]);
+  useEffect(() => {
+    if (!desktop) return;
+    loop.almaRuntimeCatalog().then(setAlmaCatalog).catch(() => setAlmaCatalog(null));
   }, [desktop]);
   useEffect(() => {
     if (!desktop) return;
@@ -167,6 +172,8 @@ export function General({ ctx }: { ctx: Ctx }) {
       {edit && st && <ModelSheet cap={edit} st={st} engine={engine} onSaved={(v) => { setSt(v); setVision(null); if (desktop) load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}
       {desktop && st && <details className="card set-card model-more" hidden={section !== "更多选项"}>
         <summary>开发者</summary>
+        <div className="row2"><span className="dim">Alma runtime catalog</span><button className="btn sm gh" onClick={async () => { try { setAlmaCatalog(await loop.almaRuntimeCatalog()); ctx.toast("已刷新 Alma catalog"); } catch (e) { ctx.toast(String(e), true); } }}>刷新</button><button className="btn sm gh" onClick={async () => { try { const r = await loop.almaImportPlugins(); ctx.toast(`Plugin 导入完成：${r.imported.length} 成功，${r.skipped.length} 跳过`); setAlmaCatalog(await loop.almaRuntimeCatalog()); } catch (e) { ctx.toast(String(e), true); } }}>导入 Plugins</button><button className="btn sm gh" onClick={async () => { try { const r = await loop.almaImportPluginMcps(); ctx.toast(`Plugin MCP 同步完成：${r.imported.length} 成功，${r.skipped.length} 跳过`); setAlmaCatalog(await loop.almaRuntimeCatalog()); } catch (e) { ctx.toast(String(e), true); } }}>同步 Plugin MCP</button>{almaCatalog ? <><span className="pill on">Skills {Array.isArray(almaCatalog.skills?.skills) ? almaCatalog.skills.skills.length : 0}</span><span className="pill on">Hooks {Array.isArray(almaCatalog.hooks?.hooks) ? almaCatalog.hooks.hooks.length : 0}</span><span className="pill on">MCP {Array.isArray(almaCatalog.mcpServers) ? almaCatalog.mcpServers.length : 0}</span></> : <span className="dim">未读取</span>}<span className="dim">由 Alma 管理，Loop 仅展示</span></div>
+        {almaCatalog && Array.isArray(almaCatalog.skills?.skills) && almaCatalog.skills.skills.length > 0 && <div className="alma-catalog-list">{almaCatalog.skills.skills.slice(0, 12).map((skill: any) => <div className="row2" key={skill.id || skill.name}><span className="mono">{skill.id || skill.name}</span><span className="dim">{skill.description || skill.path || "Alma skill"}</span><span className="pill on">Alma</span></div>)}</div>}
         {engine && <PhoneEngineCard settings={engine} onChange={setEngine} toast={ctx.toast} />}
         <div className="row2">
           <span className="dim">对话 harness</span>

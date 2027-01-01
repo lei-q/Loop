@@ -50,6 +50,16 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         "harness": "loop",
         "phoneAgentRuntime": s.extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("alma-mcp"),
         "phoneAgentRuntimeReady": alma_ready,
+        "almaNativePassthrough": s.extra.get("almaNativePassthrough").and_then(Value::as_bool).unwrap_or(true),
+        "almaCapabilities": {
+            "scope": {"threadBound": true, "taskBound": true},
+            "expiresInMs": 900000,
+            "runtime": "alma",
+            "levels": ["loop-read", "loop-host-actions", "computer-workspace", "skills", "mcp-discovery", "task-subagents"],
+            "shellBroker": "computer-task-host",
+            "databaseWrite": false,
+            "deviceExecutor": "loop-host"
+        },
         // Applies to the next scheduled review with public research enabled.
         "webResearch": s.web_research(),
     })
@@ -108,6 +118,8 @@ mod phone_runtime_tests {
     fn missing_runtime_setting_defaults_to_alma_mcp_in_view() {
         let view = view(&Settings::default(), Path::new("/tmp/loop-settings"));
         assert_eq!(view["phoneAgentRuntime"], "alma-mcp");
+        assert_eq!(view["almaNativePassthrough"], true);
+        assert_eq!(view["almaCapabilities"]["databaseWrite"], false);
     }
 }
 
@@ -206,6 +218,112 @@ pub(crate) fn loop_reset_locate(state: State<'_, AppState>) -> R<Value> {
 #[tauri::command]
 pub fn loop_settings(state: State<'_, AppState>) -> R<Value> {
     settings_impl(&state)
+}
+
+/// Read the Alma-owned MCP registry for the settings UI. Loop still owns the
+/// configuration form for its Host MCP servers, while Alma remains the runtime
+/// registry and discovery source.
+#[tauri::command]
+pub async fn loop_alma_mcp_catalog(state: State<'_, AppState>) -> R<Value> {
+    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    client.mcp_servers().await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_alma_mcp_save(state: State<'_, AppState>, name: String, config: Value, id: Option<String>) -> R<Value> {
+    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let body = json!({"name":name,"config":config,"enabled":true});
+    if let Some(id) = id.filter(|value| !value.trim().is_empty()) {
+        client.update_mcp_server(&id, &body).await.map_err(e)
+    } else {
+        client.create_mcp_server(&body).await.map_err(e)
+    }
+}
+
+#[tauri::command]
+pub async fn loop_alma_import_plugin_mcps(state: State<'_, AppState>) -> R<Value> {
+    let settings_path = state.engine.paths.settings.clone();
+    let settings = state.engine.settings();
+    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let mut imported = Vec::new();
+    let mut skipped = Vec::new();
+    for (_plugin, name, server, enabled, _approved) in loop_core::ext_plugin::plugin_servers(&settings, &settings_path) {
+        if !enabled { skipped.push(name); continue; }
+        let config = json!({"command":server.command,"args":server.args,"env":server.env,"cwd":server.cwd,"url":server.url,"headers":server.headers,"enabled":true});
+        let existing = client.mcp_servers().await.map_err(e)?;
+        let id = existing.as_array().and_then(|items| items.iter().find(|item| item["name"] == name)).and_then(|item| item["id"].as_str()).map(str::to_owned);
+        let saved = if let Some(id) = id { client.update_mcp_server(&id, &json!({"name":name,"config":config,"enabled":true})).await } else { client.create_mcp_server(&json!({"name":name,"config":config,"enabled":true})).await };
+        match saved { Ok(_) => imported.push(name), Err(_) => skipped.push(name) }
+    }
+    Ok(json!({"imported":imported,"skipped":skipped}))
+}
+
+#[tauri::command]
+pub async fn loop_alma_import_plugins(state: State<'_, AppState>) -> R<Value> {
+    let settings_path = state.engine.paths.settings.clone();
+    let settings = state.engine.settings();
+    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let mut imported = Vec::new();
+    let mut skipped = Vec::new();
+    for plugin in loop_core::ext_plugin::plugins(&settings, &settings_path) {
+        if !plugin.enabled { skipped.push(plugin.id); continue; }
+        match client.install_plugin(&plugin.dir, "global").await {
+            Ok(_) => imported.push(plugin.id),
+            Err(_) => skipped.push(plugin.id),
+        }
+    }
+    Ok(json!({"imported":imported,"skipped":skipped}))
+}
+
+#[tauri::command]
+pub async fn loop_alma_runtime_catalog(state: State<'_, AppState>) -> R<Value> {
+    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let skills = client.skills().await.map_err(e)?;
+    let hooks = client.hooks().await.map_err(e)?;
+    let hooks_path = client.hooks_path().await.ok();
+    let mcp_servers = client.mcp_servers().await.map_err(e)?;
+    Ok(json!({"skills":skills,"hooks":hooks,"hooksPath":hooks_path,"mcpServers":mcp_servers}))
+}
+
+#[tauri::command]
+pub async fn loop_alma_sync_skills(state: State<'_, AppState>) -> R<Value> {
+    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let catalog = client.skills().await.map_err(e)?;
+    let rows = catalog["skills"].as_array().cloned().unwrap_or_default();
+    let local = loop_core::chat::ai_skills(&state.engine.paths.skills, false);
+    let mut enabled = Vec::new();
+    let mut pending = Vec::new();
+    for skill in local {
+        let mapped = if skill.id == "phone-execution" { "loop-phone-execution".to_owned() } else { skill.id.clone() };
+        let id = rows.iter().find_map(|row| {
+            (row["id"] == skill.id || row["id"] == mapped || row["name"] == skill.name)
+                .then(|| row["id"].as_str().map(str::to_owned)).flatten()
+        });
+        if let Some(id) = id {
+            client.update_skill(&id, Some(true), None).await.map_err(e)?;
+            enabled.push(id);
+        } else {
+            pending.push(skill.id);
+        }
+    }
+    Ok(json!({"enabled":enabled,"pending":pending,"source":"loop-migration"}))
+}
+
+#[tauri::command]
+pub async fn loop_alma_install_builtin_skills(state: State<'_, AppState>) -> R<Value> {
+    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let target = client.skills_path().await.map_err(e)?["path"].as_str().ok_or("Alma 没有返回 Skills 目录")?.to_owned();
+    let source = state.engine.paths.skills.clone();
+    let mut copied = 0u32;
+    for entry in walkdir::WalkDir::new(&source).into_iter().filter_map(Result::ok).filter(|entry| entry.file_name() == "SKILL.md") {
+        let relative = entry.path().strip_prefix(&source).map_err(e)?;
+        let destination = std::path::Path::new(&target).join(relative);
+        if let Some(parent) = destination.parent() { std::fs::create_dir_all(parent).map_err(e)?; }
+        std::fs::copy(entry.path(), destination).map_err(e)?;
+        copied += 1;
+    }
+    let refreshed = client.refresh_skills().await.map_err(e)?;
+    Ok(json!({"copied":copied,"path":target,"skills":refreshed}))
 }
 
 /// 「今天学了什么」和空闲学习的开关/预算（桌面端设置页用）。

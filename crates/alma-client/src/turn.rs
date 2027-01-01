@@ -13,6 +13,9 @@ pub struct Turn<'a> {
     pub parts: Vec<Value>,
     pub context: &'a str,
     pub reasoning: Option<&'a str>,
+    /// Tool keys for this turn. [`crate::AUTO_TOOLS`] lets Alma discover them.
+    /// An empty list with no servers sends `noTools`: the model gets no tools,
+    /// and the server stops discovering tools for later turns.
     pub tools: Vec<String>,
     pub servers: Vec<String>,
     pub user_tools: Vec<String>,

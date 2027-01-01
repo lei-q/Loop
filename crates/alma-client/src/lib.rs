@@ -11,6 +11,13 @@ use serde_json::{Value, json};
 use std::time::Duration;
 pub use turn::{Reply, Turn};
 
+/// Alma's sentinel for "discover the tools for this turn yourself".
+pub const AUTO_TOOLS: &str = "__auto__";
+/// Alma's sentinel for "discover the skills for this turn yourself".
+pub const AUTO_SKILLS: &str = "__auto_skill__";
+/// Longest Alma waits for tool and skill discovery before replying without it.
+const DISCOVERY_WAIT_SECONDS: u64 = 10;
+
 #[derive(Clone)]
 pub struct Client {
     http: Http,
@@ -142,18 +149,65 @@ impl Client {
         self.request(Method::GET, "skills", None).await
     }
 
+    pub async fn refresh_skills(&self) -> Result<Value> {
+        self.request(Method::POST, "skills/refresh", Some(&json!({}))).await
+    }
+
+    pub async fn skills_path(&self) -> Result<Value> {
+        self.request(Method::GET, "skills-path", None).await
+    }
+
     pub async fn skill(&self, id: &str) -> Result<Value> {
         self.request(Method::GET, &format!("skills/{}", urlencoding::encode(id)), None).await
+    }
+
+    pub async fn update_skill(&self, id: &str, enabled: Option<bool>, sort_order: Option<i64>) -> Result<Value> {
+        let mut body = json!({});
+        if let Some(value) = enabled { body["enabled"] = json!(value); }
+        if let Some(value) = sort_order { body["sortOrder"] = json!(value); }
+        self.request(Method::PUT, &format!("skills/{}", urlencoding::encode(id)), Some(&body)).await
     }
 
     pub async fn hooks(&self) -> Result<Value> {
         self.request(Method::GET, "hooks", None).await
     }
 
+    pub async fn hooks_path(&self) -> Result<Value> {
+        self.request(Method::GET, "hooks/path", None).await
+    }
+
+    pub async fn reload_hooks(&self) -> Result<Value> {
+        self.request(Method::POST, "hooks/reload", Some(&json!({}))).await
+    }
+
+    pub async fn update_hooks(&self, config: &Value) -> Result<Value> {
+        self.request(Method::PUT, "hooks", Some(&json!({"config": config}))).await
+    }
+
+    pub async fn mcp_servers(&self) -> Result<Value> {
+        self.request(Method::GET, "mcp-servers", None).await
+    }
+
+    pub async fn create_mcp_server(&self, body: &Value) -> Result<Value> {
+        self.request(Method::POST, "mcp-servers", Some(body)).await
+    }
+
+    pub async fn update_mcp_server(&self, id: &str, body: &Value) -> Result<Value> {
+        self.request(Method::PUT, &format!("mcp-servers/{id}"), Some(body)).await
+    }
+
+    pub async fn install_plugin(&self, source_path: &str, source: &str) -> Result<Value> {
+        self.request(Method::POST, "plugins", Some(&json!({"sourcePath": source_path, "source": source}))).await
+    }
+
     pub async fn respond_approval(&self, request_id: &str, action: &str, reason: Option<&str>) -> Result<Value> {
+        let mut response = json!({"action": action});
+        if let Some(reason) = reason.filter(|value| !value.trim().is_empty()) {
+            response["reason"] = json!(reason);
+        }
         self.request(Method::POST, "handoff/tool-approvals", Some(&json!({
             "requestId": request_id,
-            "response": {"action": action, "reason": reason}
+            "response": response
         }))).await
     }
 
@@ -213,13 +267,35 @@ impl Client {
         if let Some(workspace_id) = workspace_id { body["workspaceId"] = json!(workspace_id); }
         let thread = self.request(Method::POST, "threads", Some(&body)).await?;
         let id = thread["id"].as_str().context("Alma 未返回话题 ID")?;
+        self.enable_discovery(id).await?;
+        Ok(id.to_owned())
+    }
+
+    /// Hand a thread's tool and skill selection to Alma. An empty list is not
+    /// "no preference": Alma reads it as "this thread uses no tools", which
+    /// leaves only its always-on widget and question tools and turns skill
+    /// discovery off.
+    pub async fn enable_discovery(&self, id: &str) -> Result<()> {
         self.request(
             Method::PUT,
             &thread_path(id)?,
-            Some(&json!({"skillIds":[],"tools":[]})),
+            Some(&json!({"skillIds": AUTO_SKILLS, "tools": [AUTO_TOOLS]})),
         )
         .await?;
-        Ok(id.to_owned())
+        Ok(())
+    }
+
+    /// Give Alma the helper model it needs to choose tools and skills for a
+    /// turn, or hand the choice back to its own auto-detection with `None`.
+    /// Its 2s default wait gives up before a real model answers, and the
+    /// fallback it then uses carries no MCP tools. The settings endpoint
+    /// merges partial objects.
+    pub async fn set_tool_model(&self, model: Option<&str>) -> Result<()> {
+        self.request(Method::PUT, "settings", Some(&json!({
+            "toolModel": {"model": model},
+            "chat": {"autoSelectWaitSeconds": DISCOVERY_WAIT_SECONDS},
+        }))).await?;
+        Ok(())
     }
 
     pub async fn import_thread(&self, thread: &Value) -> Result<Value> {

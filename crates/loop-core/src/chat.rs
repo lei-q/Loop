@@ -62,6 +62,7 @@ pub struct MessageView {
     pub thinking: Value,
     /// Optional inline widget rendered in an isolated iframe by the chat UI.
     pub widget: Option<String>,
+    pub images: Value,
     /// On Loop's: what it looked up on the way as it was asked and answered (`ToolRecord`s of the
     /// model process), put back in the next turns' history as tool calls and results. Not shown.
     #[serde(skip)]
@@ -233,7 +234,7 @@ fn read_messages(
             None
         };
         // The same column holds Loop's proposed action, or the user's attachments ({"meta": …}).
-        let (action, meta, changes, steps, thinking) = if role == "user" {
+        let (action, meta, changes, steps, thinking, images) = if role == "user" {
             (
                 Value::Null,
                 {
@@ -246,6 +247,7 @@ fn read_messages(
                 Value::Null,
                 Value::Null,
                 Value::Null,
+                Value::Null,
             )
         } else {
             let meta = if desktop {
@@ -255,8 +257,8 @@ fn read_messages(
                 }
                 if files.is_empty() { Value::Null } else { json!({"localFiles":files}) }
             } else { Value::Null };
-            let (a, c, st, th) = split_loop_refs(refs);
-            (a, meta, c, st, th)
+            let (a, c, st, th) = split_loop_refs(refs.clone());
+            (a, meta, c, st, th, refs.get("images").cloned().unwrap_or(Value::Null))
         };
         Ok(MessageView {
             id: r.get(0)?,
@@ -268,6 +270,7 @@ fn read_messages(
             steps,
             thinking,
             widget,
+            images,
             tools,
             at: r.get(4)?,
         })
@@ -1548,6 +1551,27 @@ pub fn turn_context(store: &Store, account: Option<&str>, query: &str) -> Result
         serde_json::to_string(&ctx)?,
         state
     ))
+}
+
+/// Runtime-only facts for an Alma turn. Durable preferences and account memory
+/// are retrieved by Alma's memory subsystem instead of being copied into every prompt.
+pub fn runtime_context(store: &Store, account: Option<&str>) -> Result<String> {
+    let now = now_ms();
+    let mut state = json!({"today": crate::memory::date_text(now, crate::assistant::CN_TZ)});
+    if let Some(id) = account {
+        let a = crate::view::accounts(store)?.into_iter().find(|a| a.id == id)
+            .ok_or_else(|| anyhow::anyhow!("这个账号已移除，请重新选择账号"))?;
+        state["accountId"] = json!(a.id);
+        state["handle"] = json!(a.handle);
+        state["phoneId"] = json!(a.phone_id);
+        state["status"] = json!(a.status);
+        state["activeTasks"] = json!(active_tasks(store, Some(id))?);
+        state["research"] = crate::research::index(&store.conn(), id, now)?;
+        if let Some(plan) = crate::cycle::operating_state(&store.conn(), id)? { state["operatingPlan"] = plan; }
+    } else {
+        state["activeTasks"] = json!(active_tasks(store, None)?);
+    }
+    Ok(format!("LOOP 当前运行事实（实时读取）：{}", state))
 }
 
 /// The app's state as plain text for the chat model (what Loop may talk about).

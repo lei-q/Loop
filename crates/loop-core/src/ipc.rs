@@ -135,10 +135,10 @@ impl Command {
             Self::RecoverHost => {
                 crate::phone_task::recover_for_dispatch(store)?;
                 crate::computer_task::recover(store)?;
-                let pending = crate::phone_task::pending_intents(store)?;
-                Ok(json!(
-                    pending.into_iter().map(|task| task.id).collect::<Vec<_>>()
-                ))
+                let mut pending: Vec<String> = crate::phone_task::pending_intents(store)?
+                    .into_iter().map(|task| task.id).collect();
+                pending.extend(crate::phone_task::prepare_sma_recovery(store)?);
+                Ok(json!(pending))
             }
             Self::SaveReference { doc, original } => {
                 use base64::{Engine as _, engine::general_purpose::STANDARD};

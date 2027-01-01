@@ -742,6 +742,27 @@ mod tests {
     }
 
     #[test]
+    fn restart_requeues_running_sma_after_clearing_old_run() -> Result<()> {
+        let store = Store::memory()?;
+        store.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&store, "SMA 恢复", &[])?;
+        let id = create_from_chat(&store, &thread, None, "fake", "小红书养号", Some("com.xingin.xhs"), "", false)?;
+        store.conn().execute(
+            "UPDATE errand SET mode='sma',status='running',run_id='old-run',ended_at=123,error='old' WHERE id=?",
+            [&id],
+        )?;
+        assert_eq!(recover_for_dispatch(&store)?, 0);
+        let recovered = prepare_sma_recovery(&store)?;
+        assert_eq!(recovered, vec![id.clone()]);
+        let task = get(&store, &id)?;
+        assert_eq!(task.status, "running");
+        assert!(task.run_id.is_none());
+        assert!(task.ended_at.is_none() && task.error.is_none());
+        assert!(prepare_sma_recovery(&store)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn delegated_script_waits_for_attachment_without_asking_again() -> Result<()> {
         let s = Store::memory()?;
         s.ensure_dev_phone("fake")?;

@@ -103,9 +103,49 @@ fn sma_checkpoint_summary(value: Option<&serde_json::Value>) -> serde_json::Valu
     serde_json::Value::Object(summary)
 }
 
+/// Whether a capability token carried with the request may act on `task`.
+/// Without a token the legacy loopback path applies. `created_at` is the
+/// task's creation time: a turn's token reaches the tasks it registers itself,
+/// whose ids could not be known when it was issued.
+fn capability_allows_task(args: &serde_json::Value, thread: &str, task: &str, created_at: i64) -> anyhow::Result<()> {
+    if let Some(capability) = args.get("_capability") {
+        let secret = std::env::var("LOOP_HOST_TOKEN").context("LOOP_HOST_TOKEN 未配置")?;
+        loop_core::host_bridge::validate_signed_capability(capability, &secret, thread, loop_core::runlog::now_ms())?;
+        anyhow::ensure!(
+            loop_core::host_bridge::capability_covers_task(capability, task, created_at),
+            "能力 token 与当前任务不匹配"
+        );
+    }
+    Ok(())
+}
+
+fn validate_optional_capability(args: &serde_json::Value, thread: &str) -> anyhow::Result<()> {
+    if let Some(capability) = args.get("_capability") {
+        let secret = std::env::var("LOOP_HOST_TOKEN").context("LOOP_HOST_TOKEN 未配置")?;
+        loop_core::host_bridge::validate_signed_capability(capability, &secret, thread, loop_core::runlog::now_ms())?;
+    }
+    Ok(())
+}
+
 async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
     let op = args["op"].as_str().unwrap_or_default();
     match op {
+        "capabilities" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            if let Some(capability) = args.get("_capability") {
+                let secret = std::env::var("LOOP_HOST_TOKEN").context("LOOP_HOST_TOKEN 未配置")?;
+                loop_core::host_bridge::validate_signed_capability(capability, &secret, thread, loop_core::runlog::now_ms())?;
+            }
+            Ok(serde_json::json!({
+            "scope": {"threadId": args["threadId"], "taskId": args["taskId"]},
+            "expiresInMs": 15 * 60 * 1000,
+            "runtime": "alma",
+            "levels": ["loop-read", "loop-host-actions", "computer-workspace", "skills", "mcp-discovery", "task-subagents"],
+            "shellBroker": "computer-task-host",
+            "databaseWrite": false,
+            "deviceExecutor": "loop-host"
+            }))
+        },
         "computer_capabilities" => computer_task_cmds::readiness(&state.engine.paths.settings),
         "computer_tasks" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
@@ -116,11 +156,13 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let id = args["id"].as_str().context("id 缺失")?;
             let task = loop_core::computer_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "电脑任务不属于当前话题");
+            capability_allows_task(&args, thread, id, task.created_at)?;
             computer_task_cmds::stop(state.engine.agent.clone(), state.store.clone(), state.engine.bus.clone(), id).await?;
             Ok(serde_json::json!({"ok":true}))
         }
         "computer_start" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            validate_optional_capability(&args, thread)?;
             let goal = args["goal"].as_str().context("goal 缺失")?;
             anyhow::ensure!(!goal.trim().is_empty(), "goal 不能为空");
             anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
@@ -168,9 +210,11 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             if should_start_legacy_phone_executor(runtime) {
                 crate::phone_task_cmds::drive(state.engine.bus.clone(), state.engine.clone(), id.clone());
             } else {
+                // The registering turn is still running on this Alma thread, so the task's own
+                // turn waits in the thread's queue and starts when that turn ends.
                 crate::phone_task_cmds::start_alma_phone_task(state.engine.clone(), id.clone());
             }
-            Ok(serde_json::json!({"ok":true,"errandId":id,"status":"queued","runtime":runtime,"threadId":thread,"note":"已登记 LOOP 手机任务，后续执行和核验由 LOOP Host 管理"}))
+            Ok(serde_json::json!({"ok":true,"errandId":id,"status":"queued","runtime":runtime,"threadId":thread,"note":"已登记 LOOP 手机任务，当前回合结束后由 LOOP Host 启动执行；本回合不要再登记同一部手机的任务"}))
         }
         "phone_task_status" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
@@ -227,6 +271,7 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             anyhow::ensure!(matches!(status, "done" | "failed"), "不支持的终态");
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            capability_allows_task(&args, thread, id, task.created_at)?;
             let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
             anyhow::ensure!(runtime.as_deref() == Some("alma-mcp"), "只有 Alma MCP runtime 任务可使用此入口");
             let receipts = crate::alma::phone_receipt::receipts(&state.store, thread)?;
@@ -260,14 +305,15 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let id = args["errandId"].as_str().context("errandId 缺失")?;
             let operation = args["operation"].as_str().context("operation 缺失")?;
-            anyhow::ensure!(matches!(operation, "scroll" | "navigate"), "只允许 scroll 或 navigate");
+            anyhow::ensure!(matches!(operation, "scroll" | "navigate" | "tap" | "text" | "key" | "home" | "launch"), "不支持该手机动作");
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            capability_allows_task(&args, thread, id, task.created_at)?;
             let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
             anyhow::ensure!(runtime.as_deref() == Some("alma-mcp"), "只有 Alma MCP runtime 任务可使用受限动作");
             anyhow::ensure!(task.phone_id == args["phoneId"].as_str().unwrap_or_default() && task.app.as_deref().is_none_or(|app| app == args["package"].as_str().unwrap_or_default()), "手机任务设备或应用不匹配");
             let mut request = serde_json::json!({"tool":operation,"phoneId":args["phoneId"],"package":args["package"]});
-            for key in ["bounds","direction","keyword","category"] { if !args[key].is_null() { request[key] = args[key].clone(); } }
+            for key in ["bounds","direction","keyword","category","x","y","text","code"] { if !args[key].is_null() { request[key] = args[key].clone(); } }
             let result = loop_core::android_bridge::request(request).await?;
             let receipt = serde_json::json!({"tool":"android","operation":operation,"readOnly":false,"evidence":result});
             crate::alma::phone_receipt::save_receipt_for_task(&state.store, thread, Some(id), &receipt)?;
@@ -316,6 +362,8 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let control: crate::browser::work::Control = serde_json::from_value(args["control"].clone())?;
             let user = crate::browser::owner(state);
             anyhow::ensure!(crate::browser::work::thread_matches(&state.store, &user, work_id, thread)?, "浏览器任务不属于当前话题");
+            let created: i64 = state.store.conn().query_row("SELECT created FROM web_work WHERE id=?1 AND owner=?2", rusqlite::params![work_id, user], |row| row.get(0))?;
+            capability_allows_task(&args, thread, work_id, created)?;
             crate::browser::work::control(state, &user, work_id, revision, control).await
         }
         _ => anyhow::bail!("Host computer op 不支持: {op}"),
@@ -921,6 +969,13 @@ pub fn run() {
             settings_cmds::loop_cloud_status,
             settings_cmds::loop_set_cloud_keys,
             settings_cmds::loop_settings,
+            settings_cmds::loop_alma_mcp_catalog,
+            settings_cmds::loop_alma_mcp_save,
+            settings_cmds::loop_alma_import_plugin_mcps,
+            settings_cmds::loop_alma_runtime_catalog,
+            settings_cmds::loop_alma_sync_skills,
+            settings_cmds::loop_alma_install_builtin_skills,
+            settings_cmds::loop_alma_import_plugins,
             settings_cmds::loop_save_model,
             settings_cmds::loop_list_models,
             computer_task_cmds::loop_computer_tasks,

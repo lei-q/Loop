@@ -96,7 +96,28 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
     Ok(id)
 }
 
+/// Start an Alma-runtime phone task's own turn, or queue it when a turn is
+/// already running in its thread. Two turns on one Alma thread cannot run at
+/// once: the second is refused and the task would sit "running" with nobody
+/// working it. The queue is drained when the running turn ends
+/// (`loop_cmds::start_queued_alma_phone_tasks`).
 pub(crate) fn start_alma_phone_task(engine: Arc<Engine>, id: String) {
+    let Ok(task) = phone_task::get(&engine.store, &id) else {
+        log::warn!("Alma 手机任务 {id} 读取失败，忽略启动");
+        return;
+    };
+    if engine.turns.busy(&task.thread_id) {
+        let mut queue = engine.alma_phone_tasks.lock().unwrap();
+        let waiting = queue.entry(task.thread_id).or_default();
+        if !waiting.contains(&id) {
+            waiting.push(id);
+        }
+        return;
+    }
+    run_alma_phone_task(engine, id);
+}
+
+pub(crate) fn run_alma_phone_task(engine: Arc<Engine>, id: String) {
     if alma_phone_runs().lock().unwrap().contains_key(&id) {
         log::warn!("Alma 手机任务 {id} 已在运行，忽略重复启动");
         return;
@@ -109,8 +130,11 @@ pub(crate) fn start_alma_phone_task(engine: Arc<Engine>, id: String) {
             Ok(task) => task,
             Err(error) => { log::warn!("Alma 手机任务 {id} 读取失败: {error:#}"); return; }
         };
+        // The task's turn is a turn of its thread: Loop's own turns wait for it instead of
+        // colliding with it on the Alma thread.
+        let _turn = crate::wake_run::TurnGuard::begin(&engine, &task.thread_id);
         let prompt = format!(
-            "执行 LOOP 手机任务。必须使用当前话题绑定的 LOOP 手机 MCP 工具，不得调用旧 phone engine，不得猜测结果。errandId={}，phoneId={}，package={}，目标={}。先用 loop_phone_task_read observe 或 locate 读取当前页面，只在目标仍匹配时使用 loop_phone_task_action 的受限动作。每次写动作都等待回执。完成或无法继续时必须调用 loop_phone_task_finish，status 只能是 done 或 failed，并填写 result 或 error。",
+            "执行 LOOP 手机任务。必须使用当前话题绑定的 LOOP 手机 MCP 工具，不得调用旧 phone engine，不得猜测结果。errandId={}，phoneId={}，package={}，目标={}。目标应用不在前台时先用 loop_phone_task_action 的 launch 启动它（package 必须是上面这个），再用 loop_phone_task_read observe 或 locate 读取当前页面；之后只在目标仍匹配时使用 loop_phone_task_action 的受限动作。每次写动作都等待回执。完成或无法继续时必须调用 loop_phone_task_finish，status 只能是 done 或 failed，并填写 result 或 error。",
             task.id, task.phone_id, task.app.as_deref().unwrap_or("当前前台应用"), task.goal
         );
         let req = match crate::loop_cmds::chat_request(

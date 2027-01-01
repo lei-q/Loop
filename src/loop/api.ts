@@ -162,6 +162,7 @@ export interface MessageView {
   thinking?: ThinkingShown | null;
   /** Model-generated inline visualization, rendered in a sandboxed iframe. */
   widget?: string | null;
+  images?: string[] | null;
 }
 export interface SkillUsage {
   firstSeenAt: number; lastUsedAt: number | null; idleDays: number;
@@ -246,6 +247,7 @@ export interface SettingsView {
   phoneAgentRuntime?: "legacy-engine" | "alma-mcp"; phoneAgentRuntimeReady?: boolean;
   /** Global web gate for background research. Each plan must opt in separately. */
   webResearch?: boolean;
+  almaSkills?: any; almaHooks?: any; almaHooksPath?: any; almaMcpServers?: any;
 }
 export interface PhoneEngineSettingsView {
   enabled: boolean; source: "settings" | "file"; routesPath: string | null;
@@ -364,6 +366,10 @@ export const loop = {
   setQuality: (phoneId: string, quality: string) => invoke("loop_set_quality", { phoneId, quality }),
   cloudStatus: () => invoke<{ configured: boolean; accessKey: string; path: string }>("loop_cloud_status"),
   settings: () => invoke<SettingsView>("loop_settings"),
+  almaRuntimeCatalog: () => invoke<{ skills: any; hooks: any; hooksPath: any; mcpServers: any }>("loop_alma_runtime_catalog"),
+  almaSyncSkills: () => invoke<{ enabled: string[]; pending: string[] }>("loop_alma_sync_skills"),
+  almaImportPluginMcps: () => invoke<{ imported: string[]; skipped: string[] }>("loop_alma_import_plugin_mcps"),
+  almaImportPlugins: () => invoke<{ imported: string[]; skipped: string[] }>("loop_alma_import_plugins"),
   setHarness: (harness: "pi" | "ai-sdk") => invoke<SettingsView>("loop_set_harness", { harness }),
   setWebResearch: (enabled: boolean) => invoke<SettingsView>("loop_set_web_research", { enabled }),
   phoneEngineSettings: () => desktopSetting<PhoneEngineSettingsView>("loop_phone_engine_settings"),

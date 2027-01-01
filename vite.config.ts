@@ -59,7 +59,9 @@ export default defineConfig(({ command }) => ({
   server: {
     port: 5173,
     strictPort: true,
-    host: host || false,
+    // Bind IPv4 explicitly. macOS environments with IPv6 loopback restrictions
+    // otherwise resolve localhost to ::1 and fail before Tauri starts.
+    host: host || "127.0.0.1",
     hmr: host
       ? {
           protocol: "ws",

@@ -129,7 +129,7 @@ export function ApprovalDock({request}:{request:Request}) {
   </section>;
   const install = cur.kind === "install";
   const what = cur.level === "exec" ? "执行" : "写入";
-  const once = install || cur.tainted === true || cur.operation === "alma"; // Alma handoff has no LOOP topic-scoped grant
+  const once = install || cur.tainted === true;
   return (
     <div className="apv" role="alertdialog" aria-label="需要你允许" aria-live="assertive">
       <div className="apv-h">

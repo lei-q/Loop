@@ -488,6 +488,19 @@ pub fn recover_for_dispatch(store: &Store) -> Result<usize> {
     recover_sessions(store, true)
 }
 
+/// SMA runs are resumable after a desktop restart. Clear the old in-flight run
+/// binding so TaskSession can create a fresh verified attempt on the same task.
+pub fn prepare_sma_recovery(store: &Store) -> Result<Vec<String>> {
+    let mut conn = store.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ids = {
+        let mut query = tx.prepare("UPDATE errand SET run_id=NULL,ended_at=NULL,error=NULL,question=NULL WHERE mode='sma' AND status='running' AND run_id IS NOT NULL RETURNING id")?;
+        query.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    tx.commit()?;
+    Ok(ids)
+}
+
 fn recover_sessions(store: &Store, keep_queued: bool) -> Result<usize> {
     let mut conn = store.conn();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -497,6 +510,7 @@ fn recover_sessions(store: &Store, keep_queued: bool) -> Result<usize> {
         let mut query = tx.prepare("UPDATE errand SET status='stopped', error=?1, ended_at=?2, question=NULL
             WHERE (status IN ('running','paused') OR (status='asking' AND (mode='sma' OR json_extract(question,'$.kind')='commit'))
                 OR (mode!='browser' AND status IN ('need_you','asking') AND run_id IS NOT NULL))
+            AND NOT (mode='sma' AND status='running')
             AND NOT (?3 AND origin='chat' AND mode!='sma' AND status='running' AND run_id IS NULL
                 AND intent_id IS NOT NULL AND intent_id IN (SELECT id FROM task_intent WHERE status IN ('queued','planning')))
             RETURNING id,intent_id")?;

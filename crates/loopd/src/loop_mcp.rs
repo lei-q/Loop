@@ -132,6 +132,7 @@ fn tools() -> Vec<Value> {
     let text = json!({"type":"string","minLength":1});
     let integer = json!({"type":"integer","minimum":1});
     vec![
+        json!({"name":"loop_capabilities","description":"Discover LOOP Host capability levels and execution boundaries for this Alma thread. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"loop_list_devices","description":"List connected Android devices.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"loop_observe","description":"Observe a phone through Loop and return the foreground app, UI tree and optional screenshot.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"mode":{"enum":["both","tree","screen"]},"includeScreenshot":{"type":"boolean"}},"required":["phoneId"]}}),
         json!({"name":"loop_diagnose","description":"Run a bounded health diagnosis for an app on a phone.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text},"required":["phoneId","package"]}}),
@@ -142,7 +143,7 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_phone_task_continue","description":"Continue a stopped, paused or checkpointed LOOP phone task in the current chat thread. LOOP revalidates the task before restarting it.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
         json!({"name":"loop_phone_task_finish","description":"Finish an Alma MCP phone task with an evidence-backed result. LOOP requires a bound phone receipt before changing the task terminal state.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"status":{"enum":["done","failed"]},"result":{"type":"string"},"error":{"type":"string"}},"required":["errandId","status"]}}),
         json!({"name":"loop_sma_task","description":"Start the already registered LOOP SMA task bound to this thread. LOOP validates the script, account, phone and plugin before running it.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
-        json!({"name":"loop_phone_task_action","description":"Execute a bounded Alma MCP phone action through LOOP Host. Only scroll and navigate are allowed here.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"operation":{"enum":["scroll","navigate"]},"phoneId":text,"package":text,"bounds":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4},"direction":{"enum":["up","down","left","right"]},"keyword":{"type":"string"},"category":{"enum":["综合","视频","用户","直播"]}},"required":["errandId","operation","phoneId","package"]}}),
+        json!({"name":"loop_phone_task_action","description":"Execute a fresh-observation-bound phone action through LOOP Host. Supports scroll, navigate, tap, text, limited keys, home and launch.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"operation":{"enum":["scroll","navigate","tap","text","key","home","launch"]},"phoneId":text,"package":text,"bounds":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4},"direction":{"enum":["up","down","left","right"]},"x":{"type":"integer"},"y":{"type":"integer"},"text":{"type":"string"},"code":{"type":"integer"},"keyword":{"type":"string"},"category":{"enum":["综合","视频","用户","直播"]}},"required":["errandId","operation","phoneId","package"]}}),
         json!({"name":"loop_phone_task_read","description":"Read a phone through LOOP Host and bind the evidence to a task.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"operation":{"enum":["observe","locate","wait","diagnose"]},"phoneId":text,"package":text,"selector":{"type":"object"},"condition":{"type":"object"},"timeoutMs":{"type":"integer"}},"required":["errandId","operation","phoneId","package"]}}),
         json!({"name":"loop_alma_task_status","description":"Read the underlying Alma Task subagent status through LOOP Host.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"taskId":text},"required":["taskId"]}}),
         json!({"name":"loop_alma_task_resume","description":"Resume an Alma Task subagent through LOOP Host after a stopped or interrupted generation.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"taskId":text,"prompt":{"type":"string"}},"required":["taskId"]}}),
@@ -167,7 +168,7 @@ fn tools() -> Vec<Value> {
 fn check_args(name: &str, args: &mut Value) -> Result<()> {
     let obj = args.as_object_mut().context("工具参数需要是 JSON 对象")?;
     let required: &[&str] = match name {
-        "loop_list_devices" => &[],
+        "loop_capabilities" | "loop_list_devices" => &[],
         "loop_observe" => &["phoneId"],
         "loop_diagnose" => &["phoneId", "package"],
         "loop_phone_task" => &["phoneId", "package", "goal"],
@@ -300,6 +301,11 @@ async fn phone_task_status_host(args: &Value) -> Result<Value> {
     computer_host(&json!({"op":"phone_task_status","threadId":thread,"errandId":args["errandId"]})).await
 }
 
+async fn capabilities_host() -> Result<Value> {
+    let thread = env::var("LOOP_HOST_THREAD").context("LOOP_HOST_THREAD 未配置")?;
+    computer_host(&json!({"op":"capabilities","threadId":thread})).await
+}
+
 async fn sma_status_host(args: &Value) -> Result<Value> {
     let thread = env::var("LOOP_HOST_THREAD").context("LOOP_HOST_THREAD 未配置")?;
     computer_host(&json!({"op":"sma_task_status","threadId":thread,"errandId":args["errandId"]})).await
@@ -327,7 +333,7 @@ async fn sma_task_host(args: &Value) -> Result<Value> {
 
 async fn phone_task_action_host(args: &Value) -> Result<Value> {
     let thread = env::var("LOOP_HOST_THREAD").context("LOOP_HOST_THREAD 未配置")?;
-    computer_host(&json!({"op":"phone_task_action","threadId":thread,"errandId":args["errandId"],"operation":args["operation"],"phoneId":args["phoneId"],"package":args["package"],"bounds":args["bounds"],"direction":args["direction"],"keyword":args["keyword"],"category":args["category"]})).await
+    computer_host(&json!({"op":"phone_task_action","threadId":thread,"errandId":args["errandId"],"operation":args["operation"],"phoneId":args["phoneId"],"package":args["package"],"bounds":args["bounds"],"direction":args["direction"],"x":args["x"],"y":args["y"],"text":args["text"],"code":args["code"],"keyword":args["keyword"],"category":args["category"]})).await
 }
 
 async fn phone_task_read_host(args: &Value) -> Result<Value> {
@@ -585,6 +591,7 @@ async fn confirm(state: &State, args: &Value, kind: &str) -> Result<Value> {
 
 async fn call(state: &State, name: &str, args: Value) -> Result<Value> {
     match name {
+        "loop_capabilities" => capabilities_host().await,
         "loop_list_devices" => list_devices().await,
         "loop_observe" => observe(state, &args).await,
         "loop_diagnose" => diagnose(state, &args).await,
@@ -748,7 +755,7 @@ mod tests {
     #[test]
     fn tools_have_the_closed_loop_surface() {
         let names: Vec<_> = tools().into_iter().filter_map(|x| x["name"].as_str().map(str::to_owned)).collect();
-        for name in ["loop_list_devices", "loop_observe", "loop_diagnose", "loop_phone_task", "loop_phone_task_status", "loop_sma_status", "loop_phone_task_answer", "loop_phone_task_continue", "loop_phone_task_finish", "loop_phone_task_action", "loop_phone_task_read", "loop_alma_task_status", "loop_alma_task_resume", "loop_alma_task_stop", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work", "loop_browser_control", "loop_computer_capabilities", "loop_computer_tasks", "loop_computer_stop", "loop_computer_start"] {
+        for name in ["loop_capabilities", "loop_list_devices", "loop_observe", "loop_diagnose", "loop_phone_task", "loop_phone_task_status", "loop_sma_status", "loop_phone_task_answer", "loop_phone_task_continue", "loop_phone_task_finish", "loop_phone_task_action", "loop_phone_task_read", "loop_alma_task_status", "loop_alma_task_resume", "loop_alma_task_stop", "loop_run", "loop_get_run", "loop_get_trace", "loop_cancel", "loop_confirm", "loop_reject", "loop_browser_state", "loop_browser_work", "loop_browser_control", "loop_computer_capabilities", "loop_computer_tasks", "loop_computer_stop", "loop_computer_start"] {
             assert!(names.contains(&name.to_owned()), "missing {name}");
         }
     }

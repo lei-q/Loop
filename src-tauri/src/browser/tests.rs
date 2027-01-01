@@ -348,6 +348,7 @@ async fn desktop_browser_workflow() -> Result<()> {
         computer_threads: Default::default(),
         rtc: loop_rtc::RtcHost::new(crate::live::ice_config()),
         pending_errands: Default::default(),
+        alma_phone_tasks: Default::default(),
         thread_files: Default::default(),
         turns: Default::default(),
         wake_queue: Default::default(),

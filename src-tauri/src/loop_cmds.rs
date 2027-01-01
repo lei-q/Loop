@@ -2013,8 +2013,7 @@ pub(crate) fn chat_request(
     let research_epoch = owner.as_ref().map(|id| {
         s.conn().query_row("SELECT research_epoch FROM account WHERE id=?1 AND removed_at IS NULL",[id],|r|r.get::<_,i64>(0))
     }).transpose()?;
-    let context =
-        loop_core::chat::turn_context(s, owner.as_deref(), loop_core::chat::instruction(input))?;
+    let context = loop_core::chat::runtime_context(s, owner.as_deref())?;
     // The newest receipt supersedes older runs, including failed SMA tasks.
     // Never use a receipt from another identity to decide how to resume this thread.
     let latest_task = loop_core::phone_task::latest_in(s, tid)?
@@ -2058,10 +2057,18 @@ pub(crate) fn chat_request(
         "thinking": thinking,
         // The MCP servers the user added (on, approved, allowed in the chat) and what is allowed for good.
         "mcp": chat_ext.0,
+        "almaCapabilities": {
+            "scope": {"threadBound": true, "taskBound": true},
+            "expiresInMs": 900000,
+            "runtime": "alma",
+            "levels": ["loop-read", "loop-host-actions", "computer-workspace", "skills", "mcp-discovery", "task-subagents"],
+            "shellBroker": "computer-task-host",
+            "databaseWrite": false,
+            "deviceExecutor": "loop-host"
+        },
         "tools": picked.iter().flat_map(|k| k.tools.clone()).collect::<Vec<_>>(),
         "smaEnabled":sma_enabled,
-        // Hooks (the user's and plugins') that apply to this message.
-        "hooks": chat_ext.1,
+        // Hooks are owned and executed by Alma. Loop keeps local/plugin hooks only as migration input and does not inject them into the turn.
         // Set when this turn is Loop's own, after a phone task ended: `{ final, depth }`.
         "wake": wake,
     }))
@@ -2113,6 +2120,35 @@ pub(crate) async fn run_turn_with_stop(
     req: Value,
     stop: Option<tokio_util::sync::CancellationToken>,
 ) -> R<Turned> {
+    let result = run_turn_inner(engine, tid, fresh, req, stop).await;
+    // Whatever became of the turn, the Alma phone tasks it registered start now.
+    start_queued_alma_phone_tasks(engine, tid);
+    result
+}
+
+/// Start the Alma phone tasks a turn registered in this thread. Their own turn
+/// could not run while that turn was going (one turn at a time per Alma thread).
+pub(crate) fn start_queued_alma_phone_tasks(engine: &std::sync::Arc<crate::engine::Engine>, tid: &str) {
+    let queued = engine.alma_phone_tasks.lock().unwrap().remove(tid).unwrap_or_default();
+    for id in queued {
+        let Ok(task) = loop_core::phone_task::get(&engine.store, &id) else { continue };
+        if task.is_over() { continue; }
+        if engine.chats.modes(tid).stopped {
+            let _ = loop_core::phone_task::stop_with_reason(&engine.store, &id, "话题已停止，未启动这项任务");
+            crate::phone_task_cmds::refresh(&engine.bus, &engine.store, &id);
+            continue;
+        }
+        crate::phone_task_cmds::run_alma_phone_task(engine.clone(), id);
+    }
+}
+
+async fn run_turn_inner(
+    engine: &std::sync::Arc<crate::engine::Engine>,
+    tid: &str,
+    fresh: bool,
+    req: Value,
+    stop: Option<tokio_util::sync::CancellationToken>,
+) -> R<Turned> {
     let s = &engine.store;
     let t0 = std::time::Instant::now();
     // What the agent says about how the answer was worked out: written to the 对话 trace once the reply is stored.
@@ -2120,6 +2156,7 @@ pub(crate) async fn run_turn_with_stop(
     // What the lookups of this turn were asked and answered: kept with the reply.
     let mut tool_log = Value::Null;
     let mut output_files = Value::Null;
+    let mut output_images = Value::Null;
     let mut failed = false;
     let route = req["sma"].clone();
     let submitted = req["submittedMs"].as_i64();
@@ -2141,14 +2178,15 @@ pub(crate) async fn run_turn_with_stop(
     let mut observation = None;
     let mut report = None;
     let mut instant = None;
+    let explicit_sma = req["sma"].is_object();
     let chat = if engine.chats.modes(tid).stopped {
         Ok(json!({}))
-    } else if !alma_passthrough
+    } else if (!alma_passthrough || explicit_sma)
         && !crate::phone_engine_settings::explicitly_disabled(&engine.settings())
         && let Some(answer) = crate::phone_tools::instant::answer(&engine.phone_host(), tid, &req).map_err(e)? {
         instant = answer["instantTask"].as_str().map(str::to_owned);
         Ok(answer)
-    } else if !alma_passthrough && let Some(answer) =
+    } else if (!alma_passthrough || explicit_sma) && let Some(answer) =
         crate::sma::recovery::local_resume(&engine.phone_host(), tid, &req).map_err(e)?
     {
         Ok(answer)
@@ -2192,6 +2230,7 @@ pub(crate) async fn run_turn_with_stop(
         Ok(r) => {
             tool_log = r["toolLog"].clone();
             output_files = r["outputFiles"].clone();
+            output_images = r["images"].clone();
             trace = (
                 r["trace"].clone(),
                 r["model"].as_str().unwrap_or("").to_string(),
@@ -2345,6 +2384,10 @@ pub(crate) async fn run_turn_with_stop(
         "replied"
     };
     let mut refs = loop_core::chat::loop_refs(&action, &changes, &steps, &thought);
+    if output_images.is_array() {
+        if !refs.is_object() || refs.get("kind").is_some() { refs = json!({"action":refs}); }
+        refs["images"] = output_images;
+    }
     if reply_status != "replied" {
         if !refs.is_object() || refs.get("kind").is_some() {
             refs = json!({ "action": refs });

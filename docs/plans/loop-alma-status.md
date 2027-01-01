@@ -61,11 +61,31 @@ P5 首轮运营审计已完成：发布/浏览器已有重复 dispatch、证据�
 
 若未来让 Alma Agent 直接完成发布，必须新增持久化 `publish` capability，并绑定账号、手机、应用和 publisher skill。Host、MCP schema、native operation 和契约测试需要同时增加受控 tap/text/key。每次写动作都要基于 fresh observation、唯一控件或聚焦输入框、一次性提交授权和终态回读。普通手机任务继续保持 scroll/navigate 边界。
 
+## Capability token 协商
+
+LOOP Host bridge 已增加 capability envelope 的签发与校验纯函数。token 包含 thread、task、issuedAt、expiresAt 和基于 `LOOP_HOST_TOKEN` 的 SHA-256 proof。校验覆盖跨线程、跨任务、过期、尚未生效、错误 secret 和篡改。Alma MCP 请求会在存在 `LOOP_CAPABILITY_TOKEN` 时自动携带该 envelope，Host bridge 仍保留旧 loopback token 兼容路径。
+
+Host bridge 现在会把请求中的 capability envelope 传入业务 handler，`capabilities` 发现操作在携带 token 时执行签名、thread、task 和 expiry 校验。旧调用继续兼容。后续写权限 Host op 将逐步切换为强制 capability 校验。
+
+## 新的总目标：高能力 Alma hidden runtime
+
+LOOP UI 仍是唯一产品界面，LOOP SQLite、业务规则和 Host executor 仍是事实与动作唯一入口。Alma 保持隐藏的高能力通用 Agent runtime，负责理解意图、拆解任务、发现能力、调度工具、编写临时脚本并补足 LOOP 尚未覆盖的能力。当前“受控 harness”描述只适合说明事实边界，不应继续作为 Alma 的低能力上限。
+
+后续架构按四层推进。普通对话尽量统一进入 Alma，Loop 只渲染 reasoning、正文、工具进度、命令输出、审批卡和回执卡。本地 `instant`、SMA recovery 和 legacy device shortcut 应逐步改成 Alma 可调用的 Host tools。工具授权从静态窄白名单演进为按线程、任务和能力 token 的 capability negotiation。L0 提供 Loop read/domain/phone/browser/computer 能力，L1 提供经过 Host 审计的 shell、Python、文件和 workspace broker，L2 提供 Skill、MCP discovery、Task 和子 Agent，L3 提供外部网络和长期后台能力。
+
+Alma 可以自主规划、发现工具和编写临时脚本，但 shell、Python、文件、进程和网络只能经 LOOP Host broker。工作目录、文件范围、超时、输出大小、网络权限、审批、审计和 unknown-result 由 Host 管理。业务数据库不暴露通用 SQL 写入，业务变化继续使用 domain commands。手机、浏览器和电脑动作继续只能经过 Host executor，写动作继续要求 fresh evidence、审批和 verified receipt。
+
+本轮新增的 `loop_sma_status` 是该方向的第一层 contract。它是 thread/task-bound 只读工具，返回经过脱敏的 script、账号、手机、参数、步骤和阶段 checkpoint，并明确 `executor=sma-deterministic`。它不启动任务、不执行动作、不改变状态，也不会泄露路径、hash、token 或原始 checkpoint 内容。
+
 ## LOOP 对话与 Alma 原生回合的差异
 
 普通 Loop 对话的最终模型回合确实通过 `engine.agent.alma.chat/chat_with_stop` 进入 Alma，Alma WebSocket generate、reasoning/text 分 part、流式增量和线程历史同步均已接通。它不是 Alma 原生能力的全量透传。`run_turn_with_stop` 在 Alma 之前有 `phone_tools::instant::answer`、`sma::recovery::local_resume` 和 legacy `device_query::answer` 等本地 shortcut，命中时整轮不调用 Alma。
 
-进入 Alma 的回合也被 Loop 主动产品化。`alma::prompt` 固定发送“你是 LOOP，只依据实际工具回执说明已执行的操作”，并把业务上下文、计划、任务和历史作为 `ephemeralContext` 资料。`chat_request` 每轮重配 Alma thread 的 skills/tools，工具只来自选中的 Loop skills 和 LOOP 自己注册的 MCP。普通对话没有通用 shell、terminal 或临时 Python 工具，`run_script` 只在测试审批 fixture 中强制加入。因此 Alma 原生常见的命令执行、临时脚本和自由工具编排在 Loop 对话中结构性不可见。
+进入 Alma 的回合也被 Loop 主动产品化。`alma::prompt` 固定发送“你是 LOOP，只依据实际工具回执说明已执行的操作”，并把业务上下文、计划、任务和历史作为 `ephemeralContext` 资料。工具和技能的选择现在交给 Alma：每轮发送 `tools: ["__auto__"]`，线程也配置为 `tools: ["__auto__"]`、`skillIds: "__auto_skill__"`，Loop 只注册自己的 Host MCP 服务器。Alma 用一个辅助模型在回答前选工具和技能（`toolModel` 指向 Loop 的临时模型，`chat.autoSelectWaitSeconds` 为 10 秒），选出的工具包含 Alma 原生的 Bash、Task、Skill、run_script 以及 Loop 注册的 MCP 工具。原生 Bash 经过 Alma 的工具审批（`ALMA_TOOL_APPROVAL=ask`），在 LOOP 里以审批卡呈现；完全访问模式下 LOOP 自动放行。
 
-Loop 还过滤 `*.publish` skill，并将匹配到的发布、SMA、即时任务交给本地业务路由或确定性 runner。这些差异解释了 Loop 输出更像受控产品编排，而不是 Alma 原生的命令/脚本型 Agent。它们分别对应三类决策。业务事实、设备动作、发布审批和结果回执继续由 LOOP Host 负责，属于产品边界。若要求 Alma 原生的命令/脚本工作流，需要新增经过审批、工作目录隔离和审计的 LOOP shell/terminal/temporary-script MCP，并明确哪些回合允许绕过本地 shortcut 进入 Alma。
+空工具列表不是“无偏好”：Alma 把空数组读作“本线程不使用任何工具”，只剩常驻的画图和提问工具，并关闭技能自动发现。这正是「只有画图和提问、没有 Bash、没有设备执行器」的成因，已由 `packaged_alma_discovers_the_device_executor_through_the_anthropic_gateway` 验收：默认的 Anthropic 协议对话模型下，Alma 经 Loop 模型网关自行发现并调用设备执行器。该验收同时覆盖第二个成因——Alma 的工具/技能分析请求固定走 OpenAI 的 `/v1/chat/completions`，只有主回合走 `/v1/messages`，网关在 Anthropic 路由下接受并转换分析请求，主回合保持字节级原样转发。
+
+Alma 的工具分析模型是整台服务的全局设置，而不同线程的回合可以重叠；`ToolModelLease` 让并发回合共享该设置，最后一个回合结束时才复位。分析请求的用量单独计入回合用量和成本（`helperInputTokens`/`helperOutputTokens`）。
+
+Loop 仍过滤 `*.publish` skill，并将匹配到的发布、SMA、即时任务交给本地业务路由或确定性 runner。业务事实、设备动作、发布审批和结果回执继续由 LOOP Host 负责，属于产品边界。Alma 原生的 shell 能力现在对 Loop 对话可见（Alma 运行在隔离的 profile 目录中），但它不经 LOOP Host broker 的工作目录、文件范围、超时和审计；若要按总目标收敛，需要把 shell、Python、文件、进程和网络逐步迁到经过审批和审计的 LOOP Host broker，并明确哪些回合允许绕过本地 shortcut 进入 Alma。
 

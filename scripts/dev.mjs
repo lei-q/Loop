@@ -10,7 +10,7 @@ function available(port) {
   return new Promise((ok, fail) => {
     const probe = createServer();
     probe.once('error', err => ['EACCES', 'EADDRINUSE'].includes(err.code) ? ok(false) : fail(err));
-    probe.listen(port, 'localhost', () => probe.close(() => ok(true)));
+    probe.listen(port, '127.0.0.1', () => probe.close(() => ok(true)));
   });
 }
 
@@ -18,7 +18,7 @@ async function isLoopDevServer(port) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 800);
   try {
-    const response = await fetch(`http://localhost:${port}/`, { signal: controller.signal });
+    const response = await fetch(`http://127.0.0.1:${port}/`, { signal: controller.signal });
     if (!response.ok) return false;
     const html = await response.text();
     return /<title>LOOP<\/title>/i.test(html) || html.includes('/src/main.tsx');

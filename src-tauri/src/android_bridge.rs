@@ -57,8 +57,16 @@ pub(crate) async fn call(state: &AppState, mut args: Value) -> Result<Value> {
     }
     let fields = args.as_object_mut().context("缺少工具参数")?;
     let phone_id = fields.remove("phoneId").context("请指定手机")?;
-    let app = fields.remove("package").context("请指定应用")?;
-    let app = app.as_str().context("应用包名无效")?;
+    let app = fields
+        .get("package")
+        .and_then(Value::as_str)
+        .context("请指定应用")?
+        .to_owned();
+    // launch 动作要自己带上包名，其余动作只认任务绑定的应用。
+    let is_launch = fields.get("tool").and_then(Value::as_str) == Some("launch");
+    if !is_launch {
+        fields.remove("package");
+    }
     let operation: Operation = serde_json::from_value(args).context("工具参数无效")?;
     let phone = phones
         .into_iter()
@@ -100,9 +108,9 @@ pub(crate) async fn call(state: &AppState, mut args: Value) -> Result<Value> {
     log("request.json")?;
     let alma_runtime = use_native_phone_executor(&engine.settings());
     let result = if alma_runtime {
-        android::execute_native(device, takeover, app, operation).await
+        android::execute_native(device, takeover, &app, operation).await
     } else {
-        android::execute(device, takeover, &root, &out, app, operation).await
+        android::execute(device, takeover, &root, &out, &app, operation).await
     };
     log(if result.is_ok() {
         "finished.json"

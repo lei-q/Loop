@@ -329,6 +329,9 @@ pub struct Engine {
     pub rtc: Arc<loop_rtc::RtcHost>,
     /// Phone tasks the 对话 registered in a turn and that start when its reply is stored (`phone_tools.rs`).
     pub pending_errands: crate::phone_tools::Pending,
+    /// Alma-runtime phone tasks registered by a running turn, per thread, waiting for that turn
+    /// to end before their own turn starts.
+    pub alma_phone_tasks: std::sync::Mutex<HashMap<String, Vec<String>>>,
     /// What the user attached in each thread, for the tools that put it on a phone (`phone_tools.rs`).
     pub thread_files: crate::phone_tools::ThreadFiles,
     /// Threads with a 对话 turn going now (the user's, or one Loop took by itself after a task ended).
@@ -448,6 +451,7 @@ impl Engine {
             computer_threads: Arc::default(),
             rtc: loop_rtc::RtcHost::new(crate::live::ice_config()),
             pending_errands: Arc::default(),
+            alma_phone_tasks: Default::default(),
             thread_files: Arc::default(),
             turns: Default::default(),
             wake_queue: Default::default(),

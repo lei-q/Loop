@@ -877,8 +877,10 @@ function Reply({ctx,thread,message,names}:{ctx:Ctx;thread:string;message:Message
   const summary=conclusionSummary(message.text);
   const hasEvidence=!!message.steps?.length||!!message.changes?.length||!!message.action?.goal||!!message.meta?.files?.length||!!message.meta?.localFiles?.length;
   const hasConclusion=!total&&!!summary&&(message.text.trim().length>90||(hasEvidence&&message.text.trim().length>70));
+  const hasDetails=/\n\s*\n/.test(message.text.trim())||message.text.trim().length>180;
   return <div className="reply">
-    {hasConclusion && <ConclusionCard message={message} summary={summary} hasEvidence={hasEvidence} onEvidence={()=>setEvidenceOpen(true)} onDetails={()=>setDetailOpen(!detailOpen)} detailsOpen={detailOpen}/>}
+    {hasConclusion && <ConclusionCard message={message} summary={summary} hasEvidence={hasEvidence} hasDetails={hasDetails} onEvidence={()=>setEvidenceOpen(true)} onDetails={()=>setDetailOpen(!detailOpen)} detailsOpen={detailOpen}/>}
+    {message.images?.map((src, i) => <img key={`${message.id}-image-${i}`} src={src} alt="Alma 生成图片" style={{maxWidth:"100%",borderRadius:12,display:"block",margin:"12px 0"}} />)}
     {hasConclusion ? detailOpen && <div className="reply-detail"><Prose text={message.text} names={names} fold={false}/></div> : blocks.map((b,i)=>b.kind==="text"
       ? <Prose key={i} text={b.text} names={names} fold={!message.action && !total}/>
       : <PostCard key={i} ctx={ctx} thread={thread} post={b} number={++number} total={total}/>)}
@@ -901,15 +903,15 @@ function evidenceRecords(message:MessageView) {
   return records;
 }
 
-function ConclusionCard({message,summary,hasEvidence,onEvidence,onDetails,detailsOpen}:{message:MessageView;summary:string;hasEvidence:boolean;onEvidence:()=>void;onDetails:()=>void;detailsOpen:boolean}) {
+function ConclusionCard({message,summary,hasEvidence,hasDetails,onEvidence,onDetails,detailsOpen}:{message:MessageView;summary:string;hasEvidence:boolean;hasDetails:boolean;onEvidence:()=>void;onDetails:()=>void;detailsOpen:boolean}) {
   const count=(message.steps?.length??0)+(message.changes?.length??0)+(message.meta?.files?.length??0)+(message.meta?.localFiles?.length??0)+(message.action?.goal?1:0);
   const long=message.text.trim().length>700;
   return <section className="conclusion-card" aria-label="回复结论">
     <div className="conclusion-card-head"><span><Icon name="spark" size={15}/>结论</span>{message.action?.kind&&<small>{message.action.kind==="do"?"任务":message.action.kind==="plan"?"安排":"回复"}</small>}</div>
-    <p>{summary}</p>
+    {!detailsOpen && <p>{summary}</p>}
     <div className="conclusion-card-actions">
       {hasEvidence && <button className="plain" onClick={onEvidence}>查看证据{count?` · ${count}`:""}<Icon name="arrowRight" size={13}/></button>}
-      <button className="plain" aria-expanded={detailsOpen} onClick={onDetails}>{detailsOpen?(long?"收起正文":"收起说明"):(long?"展开全文":"展开说明")}<Icon name={detailsOpen?"chevronUp":"chevronDown"} size={13}/></button>
+      {hasDetails && <button className="plain" aria-expanded={detailsOpen} onClick={onDetails}>{detailsOpen?(long?"收起正文":"收起说明"):(long?"展开全文":"展开说明")}<Icon name={detailsOpen?"chevronUp":"chevronDown"} size={13}/></button>}
     </div>
   </section>;
 }
