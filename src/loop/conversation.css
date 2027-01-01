@@ -128,7 +128,7 @@
 .plan-review .plan-actions { justify-content:flex-start; }
 .phone-help { flex:none; max-height:30vh; overflow:auto; }
 .phone-help .help-content { flex:1 1 220px; line-height:1.6; overflow-wrap:anywhere; }
-.chat-position { position:sticky; bottom:0; z-index:3; flex:none; display:flex; justify-content:center; background:var(--bg); }
+.chat-position { position:sticky; bottom:0; z-index:3; flex:none; display:flex; justify-content:center; background:var(--bg); transform:translateY(calc(-1 * var(--cpop-lift, 0px))); transition:transform .14s ease-out; }
 .chat-activity { display:grid; gap:6px; width:min(750px,100%); min-width:0; padding:10px 6px 9px; color:var(--fg2); font-size:13px; border-top:1px solid var(--line); }
 .activity-head { display:flex; align-items:baseline; min-width:0; gap:10px; }
 .chat-activity b { font-weight:600; color:var(--fg); flex:none; }

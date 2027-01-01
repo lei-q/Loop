@@ -1252,6 +1252,7 @@ function Composer({ active, queueing, stopping, stop, modes, toggle, stage, reus
   useEffect(() => { loop.chatThinking().then(setCaps).catch(() => setCaps(null)); }, [capsTick]);
   const alive = useRef(true);
   const hl = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
   // The popup closes shortly after the box loses focus (so a click on an item still lands). A
   // quick click on「/ 技能」blurs the box on mouse-down and opens the popup on mouse-up, and the
   // pending close then shut it again: the popup only showed when the click was slow.
@@ -1259,7 +1260,25 @@ function Composer({ active, queueing, stopping, stop, modes, toggle, stage, reus
   const cancelClose = () => { if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; } };
   useEffect(() => () => cancelClose(), []);
   useEffect(() => { loop.chatSkills().then(setAll).catch(() => setAll([])); return () => { alive.current = false; }; }, []);
-
+  useLayoutEffect(() => {
+    const popup = popRef.current;
+    const cc = input.current?.closest<HTMLElement>(".cc");
+    if (!cc) return;
+    if (!popup) {
+      cc.style.removeProperty("--cpop-lift");
+      return;
+    }
+    const updateLift = () => {
+      cc.style.setProperty("--cpop-lift", `${popup.getBoundingClientRect().height + 6}px`);
+    };
+    updateLift();
+    const observer = new ResizeObserver(updateLift);
+    observer.observe(popup);
+    return () => {
+      observer.disconnect();
+      cc.style.removeProperty("--cpop-lift");
+    };
+  }, [pop, input]);
   const mentionText = (m: Mention) => `@${m.label.replace(/^@/, "")}`;
   const cands: Cand[] = !pop ? [] : pop.kind === "@"
     ? [
@@ -1401,7 +1420,7 @@ function Composer({ active, queueing, stopping, stop, modes, toggle, stage, reus
         本话题自动批准工具请求<button className="btn sm" onClick={()=>toggle("fullAccess")}>关闭自动批准</button>
       </div>}
       {pop && (
-        <div className="cpop">
+        <div ref={popRef} className="cpop">
           <div className="cpop-h">{pop.kind === "@" ? "点名一部手机或一个账号" : "给这条消息选个技能"}</div>
           {cands.map((c, i) => (
             <div key={c.key} className={`cpop-it ${i === pop.hi ? "hi" : ""}`} onMouseEnter={() => setPop({ ...pop, hi: i })} onMouseDown={(e) => { e.preventDefault(); c.pick(); }}>
