@@ -41,7 +41,7 @@ function hasNativeBinary(dir) {
   }
   return false;
 }
-for (const packageName of nativePackages) {
+for (const packageName of binaryRequiredPackages) {
   const packageDir = join(modules, packageName);
   if (!hasNativeBinary(packageDir)) throw new Error(`Alma bundle native package 缺少 .node 模块 ${packageName}: ${packageDir}`);
 }
