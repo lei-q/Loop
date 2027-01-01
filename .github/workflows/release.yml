@@ -195,7 +195,7 @@ jobs:
           if [ "$alma_target" = win32-x64 ] && [ "$RUNNER_ARCH" = X64 ]; then native=1; fi
           if [ "$alma_target" = win32-arm64 ] && [ "$RUNNER_ARCH" = ARM64 ]; then native=1; fi
           if [ "$native" = 1 ]; then
-            LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" cargo test --locked -p alma-client packaged_ -- --ignored --nocapture
+            LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" cargo test --locked -p alma-client packaged_ -- --ignored --nocapture --test-threads=1
           else
             echo "Skipping Alma packaged smoke on cross-architecture runner: target=$alma_target host=$RUNNER_OS/$RUNNER_ARCH/$host_arch"
           fi
