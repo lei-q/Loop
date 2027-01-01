@@ -1,4 +1,5 @@
 pub(crate) mod phone_receipt;
+mod history;
 mod provider;
 pub(crate) mod resources;
 
@@ -12,7 +13,6 @@ use loop_core::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
@@ -51,34 +51,8 @@ async fn lock_thread(tid: &str) -> tokio::sync::OwnedMutexGuard<()> {
     lock.lock_owned().await
 }
 
-fn history_digest(messages: &[Value]) -> Result<String> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(messages)?)
-    ))
-}
-
-fn history_changed(messages: &[Value], synced_digest: Option<&str>) -> Result<bool> {
-    let Some(synced) = synced_digest else {
-        return Ok(true);
-    };
-    Ok(history_digest(messages)? != synced)
-}
-
-/// Return the persisted summary for a LOOP topic through one shared seam.
-/// Send, import, and migration planning must agree on the same summary text.
-pub(crate) fn history_summary(store: &Store, thread_id: &str) -> Result<Option<String>> {
-    Ok(loop_core::chat::summary_of(store, thread_id)?
-        .0
-        .filter(|summary| !summary.trim().is_empty()))
-}
-
-fn imported_history_digest(store: &Store, thread_id: &str, messages: &[Value]) -> Result<String> {
-    history_digest(&[json!({
-        "messages": messages,
-        "summary": history_summary(store, thread_id)?,
-    })])
-}
+pub(crate) use history::history_summary;
+use history::{history_changed, history_digest, imported_history_digest};
 
 const STALE_TURN_MS: i64 = 20 * 60 * 1000;
 
@@ -193,16 +167,22 @@ impl ToolModelLease {
     async fn acquire(slot: ServerSlot, descriptor: Value, model: String) -> Result<(Client, Self)> {
         let (id, _) = model.split_once(':').context("缺少模型 ID")?;
         ensure!(descriptor["id"] == id, "临时模型 ID 不匹配");
-        let mut guard = slot.lock().await;
-        let running = guard.as_mut().context("Alma 服务已退出")?;
-        ensure!(running.server.is_running()?, "Alma 服务已退出");
-        let client = running.server.client().clone();
-        client.save_provider(&descriptor).await?;
-        let action = running.leases.acquire(&model);
+        let (client, action) = {
+            let mut guard = slot.lock().await;
+            let running = guard.as_mut().context("Alma 服务已退出")?;
+            ensure!(running.server.is_running()?, "Alma 服务已退出");
+            let client = running.server.client().clone();
+            let action = running.leases.acquire(&model);
+            (client, action)
+        };
         let lease = Self {
             slot: slot.clone(),
-            model: Some(model),
+            model: Some(model.clone()),
         };
+        if let Err(error) = client.save_provider(&descriptor).await {
+            Self::cleanup(slot, model).await;
+            return Err(error);
+        }
         if let Err(error) = apply_tool_model(&client, action).await {
             log::warn!("Alma 工具分析模型设置失败: {error:#}");
         }
@@ -210,16 +190,34 @@ impl ToolModelLease {
     }
 
     async fn cleanup(slot: ServerSlot, model: String) {
-        let mut guard = slot.lock().await;
-        let Some(running) = guard.as_mut() else {
+        let Some((client, action, remove)) = ({
+            let mut guard = slot.lock().await;
+            let Some(running) = guard.as_mut() else {
+                return;
+            };
+            // Shutdown drains the old generation. A late Drop must never write to its successor.
+            if !running.leases.active.contains(&model) {
+                return;
+            }
+            let action = running.leases.release(&model);
+            let client = running.server.client().clone();
+            let remove = !running.leases.active.iter().any(|active| {
+                active.split_once(':').map(|(id, _)| id) == model.split_once(':').map(|(id, _)| id)
+            });
+            Some((client, action, remove))
+        }) else {
             return;
         };
-        // Shutdown drains the old generation. A late Drop must never write to its successor.
-        if !running.leases.active.contains(&model) {
+        if let Err(error) = apply_tool_model(&client, action).await {
+            log::warn!("Alma 工具分析模型复位失败: {error:#}");
             return;
         }
-        let action = running.leases.release(&model);
-        running.cleanup(action, vec![model]).await;
+        if remove
+            && let Some((id, _)) = model.split_once(':')
+            && let Err(error) = client.remove_provider(id).await
+        {
+            log::warn!("Alma 临时模型清理失败: {error:#}");
+        }
     }
 
     async fn release(mut self) {

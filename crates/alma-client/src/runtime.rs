@@ -1,6 +1,7 @@
 use crate::Client;
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::VecDeque,
     env,
     fs::{self, File},
     io::Read,
@@ -37,6 +38,15 @@ const LOOP_RULES_MARKER: &str = "# LOOP 运行规则（LOOP 自动写入）";
 
 const OLD_RULES: &str =
     "- 思考过程默认使用简体中文；用户明确要求换语言时按用户要求。\n- 正文沿用用户消息的语言。\n";
+
+const STDERR_TAIL_LINES: usize = 24;
+
+fn startup_error(message: impl std::fmt::Display, tail: &VecDeque<String>) -> anyhow::Error {
+    if tail.is_empty() {
+        return anyhow::anyhow!("{message}");
+    }
+    anyhow::anyhow!("{message}\nAlma stderr 尾部：\n{}", tail.iter().cloned().collect::<Vec<_>>().join("\n"))
+}
 
 #[cfg(windows)]
 fn alma_path(path: PathBuf) -> PathBuf {
@@ -202,20 +212,29 @@ impl Server {
             _lock: lock,
         };
         let mut lines = BufReader::new(stderr).lines();
+        let mut stderr_tail = VecDeque::with_capacity(STDERR_TAIL_LINES);
         // The Go entry may move to the next port on contention. Only trust the
         // listening address announced through this specific child's pipe.
         let expected = format!("Go server on http://127.0.0.1:{port} (build {version});");
-        timeout(Duration::from_secs(45), async {
+        let startup = timeout(Duration::from_secs(45), async {
             while let Some(line) = lines.next_line().await? {
+                if stderr_tail.len() == STDERR_TAIL_LINES {
+                    stderr_tail.pop_front();
+                }
+                stderr_tail.push_back(line.clone());
                 if line.contains("Go server on ") {
                     ensure!(line.contains(&expected), "Alma 服务端口或构建版本不匹配");
                     return Ok(());
                 }
             }
-            anyhow::bail!("Alma 启动时退出")
+            Err(startup_error("Alma 启动时退出", &stderr_tail))
         })
-        .await
-        .context("等待 Alma 启动超时")??;
+        .await;
+        match startup {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err(startup_error("等待 Alma 启动超时", &stderr_tail)),
+        }
         tokio::spawn(async move {
             // Drain without forwarding prompts or tool arguments to the desktop log.
             let _ = tokio::io::copy(&mut lines.into_inner(), &mut tokio::io::sink()).await;
@@ -328,6 +347,21 @@ mod tests {
     use serde_json::json;
     use tokio_tungstenite::connect_async;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn startup_error_includes_only_the_stderr_tail() {
+        let mut tail = VecDeque::new();
+        for line in 0..(STDERR_TAIL_LINES + 3) {
+            if tail.len() == STDERR_TAIL_LINES {
+                tail.pop_front();
+            }
+            tail.push_back(format!("line-{line}"));
+        }
+        let error = startup_error("Alma 启动时退出", &tail).to_string();
+        assert!(!error.contains("line-0"));
+        assert!(error.contains(&format!("line-{}", STDERR_TAIL_LINES - 3)));
+        assert!(error.contains(&format!("line-{}", STDERR_TAIL_LINES + 2)));
+    }
 
     #[test]
     fn capability_contract_reports_missing_harness_features() {

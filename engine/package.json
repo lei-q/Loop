@@ -1,6 +1,6 @@
 {
   "name": "@echo-hand/engine",
-  "version": "0.2.75",
+  "version": "0.2.76",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.12.4",
