@@ -47,6 +47,13 @@ packageJson.pnpm = {
     "sharp",
     "@fugood/whisper.node",
   ],
+  // These optional websocket accelerators have no target ARM64 prebuild on
+  // the x64 Windows runner and must not fall back to host-native node-gyp.
+  ignoredBuiltDependencies: [
+    ...(packageJson.pnpm?.ignoredBuiltDependencies || []),
+    "bufferutil",
+    "utf-8-validate",
+  ],
 };
 writeFileSync(join(staging, 'package.json'), JSON.stringify(packageJson, null, 2) + '\n');
 for (const file of ['pnpm-lock.yaml', '.npmrc']) {
