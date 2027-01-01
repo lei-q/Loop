@@ -940,7 +940,7 @@ mod tests {
         ensure!(
             loop_android["path"]
                 .as_str()
-                .is_some_and(|path| path.ends_with("/loop-loop-android")),
+                .is_some_and(|path| path.replace('\\', "/").ends_with("/loop-loop-android")),
             "loop-android path 异常: {loop_android}"
         );
         let alma_skill_id = loop_android["id"]
@@ -1101,7 +1101,7 @@ mod tests {
         ensure!(
             hooks["configPath"]
                 .as_str()
-                .is_some_and(|path| path.ends_with("/.config/alma/hooks.json")),
+                .is_some_and(|path| path.replace('\\', "/").ends_with("/.config/alma/hooks.json")),
             "Alma hooks configPath 异常: {hooks}"
         );
         server.shutdown().await
