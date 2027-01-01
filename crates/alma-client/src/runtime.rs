@@ -33,6 +33,26 @@ pub fn locked_version() -> &'static str {
     lock.version
 }
 
+const LOOP_RULES_MARKER: &str = "# LOOP 运行规则（LOOP 自动写入）";
+
+fn write_loop_rules(home: &Path) -> Result<()> {
+    let path = home.join("AGENTS.md");
+    let content = format!(
+        "{LOOP_RULES_MARKER}\n\n- 思考过程默认使用简体中文；用户明确要求换语言时按用户要求。\n- 正文沿用用户消息的语言。\n"
+    );
+    if path.is_file() {
+        let existing = fs::read_to_string(&path)?;
+        if !existing.starts_with(LOOP_RULES_MARKER) {
+            log::warn!("保留已有 Alma AGENTS.md，未覆盖用户规则: {}", path.display());
+        } else if existing != content {
+            fs::write(&path, content)?;
+        }
+        return Ok(());
+    }
+    fs::write(path, content)?;
+    Ok(())
+}
+
 impl Server {
     pub async fn start(bundle: &Path, profile: &Path) -> Result<Self> {
         Self::launch(bundle, profile, locked_version()).await
@@ -76,10 +96,18 @@ impl Server {
         for dir in [&data, &temp, &user] {
             fs::create_dir_all(dir)?;
         }
+        let mcp_config = user.join(".config").join("alma").join("mcp.json");
+        // Per-thread LOOP servers are disposable. Remove them before Alma starts so the
+        // manager never restores a stale server for a deleted or old LOOP thread.
+        let removed = crate::prune_mcp_config(&mcp_config)?;
+        if removed > 0 {
+            log::info!("清理 Alma MCP 旧话题服务器: {removed}");
+        }
+        write_loop_rules(&user)?;
         let port = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
             .port();
-        let client = Client::new(port)?;
+        let client = Client::with_mcp_config(port, mcp_config)?;
         let mut command = Command::new(go);
         command.env_clear();
         for name in [
@@ -318,7 +346,7 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
                     chunks.clear();
                 }
                 chunks.push(text.to_owned());
-            }),
+            }, |_| {}),
         )
         .await??;
         assert_eq!(answer.text, "LOOP 已连接");
@@ -327,7 +355,7 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
         let stop = CancellationToken::new();
         let stopped = timeout(
             Duration::from_secs(25),
-            client.generate(ask("test-2"), stop.clone(), |_, _, _| stop.cancel()),
+            client.generate(ask("test-2"), stop.clone(), |_, _, _| stop.cancel(), |_| {}),
         )
         .await?;
         assert_eq!(stopped.unwrap_err().to_string(), "已停止");
@@ -410,7 +438,7 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
                 context: "",
             };
             client_for_turn
-                .generate(turn, stop_for_turn, |_, _, _| {})
+                .generate(turn, stop_for_turn, |_, _, _| {}, |_| {})
                 .await
         });
         let mut request_id = None;
@@ -496,7 +524,7 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
                 reasoning: None,
                 context: "",
             };
-            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}).await
+            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}).await
         });
         let mut request_id = None;
         for _ in 0..120 {
@@ -557,7 +585,7 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
                 reasoning: None,
                 context: "",
             };
-            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}).await
+            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}).await
         });
         let reply = timeout(Duration::from_secs(120), task).await??;
         let reply = reply?;
@@ -592,7 +620,7 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
         client.configure_thread(&thread, &[], &["Task".to_owned(), "TaskOutput".to_owned()]).await?;
         let tools = vec!["Task".to_owned(), "TaskOutput".to_owned()];
         let turn = Turn { thread_id: &thread, request_id: "task-background-test", parts: vec![json!({"type":"text","text":"请后台委派子 Agent 检查 LOOP 状态"})], tools: tools.clone(), servers: vec![], user_tools: tools, reasoning: None, context: "" };
-        let _ = timeout(Duration::from_secs(120), client.generate(turn, CancellationToken::new(), |_, _, _| {})).await??;
+        let _ = timeout(Duration::from_secs(120), client.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {})).await??;
         let snapshot = client.thread(&thread).await?;
         let part = snapshot["messages"].as_array().and_then(|messages| messages.iter().rev().find_map(|message| message["message"]["parts"].as_array().and_then(|parts| parts.iter().find(|part| part["type"] == "tool-Task")))).context("没有 Task tool part")?;
         let task_id = part["output"]["taskId"].as_str().or_else(|| part["output"]["result"]["taskId"].as_str()).context("background Task 缺少 taskId")?;
@@ -674,7 +702,7 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
                 reasoning: None,
                 context: "",
             };
-            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}).await
+            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}).await
         });
         let reply = timeout(Duration::from_secs(120), task).await??;
         let reply = reply?;

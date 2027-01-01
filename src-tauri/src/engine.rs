@@ -7,6 +7,7 @@ use loop_core::orchestrator::{Config, Orchestrator, PhoneFactory};
 use loop_core::phone::{BoxFut, Phone};
 use loop_device::device::Device;
 use loop_device::scrcpy::SessionManager;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};

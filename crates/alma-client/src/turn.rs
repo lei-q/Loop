@@ -170,6 +170,7 @@ impl Client {
         turn: Turn<'_>,
         stop: CancellationToken,
         mut emit: impl FnMut(&str, &str, bool),
+        mut step: impl FnMut(&str),
     ) -> Result<Reply> {
         let tid = turn.thread_id;
         ensure!(
@@ -191,6 +192,7 @@ impl Client {
         let mut accepted = false;
         let mut stopping = false;
         let mut reconnects = 0;
+        let mut last_step: Option<&'static str> = None;
         let deadline = tokio::time::sleep(Duration::from_secs(900));
         tokio::pin!(deadline);
         loop {
@@ -244,6 +246,13 @@ impl Client {
                 continue;
             }
             match kind {
+                "tool_analysis_progress" | "skill_analysis_progress" => {
+                    let label = if kind == "tool_analysis_progress" { "正在判断需要哪些工具" } else { "正在判断需要哪些技能" };
+                    if last_step != Some(label) {
+                        last_step = Some(label);
+                        step(label);
+                    }
+                }
                 "message_added" if data["message"]["role"] == "user" => {
                     ensure!(
                         data["metadata"]["optimisticId"] == turn.request_id,

@@ -676,7 +676,7 @@ mod tests {
             servers: vec!["loop-fake".to_owned()],
             user_tools: vec![AUTO_TOOLS.to_owned()],
         };
-        let reply = tokio::time::timeout(Duration::from_secs(120), client.generate(turn, CancellationToken::new(), |_, _, _| {}))
+        let reply = tokio::time::timeout(Duration::from_secs(120), client.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}))
             .await
             .expect("回合超时")
             .expect("回合失败");

@@ -27,6 +27,15 @@
 - pnpm build、cargo check、Alma lock/target gate 通过。
 - LOOP 命令契约双向审计通过。
 
+## 本轮对话与 Alma 手机 runtime 修复（2027-01-01）
+
+- 对话首屏不再等待首个模型增量才显示状态：`chat-start` 和发送后的 pending 状态立即进入「正在思考」；Alma 的 `tool_analysis_progress` / `skill_analysis_progress` 会转成中文步骤「正在判断需要哪些工具 / 技能」，并沿用既有 `chat-delta` 时间线。
+- 每回合 MCP 配置不再调用 Alma 的全量 `refresh`。LOOP 以原子方式更新 Alma profile 的 `mcp.json`，只调用 `mcp-client/reconnect/:name` 重启当前服务器；启动时清理旧的 `loop-domain-thr_*`、`loop-android-thr_*` 和 `loop-computer-*` 条目，保留用户与浏览器服务器。实测 87 个服务器时单服务器重连约 59ms，全量刷新约 3.5s。
+- Alma profile 新增带 marker 的 `AGENTS.md`，默认要求 reasoning 使用简体中文、正文沿用用户语言；已有非 LOOP 文件不会覆盖。原有用户 prompt 仍保留同一语言约束。
+- 修复 Alma 手机任务注册回合的排队：同话题已有回合时先排队，回合结束后再启动任务回合，并为任务回合持有 `TurnGuard`。能力 token 允许覆盖签发后本回合创建的新任务，但仍拒绝旧任务、跨话题、过期和篡改 token。
+- 修复原生 Android `launch`：桥接层不再提前移除 `package`，启动 / 回桌面不再要求目标应用已经在前台；启动后等待并重新读取目标应用页面。
+- 自动化验证：`alma-client` 本地 8 项通过；`loop-core` capability 测试通过；原生 Android executor 测试通过；TypeScript、Vite production build、`scripts/smoke-chat-activity.py` 通过。未覆盖真实手机任务的完整真机矩阵；打包 Alma contract tests 仍按 `#[ignore]` 规则留给发布 runner。
+
 ## 当前发布门禁
 
 release workflow 在 native runner 执行全部 packaged_ Alma contract tests，而不只执行进程启动 smoke。门禁覆盖基础 server、handoff、approval、Task、Skill 和 hooks。

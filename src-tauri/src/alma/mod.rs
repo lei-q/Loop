@@ -850,6 +850,12 @@ impl Harness {
                 engine.chats.apply(&mut delta);
                 engine.bus.emit("chat-delta", delta);
             }
+        }, |step| {
+            if let Some(key) = key {
+                let mut delta = json!({"key":key,"delta":"","reset":false,"step":step});
+                engine.chats.apply(&mut delta);
+                engine.bus.emit("chat-delta", delta);
+            }
         });
         tokio::pin!(run);
         let result = tokio::select! {

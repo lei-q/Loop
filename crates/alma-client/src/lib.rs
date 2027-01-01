@@ -8,7 +8,12 @@ use anyhow::{Context, Result, ensure};
 use reqwest::{Client as Http, Method};
 pub use runtime::{Server, locked_version};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 pub use turn::{Reply, Turn};
 
 /// Alma's sentinel for "discover the tools for this turn yourself".
@@ -22,6 +27,8 @@ const DISCOVERY_WAIT_SECONDS: u64 = 10;
 pub struct Client {
     http: Http,
     port: u16,
+    mcp_config: Option<Arc<PathBuf>>,
+    mcp_config_lock: Arc<Mutex<()>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -59,13 +66,21 @@ impl Client {
     }
 
     fn new(port: u16) -> Result<Self> {
+        Self::with_config(port, None)
+    }
+
+    pub fn with_mcp_config(port: u16, path: impl Into<PathBuf>) -> Result<Self> {
+        Self::with_config(port, Some(path.into()))
+    }
+
+    fn with_config(port: u16, mcp_config: Option<PathBuf>) -> Result<Self> {
         let http = Http::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(30))
             .build()?;
-        Ok(Self { http, port })
+        Ok(Self { http, port, mcp_config: mcp_config.map(Arc::new), mcp_config_lock: Arc::new(Mutex::new(())) })
     }
 
     async fn request(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
@@ -123,7 +138,19 @@ impl Client {
 
     pub async fn configure_mcp_server_with_env(&self, name: &str, command: &str, args: &[String], env: &[(String, String)]) -> Result<String> {
         let env = env.iter().map(|(key, value)| (key.clone(), Value::String(value.clone()))).collect::<serde_json::Map<_, _>>();
-        let config = json!({"command":command,"args":args,"env":env,"enabled":true});
+        let config = json!({"command":command,"args":args,"env":env});
+        if let Some(path) = &self.mcp_config {
+            let _guard = self.mcp_config_lock.lock().map_err(|_| anyhow::anyhow!("MCP 配置锁已损坏"))?;
+            let mut document = read_mcp_config(path)?;
+            document["mcpServers"][name] = config;
+            write_mcp_config(path, &document)?;
+            drop(_guard);
+            // A config write alone does not update Alma's in-memory manager. Reconnect only this
+            // server; unlike the REST create/update endpoints this does not restart every server.
+            let response = self.request(Method::POST, &format!("mcp-client/reconnect/{}", urlencoding::encode(name)), Some(&json!({}))).await?;
+            ensure!(response["success"] != false, "Alma MCP 服务器 {name} 重连失败: {}", response["error"].as_str().unwrap_or("未知错误"));
+            return Ok(name.to_owned());
+        }
         let body = json!({"name":name,"config":config});
         let existing = self.request(Method::GET, "mcp-servers", None).await?;
         let id = existing.as_array().and_then(|items| items.iter().find(|item| item["name"] == name)).and_then(|item| item["id"].as_str());
@@ -404,6 +431,85 @@ impl Client {
         self.request(Method::DELETE, &thread_path(id)?, None)
             .await?;
         Ok(())
+    }
+}
+
+fn read_mcp_config(path: &Path) -> Result<Value> {
+    if !path.exists() {
+        return Ok(json!({"mcpServers": {}}));
+    }
+    let bytes =
+        fs::read(path).with_context(|| format!("读取 Alma MCP 配置失败: {}", path.display()))?;
+    let mut value: Value = serde_json::from_slice(&bytes)
+        .with_context(|| format!("Alma MCP 配置不是有效 JSON: {}", path.display()))?;
+    if !value["mcpServers"].is_object() {
+        value["mcpServers"] = json!({});
+    }
+    Ok(value)
+}
+
+fn write_mcp_config(path: &Path, value: &Value) -> Result<bool> {
+    let bytes = serde_json::to_vec_pretty(value)?;
+    if fs::read(path).ok().as_deref() == Some(bytes.as_slice()) {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.loop-tmp");
+    fs::write(&tmp, &bytes)?;
+    fs::rename(&tmp, path)?;
+    Ok(true)
+}
+
+pub(crate) fn prune_thread_scoped_loop_servers(document: &mut Value) -> usize {
+    let Some(servers) = document["mcpServers"].as_object_mut() else {
+        return 0;
+    };
+    let before = servers.len();
+    servers.retain(|name, _| {
+        !(name.starts_with("loop-domain-thr_")
+            || name.starts_with("loop-android-thr_")
+            || name.starts_with("loop-computer-"))
+    });
+    before - servers.len()
+}
+
+pub(crate) fn prune_mcp_config(path: &Path) -> Result<usize> {
+    let mut document = read_mcp_config(path)?;
+    let removed = prune_thread_scoped_loop_servers(&mut document);
+    if removed > 0 {
+        write_mcp_config(path, &document)?;
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod mcp_config_tests {
+    use super::*;
+
+    #[test]
+    fn prunes_only_loop_thread_servers() {
+        let mut document = json!({"mcpServers": {
+            "loop-domain-thr_abc": {"command":"loopd"},
+            "loop-android-thr_abc": {"command":"loopd"},
+            "loop-computer-thread": {"command":"loopd"},
+            "loop-browser-owner": {"command":"loopd"},
+            "user-server": {"command":"node"}
+        }});
+        assert_eq!(prune_thread_scoped_loop_servers(&mut document), 3);
+        assert!(document["mcpServers"]["loop-browser-owner"].is_object());
+        assert!(document["mcpServers"]["user-server"].is_object());
+    }
+
+    #[test]
+    fn writes_mcp_config_atomically_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".config/alma/mcp.json");
+        let document = json!({"mcpServers":{"loop-domain-thr_abc":{"command":"loopd"}}});
+        assert!(write_mcp_config(&path, &document).unwrap());
+        assert!(!write_mcp_config(&path, &document).unwrap());
+        assert_eq!(read_mcp_config(&path).unwrap(), document);
     }
 }
 

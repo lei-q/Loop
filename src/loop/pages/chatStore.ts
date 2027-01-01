@@ -81,7 +81,7 @@ function listenForDeltas() {
   onChatStart(({key, threadId}) => {
     const p = state.pending[key];
     if (p) {
-      set({pending: {...state.pending, [key]: {...p, actualThread: threadId}}});
+      set({pending: {...state.pending, [key]: {...p, actualThread: threadId, phase: "think"}}});
       if (p.stopping) void loop.chatStop(threadId).catch(e => set({error: String(e)}));
       else if (p.modes) void loop.chatModes(threadId, p.modes).catch(e => set({error: String(e)}));
     } else {
@@ -276,7 +276,7 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
   const meta: MessageMeta = { skills: opts.skills?.map((k) => k.name), files: [...(opts.files?.map((f) => f.split(/[\\/]/).pop() ?? f) ?? []), ...(opts.uploads?.map((f) => f.name) ?? [])], mentions: opts.mentions?.map((m) => m.label) };
   listenForDeltas();
   const think = opts.thinking ?? null;
-  set({ pending: { ...state.pending, [key]: { paths:opts.files, source, threadId: from, text: message, at: Date.now(), meta, thinking: !!think } }, draft: "" });
+  set({ pending: { ...state.pending, [key]: { paths:opts.files, source, threadId: from, text: message, at: Date.now(), meta, thinking: !!think, phase: "think" } }, draft: "" });
   try {
     if (askId && (opts.files?.length || opts.uploads?.length || opts.mentions?.length || opts.skills?.length)) {
       throw Error("请单独回答当前问题，带附件或指定账号的请求请另开话题");
