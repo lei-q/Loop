@@ -22,6 +22,7 @@ loop_chat_modes,全平台,loop_cmds,515,未登记,,src/loop/api.ts:350,P2,对话
 loop_chat_stop,全平台,loop_cmds,517,未登记,,src/loop/api.ts:351,P2,对话,Alma 线程与事件转换
 loop_chat_thinking,全平台,loop_cmds,584,Allow,543,src/loop/api.ts:433,P2,对话,Alma 线程与事件转换
 loop_chat_upload,,,,Allow,254,src/loop/api.ts:426,P2,对话,Alma 线程与事件转换
+loop_chat_queue_action,全平台,chat_queue,1417,Allow,272,src/loop/api.ts:366,P2,对话,Alma 线程与事件转换
 loop_delete_thread,全平台,loop_cmds,508,Allow,715,src/loop/api.ts:418,P2,对话,Alma 线程与事件转换
 loop_messages,全平台,loop_cmds,505,Allow,248,src/loop/api.ts:415,P2,对话,Alma 线程与事件转换
 loop_new_thread,全平台,loop_cmds,506,Allow,711,src/loop/api.ts:416,P2,对话,Alma 线程与事件转换
