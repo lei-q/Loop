@@ -40,7 +40,9 @@ packageJson.pnpm = {
     cpu: [arch],
   },
   onlyBuiltDependencies: [
-    ...(packageJson.pnpm?.onlyBuiltDependencies || []),
+    ...(packageJson.pnpm?.onlyBuiltDependencies || []).filter(
+      (name) => !["bufferutil", "utf-8-validate"].includes(name),
+    ),
     "better-sqlite3",
     "node-pty",
     "onnxruntime-node",
