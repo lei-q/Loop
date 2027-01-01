@@ -7,7 +7,11 @@
 use anyhow::{Context, Result, bail, ensure};
 use loop_core::{ext_plugin, settings};
 use serde_json::{Value, json};
-use std::{path::{Path, PathBuf}, process::Stdio, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -17,8 +21,14 @@ use tokio::{
 };
 
 fn sma_binary() -> Result<PathBuf> {
-    let name = if cfg!(windows) { "sma-mcp.exe" } else { "sma-mcp" };
-    let workspace_binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug").join(name);
+    let name = if cfg!(windows) {
+        "sma-mcp.exe"
+    } else {
+        "sma-mcp"
+    };
+    let workspace_binary = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug")
+        .join(name);
     if cfg!(debug_assertions) && workspace_binary.is_file() {
         return Ok(workspace_binary);
     }
@@ -47,9 +57,24 @@ impl SmaClient {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         for key in [
-            "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP",
-            "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-            "COMSPEC", "PATHEXT", "PROGRAMFILES", "JAVA_HOME", "ANDROID_HOME",
+            "PATH",
+            "HOME",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "SYSTEMROOT",
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "COMSPEC",
+            "PATHEXT",
+            "PROGRAMFILES",
+            "JAVA_HOME",
+            "ANDROID_HOME",
             "ANDROID_SDK_ROOT",
         ] {
             if let Some(value) = std::env::var_os(key) {
@@ -92,15 +117,21 @@ impl SmaClient {
             .await?;
         loop {
             let mut line = String::new();
-            ensure!(self.output.read_line(&mut line).await? > 0, "SMA 进程已退出");
-            let response: Value = serde_json::from_str(line.trim()).context("SMA 返回了无效 JSON")?;
+            ensure!(
+                self.output.read_line(&mut line).await? > 0,
+                "SMA 进程已退出"
+            );
+            let response: Value =
+                serde_json::from_str(line.trim()).context("SMA 返回了无效 JSON")?;
             if response["id"] != id {
                 continue;
             }
             if let Some(error) = response.get("error") {
                 bail!("SMA MCP：{error}");
             }
-            return response["result"].clone().into_result("SMA 缺少 MCP 返回值");
+            return response["result"]
+                .clone()
+                .into_result("SMA 缺少 MCP 返回值");
         }
     }
 
@@ -121,7 +152,10 @@ impl SmaClient {
         let mut status = self.tool("sma_setup", json!({})).await?;
         for _ in 0..240 {
             if status["phase"] == "error" {
-                bail!("SMA 环境检查失败：{}", status["error"].as_str().unwrap_or("未知错误"));
+                bail!(
+                    "SMA 环境检查失败：{}",
+                    status["error"].as_str().unwrap_or("未知错误")
+                );
             }
             if status["ready"] == true {
                 return Ok(());
@@ -156,7 +190,11 @@ trait ValueResultExt {
 }
 impl ValueResultExt for Value {
     fn into_result(self, message: &str) -> Result<Value> {
-        if self.is_null() { bail!("{message}") } else { Ok(self) }
+        if self.is_null() {
+            bail!("{message}")
+        } else {
+            Ok(self)
+        }
     }
 }
 
@@ -187,7 +225,8 @@ impl Drop for ModelGateway {
 impl ModelGateway {
     async fn start(routes: &Value) -> Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let execution = ai_target(routes, "execution_decision", false)?.context("手机模型缺少可用接口")?;
+        let execution =
+            ai_target(routes, "execution_decision", false)?.context("手机模型缺少可用接口")?;
         let text = ai_target(routes, "sma_text", false)?.unwrap_or_else(|| execution.clone());
         let vision = ai_target(routes, "sma_vision", false)?.or_else(|| {
             routes["roles"]["execution_decision"]["vision"]
@@ -240,10 +279,18 @@ fn ai_target(routes: &Value, role_name: &str, image: bool) -> Result<Option<AiTa
     };
     let endpoint_name = role["endpoint"].as_str().unwrap_or(role_name);
     let endpoint = &routes["endpoints"][endpoint_name];
-    let base = endpoint["baseUrl"].as_str().context("SMA 模型缺少接口地址")?;
-    let api_key = endpoint["apiKey"].as_str().context("SMA 模型缺少 API Key")?;
+    let base = endpoint["baseUrl"]
+        .as_str()
+        .context("SMA 模型缺少接口地址")?;
+    let api_key = endpoint["apiKey"]
+        .as_str()
+        .context("SMA 模型缺少 API Key")?;
     let auth = endpoint["auth"].as_str().unwrap_or("bearer");
-    let suffix = if image { "/images/generations" } else { "/chat/completions" };
+    let suffix = if image {
+        "/images/generations"
+    } else {
+        "/chat/completions"
+    };
     Ok(Some(AiTarget {
         url: format!("{}{suffix}", base.trim_end_matches('/')),
         model: model.trim().to_owned(),
@@ -293,7 +340,15 @@ async fn forward_model(
         ensure!(used < buf.len(), "模型网关请求头过大");
     }
     let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let length = headers.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(str::trim).and_then(|v| v.parse::<usize>().ok())).context("模型网关缺少长度")?;
+    let length = headers
+        .lines()
+        .find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(str::trim)
+                .and_then(|v| v.parse::<usize>().ok())
+        })
+        .context("模型网关缺少长度")?;
     ensure!(length <= buf.len() - header_end, "模型网关请求体过大");
     while used < header_end + length {
         let n = stream.read(&mut buf[used..header_end + length]).await?;
@@ -303,8 +358,8 @@ async fn forward_model(
     let mut body: Value = serde_json::from_slice(&buf[header_end..header_end + length])?;
     let request_line = headers.lines().next().unwrap_or("");
     let path = request_line.split_whitespace().nth(1).unwrap_or("");
-    let has_image = body.to_string().contains("\"image_url\"")
-        || body.to_string().contains("\"input_image\"");
+    let has_image =
+        body.to_string().contains("\"image_url\"") || body.to_string().contains("\"input_image\"");
     let selected = if path.contains("/images/generations") {
         image.context("SMA 图片生成模型未配置")?
     } else if has_image {
@@ -313,7 +368,10 @@ async fn forward_model(
         text
     };
     body["model"] = json!(selected.model);
-    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(120)).build()?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(120))
+        .build()?;
     let mut request = client.post(&selected.url).json(&body);
     if selected.auth == "x-api-key" {
         request = request.header("x-api-key", &selected.api_key);

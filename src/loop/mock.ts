@@ -1682,6 +1682,53 @@ if (location.pathname.includes("mobile")) {
   };
 }
 
+// Exercise a long-running turn, queued follow-ups and insertion in /?mock&queue.
+if (q0.has("queue")) {
+  const pending = new Map<string, { threadId: string; finish: (action: string) => void }>();
+  const busy = new Set<string>();
+  const next = (threadId: string) => {
+    busy.delete(threadId);
+    for (const entry of pending.values()) {
+      if (entry.threadId === threadId) { entry.finish("send"); break; }
+    }
+  };
+  handlers.loop_chat_queue_action = ({threadId, key, action}) => {
+    const entry = pending.get(key);
+    if (!entry || entry.threadId !== threadId) throw Error("消息已离开队列");
+    entry.finish(action);
+  };
+  handlers.loop_chat = async ({threadId, text, streamKey: key}) => {
+    if (!threadId) {
+      threadId = "preview-" + Date.now();
+      mockThreads.unshift({ id: threadId, title: text, sub: "", createdAt: Date.now(), lastAt: Date.now(), refs: [] });
+    }
+    const list = mockExtraMsgs[threadId] ??= [];
+    if (busy.has(threadId)) {
+      const action = await new Promise<string>(finish => {
+        pending.set(key, { threadId, finish });
+        mockSay("chat-queued", { key, threadId });
+      });
+      pending.delete(key);
+      if (action === "remove") return {threadId, replyStatus: "removed"};
+      if (action === "insert") {
+        const messageId = "m" + ++mockMsgId;
+        list.push({id: messageId, role: "user", text, at: Date.now()});
+        return {threadId, messageId, replyStatus: "inserted"};
+      }
+    }
+    busy.add(threadId);
+    list.push({id: "m" + ++mockMsgId, role: "user", text, at: Date.now()});
+    mockSay("chat-start", { key, threadId });
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    const messageId = "m" + ++mockMsgId;
+    const answer = "演示回复已完成";
+    list.push({id: messageId, role: "loop", text: answer, at: Date.now()});
+    mockSay("chat-done", {key, threadId});
+    next(threadId);
+    return {threadId, messageId, text: answer, action: null};
+  };
+}
+
 export function installMock() {
   let n = 0;
   const cbs = new Map<number, (e: any) => void>();

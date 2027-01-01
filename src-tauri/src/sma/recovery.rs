@@ -66,7 +66,9 @@ pub fn metrics_scope(store: &Store, tid: &str, input: &str) -> Result<Option<(Sc
         }
     }
     let count = c.get(3).map_or(10, |s| s.as_str().parse::<u32>().unwrap());
-    let max = script.spec().fields["analyze_n_posts"]["max"].as_u64().unwrap_or(50);
+    let max = script.spec().fields["analyze_n_posts"]["max"]
+        .as_u64()
+        .unwrap_or(50);
     if u64::from(count) > max {
         return Ok(None);
     }
@@ -107,7 +109,9 @@ fn retry_args(store: &Store, task: &PhoneTask) -> Result<Value> {
 }
 
 pub(super) fn link_retry(request: &mut Value, previous: &PhoneTask) {
-    let lineage = previous.brief.as_deref()
+    let lineage = previous
+        .brief
+        .as_deref()
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .and_then(|brief| brief["recoveryOf"].as_str().map(str::to_owned))
         .unwrap_or_else(|| previous.id.clone());
@@ -266,14 +270,7 @@ mod tests {
             if let Some(task) = previous {
                 link_retry(&mut request, task);
             }
-            phone_task::propose_sma(
-                &s,
-                &t,
-                "P1",
-                Script::Metrics.app(),
-                "指标",
-                &request,
-            )
+            phone_task::propose_sma(&s, &t, "P1", Script::Metrics.app(), "指标", &request)
         };
         let id = make(None)?;
         let mid = chat::add_message(&s, &t, "loop", "核对", &Value::Null)?;

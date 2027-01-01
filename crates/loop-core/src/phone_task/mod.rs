@@ -158,27 +158,47 @@ impl PhoneTask {
         }
         let goal = self.goal.split("背景和限制").next().unwrap_or(&self.goal);
         let write_action = [
-            "发表评论", "发送评论", "回复评论", "评论区留言", "给评论点赞", "评论用户",
-            "发布", "发帖", "发送", "私信", "点赞", "收藏", "关注",
+            "发表评论",
+            "发送评论",
+            "回复评论",
+            "评论区留言",
+            "给评论点赞",
+            "评论用户",
+            "发布",
+            "发帖",
+            "发送",
+            "私信",
+            "点赞",
+            "收藏",
+            "关注",
         ]
         .iter()
         .any(|word| goal.contains(word));
         let comment_read = goal.contains("评论")
-            && ["读取", "查看", "核对", "抓取", "采集", "分析", "全部", "所有", "全量", "整个", "完整", "逐条", "抓全", "全都"]
-                .iter()
-                .any(|word| goal.contains(word));
+            && [
+                "读取", "查看", "核对", "抓取", "采集", "分析", "全部", "所有", "全量", "整个",
+                "完整", "逐条", "抓全", "全都",
+            ]
+            .iter()
+            .any(|word| goal.contains(word));
         if comment_read && !write_action {
             return true;
         }
         if self.mode != "sma" {
             return false;
         }
-        let Some(data) = self.brief.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()) else {
+        let Some(data) = self
+            .brief
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        else {
             return false;
         };
         let job = &data["job"];
         job["allow"].as_array().is_some_and(|a| a.is_empty())
-            && job["script"].as_str().and_then(crate::sma::Script::find)
+            && job["script"]
+                .as_str()
+                .and_then(crate::sma::Script::find)
                 .is_some_and(|s| s.is_read_collection() && !s.is_metrics())
     }
 
@@ -193,21 +213,33 @@ impl PhoneTask {
                 .is_some_and(crate::sma::Script::is_publish);
         }
         [
-            "发布", "发帖", "发送", "发表评论", "回复评论", "评论区留言", "点赞", "收藏", "关注", "私信",
+            "发布",
+            "发帖",
+            "发送",
+            "发表评论",
+            "回复评论",
+            "评论区留言",
+            "点赞",
+            "收藏",
+            "关注",
+            "私信",
         ]
         .iter()
         .any(|word| self.goal.contains(word))
     }
 
     pub fn is_waiting(&self) -> bool {
-        matches!(self.status.as_str(), "need_you" | "paused") || (self.status == "asking" && self.question.is_some())
+        matches!(self.status.as_str(), "need_you" | "paused")
+            || (self.status == "asking" && self.question.is_some())
     }
     pub fn is_over(&self) -> bool {
         matches!(self.status.as_str(), "done" | "failed" | "stopped")
     }
 
     pub fn has_partial_progress(&self) -> bool {
-        self.status == "failed" && matches!(self.mode.as_str(), "do" | "explore") && self.result.is_some()
+        self.status == "failed"
+            && matches!(self.mode.as_str(), "do" | "explore")
+            && self.result.is_some()
     }
 }
 
@@ -240,12 +272,26 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
         thread_id: r.get(1)?,
         message_id: r.get(2)?,
         phone_id: r.get(3)?,
-        account_id: r.get(4)?, intent_id: r.get(5)?, goal: r.get(6)?, app: r.get(7)?,
+        account_id: r.get(4)?,
+        intent_id: r.get(5)?,
+        goal: r.get(6)?,
+        app: r.get(7)?,
         status: r.get(8)?,
-        history: serde_json::from_value(j(9)?).unwrap_or_default(), steps: serde_json::from_value(j(10)?).unwrap_or_default(),
-        question: Some(j(11)?).filter(|v| !v.is_null()), answer: r.get(12)?, result: r.get(13)?, error: r.get(14)?,
-        run_id: r.get(15)?, cost_cny: r.get(16)?, skill_id: r.get(17)?, skill_title: r.get(18)?,
-        created_at: r.get(19)?, ended_at: r.get(20)?, origin: r.get(21)?, brief: r.get(22)?, mode: r.get(23)?,
+        history: serde_json::from_value(j(9)?).unwrap_or_default(),
+        steps: serde_json::from_value(j(10)?).unwrap_or_default(),
+        question: Some(j(11)?).filter(|v| !v.is_null()),
+        answer: r.get(12)?,
+        result: r.get(13)?,
+        error: r.get(14)?,
+        run_id: r.get(15)?,
+        cost_cny: r.get(16)?,
+        skill_id: r.get(17)?,
+        skill_title: r.get(18)?,
+        created_at: r.get(19)?,
+        ended_at: r.get(20)?,
+        origin: r.get(21)?,
+        brief: r.get(22)?,
+        mode: r.get(23)?,
     })
 }
 
@@ -291,14 +337,34 @@ pub fn create(
 }
 
 pub fn create_for_account(
-    store: &Store, thread_id: &str, message_id: &str, account_id: Option<&str>,
-    phone_id: &str, goal: &str, app: Option<&str>,
+    store: &Store,
+    thread_id: &str,
+    message_id: &str,
+    account_id: Option<&str>,
+    phone_id: &str,
+    goal: &str,
+    app: Option<&str>,
 ) -> Result<String> {
-    insert_errand(&store.conn(), thread_id, message_id, account_id, phone_id, goal, app)
+    insert_errand(
+        &store.conn(),
+        thread_id,
+        message_id,
+        account_id,
+        phone_id,
+        goal,
+        app,
+    )
 }
 
-fn insert_errand(c: &rusqlite::Connection, thread_id: &str, message_id: &str, account_id: Option<&str>,
-    phone_id: &str, goal: &str, app: Option<&str>) -> Result<String> {
+fn insert_errand(
+    c: &rusqlite::Connection,
+    thread_id: &str,
+    message_id: &str,
+    account_id: Option<&str>,
+    phone_id: &str,
+    goal: &str,
+    app: Option<&str>,
+) -> Result<String> {
     if goal.trim().is_empty() {
         bail!("要做的事是空的");
     }
@@ -326,10 +392,16 @@ pub fn create_from_chat(
     let mut conn = store.conn();
     let tx = conn.transaction()?;
     let id = insert_errand(&tx, thread_id, "", account_id, phone_id, goal, app)?;
-    let intent_id = crate::task_intent::create_conn(&tx, thread_id, goal, account_id, Some(phone_id), app)?;
+    let intent_id =
+        crate::task_intent::create_conn(&tx, thread_id, goal, account_id, Some(phone_id), app)?;
     tx.execute(
         "UPDATE errand SET origin='chat', brief=?2, mode=?3, intent_id=?4 WHERE id=?1",
-        params![id, Some(brief.trim()).filter(|b| !b.is_empty()), if explore { "explore" } else { "do" }, intent_id],
+        params![
+            id,
+            Some(brief.trim()).filter(|b| !b.is_empty()),
+            if explore { "explore" } else { "do" },
+            intent_id
+        ],
     )?;
     tx.commit()?;
     Ok(id)
@@ -471,7 +543,13 @@ fn save(store: &Store, e: &PhoneTask) -> Result<()> {
         crate::plan::sync_errand_conn(&tx, e)?;
     }
     if let Some(intent_id) = e.intent_id.as_deref() {
-        crate::task_intent::set_result_conn(&tx, intent_id, &e.status, e.result.as_deref(), e.error.as_deref())?;
+        crate::task_intent::set_result_conn(
+            &tx,
+            intent_id,
+            &e.status,
+            e.result.as_deref(),
+            e.error.as_deref(),
+        )?;
     }
     tx.commit()?;
     Ok(())
@@ -495,7 +573,9 @@ pub fn prepare_sma_recovery(store: &Store) -> Result<Vec<String>> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let ids = {
         let mut query = tx.prepare("UPDATE errand SET run_id=NULL,ended_at=NULL,error=NULL,question=NULL WHERE mode='sma' AND status='running' AND run_id IS NOT NULL RETURNING id")?;
-        query.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+        query
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
     };
     tx.commit()?;
     Ok(ids)
@@ -514,24 +594,33 @@ fn recover_sessions(store: &Store, keep_queued: bool) -> Result<usize> {
             AND NOT (?3 AND origin='chat' AND mode!='sma' AND status='running' AND run_id IS NULL
                 AND intent_id IS NOT NULL AND intent_id IN (SELECT id FROM task_intent WHERE status IN ('queued','planning')))
             RETURNING id,intent_id")?;
-        query.query_map(params![reason,now,keep_queued], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?)))?
+        query
+            .query_map(params![reason, now, keep_queued], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    for (id,intent) in &interrupted {
+    for (id, intent) in &interrupted {
         if let Some((choice, progress)) = decision::refusal(&tx, id)? {
             let (answer, note) = if choice == "end" {
                 ("end", "按你的决定结束本次，不再重试。".to_owned())
             } else {
-                ("skip", format!("已跳过这一步，汇报中断。此前进展（未完整核实）：{progress}"))
+                (
+                    "skip",
+                    format!("已跳过这一步，汇报中断。此前进展（未完整核实）：{progress}"),
+                )
             };
-            tx.execute("UPDATE errand SET answer=?2,result=?3,error=NULL WHERE id=?1",params![id,answer,note])?;
+            tx.execute(
+                "UPDATE errand SET answer=?2,result=?3,error=NULL WHERE id=?1",
+                params![id, answer, note],
+            )?;
             if let Some(intent) = intent {
-                crate::task_intent::set_result_conn(&tx,intent,"stopped",Some(&note),None)?;
+                crate::task_intent::set_result_conn(&tx, intent, "stopped", Some(&note), None)?;
             }
             continue;
         }
         if let Some(intent) = intent {
-            crate::task_intent::set_result_conn(&tx,intent,"stopped",None,Some(reason))?;
+            crate::task_intent::set_result_conn(&tx, intent, "stopped", None, Some(reason))?;
         }
         tx.execute("UPDATE plan_step SET status='todo',note=?1,updated_at=?2 WHERE errand_id=?3 AND status='doing'",params![reason,now,id])?;
     }
@@ -544,7 +633,9 @@ fn recover_sessions(store: &Store, keep_queued: bool) -> Result<usize> {
 /// Durable dispatcher candidates.
 pub fn pending_for_dispatch(store: &Store) -> Result<Vec<PhoneTask>> {
     let conn = store.conn();
-    let mut st = conn.prepare(&format!("SELECT {COLS} FROM errand WHERE status='running' AND run_id IS NULL ORDER BY created_at"))?;
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLS} FROM errand WHERE status='running' AND run_id IS NULL ORDER BY created_at"
+    ))?;
     Ok(st.query_map([], from_row)?.collect::<Result<Vec<_>, _>>()?)
 }
 
@@ -609,7 +700,7 @@ pub fn stop_with_reason(store: &Store, id: &str, reason: &'static str) -> Result
         return Ok(true);
     }
     let mut e = get(store, id)?;
-    anyhow::ensure!(e.mode != "browser","请在分发空间核实浏览器发布结果");
+    anyhow::ensure!(e.mode != "browser", "请在分发空间核实浏览器发布结果");
     if !e.is_over() {
         e.status = "stopped".into();
         e.error = Some(reason.into());
@@ -1114,7 +1205,10 @@ mod plain_failure_tests {
             "手机操作模型没能给出下一步操作"
         );
         assert_eq!(plain_failure("证据不足"), "证据不足");
-        assert!(plain_failure("subgoal_failed:task：模型输出无法使用：屏幕上找不到「展开 1 条回复」").contains("展开 1 条回复"));
+        assert!(
+            plain_failure("subgoal_failed:task：模型输出无法使用：屏幕上找不到「展开 1 条回复」")
+                .contains("展开 1 条回复")
+        );
         assert_eq!(
             plain_failure("宿主底线拦截：commit_denied"),
             "这一步要在手机上确认后才能继续"
@@ -1133,7 +1227,6 @@ mod plain_failure_tests {
     }
 }
 
-
 /// Use only the path of a single note in the assigned goal. Do not use the
 /// brief, screen text or any opaque share parameters as navigation commands.
 pub fn xhs_note_goal(goal: &str) -> Option<(String, String)> {
@@ -1144,13 +1237,39 @@ pub fn xhs_note_goal(goal: &str) -> Option<(String, String)> {
     let mut links = re.captures_iter(goal);
     let hit = links.next()?;
     let whole = hit.get(0)?;
-    let requests_note = ["打开", "点开", "读取", "提取", "读出", "查看", "读一下", "看看"]
-        .iter().any(|s| goal.contains(s));
+    let requests_note = [
+        "打开",
+        "点开",
+        "读取",
+        "提取",
+        "读出",
+        "查看",
+        "读一下",
+        "看看",
+    ]
+    .iter()
+    .any(|s| goal.contains(s));
     if (!requests_note && goal.trim() != whole.as_str())
-        || links.next().is_some() || goal[..whole.start()].ends_with(['/', '=', '?', '&'])
-        || goal[whole.end()..].starts_with(|c:char| c.is_ascii_alphanumeric() || "/_%-".contains(c))
-        || ["不要打开", "不打开", "只搜索", "直接搜索", "不要点开", "不用打开", "别打开", "禁止打开", "不要访问", "复制链接", "发送链接"]
-            .iter().any(|s| goal.contains(s)) {
+        || links.next().is_some()
+        || goal[..whole.start()].ends_with(['/', '=', '?', '&'])
+        || goal[whole.end()..]
+            .starts_with(|c: char| c.is_ascii_alphanumeric() || "/_%-".contains(c))
+        || [
+            "不要打开",
+            "不打开",
+            "只搜索",
+            "直接搜索",
+            "不要点开",
+            "不用打开",
+            "别打开",
+            "禁止打开",
+            "不要访问",
+            "复制链接",
+            "发送链接",
+        ]
+        .iter()
+        .any(|s| goal.contains(s))
+    {
         return None;
     }
     let id = hit[1].to_owned();
@@ -1161,15 +1280,24 @@ pub fn xhs_note_goal(goal: &str) -> Option<(String, String)> {
 
 #[test]
 fn extract_note_target_without_forwarding_share_parameters() {
-    let id="6b28e5d70000000000d03092";
-    let url=format!("https://www.xiaohongshu.com/discovery/item/{id}");
-    let (target, text)=xhs_note_goal(&format!("请打开笔记（{url}?xsec_token=opaque&source=share），提取字幕")).unwrap();
-    assert_eq!(target,id);
-    assert_eq!(text,format!("请打开笔记（笔记 ID {id}），提取字幕"));
-    assert!(xhs_note_goal(&url.replace("discovery/item","explore")).is_some());
-    for bad in [format!("{url}f"),format!("{url} {url}"),format!("不要打开{url}"),
-        format!("请复制{url}"), format!("直接搜索标题，参考{url}"),
-        format!("https://other.invalid/?url={url}"),url.replace(".com/",".com.example/")] {
+    let id = "6b28e5d70000000000d03092";
+    let url = format!("https://www.xiaohongshu.com/discovery/item/{id}");
+    let (target, text) = xhs_note_goal(&format!(
+        "请打开笔记（{url}?xsec_token=opaque&source=share），提取字幕"
+    ))
+    .unwrap();
+    assert_eq!(target, id);
+    assert_eq!(text, format!("请打开笔记（笔记 ID {id}），提取字幕"));
+    assert!(xhs_note_goal(&url.replace("discovery/item", "explore")).is_some());
+    for bad in [
+        format!("{url}f"),
+        format!("{url} {url}"),
+        format!("不要打开{url}"),
+        format!("请复制{url}"),
+        format!("直接搜索标题，参考{url}"),
+        format!("https://other.invalid/?url={url}"),
+        url.replace(".com/", ".com.example/"),
+    ] {
         assert!(xhs_note_goal(&bad).is_none());
     }
 }

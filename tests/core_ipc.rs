@@ -76,9 +76,15 @@ async fn scenario(path: &Path) -> Result<()> {
     store.ensure_dev_phone("usb")?;
     store.ensure_dev_account("usb", "garden")?;
     let thread = chat::new_thread(&store, "读数据", &["garden".into()])?;
-    let message = chat::add_message(&store, &thread, "loop", "请核对读数据安排", &json!({
-        "kind":"assign", "accountId":"garden", "skillId":"xhs.read_stats", "schedule":"manual"
-    }))?;
+    let message = chat::add_message(
+        &store,
+        &thread,
+        "loop",
+        "请核对读数据安排",
+        &json!({
+            "kind":"assign", "accountId":"garden", "skillId":"xhs.read_stats", "schedule":"manual"
+        }),
+    )?;
     let mut worker = Worker::start(path).await?;
     assert_eq!(
         worker.request(json!({"type":"recover_host"})).await?,

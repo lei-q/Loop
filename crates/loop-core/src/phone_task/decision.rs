@@ -63,20 +63,39 @@ pub(super) fn recover(c: &Connection) -> Result<()> {
     // Repair the receipt without dispatching anything on startup.
     let legacy = {
         let mut query = c.prepare("SELECT id FROM errand WHERE status='stopped' AND answer='partial' AND result IS NOT NULL")?;
-        query.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+        query
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for id in legacy {
         if let Some((choice, _)) = refusal(c, &id)? {
-            c.execute("UPDATE errand SET answer=?2 WHERE id=?1", params![id, choice])?;
+            c.execute(
+                "UPDATE errand SET answer=?2 WHERE id=?1",
+                params![id, choice],
+            )?;
             continue;
         }
         c.execute("UPDATE errand SET status='failed',answer=NULL,error=coalesce(error,'手机只取得了部分结果，任务未完成。') WHERE id=?1", [&id])?;
-        let task = c.query_row(&format!("SELECT {COLS} FROM errand WHERE id=?1"), [&id], from_row)?;
+        let task = c.query_row(
+            &format!("SELECT {COLS} FROM errand WHERE id=?1"),
+            [&id],
+            from_row,
+        )?;
         if let Some(intent) = &task.intent_id {
-            crate::task_intent::set_result_conn(c, intent, "failed", task.result.as_deref(), task.error.as_deref())?;
+            crate::task_intent::set_result_conn(
+                c,
+                intent,
+                "failed",
+                task.result.as_deref(),
+                task.error.as_deref(),
+            )?;
         }
-        let linked: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM plan_step WHERE errand_id=?1 AND
-            (status='doing' OR (status='skipped' AND note LIKE '部分进展（未完整核实）：%')))", [&id], |r| r.get(0))?;
+        let linked: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM plan_step WHERE errand_id=?1 AND
+            (status='doing' OR (status='skipped' AND note LIKE '部分进展（未完整核实）：%')))",
+            [&id],
+            |r| r.get(0),
+        )?;
         if linked {
             crate::plan::sync_errand_conn(c, &task)?;
         }

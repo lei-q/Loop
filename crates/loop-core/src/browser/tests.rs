@@ -74,12 +74,16 @@ fn xhs_correction_requires_a_current_standalone_mismatch_without_pending_work() 
     assert!(correct_xhs_identity(&s, "owner", &b.id, "stale", "new").is_err());
     assert!(correct_xhs_identity(&s, "other", &b.id, &b.identity, "new").is_err());
     post.account_ids = vec![b.id.clone()];
-    queue::schedule(&s, &[queue::CopyRequest {
-        post,
-        planned_at: now_ms() + 60_000,
-        publish_zone: "Asia/Shanghai".into(),
-        fingerprint: "test".into(),
-    }], None)?;
+    queue::schedule(
+        &s,
+        &[queue::CopyRequest {
+            post,
+            planned_at: now_ms() + 60_000,
+            publish_zone: "Asia/Shanghai".into(),
+            fingerprint: "test".into(),
+        }],
+        None,
+    )?;
     assert!(correct().is_err());
     s.conn().execute("DELETE FROM broadcast_queue", [])?;
     correct()?;
@@ -107,7 +111,10 @@ fn independent_account_has_no_phone_or_phone_actions() -> Result<()> {
         &BTreeMap::from([("粉丝".into(), "111".into())]),
     )?;
     let mut post = Post {
-        distribution: Some(crate::social::Distribution { id: "web".into(), title: "原稿".into() }),
+        distribution: Some(crate::social::Distribution {
+            id: "web".into(),
+            title: "原稿".into(),
+        }),
         account_ids: vec![id.clone()],
         browser_binding: None,
         title: "测试".into(),
@@ -133,7 +140,10 @@ fn independent_account_has_no_phone_or_phone_actions() -> Result<()> {
     claim(&s, "owner", task)?;
     resolve(&s, "owner", task, true)?;
     assert_eq!(results(&s, "owner")?[0].handle, "小蓝");
-    assert_eq!(results(&s, "owner")?[0].distribution.as_ref().unwrap().id, "web");
+    assert_eq!(
+        results(&s, "owner")?[0].distribution.as_ref().unwrap().id,
+        "web"
+    );
     unbind(&s, "owner", &id)?;
     assert!(inspect(&s, &post).is_err());
     Ok(())
@@ -208,14 +218,20 @@ fn platform_profiles_are_isolated_and_generations_pinned() {
     assert!(bind(&s, "owner", "xhs", &other, "uid456").is_err());
     assert!(bind(&s, "owner", "douyin", &other, "uid456").is_err());
     let second = bind_in_profile(&s, "owner", "xhs", &other, "uid456", 1).unwrap();
-    let third = add_browser_account_in_profile(&s,"owner","xhs","uid789","同名",2).unwrap();
-    assert!(add_browser_account_in_profile(&s,"owner","xhs","uid789","重名",3).is_err());
+    let third = add_browser_account_in_profile(&s, "owner", "xhs", "uid789", "同名", 2).unwrap();
+    assert!(add_browser_account_in_profile(&s, "owner", "xhs", "uid789", "重名", 3).is_err());
     assert!(bind_in_profile(&s, "owner", "xhs", &other, "uid000", 3).is_err());
-    let all=bindings(&s,"owner").unwrap();
-    assert_eq!(all.len(),3);
-    assert!(all.iter().any(|b| b.id==second && b.account_id==other && b.profile==1));
-    assert!(all.iter().any(|b| b.id==third && b.standalone && b.profile==2));
-    assert!(!matches(&s.conn(),&second,&p.account_ids[0]).unwrap());
+    let all = bindings(&s, "owner").unwrap();
+    assert_eq!(all.len(), 3);
+    assert!(
+        all.iter()
+            .any(|b| b.id == second && b.account_id == other && b.profile == 1)
+    );
+    assert!(
+        all.iter()
+            .any(|b| b.id == third && b.standalone && b.profile == 2)
+    );
+    assert!(!matches(&s.conn(), &second, &p.account_ids[0]).unwrap());
     assert!(bindings(&s, "user2").unwrap().is_empty());
     let b = p.browser_binding.as_ref().unwrap();
     let pre = inspect(&s, &p).unwrap();

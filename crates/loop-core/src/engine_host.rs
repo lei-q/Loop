@@ -2,7 +2,10 @@ use crate::gateway::{GateError, Gateway, Takeover};
 use crate::phone::{BoxFut, Phone};
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use loop_device::device::{ActResult, Action, Device, Observation, ObserveMode, SearchRouteUnavailable, normalize_input_text, search_route};
+use loop_device::device::{
+    ActResult, Action, Device, Observation, ObserveMode, SearchRouteUnavailable,
+    normalize_input_text, search_route,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -13,18 +16,22 @@ use std::{
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
-mod target;
-mod stream;
-mod wait;
 mod metrics;
+mod stream;
+mod target;
+mod wait;
 pub use metrics::RevalidationCost;
+pub mod android;
 #[cfg(test)]
 mod first_use_test;
-pub mod android;
 
 /// 读屏可以在重连后重试，已派发的动作则无论结果如何都不重发。
 pub fn single_dispatch(device: Device) -> impl Phone {
-    ShadowPhone { device, stream: stream::Sampler::default(), display: Default::default() }
+    ShadowPhone {
+        device,
+        stream: stream::Sampler::default(),
+        display: Default::default(),
+    }
 }
 
 // 影子运行只恢复只读观察，动作遵循单次派发。
@@ -42,7 +49,10 @@ struct MirrorDisplay {
 }
 
 impl Phone for ShadowPhone {
-    fn app_environment<'a>(&'a self, package: &'a str) -> BoxFut<'a, Option<loop_device::device::AppEnvironment>> {
+    fn app_environment<'a>(
+        &'a self,
+        package: &'a str,
+    ) -> BoxFut<'a, Option<loop_device::device::AppEnvironment>> {
         Phone::app_environment(&self.device, package)
     }
     fn serial(&self) -> &str {
@@ -52,11 +62,15 @@ impl Phone for ShadowPhone {
     fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation> {
         Box::pin(async move {
             let session = self.device.mirror();
-            if let Some(session) = &session && mode == ObserveMode::Tree {
+            if let Some(session) = &session
+                && mode == ObserveMode::Tree
+            {
                 self.stream.watch(session);
             }
             let frame = match &session {
-                Some(s) if mode == ObserveMode::Both => self.stream.observe(&self.device, s.clone()).await,
+                Some(s) if mode == ObserveMode::Both => {
+                    self.stream.observe(&self.device, s.clone()).await
+                }
                 _ => None,
             };
             let obs = match frame {
@@ -67,7 +81,10 @@ impl Phone for ShadowPhone {
                 let size = obs.tree.as_ref()?.display_size?;
                 let observed_us = obs.tree.as_ref()?.observed_us?;
                 usable_tree_frame(&obs).then(|| MirrorDisplay {
-                    size, observed_us, requested_ms: obs.at, session: std::sync::Arc::downgrade(&s),
+                    size,
+                    observed_us,
+                    requested_ms: obs.at,
+                    session: std::sync::Arc::downgrade(&s),
                 })
             });
             obs
@@ -78,8 +95,12 @@ impl Phone for ShadowPhone {
         Box::pin(async move {
             self.stream.burst();
             let display = self.display.lock().unwrap().take();
-            if let Some(previous) = display && let Some(session) = self.device.mirror()
-                && previous.session.ptr_eq(&std::sync::Arc::downgrade(&session)) {
+            if let Some(previous) = display
+                && let Some(session) = self.device.mirror()
+                && previous
+                    .session
+                    .ptr_eq(&std::sync::Arc::downgrade(&session))
+            {
                 let start = std::time::Instant::now();
                 let movement = self.stream.movement(&session, &previous, action);
                 let mut first_change_ms = None;
@@ -162,11 +183,16 @@ impl ShadowPolicy {
     }
 
     fn delegated() -> Self {
-        Self { package: None, batch: true }
+        Self {
+            package: None,
+            batch: true,
+        }
     }
 
     fn matches_app(&self, package: Option<&str>) -> bool {
-        self.package.as_deref().is_none_or(|target| Some(target) == package)
+        self.package
+            .as_deref()
+            .is_none_or(|target| Some(target) == package)
     }
 
     pub fn primitives(&self) -> &'static [&'static str] {
@@ -284,11 +310,19 @@ impl<P: Phone> ShadowDevice<P> {
         let sample = self.tap_sample.take();
         match method {
             "device.prepareTap" => {
-                anyhow::ensure!(!self.halted && params["runId"] == self.run_id, "候选点按不属于当前运行");
+                anyhow::ensure!(
+                    !self.halted && params["runId"] == self.run_id,
+                    "候选点按不属于当前运行"
+                );
                 let raw = &params["action"];
-                let eligible = raw["kind"] == "tap" && raw.get("x").is_none() && raw.get("y").is_none()
+                let eligible = raw["kind"] == "tap"
+                    && raw.get("x").is_none()
+                    && raw.get("y").is_none()
                     && (raw["target"]["text"].is_string() || raw["target"]["desc"].is_string())
-                    && matches!(shadow_action(raw, self.last_frame.as_ref(), self.policy.as_ref()), Some(Action::Tap { .. }));
+                    && matches!(
+                        shadow_action(raw, self.last_frame.as_ref(), self.policy.as_ref()),
+                        Some(Action::Tap { .. })
+                    );
                 if eligible {
                     self.tap_sample = Some((raw.clone(), self.gateway.sample_tap().await?));
                 }
@@ -299,8 +333,11 @@ impl<P: Phone> ShadowDevice<P> {
                 self.last_frame = None;
                 let mode: ObserveMode = serde_json::from_value(params["mode"].clone())?;
                 let mut initial = self.initial_frame.take().filter(|(frame, generation)| {
-                    mode == ObserveMode::Tree && params.get("settleMs").is_none() && usable_tree_frame(frame)
-                        && self.gateway.takeover().generation() == *generation && !self.gateway.takeover().is_held()
+                    mode == ObserveMode::Tree
+                        && params.get("settleMs").is_none()
+                        && usable_tree_frame(frame)
+                        && self.gateway.takeover().generation() == *generation
+                        && !self.gateway.takeover().is_held()
                         && (0..=500).contains(&(crate::runlog::now_ms() - frame.at as i64))
                 });
                 if let Some(settle) = params.get("settleMs") {
@@ -327,17 +364,28 @@ impl<P: Phone> ShadowDevice<P> {
                     if mode == ObserveMode::Tree && !usable_tree_frame(&frame) {
                         frame = self.gateway.observe(ObserveMode::Both).await?;
                     }
-                    if batch && frame.tree.as_ref().and_then(|tree| tree.package()).zip(frame.foreground_package())
-                        .is_some_and(|(tree, focus)| tree != focus && (crate::teach::is_launcher(tree) || crate::teach::is_launcher(focus))) {
+                    if batch
+                        && frame
+                            .tree
+                            .as_ref()
+                            .and_then(|tree| tree.package())
+                            .zip(frame.foreground_package())
+                            .is_some_and(|(tree, focus)| {
+                                tree != focus
+                                    && (crate::teach::is_launcher(tree)
+                                        || crate::teach::is_launcher(focus))
+                            })
+                    {
                         last = anyhow::anyhow!("桌面与应用正在切换，请重新读屏");
                         continue;
                     }
                     let usable = frame.tree.as_ref().is_some_and(|tree| {
                         !tree.nodes.is_empty() && tree.nodes.iter().all(|node| !node.password)
                     });
-                    let in_app = self.policy.as_ref().is_none_or(|p| {
-                        batch || p.matches_app(frame.foreground_package())
-                    });
+                    let in_app = self
+                        .policy
+                        .as_ref()
+                        .is_none_or(|p| batch || p.matches_app(frame.foreground_package()));
                     match (self.policy.is_none() || (usable && in_app))
                         .then(|| observation_reply(&frame))
                     {
@@ -382,7 +430,14 @@ impl<P: Phone> ShadowDevice<P> {
                 let checking = std::time::Instant::now();
                 let generation = self.gateway.takeover().generation();
                 if self.gateway.check_generation().is_err() {
-                    return self.complete(id, raw, sequence, blocked("takeover"), "blocked", Some("takeover"));
+                    return self.complete(
+                        id,
+                        raw,
+                        sequence,
+                        blocked("takeover"),
+                        "blocked",
+                        Some("takeover"),
+                    );
                 }
                 // 清空输入框：宿主没有单独的清空原语，按 errand 的做法「移到末尾再逐字删除」。
                 if raw["kind"] == "text" && raw["clear"] == true {
@@ -400,17 +455,27 @@ impl<P: Phone> ShadowDevice<P> {
                     Some(Action::Swipe { .. }) if raw.get("container").is_some() => {
                         let before = frame.as_ref().unwrap();
                         let current = self.gateway.observe(ObserveMode::Tree).await;
-                        if !current.as_ref().is_ok_and(|now| same_window(before, now)
-                            && scroll_container(raw, now).is_some_and(|id| Some(id) == scroll_container(raw, before))) {
-                            return self.complete(id, raw, sequence,
+                        if !current.as_ref().is_ok_and(|now| {
+                            same_window(before, now)
+                                && scroll_container(raw, now)
+                                    .is_some_and(|id| Some(id) == scroll_container(raw, before))
+                        }) {
+                            return self.complete(
+                                id,
+                                raw,
+                                sequence,
                                 json!({"ok":false,"error":"滚动区域已经变化，请重新观察"}),
-                                "rejected", Some("element_stale"));
+                                "rejected",
+                                Some("element_stale"),
+                            );
                         }
                         action
                     }
                     Some(Action::Text { .. }) => match self.gateway.observe(ObserveMode::Tree).await
                     {
-                        Ok(now) if frame.as_ref().is_some_and(|old| same_editor(old, &now)) => action,
+                        Ok(now) if frame.as_ref().is_some_and(|old| same_editor(old, &now)) => {
+                            action
+                        }
                         Err(GateError::TakenOver) => {
                             return self.complete(
                                 id,
@@ -444,8 +509,12 @@ impl<P: Phone> ShadowDevice<P> {
                         if frame.as_ref().is_some_and(xhs_search_input) =>
                     {
                         let now = self.gateway.observe(ObserveMode::Tree).await;
-                        if !now.as_ref().is_ok_and(|current| xhs_search_input(current)
-                            && frame.as_ref().is_some_and(|before| same_editor(before, current))) {
+                        if !now.as_ref().is_ok_and(|current| {
+                            xhs_search_input(current)
+                                && frame
+                                    .as_ref()
+                                    .is_some_and(|before| same_editor(before, current))
+                        }) {
                             return self.complete(
                                 id,
                                 raw,
@@ -465,44 +534,92 @@ impl<P: Phone> ShadowDevice<P> {
                     Some(tap @ (Action::Tap { .. } | Action::LongPress { .. })) => {
                         let before = frame.as_ref().unwrap();
                         let (x, y) = tap_target(raw).unwrap();
-                        let sampled = sample.filter(|(candidate, _)| candidate == raw).map(|(_, frame)| frame);
+                        let sampled = sample
+                            .filter(|(candidate, _)| candidate == raw)
+                            .map(|(_, frame)| frame);
                         let pending = match self.gateway.prepare_tap(tap, sampled).await {
                             Ok(pending) => pending,
-                            Err(GateError::TakenOver) => return self.complete(id, raw, sequence,
-                                blocked("takeover"), "blocked", Some("takeover")),
-                            Err(GateError::HumanOnly(_)) => return self.complete(id, raw, sequence,
-                                blocked("human_only"), "blocked", Some("human_only")),
-                            Err(_) => return self.complete(id, raw, sequence,
-                                json!({"ok":false,"error":"页面证据不可用，请重新观察"}),
-                                "rejected", Some("page_changed")),
+                            Err(GateError::TakenOver) => {
+                                return self.complete(
+                                    id,
+                                    raw,
+                                    sequence,
+                                    blocked("takeover"),
+                                    "blocked",
+                                    Some("takeover"),
+                                );
+                            }
+                            Err(GateError::HumanOnly(_)) => {
+                                return self.complete(
+                                    id,
+                                    raw,
+                                    sequence,
+                                    blocked("human_only"),
+                                    "blocked",
+                                    Some("human_only"),
+                                );
+                            }
+                            Err(_) => {
+                                return self.complete(
+                                    id,
+                                    raw,
+                                    sequence,
+                                    json!({"ok":false,"error":"页面证据不可用，请重新观察"}),
+                                    "rejected",
+                                    Some("page_changed"),
+                                );
+                            }
                         };
                         let now = pending.frame();
                         if raw["searchSubmit"] == true && !same_editor(before, now) {
-                            return self.complete(id, raw, sequence,
+                            return self.complete(
+                                id,
+                                raw,
+                                sequence,
                                 json!({"ok":false,"error":"搜索框或关键词已变化，请重新观察"}),
-                                "rejected", Some("text_focus_lost"));
+                                "rejected",
+                                Some("text_focus_lost"),
+                            );
                         }
-                        if before.foreground == now.foreground && !target::current(before, now, raw) {
+                        if before.foreground == now.foreground && !target::current(before, now, raw)
+                        {
                             return self.complete(id, raw, sequence,
                                 json!({"ok":false,"error":"目标控件已改变或无法唯一定位，请重新观察"}),
                                 "rejected", Some("element_stale"));
                         }
                         if !same_target(before, now, x, y)
-                            || !now.tree.as_ref().is_some_and(|live|
-                                live.display_size.is_none_or(|size| Some(size) == screen_dims(before))
-                                    && any_tappable(live, now.foreground_package(), x, y))
+                            || !now.tree.as_ref().is_some_and(|live| {
+                                live.display_size
+                                    .is_none_or(|size| Some(size) == screen_dims(before))
+                                    && any_tappable(live, now.foreground_package(), x, y)
+                            })
                             || (raw["exploreSearch"] == true && !android::search_entry(now, raw))
-                            || raw.get("searchTab").is_some_and(|req| !android::category_action(now, req, raw)) {
-                            return self.complete(id, raw, sequence,
+                            || raw
+                                .get("searchTab")
+                                .is_some_and(|req| !android::category_action(now, req, raw))
+                        {
+                            return self.complete(
+                                id,
+                                raw,
+                                sequence,
                                 json!({"ok":false,"error":"页面证据已变化或不可用，请重新观察"}),
-                                "rejected", Some("page_changed"));
+                                "rejected",
+                                Some("page_changed"),
+                            );
                         }
                         Some(pending)
                     }
                     _ => None,
                 };
                 if takeover.generation() != generation {
-                    return self.complete(id, raw, sequence, blocked("takeover"), "blocked", Some("takeover"));
+                    return self.complete(
+                        id,
+                        raw,
+                        sequence,
+                        blocked("takeover"),
+                        "blocked",
+                        Some("takeover"),
+                    );
                 }
                 let preflight_ms = checking.elapsed().as_millis();
                 let dispatch_at = crate::runlog::now_ms();
@@ -539,23 +656,28 @@ impl<P: Phone> ShadowDevice<P> {
                             "blocked",
                             Some("commit_denied"),
                         ),
-                        Err(GateError::Device(error)) if error.to_string().contains("这部手机上没有安装") => (
-                            json!({"ok":false, "error":"这部手机上没有安装目标应用"}),
-                            "rejected", Some("app_not_installed"),
-                        ),
+                        Err(GateError::Device(error))
+                            if error.to_string().contains("这部手机上没有安装") =>
+                        {
+                            (
+                                json!({"ok":false, "error":"这部手机上没有安装目标应用"}),
+                                "rejected",
+                                Some("app_not_installed"),
+                            )
+                        }
                         Err(GateError::Device(error)) if error.is::<SearchRouteUnavailable>() => (
                             json!({"ok":false, "error":"当前版本未提供搜索路由，请从页面进入搜索"}),
-                            "rejected", Some("route_unavailable"),
+                            "rejected",
+                            Some("route_unavailable"),
                         ),
                         Err(GateError::Device(_)) if matches!(action, Action::Text { .. }) => (
                             json!({"ok":false,"error":"输入结果未确认，已停止重复输入，请核对手机上的文字","outcomeUnknown":true}),
-                            "unknown", Some("input_unconfirmed"),
-                        ),
-                        Err(GateError::Device(error)) => (
-                            unknown_action(&error),
                             "unknown",
-                            Some("device_error"),
+                            Some("input_unconfirmed"),
                         ),
+                        Err(GateError::Device(error)) => {
+                            (unknown_action(&error), "unknown", Some("device_error"))
+                        }
                     },
                     None => (
                         json!({"ok": false, "error": "影子模式不支持该动作或缺少同次页面证据"}),
@@ -623,10 +745,20 @@ impl<P: Phone> ShadowDevice<P> {
                 Some("no_frame_evidence"),
             );
         };
-        if !self.policy.as_ref().is_some_and(|p| p.batch && p.matches_app(frame.foreground_package()))
-            || raw["text"].as_str() != Some("") {
-            return self.complete(id, raw, sequence, json!({"ok":false,"error":"当前任务不能清空该输入框"}),
-                "rejected", Some("clear_unsupported"));
+        if !self
+            .policy
+            .as_ref()
+            .is_some_and(|p| p.batch && p.matches_app(frame.foreground_package()))
+            || raw["text"].as_str() != Some("")
+        {
+            return self.complete(
+                id,
+                raw,
+                sequence,
+                json!({"ok":false,"error":"当前任务不能清空该输入框"}),
+                "rejected",
+                Some("clear_unsupported"),
+            );
         }
         let Some(field) = focused_editable(&frame) else {
             return self.complete(
@@ -640,9 +772,14 @@ impl<P: Phone> ShadowDevice<P> {
         };
         let count = field.text.chars().count();
         if count > CLEAR_MAX {
-            return self.complete(id, raw, sequence,
+            return self.complete(
+                id,
+                raw,
+                sequence,
                 json!({"ok":false,"error":"输入框内容太长，未执行清空"}),
-                "rejected", Some("field_too_long"));
+                "rejected",
+                Some("field_too_long"),
+            );
         }
         match self.gateway.observe(ObserveMode::Both).await {
             Ok(now) if same_editor(&frame, &now) => {}
@@ -678,31 +815,82 @@ impl<P: Phone> ShadowDevice<P> {
             }
         }
         if count == 0 {
-            return self.complete(id, raw, sequence, json!({"ok":true,"ms":0}), "succeeded", None);
+            return self.complete(
+                id,
+                raw,
+                sequence,
+                json!({"ok":true,"ms":0}),
+                "succeeded",
+                None,
+            );
         }
         let mut ms = 0;
         let mut pending = count;
-        let keys = std::iter::once(Action::Key { code: KEY_MOVE_END }).chain(std::iter::from_fn(|| {
-            if pending == 0 { return None; }
-            let n = if pending > 4 { pending.min(32) } else { 1 };
-            pending -= n;
-            Some(if n == 1 { Action::Key { code: KEY_DEL } } else { Action::DeleteCharacters { count: n } })
-        }));
+        let keys =
+            std::iter::once(Action::Key { code: KEY_MOVE_END }).chain(std::iter::from_fn(|| {
+                if pending == 0 {
+                    return None;
+                }
+                let n = if pending > 4 { pending.min(32) } else { 1 };
+                pending -= n;
+                Some(if n == 1 {
+                    Action::Key { code: KEY_DEL }
+                } else {
+                    Action::DeleteCharacters { count: n }
+                })
+            }));
         for key in keys {
             match self.gateway.act(&key).await {
                 Ok(result) => ms += result.ms,
-                Err(GateError::TakenOver) => return self.complete(id, raw, sequence, blocked("takeover"), "blocked", Some("takeover")),
-                Err(GateError::HumanOnly(_)) => return self.complete(id, raw, sequence, blocked("human_only"), "blocked", Some("human_only")),
-                Err(GateError::CommitDenied { .. }) => return self.complete(id, raw, sequence, blocked("commit_denied"), "blocked", Some("commit_denied")),
+                Err(GateError::TakenOver) => {
+                    return self.complete(
+                        id,
+                        raw,
+                        sequence,
+                        blocked("takeover"),
+                        "blocked",
+                        Some("takeover"),
+                    );
+                }
+                Err(GateError::HumanOnly(_)) => {
+                    return self.complete(
+                        id,
+                        raw,
+                        sequence,
+                        blocked("human_only"),
+                        "blocked",
+                        Some("human_only"),
+                    );
+                }
+                Err(GateError::CommitDenied { .. }) => {
+                    return self.complete(
+                        id,
+                        raw,
+                        sequence,
+                        blocked("commit_denied"),
+                        "blocked",
+                        Some("commit_denied"),
+                    );
+                }
                 Err(GateError::Device(error)) => {
-                    return self.complete(id, raw, sequence, unknown_action(&error), "unknown", Some("device_error"));
+                    return self.complete(
+                        id,
+                        raw,
+                        sequence,
+                        unknown_action(&error),
+                        "unknown",
+                        Some("device_error"),
+                    );
                 }
             }
         }
         let previously_written = self.actions.values().any(|(action, result)| {
             result["ok"] == true && action["kind"] == "text" && action["text"] == field.text
         });
-        let cleared = self.gateway.observe(ObserveMode::Tree).await
+        let cleared = self
+            .gateway
+            .observe(ObserveMode::Tree)
+            .await
             .is_ok_and(|now| clear_confirmed(&frame, &now, previously_written));
         if !cleared {
             return self.complete(id, raw, sequence,
@@ -742,17 +930,28 @@ pub(crate) fn xhs_search_input(frame: &Observation) -> bool {
 }
 
 fn same_window(before: &Observation, now: &Observation) -> bool {
-    before.foreground.is_some() && before.foreground == now.foreground
-        && before.tree.as_ref().zip(now.tree.as_ref()).is_some_and(|(old, live)| {
-            old.window_id == live.window_id && old.rotation == live.rotation
-        })
+    before.foreground.is_some()
+        && before.foreground == now.foreground
+        && before
+            .tree
+            .as_ref()
+            .zip(now.tree.as_ref())
+            .is_some_and(|(old, live)| {
+                old.window_id == live.window_id && old.rotation == live.rotation
+            })
 }
 
 fn same_editor(before: &Observation, now: &Observation) -> bool {
-    same_window(before, now) && text_ready(now)
-        && focused_editable(before).zip(focused_editable(now)).is_some_and(|(a,b)|
-            a.id == b.id && a.class == b.class && a.text == b.text
-                && (!a.id.is_empty() || a.bounds == b.bounds))
+    same_window(before, now)
+        && text_ready(now)
+        && focused_editable(before)
+            .zip(focused_editable(now))
+            .is_some_and(|(a, b)| {
+                a.id == b.id
+                    && a.class == b.class
+                    && a.text == b.text
+                    && (!a.id.is_empty() || a.bounds == b.bounds)
+            })
 }
 
 fn text_ready(frame: &Observation) -> bool {
@@ -763,8 +962,11 @@ fn clear_confirmed(before: &Observation, now: &Observation, previously_written: 
     let Some((old, field)) = focused_editable(before).zip(focused_editable(now)) else {
         return false;
     };
-    if !same_window(before, now) || old.id != field.id || old.class != field.class
-        || (old.id.is_empty() && old.bounds != field.bounds) {
+    if !same_window(before, now)
+        || old.id != field.id
+        || old.class != field.class
+        || (old.id.is_empty() && old.bounds != field.bounds)
+    {
         return false;
     }
     if field.text.is_empty() {
@@ -774,10 +976,16 @@ fn clear_confirmed(before: &Observation, now: &Observation, previously_written: 
     // 搜索词，或本轮写入却没删掉的文字当作占位提示。
     xhs_search_input(now)
         && !field.text.contains("://")
-        && (if old.text == field.text { !previously_written } else { !old.text.starts_with(&field.text) })
-        && !now.tree.as_ref().is_some_and(|tree| tree.nodes.iter().any(|n| {
-            n.package == field.package && (n.desc == "全部删除" || n.text == "全部删除")
-        }))
+        && (if old.text == field.text {
+            !previously_written
+        } else {
+            !old.text.starts_with(&field.text)
+        })
+        && !now.tree.as_ref().is_some_and(|tree| {
+            tree.nodes.iter().any(|n| {
+                n.package == field.package && (n.desc == "全部删除" || n.text == "全部删除")
+            })
+        })
 }
 
 /// 点击前核对：前台一致，且点击点下的节点（文字、描述、类名、边界）与上次观察一致。
@@ -1037,7 +1245,10 @@ fn reject_reason(
     if screen_dims(frame).is_none() {
         return "no_screen_evidence";
     }
-    if matches!(kind, "tap" | "longPress") && batch && policy.is_some_and(|p| !p.matches_app(frame.foreground_package())) {
+    if matches!(kind, "tap" | "longPress")
+        && batch
+        && policy.is_some_and(|p| !p.matches_app(frame.foreground_package()))
+    {
         // 系统权限框 / 无响应框会盖在目标 app 上面：前台包变成权限控制器，不是「跑到了别的 app」。
         // 引擎的弹窗规则可以点它上面的按钮，宿主认同一个按钮就放行；其余越界点击照旧拒绝。
         if !tap_on_system_dialog(frame, raw) {
@@ -1082,26 +1293,47 @@ fn tap_on_system_dialog(frame: &Observation, raw: &Value) -> bool {
 
 fn scroll_container<'a>(raw: &Value, frame: &'a Observation) -> Option<&'a str> {
     let tree = frame.tree.as_ref()?;
-    let [left, top, right, bottom] = serde_json::from_value::<[i32; 4]>(raw["container"].clone()).ok()?;
+    let [left, top, right, bottom] =
+        serde_json::from_value::<[i32; 4]>(raw["container"].clone()).ok()?;
     let panel = crate::popups::comment_panel(tree).map(|(list, _)| list.idx);
-    if panel.is_some() && crate::popups::find(tree, frame.foreground_package(), &[], &[], true).is_some() { return None; }
+    if panel.is_some()
+        && crate::popups::find(tree, frame.foreground_package(), &[], &[], true).is_some()
+    {
+        return None;
+    }
     let mut hits = tree.nodes.iter().filter(|n| {
         let b = n.bounds;
-        (n.scrollable || panel == Some(n.idx)) && n.enabled && !n.password && frame.is_in_foreground(&n.package)
-            && [b.left,b.top,b.right,b.bottom] == [left,top,right,bottom]
+        (n.scrollable || panel == Some(n.idx))
+            && n.enabled
+            && !n.password
+            && frame.is_in_foreground(&n.package)
+            && [b.left, b.top, b.right, b.bottom] == [left, top, right, bottom]
     });
     let node = hits.next()?;
-    if hits.next().is_some() { return None; }
+    if hits.next().is_some() {
+        return None;
+    }
     let coord = |key: &str| i32::try_from(raw[key].as_i64()?).ok();
     let (x1, y1, x2, y2) = (coord("x1")?, coord("y1")?, coord("x2")?, coord("y2")?);
-    if ![x1, x2].iter().all(|x| (left..right).contains(x)) || ![y1, y2].iter().all(|y| (top..bottom).contains(y)) {
+    if ![x1, x2].iter().all(|x| (left..right).contains(x))
+        || ![y1, y2].iter().all(|y| (top..bottom).contains(y))
+    {
         return None;
     }
     // 读屏和派发之间若展开了新的半屏列表，终止原列表上的手势。
-    for other in tree.interesting().filter(|n| (n.scrollable || panel == Some(n.idx)) && n.enabled && n.idx != node.idx) {
+    for other in tree
+        .interesting()
+        .filter(|n| (n.scrollable || panel == Some(n.idx)) && n.enabled && n.idx != node.idx)
+    {
         let b = other.bounds;
-        if b.left <= left && b.top <= top && b.right >= right && b.bottom >= bottom { continue; }
-        if x1.max(x2) >= b.left && x1.min(x2) < b.right && y1.max(y2) >= b.top && y1.min(y2) < b.bottom {
+        if b.left <= left && b.top <= top && b.right >= right && b.bottom >= bottom {
+            continue;
+        }
+        if x1.max(x2) >= b.left
+            && x1.min(x2) < b.right
+            && y1.max(y2) >= b.top
+            && y1.min(y2) < b.bottom
+        {
             return None;
         }
     }
@@ -1109,18 +1341,25 @@ fn scroll_container<'a>(raw: &Value, frame: &'a Observation) -> Option<&'a str> 
 }
 
 fn usable_tree_frame(frame: &Observation) -> bool {
-    frame.tree_error.is_none() && frame.tree.as_ref().is_some_and(|tree| {
-        tree.display_size.is_some() && tree.package().is_some()
-            && tree.package() == frame.foreground_package() && !tree.nodes.iter().any(|n| n.password)
-    })
+    frame.tree_error.is_none()
+        && frame.tree.as_ref().is_some_and(|tree| {
+            tree.display_size.is_some()
+                && tree.package().is_some()
+                && tree.package() == frame.foreground_package()
+                && !tree.nodes.iter().any(|n| n.password)
+        })
 }
 
 fn screen_dims(frame: &Observation) -> Option<(u32, u32)> {
     let Some(png) = frame.screenshot.as_deref() else {
-        if frame.screenshot_error.is_some() || !usable_tree_frame(frame) { return None; }
+        if frame.screenshot_error.is_some() || !usable_tree_frame(frame) {
+            return None;
+        }
         return frame.tree.as_ref()?.display_size;
     };
-    if png.get(..16)? != b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR" { return None; }
+    if png.get(..16)? != b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR" {
+        return None;
+    }
     let size = (
         u32::from_be_bytes(png.get(16..20)?.try_into().ok()?),
         u32::from_be_bytes(png.get(20..24)?.try_into().ok()?),
@@ -1128,7 +1367,12 @@ fn screen_dims(frame: &Observation) -> Option<(u32, u32)> {
     if frame.stream_timing.is_some() {
         return frame.tree.as_ref()?.display_size;
     }
-    if frame.tree.as_ref().and_then(|t| t.display_size).is_some_and(|live| live != size) {
+    if frame
+        .tree
+        .as_ref()
+        .and_then(|t| t.display_size)
+        .is_some_and(|live| live != size)
+    {
         return None;
     }
     (size.0 > 0 && size.1 > 0).then_some(size)
@@ -1185,7 +1429,10 @@ fn search_action(raw: &Value, target: Option<&str>, frame: Option<&Observation>)
         _ => return None,
     };
     search_route(package, keyword)?;
-    Some(Action::OpenSearch { package: package.to_owned(), keyword: keyword.map(str::to_owned) })
+    Some(Action::OpenSearch {
+        package: package.to_owned(),
+        keyword: keyword.map(str::to_owned),
+    })
 }
 
 fn shadow_action(
@@ -1254,16 +1501,20 @@ fn shadow_action(
             let focused = focused_editable(frame)?;
             let text = raw["text"].as_str()?;
             // 清空由 clear_focused 单独处理，不能派发空文本。
-            if xhs_search_input(frame) && (text == normalize_input_text(&focused.text) ||
-                text.to_ascii_lowercase().contains("xiaohongshu.com/") ||
-                text.to_ascii_lowercase().contains("xhslink.com/")) {
+            if xhs_search_input(frame)
+                && (text == normalize_input_text(&focused.text)
+                    || text.to_ascii_lowercase().contains("xiaohongshu.com/")
+                    || text.to_ascii_lowercase().contains("xhslink.com/"))
+            {
                 return None;
             }
             if raw["clear"] == true || text.is_empty() {
                 return None;
             }
             if policy?.package.is_some()
-                && (text.trim().is_empty() || text.chars().count() > 200 || text.contains(['\n', '\r']))
+                && (text.trim().is_empty()
+                    || text.chars().count() > 200
+                    || text.contains(['\n', '\r']))
             {
                 return None;
             }
@@ -1292,9 +1543,7 @@ fn shadow_action(
                 && crate::popups::find(tree, fg, &[], &[], false)
                     .is_some_and(|hit| (hit.x - x).abs() <= 40 && (hit.y - y).abs() <= 40);
             // 批次只在本 App 前台时点按；桌面或其他 App 上的点按一律不放行。
-            if policy.is_some_and(|p| p.batch && !p.matches_app(fg))
-                && !on_dialog
-            {
+            if policy.is_some_and(|p| p.batch && !p.matches_app(fg)) && !on_dialog {
                 return None;
             }
             // 真机：抖音搜索页的「搜索」是 clickable=false 的文字节点，而该点最外层命中的是无标签容器。
@@ -1315,7 +1564,11 @@ fn shadow_action(
                 if !batch || on_dialog || policy?.package.is_some() || !node.long_clickable {
                     return None;
                 }
-                return Some(Action::LongPress { x, y, ms: Some(650) });
+                return Some(Action::LongPress {
+                    x,
+                    y,
+                    ms: Some(650),
+                });
             }
             Some(Action::Tap { x, y })
         }
@@ -1371,7 +1624,10 @@ pub enum RunOrigin<'a> {
     /// 影子评测与探索：origin=shadow，数据目录在 output/engine 下。
     Shadow,
     /// 桌面交互任务：origin=chat，数据目录取 Desktop::data_dir。
-    Chat { brief: Option<&'a str>, errand_id: Option<&'a str> },
+    Chat {
+        brief: Option<&'a str>,
+        errand_id: Option<&'a str>,
+    },
     /// 空闲复验：origin=revalidation，数据目录是分区目录，带要复验的 playbookId。
     Revalidation {
         data_dir: &'a Path,
@@ -1419,7 +1675,11 @@ pub async fn run_phone_task<P: Phone>(
         package,
         max_steps,
         account,
-        if read_only { ShadowPolicy::batch(package) } else { ShadowPolicy::delegated() },
+        if read_only {
+            ShadowPolicy::batch(package)
+        } else {
+            ShadowPolicy::delegated()
+        },
         timeout,
         false,
         RunOrigin::Chat { brief, errand_id },
@@ -1431,7 +1691,8 @@ pub async fn run_phone_task<P: Phone>(
     // Timeout is enforced separately.
     if max_steps != crate::phone_task::UNLIMITED_STEPS
         && (summary["result"] == "budget_exceeded"
-            || (summary["outcome"] == "partial" && summary["steps"].as_u64() == Some(u64::from(max_steps))))
+            || (summary["outcome"] == "partial"
+                && summary["steps"].as_u64() == Some(u64::from(max_steps))))
     {
         summary["phoneStepLimit"] = json!(max_steps);
     }
@@ -1456,8 +1717,23 @@ pub async fn run_revalidation_task<P: Phone>(
     data_dir: &Path,
     timeout: Duration,
 ) -> Result<Value> {
-    run_budgeted_revalidation(phone, takeover, engine_root, output, routes, task_text, app,
-        playbook_id, trial_skill_id, max_steps, scope, data_dir, timeout, None).await
+    run_budgeted_revalidation(
+        phone,
+        takeover,
+        engine_root,
+        output,
+        routes,
+        task_text,
+        app,
+        playbook_id,
+        trial_skill_id,
+        max_steps,
+        scope,
+        data_dir,
+        timeout,
+        None,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1477,8 +1753,24 @@ pub async fn run_budgeted_revalidation<P: Phone>(
     timeout: Duration,
     max_cost: Option<f64>,
 ) -> Result<Value> {
-    run_metered_revalidation(phone, takeover, engine_root, output, routes, task_text, app,
-        playbook_id, trial_skill_id, max_steps, scope, data_dir, timeout, max_cost, &RevalidationCost::default()).await
+    run_metered_revalidation(
+        phone,
+        takeover,
+        engine_root,
+        output,
+        routes,
+        task_text,
+        app,
+        playbook_id,
+        trial_skill_id,
+        max_steps,
+        scope,
+        data_dir,
+        timeout,
+        max_cost,
+        &RevalidationCost::default(),
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1499,7 +1791,10 @@ pub async fn run_metered_revalidation<P: Phone>(
     max_cost: Option<f64>,
     cost: &RevalidationCost,
 ) -> Result<Value> {
-    anyhow::ensure!(max_cost.is_none_or(|v| v.is_finite() && v > 0.), "本次复验费用预算无效");
+    anyhow::ensure!(
+        max_cost.is_none_or(|v| v.is_finite() && v > 0.),
+        "本次复验费用预算无效"
+    );
     run_engine(
         phone,
         takeover,
@@ -1607,13 +1902,21 @@ async fn run_engine<P: Phone>(
         device.revalidation_cost = cost.cloned();
     }
     let mut primitives = policy.primitives().to_vec();
-    if matches!(origin, RunOrigin::Chat { errand_id: Some(_), .. }) {
+    if matches!(
+        origin,
+        RunOrigin::Chat {
+            errand_id: Some(_),
+            ..
+        }
+    ) {
         primitives.push("memory.reflectPending");
     }
     if matches!(origin, RunOrigin::Chat { .. }) && !read_only {
         primitives.push("act.longPress");
         if matches!(package, "com.xingin.xhs" | "com.ss.android.ugc.aweme")
-            && !["输入", "键入", "打字", "搜索框", "不要搜索", "不搜索"].iter().any(|word| goal.contains(word))
+            && !["输入", "键入", "打字", "搜索框", "不要搜索", "不搜索"]
+                .iter()
+                .any(|word| goal.contains(word))
             && (goal.contains("搜") || goal.contains("查找"))
         {
             device.search_app = Some(package.to_owned());
@@ -1661,12 +1964,18 @@ async fn run_engine<P: Phone>(
     // 多试几次并放宽单次时限；读屏起来之后是常驻的，后续任务不再付这笔时间。
     let interactive = matches!(origin, RunOrigin::Chat { .. });
     let local_command = interactive && routes == offline_routes() && max_steps == 1;
-    let initial_mode = if interactive { ObserveMode::Tree } else { ObserveMode::Both };
+    let initial_mode = if interactive {
+        ObserveMode::Tree
+    } else {
+        ObserveMode::Both
+    };
     let mut child = if interactive {
         warm::take(engine_root, device.gateway.serial())
     } else {
         None
-    }.map(Ok).unwrap_or_else(|| warm::spawn(engine_root))?;
+    }
+    .map(Ok)
+    .unwrap_or_else(|| warm::spawn(engine_root))?;
     let initial_generation = device.gateway.takeover().generation();
     let mut first: Option<loop_device::device::Observation> = None;
     let mut last_err: Option<anyhow::Error> = None;
@@ -1717,7 +2026,10 @@ async fn run_engine<P: Phone>(
             }
         }
         if at_target(foreground.as_deref(), package) != AtTarget::Yes {
-            anyhow::ensure!(!local_command || goal.starts_with("只打开"), "前台应用已经变化，请重新发出手势指令");
+            anyhow::ensure!(
+                !local_command || goal.starts_with("只打开"),
+                "前台应用已经变化，请重新发出手势指令"
+            );
             let dispatch_at = crate::runlog::now_ms();
             device
                 .gateway
@@ -1729,7 +2041,12 @@ async fn run_engine<P: Phone>(
             let wait = async {
                 for attempt in 0..24 {
                     if attempt > 0 {
-                        tokio::time::sleep(Duration::from_millis(if attempt < 5 { 100 } else { 600 })).await;
+                        tokio::time::sleep(Duration::from_millis(if attempt < 5 {
+                            100
+                        } else {
+                            600
+                        }))
+                        .await;
                     }
                     let generation = device.gateway.takeover().generation();
                     if let Ok(frame) = device.gateway.observe(initial_mode).await {
@@ -1757,7 +2074,10 @@ async fn run_engine<P: Phone>(
                     "dispatch_at_ms":dispatch_at, "observed_at_ms":crate::runlog::now_ms()
                 }}))?;
             }
-        } else if interactive && frame.is_in_foreground(package) && device.gateway.check_generation().is_ok() {
+        } else if interactive
+            && frame.is_in_foreground(package)
+            && device.gateway.check_generation().is_ok()
+        {
             device.initial_frame = Some((frame, initial_generation));
         }
     }
@@ -1775,9 +2095,14 @@ async fn run_engine<P: Phone>(
     };
     let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"origin":origin_name,"budget":budget});
     start["readOnly"] = json!(read_only);
-    if !local_command && !package.is_empty() && let Ok(Some(env)) = tokio::time::timeout(
-        Duration::from_secs(2), device.gateway.phone_ref().app_environment(package),
-    ).await {
+    if !local_command
+        && !package.is_empty()
+        && let Ok(Some(env)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            device.gateway.phone_ref().app_environment(package),
+        )
+        .await
+    {
         start["appEnvironment"] = json!(env);
     }
     if let RunOrigin::Chat { brief, errand_id } = origin {
@@ -1791,11 +2116,24 @@ async fn run_engine<P: Phone>(
     if !account.is_empty() {
         start["accountId"] = json!(account);
     }
-    if let RunOrigin::Revalidation { playbook_id, trial_skill_id, manual_version, max_cost, .. } = &origin {
+    if let RunOrigin::Revalidation {
+        playbook_id,
+        trial_skill_id,
+        manual_version,
+        max_cost,
+        ..
+    } = &origin
+    {
         // 协议保留历史字段名，执行器与模型路由均按美元计价。
-        if let Some(limit) = max_cost { start["budget"]["maxCostCny"] = json!(limit); }
-        if let Some(id) = trial_skill_id { start["trialSkillId"] = json!(id); }
-        if let Some(version) = manual_version { start["manualTrialVersion"] = json!(version); }
+        if let Some(limit) = max_cost {
+            start["budget"]["maxCostCny"] = json!(limit);
+        }
+        if let Some(id) = trial_skill_id {
+            start["trialSkillId"] = json!(id);
+        }
+        if let Some(version) = manual_version {
+            start["manualTrialVersion"] = json!(version);
+        }
         start["playbookId"] = json!(playbook_id);
     }
     let result = run_stdio(
@@ -1945,11 +2283,16 @@ async fn ask_engine_once(
 }
 
 fn supports_android_plan(hello: &Value, params: &Value) -> bool {
-    hello["result"]["schemaVersion"] == 1 && hello["result"]["capabilities"].as_array().is_some_and(|caps| {
-        caps.iter().any(|cap| cap == "android.plan")
-            && (params["operation"] != "explore_search" || caps.iter().any(|cap| cap == "android.exploreSearch"))
-            && (params["operation"] != "category" || caps.iter().any(|cap| cap == "android.category"))
-    })
+    hello["result"]["schemaVersion"] == 1
+        && hello["result"]["capabilities"]
+            .as_array()
+            .is_some_and(|caps| {
+                caps.iter().any(|cap| cap == "android.plan")
+                    && (params["operation"] != "explore_search"
+                        || caps.iter().any(|cap| cap == "android.exploreSearch"))
+                    && (params["operation"] != "category"
+                        || caps.iter().any(|cap| cap == "android.category"))
+            })
 }
 
 #[derive(serde::Deserialize)]
@@ -1976,81 +2319,223 @@ pub struct ReflectionCall {
 }
 
 /// One queued reflection per invocation. This worker has no access to a device.
-pub async fn reflect_pending(root: &Path, routes: &Value, data: &Path, account: &str) -> Result<Vec<ReflectionCall>> {
+pub async fn reflect_pending(
+    root: &Path,
+    routes: &Value,
+    data: &Path,
+    account: &str,
+) -> Result<Vec<ReflectionCall>> {
     let reply = tokio::time::timeout(
         Duration::from_secs(150),
-        ask_engine_once(root, routes, data, "", "memory.reflectPending", json!({"account":account,"durable":true})),
-    ).await.context("后台反思超时")??;
+        ask_engine_once(
+            root,
+            routes,
+            data,
+            "",
+            "memory.reflectPending",
+            json!({"account":account,"durable":true}),
+        ),
+    )
+    .await
+    .context("后台反思超时")??;
     let calls: Vec<ReflectionCall> = serde_json::from_value(reply["calls"].clone())?;
-    anyhow::ensure!(calls.len() <= 1 && calls.iter().all(|call| call.cost.is_finite()
-        && call.cost >= 0. && call.input <= i64::MAX as u64 && call.output <= i64::MAX as u64
-        && call.receipt_id.as_ref().is_none_or(|id| !id.is_empty() && id.len() <= 128)
-        && call.ms <= i64::MAX as u64), "后台模型用量无效");
+    anyhow::ensure!(
+        calls.len() <= 1
+            && calls.iter().all(|call| call.cost.is_finite()
+                && call.cost >= 0.
+                && call.input <= i64::MAX as u64
+                && call.output <= i64::MAX as u64
+                && call
+                    .receipt_id
+                    .as_ref()
+                    .is_none_or(|id| !id.is_empty() && id.len() <= 128)
+                && call.ms <= i64::MAX as u64),
+        "后台模型用量无效"
+    );
     Ok(calls)
 }
 
-pub async fn acknowledge_learning(root: &Path, routes: &Value, data: &Path, account: &str, receipt: &str) -> Result<()> {
-    let reply = tokio::time::timeout(Duration::from_secs(15), ask_engine_once(
-        root, routes, data, "", "memory.reflectPending", json!({"account":account,"durable":true,"ack":receipt}),
-    )).await.context("后台费用回执确认超时")??;
-    anyhow::ensure!(reply["calls"].as_array().is_some_and(Vec::is_empty), "确认费用时收到额外模型请求");
+pub async fn acknowledge_learning(
+    root: &Path,
+    routes: &Value,
+    data: &Path,
+    account: &str,
+    receipt: &str,
+) -> Result<()> {
+    let reply = tokio::time::timeout(
+        Duration::from_secs(15),
+        ask_engine_once(
+            root,
+            routes,
+            data,
+            "",
+            "memory.reflectPending",
+            json!({"account":account,"durable":true,"ack":receipt}),
+        ),
+    )
+    .await
+    .context("后台费用回执确认超时")??;
+    anyhow::ensure!(
+        reply["calls"].as_array().is_some_and(Vec::is_empty),
+        "确认费用时收到额外模型请求"
+    );
     Ok(())
 }
 
 fn supports_inventory(hello: &Value) -> bool {
-    hello["result"]["schemaVersion"] == 1 && hello["result"]["capabilities"].as_array()
-        .is_some_and(|caps| caps.iter().any(|cap| cap == "knowledge.inventory"))
+    hello["result"]["schemaVersion"] == 1
+        && hello["result"]["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == "knowledge.inventory"))
 }
 
 pub fn offline_routes() -> Value {
     json!({"consent":{"screenshots":false,"uiTree":false,"acknowledgedAt":"local"},"endpoints":{},"roles":{}})
 }
 
-pub async fn feedback_diagnostic(engine_root: &Path, data_dir: &Path, params: Value) -> Result<Value> {
-    tokio::time::timeout(Duration::from_secs(15),
-        ask_engine_once(engine_root, &offline_routes(), data_dir, "local", "feedback.diagnostic", params))
-        .await.context("读取诊断材料超时")?
+pub async fn feedback_diagnostic(
+    engine_root: &Path,
+    data_dir: &Path,
+    params: Value,
+) -> Result<Value> {
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        ask_engine_once(
+            engine_root,
+            &offline_routes(),
+            data_dir,
+            "local",
+            "feedback.diagnostic",
+            params,
+        ),
+    )
+    .await
+    .context("读取诊断材料超时")?
 }
 
-pub async fn feedback_erasure_request(engine_root: &Path, data_dir: &Path, origin: &str, through_ms: i64) -> Result<Option<Value>> {
+pub async fn feedback_erasure_request(
+    engine_root: &Path,
+    data_dir: &Path,
+    origin: &str,
+    through_ms: i64,
+) -> Result<Option<Value>> {
     let params = json!({"origin":origin, "throughMs":through_ms});
-    let response = tokio::time::timeout(Duration::from_secs(15),
-        ask_engine_once(engine_root, &offline_routes(), data_dir, "local", "feedback.eraseRequest", params))
-        .await.context("生成撤回请求超时")??;
+    let response = tokio::time::timeout(
+        Duration::from_secs(15),
+        ask_engine_once(
+            engine_root,
+            &offline_routes(),
+            data_dir,
+            "local",
+            "feedback.eraseRequest",
+            params,
+        ),
+    )
+    .await
+    .context("生成撤回请求超时")??;
     let request = response.get("request").context("当前引擎不支持材料撤回")?;
     Ok((!request.is_null()).then(|| request.clone()))
 }
 
-pub async fn demonstrate_search(engine_root: &Path, part: &crate::idle::Partition, serial: &str,
-    env: &loop_device::device::AppEnvironment, from: &Observation, to: &Observation) -> Result<String> {
+pub async fn demonstrate_search(
+    engine_root: &Path,
+    part: &crate::idle::Partition,
+    serial: &str,
+    env: &loop_device::device::AppEnvironment,
+    from: &Observation,
+    to: &Observation,
+) -> Result<String> {
     save_search_route(engine_root, part, serial, env, from, to, false).await
 }
 
-async fn save_search_route(engine_root: &Path, part: &crate::idle::Partition, serial: &str,
-    env: &loop_device::device::AppEnvironment, from: &Observation, to: &Observation, exploration: bool) -> Result<String> {
+async fn save_search_route(
+    engine_root: &Path,
+    part: &crate::idle::Partition,
+    serial: &str,
+    env: &loop_device::device::AppEnvironment,
+    from: &Observation,
+    to: &Observation,
+    exploration: bool,
+) -> Result<String> {
     let frame = |obs: &Observation| -> Result<Value> {
         let tree = obs.tree.as_ref().context("未取得示范控件树")?;
-        anyhow::ensure!(obs.is_in_foreground(&part.app) && tree.package() == Some(&part.app)
-            && !tree.nodes.iter().any(|n| n.password), "示范页面已变化，请重新核对");
-        let activity = obs.foreground.as_deref().and_then(|s| s.split_once('/')).context("前台页面未知")?.1;
+        anyhow::ensure!(
+            obs.is_in_foreground(&part.app)
+                && tree.package() == Some(&part.app)
+                && !tree.nodes.iter().any(|n| n.password),
+            "示范页面已变化，请重新核对"
+        );
+        let activity = obs
+            .foreground
+            .as_deref()
+            .and_then(|s| s.split_once('/'))
+            .context("前台页面未知")?
+            .1;
         Ok(json!({"activity":activity,"treeXml":tree.raw_xml().context("示范缺少控件树")?}))
     };
     let mut params = json!({"app":part.app,"version":env.version,"locale":env.locale,"from":frame(from)?,"to":frame(to)?});
-    if exploration { params["exploration"] = json!(true); }
-    let reply = tokio::time::timeout(Duration::from_secs(15),
-        ask_engine_once(engine_root, &offline_routes(), &part.dir, serial, "knowledge.demonstrateSearch", params))
-        .await.context("保存搜索示范超时")??;
-    Ok(reply["id"].as_str().filter(|s| s.starts_with("fix.demo.")).context("保存示范应答无效")?.to_string())
+    if exploration {
+        params["exploration"] = json!(true);
+    }
+    let reply = tokio::time::timeout(
+        Duration::from_secs(15),
+        ask_engine_once(
+            engine_root,
+            &offline_routes(),
+            &part.dir,
+            serial,
+            "knowledge.demonstrateSearch",
+            params,
+        ),
+    )
+    .await
+    .context("保存搜索示范超时")??;
+    Ok(reply["id"]
+        .as_str()
+        .filter(|s| s.starts_with("fix.demo."))
+        .context("保存示范应答无效")?
+        .to_string())
 }
 
-pub async fn knowledge_inventory(engine_root: &Path, data_dir: &Path, serial: &str, app: &str, version: &str, locale: &str) -> Result<Value> {
+pub async fn knowledge_inventory(
+    engine_root: &Path,
+    data_dir: &Path,
+    serial: &str,
+    app: &str,
+    version: &str,
+    locale: &str,
+) -> Result<Value> {
     let params = json!({"app":app, "version":version, "locale":locale});
-    let result = tokio::time::timeout(Duration::from_secs(20),
-        ask_engine_once(engine_root, &offline_routes(), data_dir, serial, "knowledge.inventory", params))
-        .await.context("读取应用知识超时")??;
-    anyhow::ensure!(result["app"] == app && result["version"] == version && result["skills"].is_array()
-        && ["pages", "paths", "profiles", "templates", "covered", "attempts", "independent"].iter()
-            .all(|key| result[*key].is_u64()), "应用知识应答不匹配");
+    let result = tokio::time::timeout(
+        Duration::from_secs(20),
+        ask_engine_once(
+            engine_root,
+            &offline_routes(),
+            data_dir,
+            serial,
+            "knowledge.inventory",
+            params,
+        ),
+    )
+    .await
+    .context("读取应用知识超时")??;
+    anyhow::ensure!(
+        result["app"] == app
+            && result["version"] == version
+            && result["skills"].is_array()
+            && [
+                "pages",
+                "paths",
+                "profiles",
+                "templates",
+                "covered",
+                "attempts",
+                "independent"
+            ]
+            .iter()
+            .all(|key| result[*key].is_u64()),
+        "应用知识应答不匹配"
+    );
     if let Some(recent) = result.get("recent") {
         let total = recent["eligible"].as_u64().context("缺少近期任务总数")?;
         let completed = recent["completed"].as_u64().context("缺少独立完成数")?;
@@ -2060,9 +2545,17 @@ pub async fn knowledge_inventory(engine_root: &Path, data_dir: &Path, serial: &s
         for row in tasks {
             let count = row["tasks"].as_u64().context("缺少代表任务总数")?;
             let passed = row["passed"].as_u64().context("缺少代表任务通过数")?;
-            let independent = row["independent"].as_u64().context("缺少代表任务独立完成数")?;
-            anyhow::ensure!(row["name"].is_string() && independent <= passed && passed <= count
-                && independent <= completed && count <= remaining, "代表任务统计不匹配");
+            let independent = row["independent"]
+                .as_u64()
+                .context("缺少代表任务独立完成数")?;
+            anyhow::ensure!(
+                row["name"].is_string()
+                    && independent <= passed
+                    && passed <= count
+                    && independent <= completed
+                    && count <= remaining,
+                "代表任务统计不匹配"
+            );
             remaining -= count;
         }
     }
@@ -2070,7 +2563,7 @@ pub async fn knowledge_inventory(engine_root: &Path, data_dir: &Path, serial: &s
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all="camelCase",deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalTrial {
     pub playbook_id: String,
     pub skill_id: String,
@@ -2078,13 +2571,45 @@ pub struct LocalTrial {
 }
 
 /// A user-selected, local-only trial. No model route or free-form operation is accepted.
-pub async fn verify_local_skill<P: Phone>(phone: P, takeover: Takeover, root: &Path, out: &Path,
-    part: &crate::idle::Partition, trial: &LocalTrial, limit: Duration) -> Result<Value> {
-    anyhow::ensure!(trial.skill_id.starts_with("fix.") && !trial.version.is_empty(), "请选择本机导航技能");
-    let origin = RunOrigin::Revalidation { data_dir:&part.dir, playbook_id:&trial.playbook_id,
-        trial_skill_id:Some(&trial.skill_id), manual_version:Some(&trial.version), cost:None, max_cost:None };
-    run_engine(phone, takeover, root, out, offline_routes(), "只读复验导航技能", &part.app, 7,
-        &part.scope, ShadowPolicy::batch(&part.app), limit, false, origin, None, true).await
+pub async fn verify_local_skill<P: Phone>(
+    phone: P,
+    takeover: Takeover,
+    root: &Path,
+    out: &Path,
+    part: &crate::idle::Partition,
+    trial: &LocalTrial,
+    limit: Duration,
+) -> Result<Value> {
+    anyhow::ensure!(
+        trial.skill_id.starts_with("fix.") && !trial.version.is_empty(),
+        "请选择本机导航技能"
+    );
+    let origin = RunOrigin::Revalidation {
+        data_dir: &part.dir,
+        playbook_id: &trial.playbook_id,
+        trial_skill_id: Some(&trial.skill_id),
+        manual_version: Some(&trial.version),
+        cost: None,
+        max_cost: None,
+    };
+    run_engine(
+        phone,
+        takeover,
+        root,
+        out,
+        offline_routes(),
+        "只读复验导航技能",
+        &part.app,
+        7,
+        &part.scope,
+        ShadowPolicy::batch(&part.app),
+        limit,
+        false,
+        origin,
+        None,
+        true,
+    )
+    .await
 }
 
 /// 宿主取复验队列：起一个短生命周期的引擎进程，握手后问一次 `knowledge.revalidation_queue`，
@@ -2182,7 +2707,10 @@ pub struct IdleHousekeeping {
 
 /// 上报包 ID 只允许安全字符，防止借包名写出 outbox 目录（路径穿越）。
 pub fn safe_package_id(id: &str) -> bool {
-    (8..=80).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    (8..=80).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// 把引擎交来的脱敏上报包写入引擎私有 outbox（`<dataDir>/outbox/pending/<packageId>.json`）。
@@ -2254,9 +2782,19 @@ pub async fn run_idle_with_feedback(
     stale_days: Option<u32>,
     feedback: Option<&dyn IdleFeedback>,
 ) -> Result<IdleHousekeeping> {
-    idle_session(engine_root, data_dir, device_id, feedback, Some(IdleMaintenance {
-        routes, research_limit, queue_limit, stale_days,
-    })).await
+    idle_session(
+        engine_root,
+        data_dir,
+        device_id,
+        feedback,
+        Some(IdleMaintenance {
+            routes,
+            research_limit,
+            queue_limit,
+            stale_days,
+        }),
+    )
+    .await
 }
 
 struct IdleMaintenance<'a> {
@@ -2267,11 +2805,21 @@ struct IdleMaintenance<'a> {
 }
 
 /// A selected partition may receive signed updates before any phone model has been configured.
-pub async fn sync_feedback_only(engine_root: &Path, data_dir: &Path, feedback: &dyn IdleFeedback) -> Result<Value> {
-    let house = tokio::time::timeout(Duration::from_secs(35),
-        idle_session(engine_root, data_dir, "local", Some(feedback), None))
-        .await.context("反馈同步超时")??;
-    house.sync.context("反馈授权已变更")?.map_err(anyhow::Error::msg)
+pub async fn sync_feedback_only(
+    engine_root: &Path,
+    data_dir: &Path,
+    feedback: &dyn IdleFeedback,
+) -> Result<Value> {
+    let house = tokio::time::timeout(
+        Duration::from_secs(35),
+        idle_session(engine_root, data_dir, "local", Some(feedback), None),
+    )
+    .await
+    .context("反馈同步超时")??;
+    house
+        .sync
+        .context("反馈授权已变更")?
+        .map_err(anyhow::Error::msg)
 }
 
 async fn idle_session(
@@ -2283,8 +2831,16 @@ async fn idle_session(
 ) -> Result<IdleHousekeeping> {
     let standalone = maintenance.is_none();
     let offline = offline_routes();
-    let IdleMaintenance { routes, research_limit, queue_limit, stale_days } = maintenance.unwrap_or(IdleMaintenance {
-        routes: &offline, research_limit: 0, queue_limit: None, stale_days: None,
+    let IdleMaintenance {
+        routes,
+        research_limit,
+        queue_limit,
+        stale_days,
+    } = maintenance.unwrap_or(IdleMaintenance {
+        routes: &offline,
+        research_limit: 0,
+        queue_limit: None,
+        stale_days: None,
     });
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -2895,10 +3451,16 @@ mod tests {
     }
 
     impl Phone for FakePhone {
-        fn app_environment<'a>(&'a self, _: &'a str) -> BoxFut<'a, Option<loop_device::device::AppEnvironment>> {
-            Box::pin(async { Some(loop_device::device::AppEnvironment {
-                version: "1.2.3".into(), locale: "zh-CN".into(),
-            }) })
+        fn app_environment<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> BoxFut<'a, Option<loop_device::device::AppEnvironment>> {
+            Box::pin(async {
+                Some(loop_device::device::AppEnvironment {
+                    version: "1.2.3".into(),
+                    locale: "zh-CN".into(),
+                })
+            })
         }
 
         fn serial(&self) -> &str {
@@ -2917,7 +3479,10 @@ mod tests {
                 }
                 if self.search_home {
                     let (activity, content) = if self.changed.load(Ordering::Relaxed) {
-                        (".GlobalSearchActivity", r#"class="android.widget.EditText" focused="true""#)
+                        (
+                            ".GlobalSearchActivity",
+                            r#"class="android.widget.EditText" focused="true""#,
+                        )
                     } else {
                         (".IndexActivityV2", r#"text="搜索" clickable="true""#)
                     };
@@ -2955,7 +3520,10 @@ mod tests {
                 };
                 let focused = !self.no_input_focus;
                 let deleted = self.actions.lock().unwrap().iter().any(|a| {
-                    matches!(a, Action::Key { code: KEY_DEL } | Action::DeleteCharacters { .. })
+                    matches!(
+                        a,
+                        Action::Key { code: KEY_DEL } | Action::DeleteCharacters { .. }
+                    )
                 });
                 let editor = if deleted { "" } else { "旧词" };
                 Observation {
@@ -2975,7 +3543,12 @@ mod tests {
             self.actions.lock().unwrap().push(action.clone());
             Box::pin(async {
                 anyhow::ensure!(!self.disconnect, "device offline after dispatch");
-                Ok(ActResult { ms: 1, via: None, first_change_ms: None, control: None })
+                Ok(ActResult {
+                    ms: 1,
+                    via: None,
+                    first_change_ms: None,
+                    control: None,
+                })
             })
         }
     }
@@ -2983,30 +3556,61 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要 LOOP_ENGINE_ROOT 指向本地 engine/ 与 Node，模拟手机"]
     async fn offline_idle_exploration_records_only_an_unverified_route() -> Result<()> {
-        let root = std::path::PathBuf::from(std::env::var_os("LOOP_ENGINE_ROOT").context("缺少 LOOP_ENGINE_ROOT")?);
+        let root = std::path::PathBuf::from(
+            std::env::var_os("LOOP_ENGINE_ROOT").context("缺少 LOOP_ENGINE_ROOT")?,
+        );
         let dir = TestDir::new();
         let part = crate::idle::Partition {
-            scope: "test".into(), phone_id: "fixture".into(), app: "com.xingin.xhs".into(), dir: dir.0.join("data"),
+            scope: "test".into(),
+            phone_id: "fixture".into(),
+            app: "com.xingin.xhs".into(),
+            dir: dir.0.join("data"),
         };
         std::fs::create_dir(&part.dir)?;
         crate::idle::write_scope_manifest(&part.dir, &part.phone_id, &part.app, &[])?;
-        let phone = FakePhone { search_home: true, navigate: true, ..Default::default() };
+        let phone = FakePhone {
+            search_home: true,
+            navigate: true,
+            ..Default::default()
+        };
         let stop = Takeover::default();
         stop.take();
-        assert!(android::explore_search(&phone, stop, &root, &dir.0, &part).await.is_err());
+        assert!(
+            android::explore_search(&phone, stop, &root, &dir.0, &part)
+                .await
+                .is_err()
+        );
         assert_eq!(phone.calls.load(Ordering::Relaxed), 0);
         let id = android::explore_search(&phone, Takeover::default(), &root, &dir.0, &part).await?;
         assert_eq!(phone.calls.load(Ordering::Relaxed), 1);
-        let result = knowledge_inventory(&root, &part.dir, "fixture", &part.app, "1.2.3", "zh-CN").await?;
+        let result =
+            knowledge_inventory(&root, &part.dir, "fixture", &part.app, "1.2.3", "zh-CN").await?;
         let skill = &result["skills"][0];
         assert_eq!(skill["source"], "exploration");
         assert_eq!(skill["verified"], false);
         assert_eq!(skill["id"], id);
         assert!(!part.dir.join("trajectory").exists());
-        let trial = LocalTrial { skill_id: id.clone(), playbook_id: id, version: skill["version"].as_str().unwrap().into() };
-        let phone = FakePhone { search_home: true, navigate: true, ..Default::default() };
+        let trial = LocalTrial {
+            skill_id: id.clone(),
+            playbook_id: id,
+            version: skill["version"].as_str().unwrap().into(),
+        };
+        let phone = FakePhone {
+            search_home: true,
+            navigate: true,
+            ..Default::default()
+        };
         let out = TestDir::new();
-        let report = verify_local_skill(&phone, Takeover::default(), &root, &out.0, &part, &trial, Duration::from_secs(15)).await?;
+        let report = verify_local_skill(
+            &phone,
+            Takeover::default(),
+            &root,
+            &out.0,
+            &part,
+            &trial,
+            Duration::from_secs(15),
+        )
+        .await?;
         assert_eq!(report["reuseFeedback"]["recorded"], "success", "{report}");
         assert_eq!(phone.calls.load(Ordering::Relaxed), 1);
         Ok(())
@@ -3016,19 +3620,35 @@ mod tests {
     async fn engine_approved_button_is_not_reclassified_by_host() -> Result<()> {
         for read_only in [false, true] {
             let dir = TestDir::new();
-            let phone = crate::gateway::tests::FakePhone::new(&[crate::gateway::tests::screen(&[
-                ("提交", "", [50, 150, 150, 250], true),
-            ])]);
+            let phone =
+                crate::gateway::tests::FakePhone::new(&[crate::gateway::tests::screen(&[(
+                    "提交",
+                    "",
+                    [50, 150, 150, 250],
+                    true,
+                )])]);
             phone.focus("com.xingin.xhs/.Main");
-            *phone.screenshot.lock().unwrap() = Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
-            let mut bridge = ShadowDevice::make(phone, Takeover::default(), "r1".into(), &dir.0.join("audit"), read_only)?;
+            *phone.screenshot.lock().unwrap() =
+                Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
+            let mut bridge = ShadowDevice::make(
+                phone,
+                Takeover::default(),
+                "r1".into(),
+                &dir.0.join("audit"),
+                read_only,
+            )?;
             bridge.policy = Some(ShadowPolicy::batch("com.xingin.xhs"));
-            bridge.request("device.observe", &json!({"deviceId":"fake","mode":"both"})).await?;
+            bridge
+                .request("device.observe", &json!({"deviceId":"fake","mode":"both"}))
+                .await?;
             let tap = json!({"deviceId":"fake","runId":"r1","actionId":"a1","action":{"kind":"tap","x":100,"y":200}});
             let result = bridge.request("device.act", &tap).await?;
             assert_eq!(result["ok"], !read_only, "{result}");
             assert_eq!(bridge.request("device.act", &tap).await?, result);
-            assert_eq!(bridge.gateway.phone_ref().actions.lock().unwrap().len(), usize::from(!read_only));
+            assert_eq!(
+                bridge.gateway.phone_ref().actions.lock().unwrap().len(),
+                usize::from(!read_only)
+            );
         }
         Ok(())
     }
@@ -3165,7 +3785,8 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut request = json!({"deviceId":"fixture","runId":"chat-1","actionId":"a1","action":{"kind":"back"}});
+        let mut request =
+            json!({"deviceId":"fixture","runId":"chat-1","actionId":"a1","action":{"kind":"back"}});
         device.request("device.act", &request).await.unwrap();
         for other in ["chat-1-submit", "chat-2"] {
             request["runId"] = json!(other);
@@ -3229,8 +3850,22 @@ mod tests {
         assert_eq!(entries[3]["reason"], "commit_denied");
         assert_eq!(entries[5]["phase"], "succeeded");
         // 每次点按的目标、人工关口与提交检查共用一次派发前新读树。
-        assert_eq!(bridge.gateway.phone_ref().full_reads.load(Ordering::Relaxed), 2);
-        assert_eq!(bridge.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            bridge
+                .gateway
+                .phone_ref()
+                .full_reads
+                .load(Ordering::Relaxed),
+            2
+        );
+        assert_eq!(
+            bridge
+                .gateway
+                .phone_ref()
+                .tree_reads
+                .load(Ordering::Relaxed),
+            2
+        );
         assert!(result["preflightMs"].is_u64());
         assert!(result["dispatchAtMs"].is_u64());
     }
@@ -3238,22 +3873,47 @@ mod tests {
     #[tokio::test]
     async fn streamed_candidate_only_reads_and_is_consumed_by_a_matching_dispatch() -> Result<()> {
         let dir = TestDir::new();
-        let mut device = ShadowDevice::new(FakePhone::default(), Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let mut device = ShadowDevice::new(
+            FakePhone::default(),
+            Takeover::default(),
+            "r1".into(),
+            &dir.0.join("audit"),
+        )?;
         let read = json!({"deviceId":"fixture","mode":"both"});
         let mut tap = json!({"deviceId":"fixture", "runId":"r1", "actionId":"a",
             "action":{"kind":"tap", "target":{"text":"设置", "bounds":[110,10,200,100]}}});
         device.request("device.observe", &read).await?;
-        assert_eq!(device.request("device.prepareTap", &tap).await?["prepared"], true);
+        assert_eq!(
+            device.request("device.prepareTap", &tap).await?["prepared"],
+            true
+        );
         assert!(device.actions.is_empty());
         assert_eq!(device.gateway.phone_ref().calls.load(Ordering::Relaxed), 0);
         assert_eq!(device.request("device.act", &tap).await?["ok"], true);
-        assert_eq!(device.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            device
+                .gateway
+                .phone_ref()
+                .tree_reads
+                .load(Ordering::Relaxed),
+            1
+        );
         device.request("device.observe", &read).await?;
         device.request("device.prepareTap", &tap).await?;
         tap["actionId"] = json!("b");
         tap["action"]["target"] = json!({"text":"发送", "bounds":[10,10,100,100]});
-        assert_eq!(device.request("device.act", &tap).await?["blocked"]["reason"], "commit_denied");
-        assert_eq!(device.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            device.request("device.act", &tap).await?["blocked"]["reason"],
+            "commit_denied"
+        );
+        assert_eq!(
+            device
+                .gateway
+                .phone_ref()
+                .tree_reads
+                .load(Ordering::Relaxed),
+            3
+        );
         assert_eq!(device.gateway.phone_ref().calls.load(Ordering::Relaxed), 1);
         Ok(())
     }
@@ -3261,11 +3921,32 @@ mod tests {
     #[tokio::test]
     async fn search_submit_rechecks_the_editor_even_if_the_button_is_unchanged() -> Result<()> {
         let dir = TestDir::new();
-        let mut device = ShadowDevice::new(FakePhone::default(), Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
-        device.request("device.observe", &json!({"deviceId":"fixture","mode":"both"})).await?;
-        device.gateway.phone_ref().actions.lock().unwrap().push(Action::Key { code: KEY_DEL });
-        let result = device.request("device.act", &json!({"deviceId":"fixture","runId":"r1","actionId":"a",
-            "action":{"kind":"tap","target":{"bounds":[110,10,200,100]},"searchSubmit":true}})).await?;
+        let mut device = ShadowDevice::new(
+            FakePhone::default(),
+            Takeover::default(),
+            "r1".into(),
+            &dir.0.join("audit"),
+        )?;
+        device
+            .request(
+                "device.observe",
+                &json!({"deviceId":"fixture","mode":"both"}),
+            )
+            .await?;
+        device
+            .gateway
+            .phone_ref()
+            .actions
+            .lock()
+            .unwrap()
+            .push(Action::Key { code: KEY_DEL });
+        let result = device
+            .request(
+                "device.act",
+                &json!({"deviceId":"fixture","runId":"r1","actionId":"a",
+            "action":{"kind":"tap","target":{"bounds":[110,10,200,100]},"searchSubmit":true}}),
+            )
+            .await?;
         assert_eq!(result["errorCode"], "text_focus_lost");
         assert_eq!(device.gateway.phone_ref().calls.load(Ordering::Relaxed), 0);
         Ok(())
@@ -3275,12 +3956,27 @@ mod tests {
     async fn handback_invalidates_a_previously_planned_tap() -> Result<()> {
         let dir = TestDir::new();
         let takeover = Takeover::default();
-        let mut device = ShadowDevice::new(FakePhone::default(), takeover.clone(), "r1".into(), &dir.0.join("audit"))?;
-        device.request("device.observe", &json!({"deviceId":"fixture","mode":"both"})).await?;
+        let mut device = ShadowDevice::new(
+            FakePhone::default(),
+            takeover.clone(),
+            "r1".into(),
+            &dir.0.join("audit"),
+        )?;
+        device
+            .request(
+                "device.observe",
+                &json!({"deviceId":"fixture","mode":"both"}),
+            )
+            .await?;
         takeover.take();
         takeover.release();
-        let result = device.request("device.act", &json!({"deviceId":"fixture", "runId":"r1", "actionId":"a",
-            "action":{"kind":"tap", "x":155,"y":55}})).await?;
+        let result = device
+            .request(
+                "device.act",
+                &json!({"deviceId":"fixture", "runId":"r1", "actionId":"a",
+            "action":{"kind":"tap", "x":155,"y":55}}),
+            )
+            .await?;
         assert_eq!(result["blocked"]["reason"], "takeover");
         assert_eq!(device.gateway.phone_ref().calls.load(Ordering::Relaxed), 0);
         Ok(())
@@ -3326,8 +4022,15 @@ mod tests {
         let frame = |body: &str| format!("<hierarchy>{body}</hierarchy>");
         let phone = crate::gateway::tests::FakePhone::new(&[frame(node)]);
         phone.focus("com.demo.app/.Main");
-        *phone.screenshot.lock().unwrap() = Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
-        let mut bridge = ShadowDevice::make(phone, Takeover::default(), "r1".into(), &dir.0.join("audit"), false)?;
+        *phone.screenshot.lock().unwrap() =
+            Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
+        let mut bridge = ShadowDevice::make(
+            phone,
+            Takeover::default(),
+            "r1".into(),
+            &dir.0.join("audit"),
+            false,
+        )?;
         bridge.policy = Some(ShadowPolicy::delegated());
         for (i, changed) in [
             node.replace("选项", "发送"),
@@ -3336,9 +4039,14 @@ mod tests {
             node.replace("long-clickable=\"true", "long-clickable=\"false"),
             format!("{node}{}", node.replace("100][100,160", "200][100,260")),
             node.to_string(),
-        ].iter().enumerate() {
+        ]
+        .iter()
+        .enumerate()
+        {
             *bridge.gateway.phone_ref().current.lock().unwrap() = frame(node);
-            bridge.request("device.observe", &json!({"deviceId":"fake","mode":"both"})).await?;
+            bridge
+                .request("device.observe", &json!({"deviceId":"fake","mode":"both"}))
+                .await?;
             *bridge.gateway.phone_ref().current.lock().unwrap() = frame(changed);
             let params = json!({"deviceId":"fake", "runId":"r1", "actionId":i.to_string(), "action":{
                 "kind":"longPress", "target":{"text":"选项", "resource_id":"app:id/more",
@@ -3352,7 +4060,14 @@ mod tests {
             }
         }
         let actions = bridge.gateway.phone_ref().actions.lock().unwrap();
-        assert!(matches!(actions.as_slice(), [Action::LongPress { x:55, y:130, ms:Some(650) }]));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::LongPress {
+                x: 55,
+                y: 130,
+                ms: Some(650)
+            }]
+        ));
         Ok(())
     }
 
@@ -3448,27 +4163,48 @@ mod tests {
     #[ignore = "LOOP_LATENCY_PHONE selects an idle test phone. Reads its current screen locally."]
     async fn device_tree_frame_latency() -> Result<()> {
         let serial = std::env::var("LOOP_LATENCY_PHONE")?;
-        let jar = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/resources/scrcpy-server");
+        let jar =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/resources/scrcpy-server");
         let phone = Device::new(&serial, loop_device::scrcpy::SessionManager::new(jar));
         let dir = TestDir::new();
-        let mut device = ShadowDevice::new(single_dispatch(phone), Takeover::default(), "measure".into(), &dir.0.join("audit"))?;
-        let full = device.request("device.observe", &json!({"deviceId":serial,"mode":"both"})).await?;
+        let mut device = ShadowDevice::new(
+            single_dispatch(phone),
+            Takeover::default(),
+            "measure".into(),
+            &dir.0.join("audit"),
+        )?;
+        let full = device
+            .request("device.observe", &json!({"deviceId":serial,"mode":"both"}))
+            .await?;
         let package = full["package"].as_str().context("no foreground")?;
         let mut samples = Vec::new();
         for _ in 0..5 {
             let start = std::time::Instant::now();
-            let tree = device.request("device.observe", &json!({"deviceId":serial,"mode":"tree"})).await?;
+            let tree = device
+                .request("device.observe", &json!({"deviceId":serial,"mode":"tree"}))
+                .await?;
             samples.push(start.elapsed().as_millis());
-            anyhow::ensure!(tree["pngB64"].is_null(), "tree request fell back to screenshot");
+            anyhow::ensure!(
+                tree["pngB64"].is_null(),
+                "tree request fell back to screenshot"
+            );
             assert_eq!(tree["screen"], full["screen"]);
             assert_eq!(tree["package"], package);
         }
-        let wait = device.request("device.waitUntil", &json!({"deviceId":serial,"runId":"measure",
-            "timeoutMs":5000,"condition":{"kind":"package","value":package},"returnFrame":true})).await?;
+        let wait = device
+            .request(
+                "device.waitUntil",
+                &json!({"deviceId":serial,"runId":"measure",
+            "timeoutMs":5000,"condition":{"kind":"package","value":package},"returnFrame":true}),
+            )
+            .await?;
         assert_eq!(wait["status"], "matched");
         assert_eq!(wait["observation"]["screen"], full["screen"]);
         samples.sort_unstable();
-        eprintln!("display={} cold={} warm_tree_ms={samples:?} wait_ms={}", full["screen"], full["timings"], wait["ms"]);
+        eprintln!(
+            "display={} cold={} warm_tree_ms={samples:?} wait_ms={}",
+            full["screen"], full["timings"], wait["ms"]
+        );
         loop_device::reader::stop(&serial).await;
         Ok(())
     }
@@ -3479,16 +4215,27 @@ mod tests {
         let xml = r#"<hierarchy display-width="1080" display-height="1920" rotation="1" window-id="42"><node package="com.demo" text="就绪" bounds="[0,0][90,40]"/></hierarchy>"#;
         let phone = crate::gateway::tests::FakePhone::new(&[xml.to_owned()]);
         phone.focus("com.demo/.Main");
-        let mut device = ShadowDevice::new(phone, Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let mut device = ShadowDevice::new(
+            phone,
+            Takeover::default(),
+            "r1".into(),
+            &dir.0.join("audit"),
+        )?;
         let request = json!({"deviceId":"fake", "runId":"r1", "timeoutMs":1000,
             "condition":{"kind":"text", "value":"就绪"}, "returnFrame":true});
         let result = device.request("device.waitUntil", &request).await?;
         assert_eq!(result["status"], "matched");
-        assert_eq!(result["observation"]["screen"], json!({"width":1080,"height":1920}));
+        assert_eq!(
+            result["observation"]["screen"],
+            json!({"width":1080,"height":1920})
+        );
         assert_eq!(result["observation"]["windowId"], 42);
         assert_eq!(result["observation"]["treeXml"], xml);
         assert!(result["observation"]["pngB64"].is_null());
-        assert_eq!(screen_dims(device.last_frame.as_ref().unwrap()), Some((1080,1920)));
+        assert_eq!(
+            screen_dims(device.last_frame.as_ref().unwrap()),
+            Some((1080, 1920))
+        );
         device.gateway.phone_ref().focus("com.other/.Main");
         let result = device.request("device.waitUntil", &request).await?;
         assert_eq!(result["status"], "tree_unavailable");
@@ -3499,10 +4246,19 @@ mod tests {
     #[tokio::test]
     async fn launch_wait_requires_both_focus_and_tree_on_the_requested_app() -> Result<()> {
         let dir = TestDir::new();
-        let tree = |pkg: &str| format!(r#"<hierarchy display-width="720" display-height="1280"><node package="{pkg}" bounds="[0,0][720,1280]"/></hierarchy>"#);
+        let tree = |pkg: &str| {
+            format!(
+                r#"<hierarchy display-width="720" display-height="1280"><node package="{pkg}" bounds="[0,0][720,1280]"/></hierarchy>"#
+            )
+        };
         let phone = crate::gateway::tests::FakePhone::new(&[tree("com.android.launcher3")]);
         phone.focus("com.android.launcher3/.Home");
-        let mut device = ShadowDevice::new(&phone, Takeover::default(), "launch".into(), &dir.0.join("audit"))?;
+        let mut device = ShadowDevice::new(
+            &phone,
+            Takeover::default(),
+            "launch".into(),
+            &dir.0.join("audit"),
+        )?;
         device.policy = Some(ShadowPolicy::batch("com.example"));
         let request = json!({"deviceId":"fake","runId":"launch","timeoutMs":2000,"returnFrame":true,
             "condition":{"kind":"package","value":"com.example"}});
@@ -3517,7 +4273,10 @@ mod tests {
         assert_eq!(result["status"], "matched");
         assert_eq!(result["observation"]["treeXml"], tree("com.example"));
         phone.focus("com.other/.Main");
-        assert_eq!(device.request("device.waitUntil", &request).await?["status"], "outside_target_app");
+        assert_eq!(
+            device.request("device.waitUntil", &request).await?["status"],
+            "outside_target_app"
+        );
         assert!(phone.actions.lock().unwrap().is_empty());
         Ok(())
     }
@@ -3526,12 +4285,29 @@ mod tests {
     async fn wait_until_uses_tree_only_and_invalidates_prior_frame() -> Result<()> {
         let dir = TestDir::new();
         let takeover = Takeover::default();
-        let mut device = ShadowDevice::new(FakePhone::default(), takeover.clone(), "r1".into(), &dir.0.join("audit"))?;
-        device.request("device.observe", &json!({"deviceId":"fixture","mode":"both"})).await?;
+        let mut device = ShadowDevice::new(
+            FakePhone::default(),
+            takeover.clone(),
+            "r1".into(),
+            &dir.0.join("audit"),
+        )?;
+        device
+            .request(
+                "device.observe",
+                &json!({"deviceId":"fixture","mode":"both"}),
+            )
+            .await?;
         let request = |condition| json!({"deviceId":"fixture","runId":"r1","timeoutMs":1000,"condition":condition});
-        for condition in [json!({"kind":"text","value":"设置"}),json!({"kind":"text","value":"加载","gone":true}),
-            json!({"kind":"package","value":"com.example"}),json!({"kind":"activity","value":".Main"}),json!({"kind":"input_focused"})] {
-            let result = device.request("device.waitUntil", &request(condition)).await?;
+        for condition in [
+            json!({"kind":"text","value":"设置"}),
+            json!({"kind":"text","value":"加载","gone":true}),
+            json!({"kind":"package","value":"com.example"}),
+            json!({"kind":"activity","value":".Main"}),
+            json!({"kind":"input_focused"}),
+        ] {
+            let result = device
+                .request("device.waitUntil", &request(condition))
+                .await?;
             assert_eq!(result["status"], "matched", "{result}");
             assert_eq!(result["polls"], 1);
         }
@@ -3540,8 +4316,22 @@ mod tests {
         assert_eq!(result["polls"], 2);
         assert_eq!(result["status"], "matched");
         assert!(device.last_frame.is_none());
-        assert_eq!(device.gateway.phone_ref().full_reads.load(Ordering::Relaxed), 1);
-        assert_eq!(device.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 7);
+        assert_eq!(
+            device
+                .gateway
+                .phone_ref()
+                .full_reads
+                .load(Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            device
+                .gateway
+                .phone_ref()
+                .tree_reads
+                .load(Ordering::Relaxed),
+            7
+        );
         takeover.take();
         let result = device.request("device.waitUntil", &stable).await?;
         assert_eq!(result["status"], "takeover");
@@ -3553,15 +4343,28 @@ mod tests {
     async fn wait_until_uses_first_valid_list_and_rejects_wrong_window() -> Result<()> {
         use crate::gateway::tests::FakePhone as ListPhone;
         let dir = TestDir::new();
-        let list = |label: &str| format!(r#"<hierarchy><node package="com.example" scrollable="true" bounds="[0,0][720,1280]">
+        let list = |label: &str| {
+            format!(
+                r#"<hierarchy><node package="com.example" scrollable="true" bounds="[0,0][720,1280]">
             <node package="com.example" resource-id="com.example:id/item" text="{label}" bounds="[20,40][300,90]"/>
-        </node></hierarchy>"#);
+        </node></hierarchy>"#
+            )
+        };
         let phone = ListPhone::new(&[list("加载中")]);
         phone.focus("com.example/.Main");
-        let mut device = ShadowDevice::new(&phone, Takeover::default(), "wait".into(), &dir.0.join("audit"))?;
+        let mut device = ShadowDevice::new(
+            &phone,
+            Takeover::default(),
+            "wait".into(),
+            &dir.0.join("audit"),
+        )?;
         let request = |condition| json!({"deviceId":"fake","runId":"wait","timeoutMs":1500,"condition":condition});
         let update = request(json!({"kind":"list_updated"}));
-        let cancelled = tokio::time::timeout(Duration::from_millis(40), device.request("device.waitUntil", &update)).await;
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(40),
+            device.request("device.waitUntil", &update),
+        )
+        .await;
         assert!(cancelled.is_err());
         let change = async {
             tokio::time::sleep(Duration::from_millis(320)).await;
@@ -3572,20 +4375,38 @@ mod tests {
         assert_eq!(result["status"], "matched", "{result}");
         assert!(result["polls"].as_u64().unwrap() >= 2);
         let id = request(json!({"kind":"id","value":"item"}));
-        assert_eq!(device.request("device.waitUntil", &id).await?["status"], "matched");
+        assert_eq!(
+            device.request("device.waitUntil", &id).await?["status"],
+            "matched"
+        );
         device.gateway.phone_ref().focus("other.app/.Main");
         let gone = request(json!({"kind":"id","value":"other","gone":true}));
-        assert_eq!(device.request("device.waitUntil", &gone).await?["status"], "tree_unavailable");
-        assert!(device.gateway.phone_ref().actions.lock().unwrap().is_empty());
+        assert_eq!(
+            device.request("device.waitUntil", &gone).await?["status"],
+            "tree_unavailable"
+        );
+        assert!(
+            device
+                .gateway
+                .phone_ref()
+                .actions
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
         Ok(())
     }
 
     #[tokio::test]
     async fn takeover_interrupts_a_pending_tree_read() -> Result<()> {
         let dir = TestDir::new();
-        let phone = FakePhone { slow_tree: true, ..Default::default() };
+        let phone = FakePhone {
+            slow_tree: true,
+            ..Default::default()
+        };
         let takeover = Takeover::default();
-        let mut device = ShadowDevice::new(phone, takeover.clone(), "r1".into(), &dir.0.join("audit"))?;
+        let mut device =
+            ShadowDevice::new(phone, takeover.clone(), "r1".into(), &dir.0.join("audit"))?;
         let request = json!({"deviceId":"fixture","runId":"r1","timeoutMs":5000,
             "condition":{"kind":"id","value":"loader","gone":true}});
         let interrupt = async {
@@ -3601,15 +4422,30 @@ mod tests {
     #[tokio::test]
     async fn wait_until_bounds_slow_reads_and_never_interprets_failure_as_gone() -> Result<()> {
         let dir = TestDir::new();
-        let phone = FakePhone { slow_tree: true, ..Default::default() };
-        let mut device = ShadowDevice::new(phone, Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let phone = FakePhone {
+            slow_tree: true,
+            ..Default::default()
+        };
+        let mut device = ShadowDevice::new(
+            phone,
+            Takeover::default(),
+            "r1".into(),
+            &dir.0.join("audit"),
+        )?;
         let mut request = json!({"deviceId":"fixture","runId":"r1","timeoutMs":20,
             "condition":{"kind":"id","value":"loader","gone":true}});
         let result = device.request("device.waitUntil", &request).await?;
         assert_eq!(result["status"], "tree_timeout");
         request["timeoutMs"] = json!(10001);
         assert!(device.request("device.waitUntil", &request).await.is_err());
-        assert_eq!(device.gateway.phone_ref().tree_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            device
+                .gateway
+                .phone_ref()
+                .tree_reads
+                .load(Ordering::Relaxed),
+            1
+        );
         Ok(())
     }
 
@@ -3653,7 +4489,12 @@ mod tests {
     #[tokio::test]
     async fn revalidation_cost_retained_on_eof_for_current_run_only() -> Result<()> {
         let dir = TestDir::new();
-        let mut device = ShadowDevice::new(FakePhone::default(), Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let mut device = ShadowDevice::new(
+            FakePhone::default(),
+            Takeover::default(),
+            "r1".into(),
+            &dir.0.join("audit"),
+        )?;
         let meter = RevalidationCost::default();
         device.revalidation_cost = Some(meter.clone());
         let replies = r#"{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}
@@ -3662,8 +4503,16 @@ mod tests {
 {"jsonrpc":"2.0","method":"run.event","params":{"runId":"r1","event":{"type":"ModelCalled","event_id":"a","payload":{"cost":0.12}}}}
 {"jsonrpc":"2.0","method":"run.event","params":{"runId":"r1","event":{"type":"ModelCalled","event_id":"b","run_id":"other","payload":{"cost":0.3}}}}
 "#;
-        let result = run_stdio(&mut device, replies.as_bytes(), tokio::io::sink(), json!({}),
-            json!({"runId":"r1","origin":"revalidation"}), Duration::from_secs(5), None).await;
+        let result = run_stdio(
+            &mut device,
+            replies.as_bytes(),
+            tokio::io::sink(),
+            json!({}),
+            json!({"runId":"r1","origin":"revalidation"}),
+            Duration::from_secs(5),
+            None,
+        )
+        .await;
         assert!(result.is_err());
         assert_eq!(meter.observed(), (0.12, false));
         Ok(())
@@ -3672,8 +4521,16 @@ mod tests {
     #[tokio::test]
     async fn unknown_receipt_drains_final_events_but_never_accepts_success() -> Result<()> {
         let dir = TestDir::new();
-        let phone = FakePhone { disconnect: true, ..Default::default() };
-        let mut device = ShadowDevice::new(phone, Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let phone = FakePhone {
+            disconnect: true,
+            ..Default::default()
+        };
+        let mut device = ShadowDevice::new(
+            phone,
+            Takeover::default(),
+            "r1".into(),
+            &dir.0.join("audit"),
+        )?;
         let replies = r#"{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}
 {"jsonrpc":"2.0","id":2,"result":{"accepted":true,"runId":"r1"}}
 {"jsonrpc":"2.0","id":"a","method":"device.act","params":{"deviceId":"fixture","runId":"r1","actionId":"step1","action":{"kind":"back"}}}
@@ -3687,9 +4544,21 @@ mod tests {
             }
             Ok(())
         };
-        let desktop = Desktop { data_dir: &dir.0, events: &events, control: tokio::sync::mpsc::unbounded_channel().1 };
-        let result = run_stdio(&mut device, replies.as_bytes(), tokio::io::sink(), json!({}),
-            json!({"runId":"r1"}), Duration::from_secs(5), Some(desktop)).await?;
+        let desktop = Desktop {
+            data_dir: &dir.0,
+            events: &events,
+            control: tokio::sync::mpsc::unbounded_channel().1,
+        };
+        let result = run_stdio(
+            &mut device,
+            replies.as_bytes(),
+            tokio::io::sink(),
+            json!({}),
+            json!({"runId":"r1"}),
+            Duration::from_secs(5),
+            Some(desktop),
+        )
+        .await?;
         assert_eq!(result["outcome"], "fail");
         assert_eq!(result["outcomeUnknown"], true);
         assert_eq!(received.load(Ordering::Relaxed), 1);
@@ -3876,7 +4745,10 @@ mod tests {
             tx.send("重复回答".into())?;
             let answer = next(lines.next_line().await?)?;
             assert_eq!(answer["method"], "assistance.answer");
-            assert_eq!(answer["params"], json!({"runId":"r1","requestId":"r1:2","answer":"skip"}));
+            assert_eq!(
+                answer["params"],
+                json!({"runId":"r1","requestId":"r1:2","answer":"skip"})
+            );
             send(
                 &mut output,
                 json!({"id":answer["id"],"result":{"received":true}}),
@@ -4176,8 +5048,7 @@ exec sleep 15
             std::env::var_os("LOOP_ENGINE_ROOT").context("缺少 LOOP_ENGINE_ROOT")?,
         )
         .canonicalize()?;
-        for (read_only, expected) in [(false, 1), (true, 0)]
-        {
+        for (read_only, expected) in [(false, 1), (true, 0)] {
             let dir = TestDir::new();
             let scripts = dir.0.join("scripts/host");
             std::fs::create_dir_all(&scripts)?;
@@ -4347,7 +5218,10 @@ exec sleep 15
             const answers = ANSWERS;
             createEngine(process.stdin, process.stdout, {knowledgeHelp:false});
         "#;
-        for (i, scope) in ["first", "first", "first", "first", "other"].iter().enumerate() {
+        for (i, scope) in ["first", "first", "first", "first", "other"]
+            .iter()
+            .enumerate()
+        {
             let output = dir.0.join(format!("audit-{i}"));
             std::fs::create_dir(&output)?;
             let data = dir.0.join(scope);
@@ -4431,11 +5305,22 @@ exec sleep 15
             );
         }
         let part = crate::idle::Partition {
-            scope: "first".into(), phone_id: "fixture".into(), app: "com.example".into(), dir: dir.0.join("first"),
+            scope: "first".into(),
+            phone_id: "fixture".into(),
+            app: "com.example".into(),
+            dir: dir.0.join("first"),
         };
-        ask_engine_once(&dir.0, &offline_routes(), &part.dir, "fixture", "knowledge.revalidation_queue",
-            json!({"limit":1,"localTrials":true})).await?;
-        let inventory = || knowledge_inventory(&dir.0, &part.dir, "fixture", &part.app, "1.2.3", "zh-CN");
+        ask_engine_once(
+            &dir.0,
+            &offline_routes(),
+            &part.dir,
+            "fixture",
+            "knowledge.revalidation_queue",
+            json!({"limit":1,"localTrials":true}),
+        )
+        .await?;
+        let inventory =
+            || knowledge_inventory(&dir.0, &part.dir, "fixture", &part.app, "1.2.3", "zh-CN");
         let before = inventory().await?;
         assert_eq!(before["attempts"], 1);
         assert_eq!(before["recent"]["eligible"], 4);
@@ -4444,16 +5329,42 @@ exec sleep 15
         let skill = &before["skills"][0];
         assert_eq!(skill["verified"], false, "{before}");
         let trial = LocalTrial {
-            skill_id: skill["id"].as_str().unwrap().into(), version: skill["version"].as_str().unwrap().into(),
+            skill_id: skill["id"].as_str().unwrap().into(),
+            version: skill["version"].as_str().unwrap().into(),
             playbook_id: skill["trial"].as_str().unwrap().into(),
         };
-        let input = FakePhone { navigate: true, ..Default::default() };
+        let input = FakePhone {
+            navigate: true,
+            ..Default::default()
+        };
         let blocked = TestDir::new();
-        let refused = verify_local_skill(&input, Takeover::default(), &dir.0, &blocked.0, &part, &trial, Duration::from_secs(15)).await?;
+        let refused = verify_local_skill(
+            &input,
+            Takeover::default(),
+            &dir.0,
+            &blocked.0,
+            &part,
+            &trial,
+            Duration::from_secs(15),
+        )
+        .await?;
         assert_eq!(refused["outcome"], "fail");
         assert_eq!(input.calls.load(Ordering::Relaxed), 0);
-        let phone = FakePhone { navigate: true, no_input_focus: true, ..Default::default() };
-        let report = verify_local_skill(&phone, Takeover::default(), &dir.0, &dir.0, &part, &trial, Duration::from_secs(15)).await?;
+        let phone = FakePhone {
+            navigate: true,
+            no_input_focus: true,
+            ..Default::default()
+        };
+        let report = verify_local_skill(
+            &phone,
+            Takeover::default(),
+            &dir.0,
+            &dir.0,
+            &part,
+            &trial,
+            Duration::from_secs(15),
+        )
+        .await?;
         assert_eq!(report["reuseFeedback"]["recorded"], "success", "{report}");
         assert_eq!(phone.calls.load(Ordering::Relaxed), 1);
         let after = inventory().await?;
@@ -4465,19 +5376,36 @@ exec sleep 15
     #[test]
     fn search_and_long_press_respect_application_and_target() {
         let search = json!({"kind":"navigate","package":"com.xingin.xhs","destination":"search"});
-        let mut frame = Observation { foreground: Some("com.xingin.xhs/.Main".into()), ..Default::default() };
-        assert!(matches!(search_action(&search, Some("com.xingin.xhs"), Some(&frame)), Some(Action::OpenSearch { .. })));
+        let mut frame = Observation {
+            foreground: Some("com.xingin.xhs/.Main".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            search_action(&search, Some("com.xingin.xhs"), Some(&frame)),
+            Some(Action::OpenSearch { .. })
+        ));
         assert!(search_action(&search, None, Some(&frame)).is_none());
         let mut unsafe_route = search.clone();
         unsafe_route["uri"] = json!("other://page");
         assert!(search_action(&unsafe_route, Some("com.xingin.xhs"), Some(&frame)).is_none());
         frame.foreground = Some("com.example/.Main".into());
         assert!(search_action(&search, Some("com.xingin.xhs"), Some(&frame)).is_none());
-        frame.screenshot = Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x09\x60".to_vec());
+        frame.screenshot =
+            Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x09\x60".to_vec());
         frame.tree = Some(UiTree::parse(r#"<hierarchy><node text="选项" long-clickable="true" package="com.example" bounds="[0,10][200,110]"/></hierarchy>"#).unwrap());
         let hold = json!({"kind":"longPress","x":100,"y":60});
-        assert!(matches!(shadow_action(&hold, Some(&frame), Some(&ShadowPolicy::delegated())), Some(Action::LongPress { .. })));
-        assert!(shadow_action(&hold, Some(&frame), Some(&ShadowPolicy::batch("com.example"))).is_none());
+        assert!(matches!(
+            shadow_action(&hold, Some(&frame), Some(&ShadowPolicy::delegated())),
+            Some(Action::LongPress { .. })
+        ));
+        assert!(
+            shadow_action(
+                &hold,
+                Some(&frame),
+                Some(&ShadowPolicy::batch("com.example"))
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -4613,17 +5541,23 @@ exec sleep 15
 
     #[test]
     fn scroll_container_stops_on_overlapping_sheet_and_replaced_list() {
-        let frame = |id: &str, sheet: &str| Observation {
+        let frame = |id: &str, sheet: &str| {
+            Observation {
             foreground: Some("com.sankuai.meituan/.Shop".into()),
             tree: Some(UiTree::parse(&format!(r#"<hierarchy><node package="com.sankuai.meituan" bounds="[0,0][720,1280]">
                 <node package="com.sankuai.meituan" scrollable="true" resource-id="{id}" bounds="[180,200][720,1024]"/>
                 {sheet}</node></hierarchy>"#)).unwrap()),
             ..Default::default()
+        }
         };
         let swipe = json!({"container":[180,200,720,1024],"x1":400,"y1":800,"x2":400,"y2":300});
         assert_eq!(scroll_container(&swipe, &frame("list", "")), Some("list"));
-        assert_ne!(scroll_container(&swipe, &frame("replacement", "")), Some("list"));
-        let sheet = r#"<node package="com.sankuai.meituan" scrollable="true" bounds="[0,600][720,1200]"/>"#;
+        assert_ne!(
+            scroll_container(&swipe, &frame("replacement", "")),
+            Some("list")
+        );
+        let sheet =
+            r#"<node package="com.sankuai.meituan" scrollable="true" bounds="[0,600][720,1200]"/>"#;
         assert_eq!(scroll_container(&swipe, &frame("list", sheet)), None);
     }
 
@@ -4668,10 +5602,12 @@ exec sleep 15
 
     #[test]
     fn search_clear_never_learns_a_partial_link_or_written_word_as_a_hint() {
-        let frame = |text: &str| Observation {
+        let frame = |text: &str| {
+            Observation {
             foreground: Some("com.xingin.xhs/.GlobalSearchActivity".into()),
             tree: Some(UiTree::parse(&format!(r#"<hierarchy><node text="{text}" class="android.widget.EditText" package="com.xingin.xhs" focused="true" enabled="true" bounds="[0,10][300,110]"/></hierarchy>"#)).unwrap()),
             ..Default::default()
+        }
         };
         let link = frame(&"a".repeat(178));
         assert!(!clear_confirmed(&link, &frame(&"a".repeat(58)), false));
@@ -5041,19 +5977,27 @@ exec sleep 15
         use std::os::unix::fs::PermissionsExt;
         let dir = TestDir::new();
         let engine = dir.0.join("loop-engine");
-        std::fs::write(&engine, r##"#!/bin/sh
+        std::fs::write(
+            &engine,
+            r##"#!/bin/sh
 read -r hello
 case "$hello" in *'"endpoints":{}'*'"roles":{}'*) ;; *) exit 3;; esac
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"capabilities":["knowledge.inventory"],"schemaVersion":1}}'
 read -r req
 case "$req" in *'"method":"knowledge.inventory"'*) ;; *) exit 4;; esac
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"app":"com.example","version":"1.2.3","skills":[],"pages":2,"profiles":1,"paths":1,"covered":0,"templates":1,"attempts":0,"independent":0}}'
-"##)?;
+"##,
+        )?;
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
         let data = dir.0.join("data");
-        let result = knowledge_inventory(&dir.0, &data, "test", "com.example", "1.2.3", "zh-CN").await?;
+        let result =
+            knowledge_inventory(&dir.0, &data, "test", "com.example", "1.2.3", "zh-CN").await?;
         assert_eq!(result["pages"], 2);
-        assert!(knowledge_inventory(&dir.0, &data, "test", "com.other", "1.2.3", "zh-CN").await.is_err());
+        assert!(
+            knowledge_inventory(&dir.0, &data, "test", "com.other", "1.2.3", "zh-CN")
+                .await
+                .is_err()
+        );
         assert!(!supports_inventory(&json!({"result":{"schemaVersion":1}})));
         Ok(())
     }
@@ -5081,8 +6025,8 @@ exec sleep 15
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
         let data = dir.0.join("data");
         std::fs::create_dir(&data)?;
-        let jobs =
-            fetch_revalidation_queue(&dir.0, &json!({}), &data, "fixture", Some(2), Some(9)).await?;
+        let jobs = fetch_revalidation_queue(&dir.0, &json!({}), &data, "fixture", Some(2), Some(9))
+            .await?;
         assert_eq!(
             jobs,
             vec![
@@ -5191,7 +6135,9 @@ exec sleep 15
         use std::os::unix::fs::PermissionsExt;
         let dir = TestDir::new();
         let engine = dir.0.join("loop-engine");
-        std::fs::write(&engine, r##"#!/bin/sh
+        std::fs::write(
+            &engine,
+            r##"#!/bin/sh
 read -r hello
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1,"capabilities":["memory.reflectPending"]}}'
 read -r req
@@ -5200,15 +6146,26 @@ case "$req" in *'"account":"fixture"'*) ;; *) exit 4;; esac
 case "$req" in *'"durable":true'*) ;; *) exit 5;; esac
 case "$req" in *'"ack":"paid"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"calls":[]}}'; exit 0;; esac
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"calls":[{"kind":"reflection","runId":"r","model":"learner","cost":0.02,"input":10,"output":5,"ms":20,"ok":true,"receiptId":"paid","attempts":2,"incompleteUsage":true}]}}'
-"##)?;
+"##,
+        )?;
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
         let calls = reflect_pending(&dir.0, &json!({}), &dir.0, "fixture").await?;
         assert_eq!(calls.len(), 1);
         assert!(matches!(calls[0].kind, LearningKind::Reflection));
         assert_eq!(calls[0].attempts, Some(2));
         assert!(calls[0].incomplete_usage);
-        acknowledge_learning(&dir.0,&json!({}),&dir.0,"fixture",calls[0].receipt_id.as_deref().unwrap()).await?;
-        assert_eq!((calls[0].cost, calls[0].input, calls[0].output), (0.02, 10, 5));
+        acknowledge_learning(
+            &dir.0,
+            &json!({}),
+            &dir.0,
+            "fixture",
+            calls[0].receipt_id.as_deref().unwrap(),
+        )
+        .await?;
+        assert_eq!(
+            (calls[0].cost, calls[0].input, calls[0].output),
+            (0.02, 10, 5)
+        );
         Ok(())
     }
 
@@ -5265,7 +6222,8 @@ exec sleep 15
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn idle_housekeeping_merges_curator_research_and_queue_into_one_engine_process() -> Result<()> {
+    async fn idle_housekeeping_merges_curator_research_and_queue_into_one_engine_process()
+    -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let dir = TestDir::new();
         let engine = dir.0.join("loop-engine");
@@ -5290,19 +6248,29 @@ done
 "##,
         )?;
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
-        let house = run_idle_housekeeping(&dir.0, &json!({}), &dir.0, "fixture", 3, Some(2), Some(7)).await?;
+        let house =
+            run_idle_housekeeping(&dir.0, &json!({}), &dir.0, "fixture", 3, Some(2), Some(7))
+                .await?;
         assert_eq!(house.curator.as_ref().unwrap()["report"]["ran"], true);
-        assert_eq!(house.research.as_ref().unwrap()["report"]["cost"], json!(0.05));
+        assert_eq!(
+            house.research.as_ref().unwrap()["report"]["cost"],
+            json!(0.05)
+        );
         let jobs = house.jobs.unwrap().unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].playbook_id, "pb-1");
         assert_eq!(house.cycle.as_ref().unwrap()["report"]["cycleId"], "cyc-1");
-        let pkg = dir.0.join("outbox").join("pending").join("pkg-0123456789abcdef.json");
+        let pkg = dir
+            .0
+            .join("outbox")
+            .join("pending")
+            .join("pkg-0123456789abcdef.json");
         assert!(pkg.is_file(), "引擎交来的上报包写入引擎私有 outbox");
         let stored: Value = serde_json::from_slice(&std::fs::read(&pkg)?)?;
         assert_eq!(stored["kind"], "evolution_cycle");
         // 不需要复验队列时不发队列请求，jobs 为 None
-        let house = run_idle_housekeeping(&dir.0, &json!({}), &dir.0, "fixture", 3, None, None).await?;
+        let house =
+            run_idle_housekeeping(&dir.0, &json!({}), &dir.0, "fixture", 3, None, None).await?;
         assert!(house.jobs.is_none());
         struct Trials;
         impl IdleFeedback for Trials {
@@ -5317,9 +6285,22 @@ done
         let report = sync_feedback_only(&dir.0, &dir.0, &Trials).await?;
         assert_eq!(report["ran"], false);
         assert!(!pkg.exists(), "单独同步不运行进化周期");
-        let house = run_idle_with_feedback(&dir.0, &json!({}), &dir.0, "fixture", 3, Some(1), None, Some(&Trials)).await?;
+        let house = run_idle_with_feedback(
+            &dir.0,
+            &json!({}),
+            &dir.0,
+            "fixture",
+            3,
+            Some(1),
+            None,
+            Some(&Trials),
+        )
+        .await?;
         let jobs = house.jobs.unwrap().unwrap();
-        assert_eq!(jobs[0].trial_skill_id.as_deref(), Some("cloud.flow.0123456789ab"));
+        assert_eq!(
+            jobs[0].trial_skill_id.as_deref(),
+            Some("cloud.flow.0123456789ab")
+        );
         assert_eq!(jobs[0].playbook_id, "pb-local");
         Ok(())
     }
@@ -5331,11 +6312,21 @@ done
         assert!(!safe_package_id("short"));
         assert!(!safe_package_id("pkg/../../x"));
         let dir = TestDir::new();
-        let bad = store_feedback_package(&dir.0, &json!({"packageId": "../../escape", "package": {"x": 1}}));
+        let bad = store_feedback_package(
+            &dir.0,
+            &json!({"packageId": "../../escape", "package": {"x": 1}}),
+        );
         assert_eq!(bad["accepted"], false);
         assert!(!dir.0.join("escape.json").exists());
-        let ok = store_feedback_package(&dir.0, &json!({"packageId": "pkg-0123456789abcdef", "package": {"schema": 1}}));
+        let ok = store_feedback_package(
+            &dir.0,
+            &json!({"packageId": "pkg-0123456789abcdef", "package": {"schema": 1}}),
+        );
         assert_eq!(ok["accepted"], true);
-        assert!(dir.0.join("outbox/pending/pkg-0123456789abcdef.json").is_file());
+        assert!(
+            dir.0
+                .join("outbox/pending/pkg-0123456789abcdef.json")
+                .is_file()
+        );
     }
 }

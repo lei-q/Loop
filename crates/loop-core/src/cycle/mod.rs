@@ -14,8 +14,10 @@ mod monitor;
 mod planner;
 pub(crate) mod review;
 pub use monitor::{submit_signal, sync_drafts, tick};
-pub(crate) use planner::{configure_research, on_remove, operating_state, plan, set_routine_review};
 pub use planner::{Plan, configure};
+pub(crate) use planner::{
+    configure_research, on_remove, operating_state, plan, set_routine_review,
+};
 #[cfg(test)]
 mod tests;
 const H: i64 = 3_600_000;
@@ -181,9 +183,15 @@ impl Work {
         Ok(())
     }
     fn sync_intent(&mut self, c: &Connection, state: &str, note: &str) -> Result<()> {
-        let Some(id) = self.intent_id.as_deref() else { return Ok(()) };
+        let Some(id) = self.intent_id.as_deref() else {
+            return Ok(());
+        };
         // Deleting a chat removes its intent. The publication still needs follow-up.
-        if !c.query_row("SELECT EXISTS(SELECT 1 FROM task_intent WHERE id=?1)", [id], |r| r.get::<_, bool>(0))? {
+        if !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_intent WHERE id=?1)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )? {
             self.intent_id = None;
             return Ok(());
         }
@@ -203,7 +211,11 @@ impl Work {
             crate::task_intent::set_result_conn(c, id, state, Some(&self.verification), None)?;
             crate::task_intent::summarize_conn(c, id, &summary, &self.verification)?;
         } else if state == "failed" {
-            let reason = if self.error.is_empty() { note } else { &self.error };
+            let reason = if self.error.is_empty() {
+                note
+            } else {
+                &self.error
+            };
             crate::task_intent::set_result_conn(c, id, state, None, Some(reason))?;
         } else {
             crate::task_intent::set_result_conn(c, id, state, None, None)?;
@@ -413,7 +425,7 @@ pub fn act(s: &Store, a: Change) -> Result<Work> {
         w.check(&tx, a.revision, &[&w.state])?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM thread WHERE id=?1 AND memory_account=?2)",
-            params![w.thread_id,w.account_id],
+            params![w.thread_id, w.account_id],
             |r| r.get(0),
         )?;
         if !exists {
@@ -447,7 +459,7 @@ pub fn act(s: &Store, a: Change) -> Result<Work> {
             w.thread_id.is_empty()
                 && tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM thread WHERE id=?1 AND memory_account=?2)",
-                    params![text,w.account_id],
+                    params![text, w.account_id],
                     |r| r.get::<_, bool>(0)
                 )?,
             "话题已关联或不存在"
@@ -654,8 +666,10 @@ pub fn begin_generation(s: &Store, id: &str, rev: i64) -> Result<Work> {
             w.platform == "xhs",
             "这个平台尚无文案生成流程，请在发帖空间编辑"
         );
-        if let Some(id)=&w.research_id && !review::valid(c,&w.account_id,id,now_ms())? {
-            w.evidence="原研究依据已更新或过期，请按当前材料重新判断。".into();
+        if let Some(id) = &w.research_id
+            && !review::valid(c, &w.account_id, id, now_ms())?
+        {
+            w.evidence = "原研究依据已更新或过期，请按当前材料重新判断。".into();
         }
         ensure!(!w.files.is_empty(), "请先补充图片或制作选题封面");
         ensure!(
@@ -794,8 +808,14 @@ pub fn after_schedule(
         |c, current| match result {
             Ok(r) => {
                 if current.intent_id.is_none() && !current.thread_id.is_empty() {
-                    current.intent_id = Some(crate::task_intent::create_conn(c, &current.thread_id, &current.title,
-                        Some(&current.account_id), Some(&current.phone_id), Some(&current.platform))?);
+                    current.intent_id = Some(crate::task_intent::create_conn(
+                        c,
+                        &current.thread_id,
+                        &current.title,
+                        Some(&current.account_id),
+                        Some(&current.phone_id),
+                        Some(&current.platform),
+                    )?);
                 }
                 current.run_id = r.run_id.clone();
                 current.planned_at = Some(r.planned_at);
@@ -924,9 +944,24 @@ pub(crate) fn register_receipt(
     w.task_id = Some(receipt.task_id.clone());
     w.creation_thread_id = std::mem::replace(&mut w.thread_id, receipt.thread_id.clone());
     if w.intent_id.is_none() && !w.thread_id.is_empty() {
-        let intent_id = crate::task_intent::create_conn(&tx, &w.thread_id, &w.topic,
-            Some(&w.account_id), Some(&w.phone_id), Some(&w.platform))?;
+        let intent_id = crate::task_intent::create_conn(
+            &tx,
+            &w.thread_id,
+            &w.topic,
+            Some(&w.account_id),
+            Some(&w.phone_id),
+            Some(&w.platform),
+        )?;
         w.intent_id = Some(intent_id);
     }
-    w.save(tx, "queued", if post.browser_binding.is_some() { "浏览器发帖待核实，请打开分发空间" } else { "逐账号检查通过，已创建手机任务" }, now)
+    w.save(
+        tx,
+        "queued",
+        if post.browser_binding.is_some() {
+            "浏览器发帖待核实，请打开分发空间"
+        } else {
+            "逐账号检查通过，已创建手机任务"
+        },
+        now,
+    )
 }

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { ChatQueue } from "../ui/ChatQueue";
 import { MediaTile } from "../ui/MediaTile";
 import { Icon, type IconName } from "../ui/icons";
 import { useQuietMinutes } from "../ui/useQuietMinutes";
@@ -72,8 +73,9 @@ function Composer({ state: s, act }: Props) {
     if (!edits.current.length) set(s.draft);
   }, [s.draft, s.sending]);
   const send = () => {
-    if (s.sending || s.importing || (!value.trim() && !s.files.length)) return;
+    if (s.importing || (!value.trim() && !s.files.length)) return;
     edits.current = [];
+    set("");
     act({ type: "send", draftId: s.draftId, text: value });
   };
   const compact = s.panel === "capsule";
@@ -115,8 +117,8 @@ function Composer({ state: s, act }: Props) {
         <Mic state={s} act={act} />
         <Tool
           icon="send"
-          label={s.sending ? "等待回复" : "发送"}
-          disabled={s.sending || s.importing || (!value.trim() && !s.files.length)}
+          label={s.sending ? "排队" : "发送"}
+          disabled={s.importing || (!value.trim() && !s.files.length)}
           action={send}
         />
       </div>
@@ -185,6 +187,7 @@ function ChatBody({ state: s, act }: Props) {
           </div>
         ))}
       </div>
+      <ChatQueue items={s.queued} act={(key, action) => act({ type: "queue", key, action, draftId: s.draftId })}/>
       <Composer key={s.draftId} state={s} act={act} />
     </>
   );
@@ -531,10 +534,10 @@ export function CanvasPanel({ state: s, act }: Props) {
                     className="desk-summary"
                     title="展开对话或待办"
                     onClick={() =>
-                      act({ type: "mode", mode: "sidebar", tab: s.phase === "attention" ? "todo" : "chat" })
+                      act({ type: "mode", mode: "sidebar", tab: !s.queued.length && s.phase === "attention" ? "todo" : "chat" })
                     }
                   >
-                    {s.files.length
+                    {s.queued.length ? s.queued.length + " 条待发送 · 展开可插入" : s.files.length
                       ? s.files.length + " 个附件 · 展开查看"
                       : s.phase === "attention"
                         ? "查看待办 →"

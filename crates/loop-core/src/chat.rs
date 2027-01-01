@@ -255,10 +255,23 @@ fn read_messages(
                 if refs["deviceObservation"].is_string() && refs["reportFile"].is_string() {
                     files.push(refs["reportFile"].clone());
                 }
-                if files.is_empty() { Value::Null } else { json!({"localFiles":files}) }
-            } else { Value::Null };
+                if files.is_empty() {
+                    Value::Null
+                } else {
+                    json!({"localFiles":files})
+                }
+            } else {
+                Value::Null
+            };
             let (a, c, st, th) = split_loop_refs(refs.clone());
-            (a, meta, c, st, th, refs.get("images").cloned().unwrap_or(Value::Null))
+            (
+                a,
+                meta,
+                c,
+                st,
+                th,
+                refs.get("images").cloned().unwrap_or(Value::Null),
+            )
         };
         Ok(MessageView {
             id: r.get(0)?,
@@ -1062,9 +1075,15 @@ pub fn user_ai_dir() -> Option<std::path::PathBuf> {
 pub(crate) fn skill_header(file: &std::path::Path) -> Result<String> {
     use std::io::{BufRead, BufReader};
     let mut lines = BufReader::new(std::fs::File::open(file)?).lines();
-    let first = lines.by_ref().find(|line| !line.as_ref().is_ok_and(|s| s.trim().is_empty()))
-        .transpose()?.unwrap_or_default();
-    anyhow::ensure!(first.trim().trim_start_matches('\u{feff}') == "---", "缺少技能元数据");
+    let first = lines
+        .by_ref()
+        .find(|line| !line.as_ref().is_ok_and(|s| s.trim().is_empty()))
+        .transpose()?
+        .unwrap_or_default();
+    anyhow::ensure!(
+        first.trim().trim_start_matches('\u{feff}') == "---",
+        "缺少技能元数据"
+    );
     let mut header = String::new();
     for line in lines {
         let line = line?;
@@ -1081,7 +1100,8 @@ impl AiSkill {
     pub fn load_instructions(mut self) -> Result<Self> {
         let text = std::fs::read_to_string(&self.path)?;
         self.instructions = parse_ai_skill(&self.id, &text)
-            .ok_or_else(|| anyhow::anyhow!("技能文件无效：{}", self.id))?.instructions;
+            .ok_or_else(|| anyhow::anyhow!("技能文件无效：{}", self.id))?
+            .instructions;
         Ok(self)
     }
 }
@@ -1131,10 +1151,21 @@ pub fn ai_skills_from(
     with_body: bool,
 ) -> Vec<AiSkill> {
     let mut v: Vec<AiSkill> = Vec::new();
-    let groups = ["general", "operations", "platforms", "execution", "learning"];
+    let groups = [
+        "general",
+        "operations",
+        "platforms",
+        "execution",
+        "learning",
+    ];
     for group in groups {
         let prefix = format!("conversation.{group}.");
-        for skill in scan_skills(&skills_dir.join("conversation").join(group), &prefix, "builtin", with_body) {
+        for skill in scan_skills(
+            &skills_dir.join("conversation").join(group),
+            &prefix,
+            "builtin",
+            with_body,
+        ) {
             if !v.iter().any(|old| old.id == skill.id) {
                 v.push(skill);
             }
@@ -1144,7 +1175,12 @@ pub fn ai_skills_from(
     // separate phone execution space.
     for platform in crate::social::platform_ids() {
         let prefix = format!("{platform}.");
-        for skill in scan_skills(&skills_dir.join("phone").join(platform), &prefix, "builtin", with_body) {
+        for skill in scan_skills(
+            &skills_dir.join("phone").join(platform),
+            &prefix,
+            "builtin",
+            with_body,
+        ) {
             if !v.iter().any(|old| old.id == skill.id) {
                 v.push(skill);
             }
@@ -1152,10 +1188,15 @@ pub fn ai_skills_from(
     }
     // Fixed order for the bundled ones, then the rest by name.
     let rank = |id: &str| {
-        ["conversation.general.write-doc", "conversation.general.web-search", "conversation.general.xhs-copy", "conversation.general.review"]
-            .iter()
-            .position(|x| *x == id)
-            .unwrap_or(99)
+        [
+            "conversation.general.write-doc",
+            "conversation.general.web-search",
+            "conversation.general.xhs-copy",
+            "conversation.general.review",
+        ]
+        .iter()
+        .position(|x| *x == id)
+        .unwrap_or(99)
     };
     v.sort_by(|a, b| rank(&a.id).cmp(&rank(&b.id)).then(a.name.cmp(&b.name)));
     let mut mine = user
@@ -1328,12 +1369,18 @@ pub fn attachments(path: &std::path::Path) -> Result<Vec<Value>> {
         .unwrap_or_default();
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let size = path.metadata()?.len();
-    if matches!(ext.as_str(),"heif"|"heic"|"bmp"|"avif")
-        || (size>8*1024*1024 && matches!(ext.as_str(),"jpeg"|"jpg"|"webp"|"png"|"gif")){
+    if matches!(ext.as_str(), "heif" | "heic" | "bmp" | "avif")
+        || (size > 8 * 1024 * 1024
+            && matches!(ext.as_str(), "jpeg" | "jpg" | "webp" | "png" | "gif"))
+    {
         return match crate::video::still(path) {
-            Ok(pic)=>Ok(vec![json!({"name":name,"kind":"image","mediaType":"image/jpeg","data":base64::engine::general_purpose::STANDARD.encode(pic)})]),
-            Err(_)=>Ok(vec![json!({"name":name,"kind":"text","text":"已保留照片原件，本次没有图片预览。请勿推测画面内容。"})])
-        }
+            Ok(pic) => Ok(vec![
+                json!({"name":name,"kind":"image","mediaType":"image/jpeg","data":base64::engine::general_purpose::STANDARD.encode(pic)}),
+            ]),
+            Err(_) => Ok(vec![
+                json!({"name":name,"kind":"text","text":"已保留照片原件，本次没有图片预览。请勿推测画面内容。"}),
+            ]),
+        };
     }
     if matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "webm" | "mkv" | "3gp") {
         let name = path
@@ -1376,8 +1423,10 @@ pub fn attachments(path: &std::path::Path) -> Result<Vec<Value>> {
                 })
                 .collect());
         }
-        if size>30*1024*1024 || matches!(ext.as_str(),"mkv"|"3gp"){
-            return Ok(vec![json!({"name":name,"kind":"text","text":"视频原件保留在本机。未安装可用的 ffmpeg，未提供画面或音频，请勿推测内容。"})])
+        if size > 30 * 1024 * 1024 || matches!(ext.as_str(), "mkv" | "3gp") {
+            return Ok(vec![
+                json!({"name":name,"kind":"text","text":"视频原件保留在本机。未安装可用的 ffmpeg，未提供画面或音频，请勿推测内容。"}),
+            ]);
         }
     }
     Ok(vec![attachment(path)?])
@@ -1559,7 +1608,9 @@ pub fn runtime_context(store: &Store, account: Option<&str>) -> Result<String> {
     let now = now_ms();
     let mut state = json!({"today": crate::memory::date_text(now, crate::assistant::CN_TZ)});
     if let Some(id) = account {
-        let a = crate::view::accounts(store)?.into_iter().find(|a| a.id == id)
+        let a = crate::view::accounts(store)?
+            .into_iter()
+            .find(|a| a.id == id)
             .ok_or_else(|| anyhow::anyhow!("这个账号已移除，请重新选择账号"))?;
         state["accountId"] = json!(a.id);
         state["handle"] = json!(a.handle);
@@ -1567,7 +1618,9 @@ pub fn runtime_context(store: &Store, account: Option<&str>) -> Result<String> {
         state["status"] = json!(a.status);
         state["activeTasks"] = json!(active_tasks(store, Some(id))?);
         state["research"] = crate::research::index(&store.conn(), id, now)?;
-        if let Some(plan) = crate::cycle::operating_state(&store.conn(), id)? { state["operatingPlan"] = plan; }
+        if let Some(plan) = crate::cycle::operating_state(&store.conn(), id)? {
+            state["operatingPlan"] = plan;
+        }
     } else {
         state["activeTasks"] = json!(active_tasks(store, None)?);
     }
@@ -1720,7 +1773,8 @@ mod tests {
             [&id],
         )?;
         assert_eq!(threads(&s)?[0].task_status.as_deref(), Some("running"));
-        s.conn().execute("UPDATE plan_step SET status='done' WHERE seq=2", [])?;
+        s.conn()
+            .execute("UPDATE plan_step SET status='done' WHERE seq=2", [])?;
         assert_eq!(threads(&s)?[0].task_status.as_deref(), Some("done"));
         Ok(())
     }
@@ -1744,7 +1798,10 @@ mod tests {
         let thread = new_thread(&store, "交付", &[])?;
         let refs = json!({"action":null,"outputFiles":["/workspace/report.md"]});
         add_message(&store, &thread, "loop", "报告", &refs)?;
-        assert_eq!(desktop_messages(&store, &thread)?[0].meta["localFiles"], refs["outputFiles"]);
+        assert_eq!(
+            desktop_messages(&store, &thread)?[0].meta["localFiles"],
+            refs["outputFiles"]
+        );
         assert!(messages(&store, &thread)?[0].meta.is_null());
         assert!(model_messages(&store, &thread)?[0].meta.is_null());
         Ok(())
@@ -1964,7 +2021,10 @@ mod tests {
             ("conversation.general.speak-human", "checklist.md"),
             ("conversation.operations.resonance-review", "mechanisms.md"),
             ("conversation.operations.title-cover-intro", "angles.md"),
-            ("conversation.operations.title-cover-intro", "production-state.md"),
+            (
+                "conversation.operations.title-cover-intro",
+                "production-state.md",
+            ),
             ("conversation.operations.title-cover-intro", "surfaces.md"),
             ("conversation.execution.wechat-html", "styles.md"),
             ("conversation.execution.wechat-html", "paste.md"),
@@ -1972,7 +2032,10 @@ mod tests {
             ("conversation.general.web-search", "evidence.md"),
             ("conversation.execution.session-cleaner", "transcript.md"),
             ("conversation.execution.shouzhuo-sfx", "actions.md"),
-            ("conversation.execution.shouzhuo-sfx", "motion-extraction.md"),
+            (
+                "conversation.execution.shouzhuo-sfx",
+                "motion-extraction.md",
+            ),
             ("conversation.execution.docx", "word.md"),
             ("conversation.execution.pdf", "processing.md"),
             ("conversation.execution.pptx", "slides.md"),
@@ -1985,25 +2048,70 @@ mod tests {
             assert!(skill_files(&folder).contains(&path));
             assert!(!read_skill_file(&folder, &path).unwrap().trim().is_empty());
         }
-        for id in ["conversation.execution.automation", "conversation.execution.docx", "conversation.execution.pdf", "conversation.execution.pptx", "conversation.execution.xlsx", "conversation.execution.session-cleaner", "conversation.general.prompt-clarifier", "conversation.operations.competitor-research", "conversation.operations.directional-browsing", "conversation.operations.ongoing-operations", "conversation.platforms.xhs", "conversation.learning.reflection", "conversation.execution.publishing", "conversation.execution.video-production"] {
-            let k = ks.iter().find(|k| k.id == id).unwrap_or_else(|| panic!("missing {id}"));
+        for id in [
+            "conversation.execution.automation",
+            "conversation.execution.docx",
+            "conversation.execution.pdf",
+            "conversation.execution.pptx",
+            "conversation.execution.xlsx",
+            "conversation.execution.session-cleaner",
+            "conversation.general.prompt-clarifier",
+            "conversation.operations.competitor-research",
+            "conversation.operations.directional-browsing",
+            "conversation.operations.ongoing-operations",
+            "conversation.platforms.xhs",
+            "conversation.learning.reflection",
+            "conversation.execution.publishing",
+            "conversation.execution.video-production",
+        ] {
+            let k = ks
+                .iter()
+                .find(|k| k.id == id)
+                .unwrap_or_else(|| panic!("missing {id}"));
             assert!(!k.instructions.is_empty() && !k.description.is_empty());
         }
         for platform in ["xhs", "douyin", "weibo", "kuaishou", "bilibili"] {
-            let skill = ks.iter().find(|k| k.id == format!("conversation.platforms.{platform}")).unwrap();
-            for topic in ["content-format", "distribution", "metrics", "platform-rules", "publishing"] {
+            let skill = ks
+                .iter()
+                .find(|k| k.id == format!("conversation.platforms.{platform}"))
+                .unwrap();
+            for topic in [
+                "content-format",
+                "distribution",
+                "metrics",
+                "platform-rules",
+                "publishing",
+            ] {
                 let path = format!("references/{topic}.md");
                 assert!(skill.instructions.contains(&format!("{topic}.md")));
-                assert!(!read_skill_file(&skill.dir().unwrap(), &path).unwrap().trim().is_empty());
+                assert!(
+                    !read_skill_file(&skill.dir().unwrap(), &path)
+                        .unwrap()
+                        .trim()
+                        .is_empty()
+                );
             }
         }
-        let research = ks.iter().find(|k| k.id == "conversation.operations.competitor-research").unwrap();
-        assert!(read_skill_file(&research.dir().unwrap(), "references/comparison.md").unwrap().contains("反例"));
-        let web = ks.iter().find(|k| k.id == "conversation.general.web-search").unwrap();
+        let research = ks
+            .iter()
+            .find(|k| k.id == "conversation.operations.competitor-research")
+            .unwrap();
+        assert!(
+            read_skill_file(&research.dir().unwrap(), "references/comparison.md")
+                .unwrap()
+                .contains("反例")
+        );
+        let web = ks
+            .iter()
+            .find(|k| k.id == "conversation.general.web-search")
+            .unwrap();
         assert_eq!(web.name, "网页搜索");
         assert_eq!(web.tools, ["web_search", "fetch_page"]);
         assert!(web.instructions.contains("web_search") && !web.instructions.starts_with("---"));
-        let phone = ks.iter().find(|k| k.id == "conversation.execution.phone-execution").expect("bundled phone policy");
+        let phone = ks
+            .iter()
+            .find(|k| k.id == "conversation.execution.phone-execution")
+            .expect("bundled phone policy");
         assert_eq!(phone.source, "builtin");
         assert!(!phone.instructions.is_empty());
         let dynamic = ks

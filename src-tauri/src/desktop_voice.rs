@@ -38,7 +38,9 @@ pub(crate) async fn prepare_phone(
     id: &str,
 ) -> anyhow::Result<()> {
     let engine = &state.engine;
-    if crate::phone_engine_settings::explicitly_disabled(&engine.settings()) { return Ok(()); }
+    if crate::phone_engine_settings::explicitly_disabled(&engine.settings()) {
+        return Ok(());
+    }
     if engine.orch.is_reserved(id) || engine.orch.takeover(id).is_held() {
         return Ok(());
     }

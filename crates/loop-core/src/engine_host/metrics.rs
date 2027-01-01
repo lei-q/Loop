@@ -115,7 +115,9 @@ impl Metrics {
             }
             "ModelCalled" => {
                 self.model_calls += 1;
-                self.retries = self.retries.saturating_add(p["attempts"].as_u64().unwrap_or(1).saturating_sub(1));
+                self.retries = self
+                    .retries
+                    .saturating_add(p["attempts"].as_u64().unwrap_or(1).saturating_sub(1));
                 self.missing_cost |= p["incomplete_usage"] == true;
                 if let Some(cost) = p["cost"].as_f64().filter(|v| v.is_finite() && *v >= 0.) {
                     self.cost_usd += cost;
@@ -301,9 +303,9 @@ mod tests {
     fn retries_are_separate_from_decisions_and_missing_usage_is_reported() {
         let mut metrics = Metrics::default();
         metrics.add(&json!({"type":"ModelCalled","payload":{"role":"advisor","cost":0.01,"attempts":3,"incomplete_usage":true}}), &Value::Null);
-        assert_eq!(metrics.report()["decisions"],1);
-        assert_eq!(metrics.report()["retries"],2);
-        assert_eq!(metrics.report()["missingCost"],true);
+        assert_eq!(metrics.report()["decisions"], 1);
+        assert_eq!(metrics.report()["retries"], 2);
+        assert_eq!(metrics.report()["missingCost"], true);
     }
 
     #[test]

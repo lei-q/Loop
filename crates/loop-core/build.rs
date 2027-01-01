@@ -6,7 +6,12 @@ mod macos_runtime;
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=native/vision.mm");
-        cc::Build::new().cpp(true).std("c++17").file("native/vision.mm").flag("-fobjc-arc").compile("loop_vision");
+        cc::Build::new()
+            .cpp(true)
+            .std("c++17")
+            .file("native/vision.mm")
+            .flag("-fobjc-arc")
+            .compile("loop_vision");
         println!("cargo:rerun-if-changed=../../scripts/macos_runtime.rs");
         macos_runtime::link();
         for framework in ["Vision", "CoreGraphics", "Foundation"] {

@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 fn active_task_id(conn: &rusqlite::Connection, thread_id: &str, args: &Value) -> Option<String> {
-    let requested_task = std::env::var("LOOP_PHONE_TASK_ID").ok().filter(|id| !id.is_empty());
+    let requested_task = std::env::var("LOOP_PHONE_TASK_ID")
+        .ok()
+        .filter(|id| !id.is_empty());
     if let Some(task) = requested_task {
         return conn.query_row(
             "SELECT id FROM errand WHERE id=? AND thread_id=? AND status IN ('running','asking','need_you','paused')",
@@ -23,17 +25,26 @@ fn active_task_id(conn: &rusqlite::Connection, thread_id: &str, args: &Value) ->
 }
 
 fn persist_android_receipt(tool: &str, args: &Value, result: &Value) {
-    let Some(operation) = tool.strip_prefix("loop_android_") else { return; };
-    if !matches!(operation, "devices" | "observe" | "locate" | "wait" | "diagnose" | "scroll" | "navigate") {
+    let Some(operation) = tool.strip_prefix("loop_android_") else {
+        return;
+    };
+    if !matches!(
+        operation,
+        "devices" | "observe" | "locate" | "wait" | "diagnose" | "scroll" | "navigate"
+    ) {
         return;
     }
     let (Some(path), Ok(thread_id)) = (
         std::env::var_os("LOOP_DB").map(std::path::PathBuf::from),
         std::env::var("LOOP_PHONE_RECEIPT_THREAD"),
-    ) else { return; };
+    ) else {
+        return;
+    };
     let id = loop_core::runlog::new_id("alma-phone");
     let evidence = result.to_string();
-    let Ok(conn) = rusqlite::Connection::open(path) else { return; };
+    let Ok(conn) = rusqlite::Connection::open(path) else {
+        return;
+    };
     let task_id = active_task_id(&conn, &thread_id, args);
     let _ = record_task_evidence(&conn, task_id.as_deref(), operation, result);
     let _ = conn.execute(
@@ -45,11 +56,20 @@ fn persist_android_receipt(tool: &str, args: &Value, result: &Value) {
 fn action_outcome_unknown(result: &Value) -> bool {
     result["outcome_unknown"] == true
         || result["outcomeUnknown"] == true
-        || result["error_code"].as_str().is_some_and(|code| code.ends_with("_unknown") || code == "device_offline")
+        || result["error_code"]
+            .as_str()
+            .is_some_and(|code| code.ends_with("_unknown") || code == "device_offline")
 }
 
-fn record_task_evidence(conn: &rusqlite::Connection, task_id: Option<&str>, operation: &str, result: &Value) -> rusqlite::Result<()> {
-    let Some(task_id) = task_id else { return Ok(()); };
+fn record_task_evidence(
+    conn: &rusqlite::Connection,
+    task_id: Option<&str>,
+    operation: &str,
+    result: &Value,
+) -> rusqlite::Result<()> {
+    let Some(task_id) = task_id else {
+        return Ok(());
+    };
     let (steps_raw, history_raw): (String, String) = conn.query_row(
         "SELECT steps,history FROM errand WHERE id=? AND status IN ('running','asking','need_you','paused')",
         [task_id],
@@ -196,8 +216,15 @@ async fn reply(r: Value) -> Option<Value> {
                         .unwrap_or_else(|| json!({})),
                 )?;
                 let value = request(args).await?;
-                let call_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                persist_android_receipt(params["name"].as_str().unwrap_or_default(), &call_args, &value);
+                let call_args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                persist_android_receipt(
+                    params["name"].as_str().unwrap_or_default(),
+                    &call_args,
+                    &value,
+                );
                 Ok(value)
             }
             .await;
@@ -265,11 +292,32 @@ mod tests {
         let thread = loop_core::chat::new_thread(&store, "并发手机任务", &[])?;
         let first = loop_core::phone_task::create(&store, &thread, "m1", "usb", "读取一", None)?;
         let second = loop_core::phone_task::create(&store, &thread, "m2", "usb", "读取二", None)?;
-        unsafe { std::env::set_var("LOOP_PHONE_TASK_ID", &second); }
-        assert_eq!(active_task_id(&store.conn(), &thread, &json!({"phoneId":"usb","package":""})).as_deref(), Some(second.as_str()));
-        unsafe { std::env::set_var("LOOP_PHONE_TASK_ID", "forged"); }
-        assert_eq!(active_task_id(&store.conn(), &thread, &json!({"phoneId":"usb","package":""})), None);
-        unsafe { std::env::remove_var("LOOP_PHONE_TASK_ID"); }
+        unsafe {
+            std::env::set_var("LOOP_PHONE_TASK_ID", &second);
+        }
+        assert_eq!(
+            active_task_id(
+                &store.conn(),
+                &thread,
+                &json!({"phoneId":"usb","package":""})
+            )
+            .as_deref(),
+            Some(second.as_str())
+        );
+        unsafe {
+            std::env::set_var("LOOP_PHONE_TASK_ID", "forged");
+        }
+        assert_eq!(
+            active_task_id(
+                &store.conn(),
+                &thread,
+                &json!({"phoneId":"usb","package":""})
+            ),
+            None
+        );
+        unsafe {
+            std::env::remove_var("LOOP_PHONE_TASK_ID");
+        }
         assert_ne!(first, second);
         Ok(())
     }
@@ -279,7 +327,12 @@ mod tests {
         let store = loop_core::Store::memory()?;
         let thread = loop_core::chat::new_thread(&store, "动作回执", &[])?;
         let task = loop_core::phone_task::create(&store, &thread, "m", "usb", "滚动页面", None)?;
-        record_task_evidence(&store.conn(), Some(&task), "scroll", &json!({"package":"com.example","ok":true}))?;
+        record_task_evidence(
+            &store.conn(),
+            Some(&task),
+            "scroll",
+            &json!({"package":"com.example","ok":true}),
+        )?;
         let current = loop_core::phone_task::get(&store, &task)?;
         assert_eq!(current.status, "running");
         assert!(current.steps[0].contains("结果待核验"));
@@ -292,7 +345,12 @@ mod tests {
         let store = loop_core::Store::memory()?;
         let thread = loop_core::chat::new_thread(&store, "未知回执", &[])?;
         let task = loop_core::phone_task::create(&store, &thread, "m", "usb", "导航", None)?;
-        record_task_evidence(&store.conn(), Some(&task), "navigate", &json!({"outcome_unknown":true,"error_code":"device_offline"}))?;
+        record_task_evidence(
+            &store.conn(),
+            Some(&task),
+            "navigate",
+            &json!({"outcome_unknown":true,"error_code":"device_offline"}),
+        )?;
         let current = loop_core::phone_task::get(&store, &task)?;
         assert!(current.steps[0].contains("结果未知"));
         assert_eq!(current.history[0]["action"]["outcomeUnknown"], true);
@@ -303,7 +361,9 @@ mod tests {
     #[test]
     fn restricted_action_unknown_outcomes_are_not_success_evidence() {
         assert!(action_outcome_unknown(&json!({"outcome_unknown":true})));
-        assert!(action_outcome_unknown(&json!({"error_code":"device_offline"})));
+        assert!(action_outcome_unknown(
+            &json!({"error_code":"device_offline"})
+        ));
         assert!(!action_outcome_unknown(&json!({"ok":true})));
     }
     #[tokio::test]
@@ -325,10 +385,16 @@ mod tests {
                 .unwrap();
         assert_eq!(denied["result"]["isError"], true);
         let list = tools();
-        let scroll = list.iter().find(|tool| tool["name"] == "loop_android_scroll").unwrap();
+        let scroll = list
+            .iter()
+            .find(|tool| tool["name"] == "loop_android_scroll")
+            .unwrap();
         assert_eq!(scroll["annotations"]["readOnlyHint"], false);
         assert_eq!(scroll["annotations"]["destructiveHint"], true);
-        let navigate = list.iter().find(|tool| tool["name"] == "loop_android_navigate").unwrap();
+        let navigate = list
+            .iter()
+            .find(|tool| tool["name"] == "loop_android_navigate")
+            .unwrap();
         assert_eq!(navigate["annotations"]["destructiveHint"], true);
     }
 }

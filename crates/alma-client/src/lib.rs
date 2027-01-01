@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-pub use turn::{Reply, Turn};
+pub use turn::{Reply, Steering, Turn};
 
 /// Alma's sentinel for "discover the tools for this turn yourself".
 pub const AUTO_TOOLS: &str = "__auto__";
@@ -80,7 +80,12 @@ impl Client {
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(30))
             .build()?;
-        Ok(Self { http, port, mcp_config: mcp_config.map(Arc::new), mcp_config_lock: Arc::new(Mutex::new(())) })
+        Ok(Self {
+            http,
+            port,
+            mcp_config: mcp_config.map(Arc::new),
+            mcp_config_lock: Arc::new(Mutex::new(())),
+        })
     }
 
     async fn request(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
@@ -112,13 +117,27 @@ impl Client {
         let health = self.health().await?;
         let settings = self.request(Method::GET, "settings", None).await?;
         let memory = settings["memory"]["enabled"].as_bool().unwrap_or(false)
-            && settings["memory"]["autoRetrieve"].as_bool().unwrap_or(false);
+            && settings["memory"]["autoRetrieve"]
+                .as_bool()
+                .unwrap_or(false);
         let workspaces = self.request(Method::GET, "workspaces", None).await.is_ok();
-        let mcp = self.request(Method::GET, "mcp-client/tools", None).await.is_ok();
-        let handoff = self.pending_approvals().await.is_ok() && self.pending_questions().await.is_ok();
+        let mcp = self
+            .request(Method::GET, "mcp-client/tools", None)
+            .await
+            .is_ok();
+        let handoff =
+            self.pending_approvals().await.is_ok() && self.pending_questions().await.is_ok();
         let skills = self.skills().await.is_ok();
         let hooks = self.hooks().await.is_ok();
-        Ok(Capabilities { version: health["version"].as_str().unwrap_or_default().to_owned(), memory, workspaces, mcp, handoff, skills, hooks })
+        Ok(Capabilities {
+            version: health["version"].as_str().unwrap_or_default().to_owned(),
+            memory,
+            workspaces,
+            mcp,
+            handoff,
+            skills,
+            hooks,
+        })
     }
 
     async fn configure(&self) -> Result<()> {
@@ -132,44 +151,91 @@ impl Client {
         Ok(())
     }
 
-    pub async fn configure_mcp_server(&self, name: &str, command: &str, args: &[String]) -> Result<String> {
-        self.configure_mcp_server_with_env(name, command, args, &[]).await
+    pub async fn configure_mcp_server(
+        &self,
+        name: &str,
+        command: &str,
+        args: &[String],
+    ) -> Result<String> {
+        self.configure_mcp_server_with_env(name, command, args, &[])
+            .await
     }
 
-    pub async fn configure_mcp_server_with_env(&self, name: &str, command: &str, args: &[String], env: &[(String, String)]) -> Result<String> {
-        let env = env.iter().map(|(key, value)| (key.clone(), Value::String(value.clone()))).collect::<serde_json::Map<_, _>>();
+    pub async fn configure_mcp_server_with_env(
+        &self,
+        name: &str,
+        command: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<String> {
+        let env = env
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect::<serde_json::Map<_, _>>();
         let config = json!({"command":command,"args":args,"env":env});
         if let Some(path) = &self.mcp_config {
-            let _guard = self.mcp_config_lock.lock().map_err(|_| anyhow::anyhow!("MCP 配置锁已损坏"))?;
+            let _guard = self
+                .mcp_config_lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP 配置锁已损坏"))?;
             let mut document = read_mcp_config(path)?;
             document["mcpServers"][name] = config;
             write_mcp_config(path, &document)?;
             drop(_guard);
             // A config write alone does not update Alma's in-memory manager. Reconnect only this
             // server; unlike the REST create/update endpoints this does not restart every server.
-            let response = self.request(Method::POST, &format!("mcp-client/reconnect/{}", urlencoding::encode(name)), Some(&json!({}))).await?;
-            ensure!(response["success"] != false, "Alma MCP 服务器 {name} 重连失败: {}", response["error"].as_str().unwrap_or("未知错误"));
+            let response = self
+                .request(
+                    Method::POST,
+                    &format!("mcp-client/reconnect/{}", urlencoding::encode(name)),
+                    Some(&json!({})),
+                )
+                .await?;
+            ensure!(
+                response["success"] != false,
+                "Alma MCP 服务器 {name} 重连失败: {}",
+                response["error"].as_str().unwrap_or("未知错误")
+            );
             return Ok(name.to_owned());
         }
         let body = json!({"name":name,"config":config});
         let existing = self.request(Method::GET, "mcp-servers", None).await?;
-        let id = existing.as_array().and_then(|items| items.iter().find(|item| item["name"] == name)).and_then(|item| item["id"].as_str());
-        if let Some(id) = id { self.request(Method::PUT, &format!("mcp-servers/{id}"), Some(&body)).await?; self.refresh_mcp().await?; return Ok(id.to_owned()); }
-        let created = self.request(Method::POST, "mcp-servers", Some(&body)).await?;
+        let id = existing
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["name"] == name))
+            .and_then(|item| item["id"].as_str());
+        if let Some(id) = id {
+            self.request(Method::PUT, &format!("mcp-servers/{id}"), Some(&body))
+                .await?;
+            self.refresh_mcp().await?;
+            return Ok(id.to_owned());
+        }
+        let created = self
+            .request(Method::POST, "mcp-servers", Some(&body))
+            .await?;
         self.refresh_mcp().await?;
         Ok(created["id"].as_str().unwrap_or(name).to_owned())
     }
 
-    pub async fn refresh_mcp(&self) -> Result<Value> { self.request(Method::POST, "mcp-client/refresh", Some(&json!({}))).await }
-    pub async fn mcp_status(&self) -> Result<Value> { self.request(Method::GET, "mcp-client/status", None).await }
-    pub async fn mcp_tools(&self) -> Result<Value> { self.request(Method::GET, "mcp-client/tools", None).await }
+    pub async fn refresh_mcp(&self) -> Result<Value> {
+        self.request(Method::POST, "mcp-client/refresh", Some(&json!({})))
+            .await
+    }
+    pub async fn mcp_status(&self) -> Result<Value> {
+        self.request(Method::GET, "mcp-client/status", None).await
+    }
+    pub async fn mcp_tools(&self) -> Result<Value> {
+        self.request(Method::GET, "mcp-client/tools", None).await
+    }
 
     pub async fn pending_approvals(&self) -> Result<Value> {
-        self.request(Method::GET, "handoff/tool-approvals", None).await
+        self.request(Method::GET, "handoff/tool-approvals", None)
+            .await
     }
 
     pub async fn pending_questions(&self) -> Result<Value> {
-        self.request(Method::GET, "handoff/user-questions", None).await
+        self.request(Method::GET, "handoff/user-questions", None)
+            .await
     }
 
     pub async fn skills(&self) -> Result<Value> {
@@ -177,7 +243,8 @@ impl Client {
     }
 
     pub async fn refresh_skills(&self) -> Result<Value> {
-        self.request(Method::POST, "skills/refresh", Some(&json!({}))).await
+        self.request(Method::POST, "skills/refresh", Some(&json!({})))
+            .await
     }
 
     pub async fn skills_path(&self) -> Result<Value> {
@@ -185,14 +252,33 @@ impl Client {
     }
 
     pub async fn skill(&self, id: &str) -> Result<Value> {
-        self.request(Method::GET, &format!("skills/{}", urlencoding::encode(id)), None).await
+        self.request(
+            Method::GET,
+            &format!("skills/{}", urlencoding::encode(id)),
+            None,
+        )
+        .await
     }
 
-    pub async fn update_skill(&self, id: &str, enabled: Option<bool>, sort_order: Option<i64>) -> Result<Value> {
+    pub async fn update_skill(
+        &self,
+        id: &str,
+        enabled: Option<bool>,
+        sort_order: Option<i64>,
+    ) -> Result<Value> {
         let mut body = json!({});
-        if let Some(value) = enabled { body["enabled"] = json!(value); }
-        if let Some(value) = sort_order { body["sortOrder"] = json!(value); }
-        self.request(Method::PUT, &format!("skills/{}", urlencoding::encode(id)), Some(&body)).await
+        if let Some(value) = enabled {
+            body["enabled"] = json!(value);
+        }
+        if let Some(value) = sort_order {
+            body["sortOrder"] = json!(value);
+        }
+        self.request(
+            Method::PUT,
+            &format!("skills/{}", urlencoding::encode(id)),
+            Some(&body),
+        )
+        .await
     }
 
     pub async fn hooks(&self) -> Result<Value> {
@@ -204,11 +290,13 @@ impl Client {
     }
 
     pub async fn reload_hooks(&self) -> Result<Value> {
-        self.request(Method::POST, "hooks/reload", Some(&json!({}))).await
+        self.request(Method::POST, "hooks/reload", Some(&json!({})))
+            .await
     }
 
     pub async fn update_hooks(&self, config: &Value) -> Result<Value> {
-        self.request(Method::PUT, "hooks", Some(&json!({"config": config}))).await
+        self.request(Method::PUT, "hooks", Some(&json!({"config": config})))
+            .await
     }
 
     pub async fn mcp_servers(&self) -> Result<Value> {
@@ -220,52 +308,99 @@ impl Client {
     }
 
     pub async fn update_mcp_server(&self, id: &str, body: &Value) -> Result<Value> {
-        self.request(Method::PUT, &format!("mcp-servers/{id}"), Some(body)).await
+        self.request(Method::PUT, &format!("mcp-servers/{id}"), Some(body))
+            .await
     }
 
     pub async fn install_plugin(&self, source_path: &str, source: &str) -> Result<Value> {
-        self.request(Method::POST, "plugins", Some(&json!({"sourcePath": source_path, "source": source}))).await
+        self.request(
+            Method::POST,
+            "plugins",
+            Some(&json!({"sourcePath": source_path, "source": source})),
+        )
+        .await
     }
 
-    pub async fn respond_approval(&self, request_id: &str, action: &str, reason: Option<&str>) -> Result<Value> {
+    pub async fn respond_approval(
+        &self,
+        request_id: &str,
+        action: &str,
+        reason: Option<&str>,
+    ) -> Result<Value> {
         let mut response = json!({"action": action});
         if let Some(reason) = reason.filter(|value| !value.trim().is_empty()) {
             response["reason"] = json!(reason);
         }
-        self.request(Method::POST, "handoff/tool-approvals", Some(&json!({
-            "requestId": request_id,
-            "response": response
-        }))).await
+        self.request(
+            Method::POST,
+            "handoff/tool-approvals",
+            Some(&json!({
+                "requestId": request_id,
+                "response": response
+            })),
+        )
+        .await
     }
 
-    pub async fn respond_question(&self, request_id: &str, action: &str, answers: Option<&[Value]>) -> Result<Value> {
-        self.request(Method::POST, "handoff/user-questions", Some(&json!({
-            "requestId": request_id,
-            "response": {"action": action, "answers": answers}
-        }))).await
+    pub async fn respond_question(
+        &self,
+        request_id: &str,
+        action: &str,
+        answers: Option<&[Value]>,
+    ) -> Result<Value> {
+        self.request(
+            Method::POST,
+            "handoff/user-questions",
+            Some(&json!({
+                "requestId": request_id,
+                "response": {"action": action, "answers": answers}
+            })),
+        )
+        .await
     }
 
     pub async fn create_session_workspace(&self, name: &str) -> Result<String> {
-        let workspace = self.request(
-            Method::POST,
-            "workspaces/session",
-            Some(&json!({"name": name})),
-        ).await?;
-        workspace["id"].as_str().context("Alma 未返回 workspace ID").map(str::to_owned)
+        let workspace = self
+            .request(
+                Method::POST,
+                "workspaces/session",
+                Some(&json!({"name": name})),
+            )
+            .await?;
+        workspace["id"]
+            .as_str()
+            .context("Alma 未返回 workspace ID")
+            .map(str::to_owned)
     }
 
     pub async fn mcp_tool_keys(&self, server: &str) -> Result<Vec<String>> {
         let tools = self.mcp_tools().await?;
-        Ok(tools.get("tools").and_then(Value::as_array).into_iter().flatten()
+        Ok(tools
+            .get("tools")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
             .filter(|tool| tool["serverName"] == server)
-            .filter_map(|tool| tool["id"].as_str().map(str::to_owned)).collect())
+            .filter_map(|tool| tool["id"].as_str().map(str::to_owned))
+            .collect())
     }
 
     pub async fn wait_mcp_tool(&self, name: &str) -> Result<()> {
         for _ in 0..40 {
             let tools = self.request(Method::GET, "mcp-client/tools", None).await?;
-            let found = tools.get("tools").and_then(Value::as_array).is_some_and(|list| list.iter().any(|tool| tool["id"] == name || tool["name"] == name || tool["name"].as_str().is_some_and(|x| x.ends_with(name))));
-            if found { return Ok(()); }
+            let found = tools
+                .get("tools")
+                .and_then(Value::as_array)
+                .is_some_and(|list| {
+                    list.iter().any(|tool| {
+                        tool["id"] == name
+                            || tool["name"] == name
+                            || tool["name"].as_str().is_some_and(|x| x.ends_with(name))
+                    })
+                });
+            if found {
+                return Ok(());
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         anyhow::bail!("Alma MCP tool 未就绪: {name}")
@@ -289,9 +424,16 @@ impl Client {
         Ok(())
     }
 
-    pub async fn create_thread(&self, title: &str, model: &str, workspace_id: Option<&str>) -> Result<String> {
+    pub async fn create_thread(
+        &self,
+        title: &str,
+        model: &str,
+        workspace_id: Option<&str>,
+    ) -> Result<String> {
         let mut body = json!({"title": title, "model": model, "noProject":workspace_id.is_none(), "enableArtifacts":false});
-        if let Some(workspace_id) = workspace_id { body["workspaceId"] = json!(workspace_id); }
+        if let Some(workspace_id) = workspace_id {
+            body["workspaceId"] = json!(workspace_id);
+        }
         let thread = self.request(Method::POST, "threads", Some(&body)).await?;
         let id = thread["id"].as_str().context("Alma 未返回话题 ID")?;
         self.enable_discovery(id).await?;
@@ -318,23 +460,39 @@ impl Client {
     /// fallback it then uses carries no MCP tools. The settings endpoint
     /// merges partial objects.
     pub async fn set_tool_model(&self, model: Option<&str>) -> Result<()> {
-        self.request(Method::PUT, "settings", Some(&json!({
-            "toolModel": {"model": model},
-            "chat": {"autoSelectWaitSeconds": DISCOVERY_WAIT_SECONDS},
-        }))).await?;
+        self.request(
+            Method::PUT,
+            "settings",
+            Some(&json!({
+                "toolModel": {"model": model},
+                "chat": {"autoSelectWaitSeconds": DISCOVERY_WAIT_SECONDS},
+            })),
+        )
+        .await?;
         Ok(())
     }
 
     pub async fn import_thread(&self, thread: &Value) -> Result<Value> {
-        ensure!(thread["id"].as_str().is_some_and(|id| !id.is_empty()), "Alma 导入线程缺少 ID");
-        ensure!(thread["messages"].as_array().is_some(), "Alma 导入线程缺少 messages");
-        let response = self.request(
-            Method::POST,
-            "data/import",
-            Some(&json!({"data":{"threads":[thread]}})),
-        ).await?;
+        ensure!(
+            thread["id"].as_str().is_some_and(|id| !id.is_empty()),
+            "Alma 导入线程缺少 ID"
+        );
+        ensure!(
+            thread["messages"].as_array().is_some(),
+            "Alma 导入线程缺少 messages"
+        );
+        let response = self
+            .request(
+                Method::POST,
+                "data/import",
+                Some(&json!({"data":{"threads":[thread]}})),
+            )
+            .await?;
         let result = response.get("results").cloned().unwrap_or_default();
-        ensure!(result["threads"]["imported"].is_number() && result["threads"]["skipped"].is_number(), "Alma 导入线程回执格式无效: {response}");
+        ensure!(
+            result["threads"]["imported"].is_number() && result["threads"]["skipped"].is_number(),
+            "Alma 导入线程回执格式无效: {response}"
+        );
         Ok(result)
     }
 
@@ -346,47 +504,96 @@ impl Client {
         self.request(Method::GET, "memories", None).await
     }
 
-    pub async fn create_memory(&self, content: &str, thread_id: Option<&str>, message_id: Option<&str>, metadata: Option<&Value>) -> Result<Value> {
+    pub async fn create_memory(
+        &self,
+        content: &str,
+        thread_id: Option<&str>,
+        message_id: Option<&str>,
+        metadata: Option<&Value>,
+    ) -> Result<Value> {
         ensure!(!content.trim().is_empty(), "Alma memory content 不能为空");
         let mut body = json!({"content":content.trim()});
-        if let Some(thread_id) = thread_id { body["threadId"] = json!(thread_id); }
-        if let Some(message_id) = message_id { body["messageId"] = json!(message_id); }
-        if let Some(metadata) = metadata { body["metadata"] = metadata.clone(); }
+        if let Some(thread_id) = thread_id {
+            body["threadId"] = json!(thread_id);
+        }
+        if let Some(message_id) = message_id {
+            body["messageId"] = json!(message_id);
+        }
+        if let Some(metadata) = metadata {
+            body["metadata"] = metadata.clone();
+        }
         self.request(Method::POST, "memories", Some(&body)).await
     }
 
     pub async fn memory(&self, id: &str) -> Result<Value> {
         ensure!(!id.trim().is_empty(), "Alma memory ID 不能为空");
-        self.request(Method::GET, &format!("memories/{}", urlencoding::encode(id)), None).await
+        self.request(
+            Method::GET,
+            &format!("memories/{}", urlencoding::encode(id)),
+            None,
+        )
+        .await
     }
 
-    pub async fn upload_attachment_file(&self, filename: &str, mime_type: &str, bytes: &[u8]) -> Result<Value> {
+    pub async fn upload_attachment_file(
+        &self,
+        filename: &str,
+        mime_type: &str,
+        bytes: &[u8],
+    ) -> Result<Value> {
         ensure!(!filename.trim().is_empty(), "附件文件名不能为空");
         ensure!(!bytes.is_empty(), "附件内容不能为空");
-        let response = self.http.post(format!("http://127.0.0.1:{}/api/attachments/file", self.port))
+        let response = self
+            .http
+            .post(format!(
+                "http://127.0.0.1:{}/api/attachments/file",
+                self.port
+            ))
             .header("content-type", mime_type)
             .header("x-alma-filename", urlencoding::encode(filename).to_string())
-            .body(bytes.to_vec()).send().await.context("上传 Alma 附件失败")?;
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .context("上传 Alma 附件失败")?;
         let status = response.status();
         let data = response.bytes().await?;
-        ensure!(status.is_success(), "Alma 附件上传失败 ({status}): {}", String::from_utf8_lossy(&data));
+        ensure!(
+            status.is_success(),
+            "Alma 附件上传失败 ({status}): {}",
+            String::from_utf8_lossy(&data)
+        );
         serde_json::from_slice(&data).context("Alma 附件上传回执格式无效")
     }
 
     pub async fn task_status(&self, task_id: &str) -> Result<Value> {
         ensure!(!task_id.trim().is_empty(), "Alma Task ID 不能为空");
-        self.request(Method::GET, &format!("agents/tasks/{}", urlencoding::encode(task_id)), None).await
+        self.request(
+            Method::GET,
+            &format!("agents/tasks/{}", urlencoding::encode(task_id)),
+            None,
+        )
+        .await
     }
 
     pub async fn resume_task(&self, task_id: &str, prompt: Option<&str>) -> Result<Value> {
         ensure!(!task_id.trim().is_empty(), "Alma Task ID 不能为空");
         let body = prompt.map(|text| json!({"prompt":text}));
-        self.request(Method::POST, &format!("agents/tasks/{}/resume", urlencoding::encode(task_id)), body.as_ref()).await
+        self.request(
+            Method::POST,
+            &format!("agents/tasks/{}/resume", urlencoding::encode(task_id)),
+            body.as_ref(),
+        )
+        .await
     }
 
     pub async fn stop_task(&self, task_id: &str) -> Result<Value> {
         ensure!(!task_id.trim().is_empty(), "Alma Task ID 不能为空");
-        self.request(Method::POST, &format!("subagents/{}/stop", urlencoding::encode(task_id)), Some(&json!({}))).await
+        self.request(
+            Method::POST,
+            &format!("subagents/{}/stop", urlencoding::encode(task_id)),
+            Some(&json!({})),
+        )
+        .await
     }
 
     pub async fn run_status(&self, id: &str) -> Result<Value> {
@@ -408,12 +615,18 @@ impl Client {
         Ok(())
     }
 
-    pub async fn configure_thread(&self, id: &str, skill_ids: &[String], tools: &[String]) -> Result<()> {
+    pub async fn configure_thread(
+        &self,
+        id: &str,
+        skill_ids: &[String],
+        tools: &[String],
+    ) -> Result<()> {
         self.request(
             Method::PUT,
             &thread_path(id)?,
             Some(&json!({"skillIds":skill_ids,"tools":tools})),
-        ).await?;
+        )
+        .await?;
         Ok(())
     }
 

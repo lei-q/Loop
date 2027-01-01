@@ -13,7 +13,10 @@ fn e(err: anyhow::Error) -> String {
 }
 
 #[tauri::command]
-pub fn loop_memory_policy(state: State<'_, AppState>, change: Option<memory::LearningPolicy>) -> R<memory::LearningPolicy> {
+pub fn loop_memory_policy(
+    state: State<'_, AppState>,
+    change: Option<memory::LearningPolicy>,
+) -> R<memory::LearningPolicy> {
     memory::configure_learning(&state.engine.store, change).map_err(e)
 }
 
@@ -28,8 +31,15 @@ pub async fn loop_memories(
 }
 
 /// `loop_memories` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn memories_impl(state: &AppState, scopes: Vec<String>, statuses: Vec<String>) -> R<Vec<Mem>> {
-    state.engine.request(loop_core::ipc::Command::Memories { scopes, statuses }).await
+pub async fn memories_impl(
+    state: &AppState,
+    scopes: Vec<String>,
+    statuses: Vec<String>,
+) -> R<Vec<Mem>> {
+    state
+        .engine
+        .request(loop_core::ipc::Command::Memories { scopes, statuses })
+        .await
 }
 
 /// The user writes one down themself (active, theirs). `valid_until`: YYYY-MM-DD.
@@ -52,7 +62,15 @@ pub async fn memory_add_impl(
     text: String,
     valid_until: Option<String>,
 ) -> R<String> {
-    state.engine.request(loop_core::ipc::Command::Remember { scope, kind, text, valid_until }).await
+    state
+        .engine
+        .request(loop_core::ipc::Command::Remember {
+            scope,
+            kind,
+            text,
+            valid_until,
+        })
+        .await
 }
 
 #[tauri::command]
@@ -181,15 +199,24 @@ pub async fn loop_reference_save(
     doc: Reference,
     original: Option<String>,
 ) -> R<String> {
-    if original.as_ref().is_some_and(|data| data.len() > 28_000_000) {
+    if original
+        .as_ref()
+        .is_some_and(|data| data.len() > 28_000_000)
+    {
         return Err("文件不能超过 20 MB".into());
     }
-    state.engine.request(loop_core::ipc::Command::SaveReference { doc, original }).await
+    state
+        .engine
+        .request(loop_core::ipc::Command::SaveReference { doc, original })
+        .await
 }
 
 #[tauri::command]
 pub async fn loop_reference_remove(state: State<'_, AppState>, id: String, revision: i64) -> R<()> {
-    state.engine.request(loop_core::ipc::Command::RemoveReference { id, revision }).await
+    state
+        .engine
+        .request(loop_core::ipc::Command::RemoveReference { id, revision })
+        .await
 }
 
 #[tauri::command]

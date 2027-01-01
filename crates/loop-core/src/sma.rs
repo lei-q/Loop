@@ -87,7 +87,10 @@ pub fn load_catalog(path: &std::path::Path) -> anyhow::Result<()> {
     }
     // Re-enabling the same plugin can reuse the existing static handles.
     if let Err(next) = SPECS.set(specs) {
-        anyhow::ensure!(SPECS.get() == Some(&next), "脚本目录已载入，更新后请重启 Loop");
+        anyhow::ensure!(
+            SPECS.get() == Some(&next),
+            "脚本目录已载入，更新后请重启 Loop"
+        );
     }
     Ok(())
 }
@@ -260,10 +263,16 @@ pub fn goal(text: &str, app: Option<&str>) -> Option<Script> {
     }
     // Strip exclusions only for identifying nurturing modes. Never strip a veto on another task.
     let action = NEGATIVE.replace_all(&text, "");
-    if action != text && let Some(hit) = business::business_goal(&action, app)
-        && matches!(hit, Script::Keyword | Script::DouyinKeyword | Script::Like | Script::DouyinLike)
+    if action != text
+        && let Some(hit) = business::business_goal(&action, app)
+        && matches!(
+            hit,
+            Script::Keyword | Script::DouyinKeyword | Script::Like | Script::DouyinLike
+        )
         && !(matches!(hit, Script::Like | Script::DouyinLike)
-            && NEGATIVE.find_iter(&text).any(|m| m.as_str().contains(['赞', '互'])))
+            && NEGATIVE
+                .find_iter(&text)
+                .any(|m| m.as_str().contains(['赞', '互'])))
     {
         return Some(hit);
     }
@@ -341,7 +350,11 @@ pub fn warmup(params: &Value) -> Option<(Script, Value)> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
-    if keywords.len() > 3 || keywords.iter().any(|word| word.chars().count() > 100 || word.contains(['\n', '\r'])) {
+    if keywords.len() > 3
+        || keywords
+            .iter()
+            .any(|word| word.chars().count() > 100 || word.contains(['\n', '\r']))
+    {
         return None;
     }
     let keywords = keywords.join("\n");
@@ -497,10 +510,15 @@ mod tests {
         ] {
             assert_eq!(goal(text, None), None, "{text}");
         }
-        for text in ["抖音搜美食刷一分钟", "抖音按关键词养号，不点赞、不关注", "抖音养号，方向是潮玩，不互动"] {
+        for text in [
+            "抖音搜美食刷一分钟",
+            "抖音按关键词养号，不点赞、不关注",
+            "抖音养号，方向是潮玩，不互动",
+        ] {
             assert_eq!(goal(text, None), Some(Script::DouyinKeyword), "{text}");
         }
-        for text in ["抖音刷视频并点赞", "抖音关键词养号，点赞，不关注、不评论"] {
+        for text in ["抖音刷视频并点赞", "抖音关键词养号，点赞，不关注、不评论"]
+        {
             assert_eq!(goal(text, None), Some(Script::DouyinLike), "{text}");
         }
         assert_eq!(goal("抖音养号，搜美食并点赞", Some("com.xingin.xhs")), None);
@@ -546,7 +564,10 @@ mod tests {
     }
     #[test]
     fn scheduled_scope_preserves_topics_and_permissions() {
-        assert_eq!(goal("每天小红书养号，方向是 AI 工具，不点赞、不关注", None), Some(Script::Keyword));
+        assert_eq!(
+            goal("每天小红书养号，方向是 AI 工具，不点赞、不关注", None),
+            Some(Script::Keyword)
+        );
         assert!(warmup(&json!({"topics":["1","2","3","4"]})).is_none());
         assert!(warmup(&json!({"topics":["1"],"run_seconds":1})).is_none());
         assert_eq!(

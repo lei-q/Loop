@@ -844,7 +844,9 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         // Compare only after resolving all open creator tabs. A conflicting tab
         // must produce "ambiguous", never a candidate for a change of ID.
         let review = site.id == "xhs" && bound.is_some_and(|x| x.standalone);
-        let expected = bound.filter(|_| !review).map_or("", |x| x.identity.as_str());
+        let expected = bound
+            .filter(|_| !review)
+            .map_or("", |x| x.identity.as_str());
         let mut data = inspect_login(browser, site, expected)
             .await
             .unwrap_or_else(|_| json!({"status":"closed"}));
@@ -864,11 +866,19 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
     let b = instance(state, &user, site.global, profile, &mut lock).await?;
     match action {
         Open { .. } => b.login(site.id, site.home).await?,
-        CorrectXhsIdentity { id, previous, identity } => {
+        CorrectXhsIdentity {
+            id,
+            previous,
+            identity,
+        } => {
             let bound = binding(&id)?;
             ensure!(
-                site.id == "xhs" && bound.standalone && bound.health == "mismatch"
-                    && bound.identity == previous && !identity.is_empty() && identity != previous,
+                site.id == "xhs"
+                    && bound.standalone
+                    && bound.health == "mismatch"
+                    && bound.identity == previous
+                    && !identity.is_empty()
+                    && identity != previous,
                 "账号状态已变化，请重新核对小红书号"
             );
             // The open tab may be stale. Require the same ID on a fresh home

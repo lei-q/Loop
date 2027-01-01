@@ -362,6 +362,8 @@ export const loop = {
   chatRuns: (threadId: string) => invoke<string[]>("loop_chat_runs", { threadId }),
   chatModes: (threadId: string, modes?: ChatModes) => invoke<ChatModes>("loop_chat_modes", { threadId, modes }),
   chatStop: (threadId: string) => invoke<void>("loop_chat_stop", { threadId }),
+  chatQueueAction: (threadId: string, key: string, action: "insert" | "remove") =>
+    invoke<void>("loop_chat_queue_action", { threadId, key, action }),
   chatInflight: (threadId: string) => invoke<ChatInflight | null>("loop_chat_inflight", { threadId }),
   setQuality: (phoneId: string, quality: string) => invoke("loop_set_quality", { phoneId, quality }),
   cloudStatus: () => invoke<{ configured: boolean; accessKey: string; path: string }>("loop_cloud_status"),
@@ -452,7 +454,7 @@ export const loop = {
   resolveGoal:(messageId:string,index:number,accept:boolean)=>invoke<void>("loop_resolve_goal",{messageId,index,accept}),
   chatUndo: (messageId: string, index: number) => invoke<string>("loop_chat_undo", { messageId, index }),
   chat: (threadId: string, text: string, opts: { speech?: import("./desktop/voice").SpeechTiming; modes?: ChatModes; projectId?: string; mentions?: Mention[]; skills?: string[]; files?: string[]; uploads?: ChatUpload[]; streamKey?: string; thinking?: ThinkLevel | null } = {}) =>
-    invoke<{ threadId: string; messageId: string; replyStatus?: "replied" | "failed" | "stopped" | "quiet"; text: string; action: ChatAction | null; widget?: string | null }>(opts.uploads?.length ? "loop_chat_upload" : "loop_chat", {
+    invoke<{ threadId: string; messageId: string; replyStatus?: "replied" | "failed" | "stopped" | "quiet" | "inserted" | "removed"; text: string; action: ChatAction | null; widget?: string | null }>(opts.uploads?.length ? "loop_chat_upload" : "loop_chat", {
       threadId, projectId: opts.projectId ?? null, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
       uploads: opts.uploads ?? [],
       ...(opts.speech ? { speech: opts.speech } : {}), modes: opts.modes, streamKey: opts.streamKey ?? null, thinking: opts.thinking ?? null,
@@ -820,7 +822,12 @@ export function onChatDelta(fn: (d: ChatDelta) => void): () => void {
   return () => { un.then((u) => u()).catch(() => {}); };
 }
 
-/** Another screen (the computer, or a phone) asked Loop something: its question is stored and the answer follows as `chat-delta`s. */
+export function onChatQueued(fn: (e: { key: string; threadId: string }) => void) {
+  const un = listen<{ key: string; threadId: string }>("loop://chat-queued", (ev) => fn(ev.payload));
+  un.catch(() => {});
+  return () => { un.then((u) => u()).catch(() => {}); };
+}
+
 export function onChatStart(fn: (e: { key: string; threadId: string }) => void): () => void {
   const un = listen<{ key: string; threadId: string }>("loop://chat-start", (ev) => fn(ev.payload));
   un.catch(() => {});

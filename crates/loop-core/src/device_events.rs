@@ -64,7 +64,11 @@ pub fn filtered_page(
 /// the conversation that launched a recent messaging task. Notification text
 /// stays out of the desktop transcript, while the user still gets a durable
 /// reminder to open the app and reply.
-pub fn next_inbound_reminder(store: &Store, phone: &str, app: &str) -> Result<Option<(i64, String)>> {
+pub fn next_inbound_reminder(
+    store: &Store,
+    phone: &str,
+    app: &str,
+) -> Result<Option<(i64, String)>> {
     let row = store
         .conn()
         .query_row(

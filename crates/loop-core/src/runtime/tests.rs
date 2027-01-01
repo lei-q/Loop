@@ -28,7 +28,10 @@ async fn run_skill<A: Agent>(
     let phone = FakePhone::new(screens);
     if skill.prompt.is_some() {
         let (platform, _) = skill.id.split_once('.').unwrap();
-        store.conn().execute("UPDATE account SET platform=?1 WHERE id='a1'", [platform]).unwrap();
+        store
+            .conn()
+            .execute("UPDATE account SET platform=?1 WHERE id='a1'", [platform])
+            .unwrap();
         phone.focus(&skill.app);
     }
     let gw = Gateway::new(
@@ -957,10 +960,16 @@ async fn confirm_mode_drafts_without_touching_the_phone_then_send_run_sends_once
 async fn chat_task_sends_replies_without_button_grants() {
     let skill = Skill::parse(REPLIES).unwrap();
     for (chat_task, expected) in [(true, 1), (false, 0)] {
-        let opts = RunOptions { chat_task, ..Default::default() };
+        let opts = RunOptions {
+            chat_task,
+            ..Default::default()
+        };
         let writer = Writer(Default::default());
         let (_, actions, _, _) = run_skill(&skill, &[comments_page()], &writer, opts).await;
-        let sends = actions.iter().filter(|a| matches!(a, Action::Tap { x: 980, y: 1850 })).count();
+        let sends = actions
+            .iter()
+            .filter(|a| matches!(a, Action::Tap { x: 980, y: 1850 }))
+            .count();
         assert_eq!(sends, expected);
     }
 }
@@ -1117,7 +1126,8 @@ steps:
 
 // Exercise safeguards for old checkpoints with test-only metadata, outside the skill registry.
 fn legacy_fixture(name: &str) -> Skill {
-    let mut meta = json!({"id":format!("xhs.{name}"),"app":"com.xingin.xhs","version":1,"steps":[]});
+    let mut meta =
+        json!({"id":format!("xhs.{name}"),"app":"com.xingin.xhs","version":1,"steps":[]});
     match name {
         "warmup" => {
             meta["params"] = json!([
@@ -1129,14 +1139,16 @@ fn legacy_fixture(name: &str) -> Skill {
         }
         "publish" => meta["commits"] = json!({"publish":{"button":{"text":"发笔记"}}}),
         "reply_comments" => {
-            meta["params"] = json!([{"name":"limit","type":"number","required":false,"default":"20"}]);
+            meta["params"] =
+                json!([{"name":"limit","type":"number","required":false,"default":"20"}]);
             meta["commits"] = json!({"reply":{"button":{"text":"发送"}}});
         }
         "morning_check" => {}
         _ => panic!("unknown fixture"),
     }
     let mut skill: Skill = serde_json::from_value(meta).unwrap();
-    skill.prompt = Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/mock-prompt.md"));
+    skill.prompt =
+        Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/mock-prompt.md"));
     skill
 }
 
@@ -1150,14 +1162,18 @@ impl Agent for Decisions {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
         let id = params["skill"].as_str().unwrap();
         let skill = match id {
-            "xhs.morning_check" | "xhs.publish" | "xhs.reply_comments" | "xhs.warmup" =>
-                legacy_fixture(id.strip_prefix("xhs.").unwrap()),
+            "xhs.morning_check" | "xhs.publish" | "xhs.reply_comments" | "xhs.warmup" => {
+                legacy_fixture(id.strip_prefix("xhs.").unwrap())
+            }
             _ => Skill::load(&crate::orchestrator::skill_path(&dir, id)).unwrap(),
         };
         assert_eq!(params["app"], skill.app);
         let file = skill.prompt.unwrap();
         let text = std::fs::read_to_string(file).unwrap();
-        assert_eq!(params["instructions"], text.split_once("\n---").unwrap().1.trim());
+        assert_eq!(
+            params["instructions"],
+            text.split_once("\n---").unwrap().1.trim()
+        );
         assert!(!params["instructions"].as_str().unwrap().contains("steps:"));
         let action = self.0.lock().unwrap().pop_front().unwrap();
         Box::pin(async move { Ok(json!({"action":action})) })
@@ -1206,24 +1222,40 @@ async fn prompt_reads_real_nodes_only_and_rejects_unapproved_submits() {
 async fn reply_stops_unproductive_waits_without_guessing_account_status() {
     let skill = legacy_fixture("reply_comments");
     let page = screen(&[("加载中", "", [10, 300, 500, 800], false)]);
-    let agent = Decisions(std::sync::Mutex::new(vec![json!({"kind":"wait"}); 4].into()));
+    let agent = Decisions(std::sync::Mutex::new(
+        vec![json!({"kind":"wait"}); 4].into(),
+    ));
     let (out, actions, _, _) = run_skill(&skill, &[page], &agent, RunOptions::default()).await;
-    assert!(matches!(&out, Outcome::Failed { reason, .. } if reason.contains("连续等待")), "{out:?}");
+    assert!(
+        matches!(&out, Outcome::Failed { reason, .. } if reason.contains("连续等待")),
+        "{out:?}"
+    );
     assert!(actions.is_empty());
 }
 
 #[tokio::test]
 async fn douyin_profile_rejects_author_on_recommendation_tab() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-    let skill = Skill::load(&crate::orchestrator::skill_path(&dir, "douyin.profile_sync")).unwrap();
+    let skill = Skill::load(&crate::orchestrator::skill_path(
+        &dir,
+        "douyin.profile_sync",
+    ))
+    .unwrap();
     let page = screen(&[
         ("推荐", "", [10, 10, 100, 100], true),
         ("作者", "", [10, 300, 500, 800], false),
         ("我", "", [900, 1700, 1050, 1800], true),
-    ]).replace("com.xingin.xhs", &skill.app).replace(r#"text="推荐""#, r#"text="推荐" selected="true""#);
-    let agent = Decisions(std::sync::Mutex::new(vec![json!({"kind":"done","fields":{"handle":2}}); 2].into()));
+    ])
+    .replace("com.xingin.xhs", &skill.app)
+    .replace(r#"text="推荐""#, r#"text="推荐" selected="true""#);
+    let agent = Decisions(std::sync::Mutex::new(
+        vec![json!({"kind":"done","fields":{"handle":2}}); 2].into(),
+    ));
     let (out, actions, _, _) = run_skill(&skill, &[page], &agent, RunOptions::default()).await;
-    assert!(matches!(&out, Outcome::Failed { reason, .. } if reason.contains("推荐页")), "{out:?}");
+    assert!(
+        matches!(&out, Outcome::Failed { reason, .. } if reason.contains("推荐页")),
+        "{out:?}"
+    );
     assert!(actions.is_empty());
 }
 
@@ -1232,14 +1264,26 @@ async fn warmup_without_topics_reads_feed_without_search_or_engagement() {
     let skill = legacy_fixture("warmup");
     let page = screen(&[("", "笔记 首页推荐", [10, 300, 500, 800], true)]);
     for input in [json!({}), json!({"topics":[]})] {
-        let agent = Decisions(std::sync::Mutex::new([
-            json!({"kind":"fail","reason":"授权参数未提供 topics"}),
-            json!({"kind":"note","node":1}), json!({"kind":"done","reason":"浏览了首页推荐"}),
-        ].into()));
-        let (out, actions, _, _) = run_skill(&skill,&[page.clone()],&agent,
-            RunOptions{ vars:skill.bind(&input).unwrap(), ..Default::default() }).await;
-        assert!(matches!(out,Outcome::Done{..}),"{out:?}");
-        assert!(matches!(actions.as_slice(), [Action::Tap{..}]));
+        let agent = Decisions(std::sync::Mutex::new(
+            [
+                json!({"kind":"fail","reason":"授权参数未提供 topics"}),
+                json!({"kind":"note","node":1}),
+                json!({"kind":"done","reason":"浏览了首页推荐"}),
+            ]
+            .into(),
+        ));
+        let (out, actions, _, _) = run_skill(
+            &skill,
+            &[page.clone()],
+            &agent,
+            RunOptions {
+                vars: skill.bind(&input).unwrap(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+        assert!(matches!(actions.as_slice(), [Action::Tap { .. }]));
     }
 }
 
@@ -1301,35 +1345,72 @@ async fn profile_prompts_sync_the_bound_platform_and_preserve_local_names() -> R
         let account = store.add_platform_account("B", "cn", "@本地名称", platform)?;
         let skill = Skill::load(&skill_path(&dir, &format!("{platform}.profile_sync")))?;
         let package = skill.app.clone();
-        let agent = Decisions(Mutex::new([
-            json!({"kind":"done","fields":{"handle":1,"bio":2,"avatar_bounds":3}}),
-        ].into()));
-        let orch = Orchestrator::new(store.clone(), Arc::new(agent), Arc::new(move |_| {
-            let xml = screen(&[
-                ("屏幕昵称", "", [32, 0, 100, 20], false),
-                ("本人简介", "", [32, 24, 100, 44], false),
-                ("", "", [0, 0, 30, 30], false),
-            ]).replace("com.xingin.xhs", &package)
-              .replace("text=\"\" class=\"android.widget.TextView\"", "text=\"\" class=\"android.widget.ImageView\"");
-            let phone = FakePhone::new(&[xml]);
-            phone.focus(&package);
-            let mut png = std::io::Cursor::new(vec![]);
-            image::RgbImage::new(100, 48).write_to(&mut png, image::ImageFormat::Png).unwrap();
-            *phone.screenshot.lock().unwrap() = Some(png.into_inner());
-            Box::new(phone)
-        }), Config { skills_dir: dir.clone(), runs_dir: Some(runs.clone()), ..Default::default() });
+        let agent = Decisions(Mutex::new(
+            [json!({"kind":"done","fields":{"handle":1,"bio":2,"avatar_bounds":3}})].into(),
+        ));
+        let orch = Orchestrator::new(
+            store.clone(),
+            Arc::new(agent),
+            Arc::new(move |_| {
+                let xml = screen(&[
+                    ("屏幕昵称", "", [32, 0, 100, 20], false),
+                    ("本人简介", "", [32, 24, 100, 44], false),
+                    ("", "", [0, 0, 30, 30], false),
+                ])
+                .replace("com.xingin.xhs", &package)
+                .replace(
+                    "text=\"\" class=\"android.widget.TextView\"",
+                    "text=\"\" class=\"android.widget.ImageView\"",
+                );
+                let phone = FakePhone::new(&[xml]);
+                phone.focus(&package);
+                let mut png = std::io::Cursor::new(vec![]);
+                image::RgbImage::new(100, 48)
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .unwrap();
+                *phone.screenshot.lock().unwrap() = Some(png.into_inner());
+                Box::new(phone)
+            }),
+            Config {
+                skills_dir: dir.clone(),
+                runs_dir: Some(runs.clone()),
+                ..Default::default()
+            },
+        );
         let other = store.add_platform_account("B", "cn", "@另一个账号", "qq")?;
         assert!(queue_once(&store, &skill, "B", Some(&other), &json!({}), None).is_err());
         queue_once(&store, &skill, "B", Some(&account), &json!({}), None)?;
         orch.tick(crate::runlog::now_ms() + 100)?;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !orch.is_idle() { tokio::time::sleep(Duration::from_millis(10)).await; }
-        }).await?;
-        let saved = crate::view::accounts(&store)?.into_iter().find(|a| a.id == account).unwrap();
-        assert_eq!(saved.profile_status, "ok", "{platform}: {:?}", saved.profile_error);
+            while !orch.is_idle() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let saved = crate::view::accounts(&store)?
+            .into_iter()
+            .find(|a| a.id == account)
+            .unwrap();
+        assert_eq!(
+            saved.profile_status, "ok",
+            "{platform}: {:?}",
+            saved.profile_error
+        );
         assert_eq!(saved.profile_bio, "本人简介");
-        assert_eq!(saved.handle, if platform == "xhs" { "屏幕昵称" } else { "@本地名称" });
-        assert!(saved.avatar_data.unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(
+            saved.handle,
+            if platform == "xhs" {
+                "屏幕昵称"
+            } else {
+                "@本地名称"
+            }
+        );
+        assert!(
+            saved
+                .avatar_data
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
     }
     std::fs::remove_dir_all(runs)?;
     Ok(())
@@ -1450,9 +1531,9 @@ async fn prompt_publication_rechecks_approval_and_only_finishes_after_receipt() 
         }
         let phone = FakePhone::new(&[
             screen(&[
-                ("", "首页", [0,1700,200,1850], true),
-                ("", "发布", [460,1700,620,1850], true),
-                ("", "我", [850,1700,1060,1850], true),
+                ("", "首页", [0, 1700, 200, 1850], true),
+                ("", "发布", [460, 1700, 620, 1850], true),
+                ("", "我", [850, 1700, 1060, 1850], true),
             ]),
             screen(&[
                 ("早饭", "", [0, 100, 200, 200], false),
@@ -1470,7 +1551,9 @@ async fn prompt_publication_rechecks_approval_and_only_finishes_after_receipt() 
             extra_human_only(&skill),
         );
         let log = RunLog::resume(&store, &run, None)?;
-        let agent = Decisions(std::sync::Mutex::new([json!({"kind":"tap","node":2}), json!({"kind":"publish"})].into()));
+        let agent = Decisions(std::sync::Mutex::new(
+            [json!({"kind":"tap","node":2}), json!({"kind":"publish"})].into(),
+        ));
         let out = Runtime::new(
             &gw,
             &agent,

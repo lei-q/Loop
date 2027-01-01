@@ -1,8 +1,8 @@
 //! Scoped long-term memory, version history and retrieval.
-use loop_storage::{Store,new_id,now_ms};
 use anyhow::Result;
-use rusqlite::{OptionalExtension,params};
-use serde::{Deserialize,Serialize};
+use loop_storage::{Store, new_id, now_ms};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 pub mod retrieval;
 // ---- 分层记忆：关于用户、Loop 自己、账号、手机、App；每次改动都留版本 ----
@@ -121,7 +121,9 @@ fn mem_row(r: &rusqlite::Row) -> rusqlite::Result<Mem> {
 
 pub fn account_lessons(c: &rusqlite::Connection, account_id: &str) -> Result<Vec<Mem>> {
     let mut stmt = c.prepare(&format!("SELECT {MEM_COLS} FROM memory WHERE account_id=?1 AND status='active' AND (valid_until IS NULL OR valid_until > unixepoch('subsec')*1000) AND kind IN ('lesson','pattern','audience') ORDER BY created_at DESC LIMIT 500"))?;
-    Ok(stmt.query_map([account_id], mem_row)?.collect::<rusqlite::Result<_>>()?)
+    Ok(stmt
+        .query_map([account_id], mem_row)?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Read the account partition before building a planner or maintenance request.
@@ -130,8 +132,11 @@ pub fn account_rows(store: &Store, account: &str) -> Result<Vec<Mem>> {
     let mut st = c.prepare(&format!(
         "SELECT {MEM_COLS} FROM memory WHERE account_id=?1
         AND kind!='example' AND status='active' AND (valid_until IS NULL OR valid_until>?2)
-        ORDER BY updated_at DESC"))?;
-    Ok(st.query_map(params![account,now_ms()],mem_row)?.collect::<rusqlite::Result<_>>()?)
+        ORDER BY updated_at DESC"
+    ))?;
+    Ok(st
+        .query_map(params![account, now_ms()], mem_row)?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Option<Mem>> {
@@ -139,13 +144,12 @@ pub fn get(store: &Store, id: &str) -> Result<Option<Mem>> {
 }
 
 fn get_conn(c: &rusqlite::Connection, id: &str) -> Result<Option<Mem>> {
-    Ok(c
-        .query_row(
-            &format!("SELECT {MEM_COLS} FROM memory WHERE id=?1"),
-            params![id],
-            mem_row,
-        )
-        .optional()?)
+    Ok(c.query_row(
+        &format!("SELECT {MEM_COLS} FROM memory WHERE id=?1"),
+        params![id],
+        mem_row,
+    )
+    .optional()?)
 }
 
 /// Memories of a scope (any account for `Account`), newest change first. `statuses` empty = all.
@@ -189,7 +193,12 @@ pub fn add_new(store: &Store, m: &NewMemory, by: &str, reason: &str) -> Result<A
     Ok(added)
 }
 
-pub fn add_new_conn(c: &rusqlite::Connection, m: &NewMemory, by: &str, reason: &str) -> Result<Added> {
+pub fn add_new_conn(
+    c: &rusqlite::Connection,
+    m: &NewMemory,
+    by: &str,
+    reason: &str,
+) -> Result<Added> {
     let text = m.text.trim();
     anyhow::ensure!(!text.is_empty(), "记忆不能是空的");
     if m.kind != "example" {
@@ -246,8 +255,16 @@ pub fn version(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn version_conn(c: &rusqlite::Connection, id: &str, by: &str, op: &str, before: Option<&Mem>,
-    after: Option<&Mem>, reason: &str, batch: Option<&str>) -> Result<()> {
+fn version_conn(
+    c: &rusqlite::Connection,
+    id: &str,
+    by: &str,
+    op: &str,
+    before: Option<&Mem>,
+    after: Option<&Mem>,
+    reason: &str,
+    batch: Option<&str>,
+) -> Result<()> {
     let j = |m: Option<&Mem>| m.map(|m| serde_json::to_string(m).unwrap_or_default());
     c.execute(
         "INSERT INTO memory_version(memory_id, at, by, op, before, after, reason, batch) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -367,7 +384,10 @@ pub fn delete_logged(store: &Store, id: &str, by: &str, reason: &str) -> Result<
         close_asks_about(store, id, "dismissed")?;
         // Both the UI and a conversational "forget" must suppress a learned default,
         // even if the summary sees all its original evidence again.
-        if before.as_ref().is_some_and(|m| m.meta["via"] == "observation") {
+        if before
+            .as_ref()
+            .is_some_and(|m| m.meta["via"] == "observation")
+        {
             set_status(store, id, "rejected", by, "不再使用这个偏好", None)?;
             return Ok(());
         }
@@ -608,7 +628,9 @@ pub fn ask_to_confirm(store: &Store, memory_id: &str) -> Result<String> {
     };
     let body = if m.meta["review"] == true {
         "请核对这条重要信息。确认仅允许在对应范围参考这条记忆，不会授予操作权限。".to_owned()
-    } else { body };
+    } else {
+        body
+    };
     // Written after reading a page, a screen or a document: say so, so the user decides with that in mind.
     let body = if m
         .meta
@@ -692,7 +714,9 @@ pub fn context_lines(store: &Store, now: i64) -> Result<Vec<String>> {
             m.id
         )
     };
-    let fresh = |m: &&Mem| m.account_id.is_none() && m.persona_id.is_none() && m.valid_until.is_none_or(|t| t > now);
+    let fresh = |m: &&Mem| {
+        m.account_id.is_none() && m.persona_id.is_none() && m.valid_until.is_none_or(|t| t > now)
+    };
     let user = list(store, Scope::User, &["active"])?;
     let lessons = list(store, Scope::Loop, &["active"])?;
     let mut out = vec![];

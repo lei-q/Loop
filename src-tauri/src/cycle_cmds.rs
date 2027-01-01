@@ -11,13 +11,26 @@ fn e(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 #[tauri::command]
-pub async fn loop_broadcast_drafts(state: State<'_, AppState>, revision: i64) -> R<loop_core::broadcast_drafts::Snapshot> {
-    state.engine.request(loop_core::ipc::Command::Drafts { revision }).await
+pub async fn loop_broadcast_drafts(
+    state: State<'_, AppState>,
+    revision: i64,
+) -> R<loop_core::broadcast_drafts::Snapshot> {
+    state
+        .engine
+        .request(loop_core::ipc::Command::Drafts { revision })
+        .await
 }
 
 #[tauri::command]
-pub async fn loop_save_broadcast_drafts(state: State<'_, AppState>, revision: i64, body: String) -> R<bool> {
-    state.engine.request(loop_core::ipc::Command::SaveDrafts { revision, body }).await
+pub async fn loop_save_broadcast_drafts(
+    state: State<'_, AppState>,
+    revision: i64,
+    body: String,
+) -> R<bool> {
+    state
+        .engine
+        .request(loop_core::ipc::Command::SaveDrafts { revision, body })
+        .await
 }
 
 /// Text-only suggestion. No upload, draft mutation, scheduling or publish authority.
@@ -34,12 +47,24 @@ pub async fn loop_broadcast_rewrite(state: State<'_, AppState>, input: Value) ->
     });
     let engine = state.engine.clone();
     let start = std::time::Instant::now();
-    let reply = engine.agent.call("broadcast_rewrite", request).await.map_err(e)?;
+    let reply = engine
+        .agent
+        .call("broadcast_rewrite", request)
+        .await
+        .map_err(e)?;
     if let Some(model) = reply["model"].as_str() {
-        let usage: Option<loop_core::agent::Usage> = serde_json::from_value(reply["usage"].clone()).ok();
+        let usage: Option<loop_core::agent::Usage> =
+            serde_json::from_value(reply["usage"].clone()).ok();
         let _ = loop_core::runlog::record_call(
-            &engine.store, None, None, None, "caption", model, usage.as_ref(),
-            reply["costCny"].as_f64().unwrap_or(0.0), start.elapsed().as_millis() as u64,
+            &engine.store,
+            None,
+            None,
+            None,
+            "caption",
+            model,
+            usage.as_ref(),
+            reply["costCny"].as_f64().unwrap_or(0.0),
+            start.elapsed().as_millis() as u64,
         );
     }
     Ok(reply)
@@ -48,7 +73,9 @@ pub async fn loop_broadcast_rewrite(state: State<'_, AppState>, input: Value) ->
 pub use loop_core::ipc::MonitorPlan as Settings;
 
 pub async fn plan(h: &AppState, settings: Settings) -> R<cycle::Plan> {
-    h.engine.request(loop_core::ipc::Command::Monitor { settings }).await
+    h.engine
+        .request(loop_core::ipc::Command::Monitor { settings })
+        .await
 }
 #[tauri::command]
 pub async fn loop_cycle_plan(state: State<'_, AppState>, settings: Settings) -> R<cycle::Plan> {
@@ -145,26 +172,44 @@ pub async fn loop_output_text(
             let task = loop_core::computer_task::get(&store, &id).map_err(e)?;
             task.thread_id == thread_id && task.output_files.contains(&path)
         } else {
-            loop_core::chat::desktop_messages(&store, &thread_id).map_err(e)?
-                .iter().any(|m| m.role == "loop" && m.meta["localFiles"].as_array()
-                    .is_some_and(|files| files.iter().any(|p| p == &path)))
+            loop_core::chat::desktop_messages(&store, &thread_id)
+                .map_err(e)?
+                .iter()
+                .any(|m| {
+                    m.role == "loop"
+                        && m.meta["localFiles"]
+                            .as_array()
+                            .is_some_and(|files| files.iter().any(|p| p == &path))
+                })
         };
         let file = std::path::Path::new(&path);
-        let ext = file.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
-        if !recorded || !matches!(ext.as_str(), "md" | "txt") || !file.is_absolute()
-            || file.is_symlink() || !file.is_file()
+        let ext = file
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !recorded
+            || !matches!(ext.as_str(), "md" | "txt")
+            || !file.is_absolute()
+            || file.is_symlink()
+            || !file.is_file()
         {
             return Err("找不到可预览的文档".to_owned());
         }
         let mut text = String::new();
         let limit = 2 * 1024 * 1024;
-        std::fs::File::open(file).map_err(|_| "无法打开文档")?
-            .take(limit + 1).read_to_string(&mut text).map_err(|_| "无法读取正文")?;
+        std::fs::File::open(file)
+            .map_err(|_| "无法打开文档")?
+            .take(limit + 1)
+            .read_to_string(&mut text)
+            .map_err(|_| "无法读取正文")?;
         if text.len() as u64 > limit {
             return Err("文件过大，请在电脑上查看".to_owned());
         }
         Ok(text)
-    }).await.map_err(|err| err.to_string())?
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 // Desktop only. Let the webview request video ranges instead of copying the
@@ -186,14 +231,36 @@ pub fn loop_workspace_media(
         _ => return Err("请重新选择素材".into()),
     };
     let source = file.canonicalize().map_err(|_| "找不到原文件")?;
-    let ext = source.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
-    if !source.is_file() || !matches!(ext.as_str(),
-        "mp4" | "mov" | "webm" | "m4v" | "mkv" | "3gp" |
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif" | "heic" | "heif"
-    ) {
+    let ext = source
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !source.is_file()
+        || !matches!(
+            ext.as_str(),
+            "mp4"
+                | "mov"
+                | "webm"
+                | "m4v"
+                | "mkv"
+                | "3gp"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "webp"
+                | "gif"
+                | "bmp"
+                | "avif"
+                | "heic"
+                | "heif"
+        )
+    {
         return Err("无法预览这种素材".into());
     }
-    app.asset_protocol_scope().allow_file(&source).map_err(|e| e.to_string())?;
+    app.asset_protocol_scope()
+        .allow_file(&source)
+        .map_err(|e| e.to_string())?;
     Ok(source)
 }
 

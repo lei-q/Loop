@@ -406,7 +406,13 @@ pub fn device_keys(values: &str) -> Option<(String, String)> {
 pub async fn probe_keys(serial: &str) -> Option<(String, String)> {
     let raw = tokio::time::timeout(
         std::time::Duration::from_secs(4),
-        run_serial(serial, &["shell", "getprop ro.serialno; settings get secure android_id"]),
+        run_serial(
+            serial,
+            &[
+                "shell",
+                "getprop ro.serialno; settings get secure android_id",
+            ],
+        ),
     )
     .await
     .ok()?

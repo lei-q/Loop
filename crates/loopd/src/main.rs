@@ -50,8 +50,8 @@
 mod android;
 mod eval;
 mod loop_mcp;
-mod sma_bridge;
 mod shadow_engine;
+mod sma_bridge;
 
 use anyhow::{Context, Result, bail};
 use loop_device::device::{Action, Device, Observation, ObserveMode};
@@ -133,15 +133,21 @@ async fn main() -> Result<()> {
             use loop_core::text_watch::{ScreenReader, Watch};
             let phone = device(1)?;
             let region = flag("--region").unwrap_or_else(|| "0,0,100,100".into());
-            let region = region.split(',').map(str::parse::<u8>).collect::<Result<Vec<_>,_>>()?;
+            let region = region
+                .split(',')
+                .map(str::parse::<u8>)
+                .collect::<Result<Vec<_>, _>>()?;
             let spec = Watch {
                 package: arg(2).context("missing <package>")?.into(),
-                region: region.try_into().map_err(|_| anyhow::anyhow!("--region left,top,right,bottom"))?,
+                region: region
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("--region left,top,right,bottom"))?,
                 duration_ms: flag("--ms").as_deref().unwrap_or("10000").parse()?,
                 interval_ms: flag("--interval").as_deref().unwrap_or("500").parse()?,
                 until: flag("--until"),
             };
-            let gw = loop_core::gateway::Gateway::read_only(ScreenReader(phone), Default::default());
+            let gw =
+                loop_core::gateway::Gateway::read_only(ScreenReader(phone), Default::default());
             let result = tokio::select! {
                 report = spec.run(&gw, |delta| {
                     println!("{}", serde_json::to_string(&delta)?);
@@ -415,7 +421,11 @@ async fn main() -> Result<()> {
                         "ok   {p}  ({} v{}, {})",
                         s.id,
                         s.version,
-                        if s.prompt.is_some() { "prompt".into() } else { format!("{} steps", s.steps.len()) }
+                        if s.prompt.is_some() {
+                            "prompt".into()
+                        } else {
+                            format!("{} steps", s.steps.len())
+                        }
                     ),
                     Err(e) => {
                         bad += 1;
@@ -1057,7 +1067,9 @@ async fn eval_cmd(
             &batch.outcomes,
         );
         // 只有跑满冻结的 9 条才可能用于 M1 对照；单条验证不能被当成正式样本。
-        report["m1Comparable"] = serde_json::json!(frozen && tasks.len() == 9 && batch.not_run.is_empty() && batch.outcomes.len() == 9);
+        report["m1Comparable"] = serde_json::json!(
+            frozen && tasks.len() == 9 && batch.not_run.is_empty() && batch.outcomes.len() == 9
+        );
         report["environment"] = environment;
         // 已标注的难题只是报告里的注解，仍计入分母。
         report["knownHard"] = serde_json::json!(
@@ -1431,7 +1443,9 @@ async fn post_cmd(
             let serial: String = store.phone_serial_of(&c.account_id)?;
             let dev = Device::new(serial, mirrors.clone());
             let files: Vec<PathBuf> = c.media.iter().map(PathBuf::from).collect();
-            let paths = dev.push_media(&format!("/sdcard/Pictures/LoopPost-{}", c.id), &files).await?;
+            let paths = dev
+                .push_media(&format!("/sdcard/Pictures/LoopPost-{}", c.id), &files)
+                .await?;
             publish::set_device_media(&store, &s.content_id, &paths)?;
             println!(
                 "scheduled {} at {} (slipped {} min), run {}",

@@ -149,10 +149,12 @@ impl UiTree {
                         tree.rotation = r.parse().unwrap_or(0);
                     }
                     let dimension = |name| -> Result<Option<u32>> {
-                        Ok(attr(&e, name)?.and_then(|s| s.parse().ok())
+                        Ok(attr(&e, name)?
+                            .and_then(|s| s.parse().ok())
                             .filter(|n| (1..=65535).contains(n)))
                     };
-                    tree.display_size = dimension("display-width")?.zip(dimension("display-height")?);
+                    tree.display_size =
+                        dimension("display-width")?.zip(dimension("display-height")?);
                     tree.window_id = attr(&e, "window-id")?.and_then(|s| s.parse().ok());
                     tree.observed_us = attr(&e, "observed-us")?.and_then(|s| s.parse().ok());
                 }

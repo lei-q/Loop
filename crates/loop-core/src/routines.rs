@@ -262,7 +262,15 @@ fn write_job(
         } else {
             Trust::Auto
         };
-        spaces::assign_conn(c, &r.id, skill, &edit.schedule, Some(trust), args, sma_ready)?;
+        spaces::assign_conn(
+            c,
+            &r.id,
+            skill,
+            &edit.schedule,
+            Some(trust),
+            args,
+            sma_ready,
+        )?;
     }
     Ok(())
 }
@@ -418,8 +426,12 @@ mod tests {
     fn changing_the_goal_invalidates_a_prepared_plan() -> Result<()> {
         let s = Store::memory()?;
         let id = s.add_phone_account("P1", "cn", "厨房")?;
-        let draft = change(before(&s,&id), json!([{"skill":"review","schedule":"168","enabled":true}]));
-        s.conn().execute("UPDATE account SET goal='新的目标' WHERE id=?1",[&id])?;
+        let draft = change(
+            before(&s, &id),
+            json!([{"skill":"review","schedule":"168","enabled":true}]),
+        );
+        s.conn()
+            .execute("UPDATE account SET goal='新的目标' WHERE id=?1", [&id])?;
         assert!(apply(&s, &dir(), true, vec![draft]).is_err());
         assert!(before(&s, &id).review.is_none());
         Ok(())
@@ -572,7 +584,8 @@ mod tests {
             let count: i64 = s.conn().query_row(
                 "SELECT json_extract(mcp_call, '$.arguments.params.analyze_n_posts')
                  FROM job WHERE account_id=?1 AND skill_id='xhs.read_stats'",
-                [&account], |r| r.get(0),
+                [&account],
+                |r| r.get(0),
             )?;
             assert_eq!(count, n);
         }

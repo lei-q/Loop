@@ -170,13 +170,21 @@ impl Server {
         let owned = fs::read_to_string(dir.join("session")).ok();
         ensure!(owns(session, owned.as_deref(), serial), UnownedSession);
         // A concurrent quit can return 404. Verify rather than sending DELETE again.
-        let _ = self.client.delete(format!("{}/session/{id}", self.url)).send().await;
+        let _ = self
+            .client
+            .delete(format!("{}/session/{id}", self.url))
+            .send()
+            .await;
         timeout(Duration::from_secs(4), async {
             loop {
-                if self.sessions().await.is_ok_and(|s| s.is_empty()) { return; }
+                if self.sessions().await.is_ok_and(|s| s.is_empty()) {
+                    return;
+                }
                 sleep(Duration::from_millis(300)).await;
             }
-        }).await.context("会话未释放")?;
+        })
+        .await
+        .context("会话未释放")?;
         Ok(())
     }
 }
@@ -223,7 +231,11 @@ fn script_failure_detail(dir: &Path) -> Option<String> {
 fn opinion_result(dir: &Path) -> Result<(String, bool)> {
     let path = dir.join("result.json");
     let error = "只读评论记录缺失或损坏，请核对当前笔记后补读";
-    ensure!(path.metadata().is_ok_and(|m| m.is_file() && m.len() < 4 * 1024 * 1024), "{error}");
+    ensure!(
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.len() < 4 * 1024 * 1024),
+        "{error}"
+    );
     let data: Value = serde_json::from_slice(&fs::read(path)?).context(error)?;
     sma_mcp::business::opinion(data["records"].as_array().context(error)?)
 }
@@ -239,7 +251,11 @@ fn result(job: &Request, dir: &Path) -> Result<String> {
     } else {
         "SMA 没有返回匹配的业务记录，结果未确认，请先核实，不要重复执行"
     };
-    let limit = if collection { 4 * 1024 * 1024 } else { 128 * 1024 };
+    let limit = if collection {
+        4 * 1024 * 1024
+    } else {
+        128 * 1024
+    };
     ensure!(
         path.metadata()
             .is_ok_and(|m| m.is_file() && m.len() < limit),
@@ -338,18 +354,35 @@ async fn python(
         "checkpoint":job.script.is_read_collection() && !job.script.is_metrics()});
     let config = dir.join("local.json");
     let gateway_root = gateway
-        .map(|g| g.url.trim_end_matches('/').strip_suffix("/v1").unwrap_or(g.url.trim_end_matches('/')))
+        .map(|g| {
+            g.url
+                .trim_end_matches('/')
+                .strip_suffix("/v1")
+                .unwrap_or(g.url.trim_end_matches('/'))
+        })
         .unwrap_or("");
-    let gateway_chat_url = if gateway_root.is_empty() { "".into() } else { format!("{gateway_root}/v1") };
+    let gateway_chat_url = if gateway_root.is_empty() {
+        "".into()
+    } else {
+        format!("{gateway_root}/v1")
+    };
     let gateway_token = gateway.map(|g| g.token.as_str()).unwrap_or("");
     let text_model = gateway
-        .map(|g| if g.text_model.is_empty() { g.model.as_str() } else { g.text_model.as_str() })
+        .map(|g| {
+            if g.text_model.is_empty() {
+                g.model.as_str()
+            } else {
+                g.text_model.as_str()
+            }
+        })
         .unwrap_or("");
     let vision_model = gateway
         .map(|g| {
             if g.vision_model.is_empty() {
                 if g.vision { g.model.as_str() } else { "" }
-            } else { g.vision_model.as_str() }
+            } else {
+                g.vision_model.as_str()
+            }
         })
         .unwrap_or("");
     let image_model = gateway.map(|g| g.image_model.as_str()).unwrap_or("");
@@ -378,10 +411,15 @@ async fn python(
             .chain(std::env::split_paths(&paths)),
     )?;
     // Keep the combined bridge out of Windows' command-line length limit.
-    fs::write(dir.join("bridge.py"), concat!(include_str!("xhs_comments.py"), "\n", include_str!("bridge.py")))?;
-    cmd.args(["-I", "bridge.py"])
-        .current_dir(dir)
-        .env_clear();
+    fs::write(
+        dir.join("bridge.py"),
+        concat!(
+            include_str!("xhs_comments.py"),
+            "\n",
+            include_str!("bridge.py")
+        ),
+    )?;
+    cmd.args(["-I", "bridge.py"]).current_dir(dir).env_clear();
     for k in [
         "SYSTEMROOT",
         "WINDIR",
@@ -541,7 +579,13 @@ pub async fn execute_with_agent(
     if cleaned.is_err() {
         progress("正在核实手机上的自动化连接是否已释放");
     }
-    if timeout(Duration::from_secs(10), loop_device::reader::wait_for_release(serial)).await.is_err() {
+    if timeout(
+        Duration::from_secs(10),
+        loop_device::reader::wait_for_release(serial),
+    )
+    .await
+    .is_err()
+    {
         let serial = serial.to_owned();
         tokio::spawn(async move {
             loop_device::reader::wait_for_release(&serial).await;
@@ -562,12 +606,26 @@ pub async fn execute_with_agent(
     } else {
         None
     };
-    Ok(Execution { summary, partial, snapshot })
+    Ok(Execution {
+        summary,
+        partial,
+        snapshot,
+    })
 }
 
-fn collection_outcome(job: &Request, dir: &Path, outcome: Result<String>, cancelled: bool) -> Result<(String, bool)> {
-    if !job.script.is_read_collection() || !job.allow.is_empty() || job.script.is_metrics()
-        || cancelled || outcome.as_ref().is_err_and(|e| e.to_string().contains("请在手机上处理"))
+fn collection_outcome(
+    job: &Request,
+    dir: &Path,
+    outcome: Result<String>,
+    cancelled: bool,
+) -> Result<(String, bool)> {
+    if !job.script.is_read_collection()
+        || !job.allow.is_empty()
+        || job.script.is_metrics()
+        || cancelled
+        || outcome
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("请在手机上处理"))
     {
         return outcome.map(|s| (s, false));
     }
@@ -576,7 +634,9 @@ fn collection_outcome(job: &Request, dir: &Path, outcome: Result<String>, cancel
     }
     let path = dir.join("collection.json");
     if let Err(ref error) = outcome
-        && path.metadata().is_ok_and(|m| m.is_file() && m.len() < 4 * 1024 * 1024)
+        && path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() < 4 * 1024 * 1024)
     {
         let data: Value = serde_json::from_slice(&fs::read(path)?)?;
         let rows = data["records"].as_array().context("采集记录格式错误")?;
@@ -593,25 +653,42 @@ mod tests {
     fn collection_preserves_long_rows_without_relaxing_write_receipts() {
         let dir = Work::new().unwrap();
         let make = |id: &str| -> Request {
-            serde_json::from_value(json!({"script":id, "_thread":"t","account":"a","params":{}})).unwrap()
+            serde_json::from_value(json!({"script":id, "_thread":"t","account":"a","params":{}}))
+                .unwrap()
         };
-        for id in ["fb/collect/fb_commit_user_collect", "tiktok/live/tiktok_live_comment_leads"] {
+        for id in [
+            "fb/collect/fb_commit_user_collect",
+            "tiktok/live/tiktok_live_comment_leads",
+        ] {
             let job = make(id);
-            let rows: Vec<_> = (1..=50).map(|i| json!({"action":job.script.spec().kind,
-                "nickname":"同名","comment_text":format!("{}末尾{i}", "长".repeat(1000))})).collect();
+            let rows: Vec<_> = (1..=50)
+                .map(|i| {
+                    json!({"action":job.script.spec().kind,
+                "nickname":"同名","comment_text":format!("{}末尾{i}", "长".repeat(1000))})
+                })
+                .collect();
             let data = serde_json::to_vec(&json!({"records":rows})).unwrap();
             fs::write(dir.0.join("result.json"), &data).unwrap();
-            assert!(result(&job,&dir.0).unwrap().contains("末尾50"));
+            assert!(result(&job, &dir.0).unwrap().contains("末尾50"));
             fs::write(dir.0.join("collection.json"), &data).unwrap();
             let interrupted = || Err(anyhow::anyhow!("中断"));
             let (saved, partial) = collection_outcome(&job, &dir.0, interrupted(), false).unwrap();
             assert!(partial && saved.contains("末尾50"));
             assert!(collection_outcome(&job, &dir.0, interrupted(), true).is_err());
-            for write in ["douyin/douyin_comment","fb/msg/fb_lead_mining","tiktok/base/tiktok_video_comment"] {
+            for write in [
+                "douyin/douyin_comment",
+                "fb/msg/fb_lead_mining",
+                "tiktok/base/tiktok_video_comment",
+            ] {
                 let job = make(write);
                 assert!(!job.script.is_read_collection());
                 assert!(collection_outcome(&job, &dir.0, interrupted(), false).is_err());
-                assert!(result(&job,&dir.0).unwrap_err().to_string().contains("不要重复执行"));
+                assert!(
+                    result(&job, &dir.0)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("不要重复执行")
+                );
             }
         }
     }
@@ -619,14 +696,19 @@ mod tests {
     fn opinion_checks_original_rows_even_without_analysis() {
         let gateway: ModelGateway = serde_json::from_value(json!({
             "url":"http://localhost/v1","token":"t","textModel":"loop-sma-text"
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(gateway.text_model, "loop-sma-text");
         let dir = Work::new().unwrap();
         let path = dir.0.join("result.json");
-        let rows: Vec<_> = (1..=263).map(|n| json!({
-            "author":"作者甲","text":format!("{n}{}", "正文".repeat(90)), "meta":"昨天",
-            "reply": n%2==0,"screen":n,"likes":"","owner":n==2
-        })).collect();
+        let rows: Vec<_> = (1..=263)
+            .map(|n| {
+                json!({
+                    "author":"作者甲","text":format!("{n}{}", "正文".repeat(90)), "meta":"昨天",
+                    "reply": n%2==0,"screen":n,"likes":"","owner":n==2
+                })
+            })
+            .collect();
         let mut data = json!({"records":[{"flow":"XHSPublicOpinion","analysis":"",
             "start":true,"bottom":true,"gaps":false,"stop":"已到底","total":263,"comments":rows}]});
         let check = |data: &Value| {
@@ -726,8 +808,10 @@ mod tests {
         let serial = std::env::var("LOOP_RELEASE_SERIAL")?;
         ensure!(safe_serial(&serial), "invalid serial");
         let mut command = Command::new("node");
-        command.arg(std::env::var("LOOP_APPIUM_MAIN")?)
-            .env("APPIUM_HOME", std::env::var("LOOP_APPIUM_HOME")?).kill_on_drop(true);
+        command
+            .arg(std::env::var("LOOP_APPIUM_MAIN")?)
+            .env("APPIUM_HOME", std::env::var("LOOP_APPIUM_HOME")?)
+            .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         let work = Work::new()?;
@@ -735,7 +819,11 @@ mod tests {
         let cleaned = server.cleanup(&work.0, &serial).await;
         terminate(&mut server.child).await;
         cleaned?;
-        timeout(Duration::from_secs(10), loop_device::reader::wait_for_release(&serial)).await?;
+        timeout(
+            Duration::from_secs(10),
+            loop_device::reader::wait_for_release(&serial),
+        )
+        .await?;
         Ok(())
     }
 

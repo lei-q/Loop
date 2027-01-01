@@ -52,6 +52,12 @@ pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
     propose_inner(host, args, None, false)
 }
 
+/// Register from a thread-bound Host/MCP call. It creates the durable card now
+/// instead of putting the task into a chat turn's pending queue.
+pub fn propose_standalone(host: &PhoneHost, args: &Value) -> Result<Value> {
+    propose_inner(host, args, None, true)
+}
+
 fn propose_inner(
     host: &PhoneHost,
     args: &Value,
@@ -64,8 +70,10 @@ fn propose_inner(
         // No task has been persisted yet. Only this preflight failure permits
         // correcting the parameters without checking for a previous receipt.
         Err(error) if previous.is_none() => {
-            return Ok(json!({"error":format!("{error:#}"), "code":"INVALID_PARAMS",
-                "executed":false, "recoverable":true}));
+            return Ok(
+                json!({"error":format!("{error:#}"), "code":"INVALID_PARAMS",
+                "executed":false, "recoverable":true}),
+            );
         }
         Err(error) => return Err(error),
     };
@@ -108,18 +116,12 @@ fn propose_inner(
             .any(|id| phone_task::get(&host.store, id).is_ok_and(|x| x.phone_id == p.id)),
         "本轮已为该手机登记任务"
     );
-    let mut task_request = json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes});
+    let mut task_request =
+        json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes});
     if let Some(old_id) = previous {
         recovery::link_retry(&mut task_request, &phone_task::get(&host.store, old_id)?);
     }
-    let id = phone_task::propose_sma(
-        &host.store,
-        &r.thread,
-        &p.id,
-        r.app(),
-        &goal,
-        &task_request,
-    )?;
+    let id = phone_task::propose_sma(&host.store, &r.thread, &p.id, r.app(), &goal, &task_request)?;
     if standalone {
         // A click on the failed card does not participate in another chat turn's pending queue.
         let attach = || -> Result<()> {
@@ -165,7 +167,12 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
     drive_with_stop(engine, task, serial, None).await
 }
 
-pub async fn drive_with_stop(engine: &Arc<Engine>, task: &PhoneTask, serial: &str, external_stop: Option<CancellationToken>) -> Result<()> {
+pub async fn drive_with_stop(
+    engine: &Arc<Engine>,
+    task: &PhoneTask,
+    serial: &str,
+    external_stop: Option<CancellationToken>,
+) -> Result<()> {
     let store = &engine.store;
     let job = binding(store, task, serial)?;
     let held = engine.orch.takeover(&task.phone_id);
@@ -205,8 +212,12 @@ pub async fn drive_with_stop(engine: &Arc<Engine>, task: &PhoneTask, serial: &st
     let progress = |event: runner::Progress<'_>| {
         match event {
             runner::Progress::Step(text) => session.sma_step(text)?,
-            runner::Progress::Paused => { session.pause_for_takeover()?; }
-            runner::Progress::Resumed => { session.resume_after_takeover()?; }
+            runner::Progress::Paused => {
+                session.pause_for_takeover()?;
+            }
+            runner::Progress::Resumed => {
+                session.resume_after_takeover()?;
+            }
         }
         crate::phone_task_cmds::refresh(&engine.bus, store, &task.id);
         Ok(())

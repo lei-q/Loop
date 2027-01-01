@@ -223,9 +223,12 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
     let since = crate::runlog::now_ms() - 30 * 86_400_000;
     let mut out = vec![];
     let bundled = files.into_iter().map(|f| (Skill::load(&f), f));
-    let browse = (ops && (space.is_empty() || space == "ops")).then(|| (
-        crate::orchestrator::flow(dir, crate::sma::BROWSE_JOB), std::path::PathBuf::new()
-    ));
+    let browse = (ops && (space.is_empty() || space == "ops")).then(|| {
+        (
+            crate::orchestrator::flow(dir, crate::sma::BROWSE_JOB),
+            std::path::PathBuf::new(),
+        )
+    });
     for (result, f) in bundled.chain(browse) {
         let Ok(sk) = result else {
             log::warn!("skip skill {}", f.display());
@@ -237,7 +240,8 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
         if !ops && sk.id.starts_with("xhs.") {
             continue;
         }
-        if !space.is_empty() && sk.id != crate::sma::BROWSE_JOB
+        if !space.is_empty()
+            && sk.id != crate::sma::BROWSE_JOB
             && !mine_set.contains(&f)
             && !prefixes.iter().any(|p| sk.id.starts_with(p))
         {
@@ -356,24 +360,51 @@ pub fn assign(
     trust: Option<Trust>,
     params_json: Value,
 ) -> Result<String> {
-    assign_with_plugins(store,account_id,skill_id,schedule,trust,params_json,true)
+    assign_with_plugins(
+        store,
+        account_id,
+        skill_id,
+        schedule,
+        trust,
+        params_json,
+        true,
+    )
 }
 
 pub fn assign_with_plugins(
-    store:&Store,account_id:&str,skill_id:&str,schedule:&str,trust:Option<Trust>,params:Value,plugins:bool,
-)->Result<String>{
+    store: &Store,
+    account_id: &str,
+    skill_id: &str,
+    schedule: &str,
+    trust: Option<Trust>,
+    params: Value,
+    plugins: bool,
+) -> Result<String> {
     let mut db = store.conn();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let id = assign_conn(&tx,account_id,skill_id,schedule,trust,params,plugins)?;
+    let id = assign_conn(&tx, account_id, skill_id, schedule, trust, params, plugins)?;
     tx.commit()?;
     Ok(id)
 }
 
-pub(crate) fn assign_conn(c: &rusqlite::Connection, account_id: &str, skill_id: &str, schedule: &str, trust: Option<Trust>, params_json: Value, plugins:bool) -> Result<String> {
-    anyhow::ensure!(!matches!(skill_id, "xhs.morning_check" | "xhs.reply_comments" | "xhs.publish"),
-        "此旧流程已移除，请从对话中核对 SMA 或其他可用方式");
+pub(crate) fn assign_conn(
+    c: &rusqlite::Connection,
+    account_id: &str,
+    skill_id: &str,
+    schedule: &str,
+    trust: Option<Trust>,
+    params_json: Value,
+    plugins: bool,
+) -> Result<String> {
+    anyhow::ensure!(
+        !matches!(
+            skill_id,
+            "xhs.morning_check" | "xhs.reply_comments" | "xhs.publish"
+        ),
+        "此旧流程已移除，请从对话中核对 SMA 或其他可用方式"
+    );
     if !params_json.is_null() {
-        crate::sma::queued(skill_id,&params_json).transpose()?;
+        crate::sma::queued(skill_id, &params_json).transpose()?;
     }
     // 旧的纯浏览日常与新的 SMA 日常是同一个安排；不能在两个 ID 下各跑一遍。
     // 有关键词或互动的日常属于另一种能力，不覆盖它的参数。
@@ -394,14 +425,13 @@ pub(crate) fn assign_conn(c: &rusqlite::Connection, account_id: &str, skill_id: 
     // an existing assignment must keep the user's saved rhythm; otherwise an update or
     // another client that omits this optional field silently resets it.
     let schedule = if schedule.trim().is_empty() {
-        c
-            .query_row(
-                "SELECT schedule FROM job WHERE account_id=?1 AND skill_id=?2",
-                params![account_id, skill_id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-            .unwrap_or_else(|| def_sched.to_owned())
+        c.query_row(
+            "SELECT schedule FROM job WHERE account_id=?1 AND skill_id=?2",
+            params![account_id, skill_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| def_sched.to_owned())
     } else {
         schedule.trim().to_owned()
     };
@@ -426,31 +456,47 @@ pub(crate) fn set_job_params(
     values: &Value,
     plugins: bool,
 ) -> Result<()> {
-    let (params, previous): (String, Option<String>) = c.query_row(
-        "SELECT params, mcp_call FROM job WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))
-    )?;
+    let (params, previous): (String, Option<String>) =
+        c.query_row("SELECT params, mcp_call FROM job WHERE id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
     if values.is_null() && previous.is_some() {
-        anyhow::ensure!(skill_id != "xhs.warmup" || previous.as_deref() != Some("null"),
-            "旧养号流程已移除，请先核对 SMA 浏览条件");
+        anyhow::ensure!(
+            skill_id != "xhs.warmup" || previous.as_deref() != Some("null"),
+            "旧养号流程已移除，请先核对 SMA 浏览条件"
+        );
         return Ok(());
     }
     let effective = if values.is_null() {
         serde_json::from_str(&params)?
     } else {
-        c.execute("UPDATE job SET params=?2 WHERE id=?1", params![id, values.to_string()])?;
+        c.execute(
+            "UPDATE job SET params=?2 WHERE id=?1",
+            params![id, values.to_string()],
+        )?;
         values.clone()
     };
-    if matches!(skill_id, "xhs.warmup" | "xhs.read_stats" | crate::sma::BROWSE_JOB) {
+    if matches!(
+        skill_id,
+        "xhs.warmup" | "xhs.read_stats" | crate::sma::BROWSE_JOB
+    ) {
         let saved_plugin = previous.as_deref().is_some_and(|value| value != "null");
-        let call = if (plugins && (saved_plugin || skill_id == "xhs.warmup")) || skill_id == crate::sma::BROWSE_JOB
-            || effective.get("run_seconds").is_some() {
+        let call = if (plugins && (saved_plugin || skill_id == "xhs.warmup"))
+            || skill_id == crate::sma::BROWSE_JOB
+            || effective.get("run_seconds").is_some()
+        {
             crate::sma::schedule::planned(skill_id, &effective)?
         } else {
             None
         };
-        anyhow::ensure!(skill_id != "xhs.warmup" || (plugins && call.is_some()),
-            "当前条件无法用 SMA 定时浏览，请从对话中核对其他方式");
-        c.execute("UPDATE job SET mcp_call=?2 WHERE id=?1",params![id,serde_json::to_string(&call)?])?;
+        anyhow::ensure!(
+            skill_id != "xhs.warmup" || (plugins && call.is_some()),
+            "当前条件无法用 SMA 定时浏览，请从对话中核对其他方式"
+        );
+        c.execute(
+            "UPDATE job SET mcp_call=?2 WHERE id=?1",
+            params![id, serde_json::to_string(&call)?],
+        )?;
     }
     Ok(())
 }
@@ -630,7 +676,10 @@ mod tests {
             assert!(!c.can.is_empty(), "{} 应写清能做什么：{:?}", c.id, c);
             assert!(!c.cannot.is_empty(), "{} 应写清不能做什么：{:?}", c.id, c);
         }
-        let warm = cards.iter().find(|c| c.id == crate::sma::BROWSE_JOB).unwrap();
+        let warm = cards
+            .iter()
+            .find(|c| c.id == crate::sma::BROWSE_JOB)
+            .unwrap();
         assert!(
             warm.can.iter().any(|x| x.contains("首页")),
             "{:?}",
@@ -731,7 +780,12 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
         let cards = skills(&s, &dir, "").unwrap();
         let ids: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
-        for retired in ["xhs.morning_check", "xhs.reply_comments", "xhs.publish", "xhs.warmup"] {
+        for retired in [
+            "xhs.morning_check",
+            "xhs.reply_comments",
+            "xhs.publish",
+            "xhs.warmup",
+        ] {
             assert!(!ids.contains(&retired));
         }
         for want in ["xhs.read_stats", "xhs.profile_sync", crate::sma::BROWSE_JOB] {

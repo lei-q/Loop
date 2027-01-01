@@ -93,12 +93,15 @@ pub fn summarize(store: &Store, id: &str, summary: &str, evidence: &str) -> Resu
     Ok(())
 }
 
-pub(crate) fn summarize_conn(tx: &rusqlite::Connection, id: &str, summary: &str, evidence: &str) -> Result<()> {
-    let status: String = tx.query_row(
-        "SELECT status FROM task_intent WHERE id=?1",
-        [id],
-        |r| r.get(0),
-    )?;
+pub(crate) fn summarize_conn(
+    tx: &rusqlite::Connection,
+    id: &str,
+    summary: &str,
+    evidence: &str,
+) -> Result<()> {
+    let status: String = tx.query_row("SELECT status FROM task_intent WHERE id=?1", [id], |r| {
+        r.get(0)
+    })?;
     anyhow::ensure!(
         matches!(status.as_str(), "completed" | "failed" | "cancelled"),
         "任务仍在执行"

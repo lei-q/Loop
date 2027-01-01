@@ -515,7 +515,9 @@ mod tests {
         let s = Store::memory()?;
         loop_core::spaces::add_phone(&s, "usb", "cn", "原手机", None)?;
         let p = view::phones(&s)?.remove(0);
-        let key = adb::device_keys("A12345\r\n1234567890abcdef\r\n").unwrap().0;
+        let key = adb::device_keys("A12345\r\n1234567890abcdef\r\n")
+            .unwrap()
+            .0;
         assert!(adb::device_keys("unknown\n1234567890abcdef").is_none());
         assert!(adb::device_keys("A12345\nnull").is_none());
         record(&s, &p, "online", "", Some(&key), "usb")?;

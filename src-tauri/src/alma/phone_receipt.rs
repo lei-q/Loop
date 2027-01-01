@@ -2,7 +2,14 @@ use serde_json::{Value, json};
 
 #[allow(dead_code)] // P4 phone TaskSession bridge consumes this receipt normalizer next.
 pub fn read_only_android_receipt(tool: &str, result: &Value) -> Option<Value> {
-    if !matches!(tool, "loop_android_devices" | "loop_android_observe" | "loop_android_locate" | "loop_android_wait" | "loop_android_diagnose") {
+    if !matches!(
+        tool,
+        "loop_android_devices"
+            | "loop_android_observe"
+            | "loop_android_locate"
+            | "loop_android_wait"
+            | "loop_android_diagnose"
+    ) {
         return None;
     }
     Some(json!({
@@ -14,11 +21,20 @@ pub fn read_only_android_receipt(tool: &str, result: &Value) -> Option<Value> {
 }
 
 #[allow(dead_code)] // P4 Alma MCP event bridge consumes this persistence helper next.
-pub fn save_receipt(store: &loop_core::Store, thread_id: &str, receipt: &Value) -> anyhow::Result<String> {
+pub fn save_receipt(
+    store: &loop_core::Store,
+    thread_id: &str,
+    receipt: &Value,
+) -> anyhow::Result<String> {
     save_receipt_for_task(store, thread_id, None, receipt)
 }
 
-pub fn save_receipt_for_task(store: &loop_core::Store, thread_id: &str, phone_task_id: Option<&str>, receipt: &Value) -> anyhow::Result<String> {
+pub fn save_receipt_for_task(
+    store: &loop_core::Store,
+    thread_id: &str,
+    phone_task_id: Option<&str>,
+    receipt: &Value,
+) -> anyhow::Result<String> {
     let id = loop_core::runlog::new_id("alma-phone");
     store.conn().execute(
         "INSERT INTO alma_phone_receipt(id,thread_id,tool,operation,evidence,created_at,phone_task_id) VALUES(?,?,?,?,?,?,?)",
@@ -43,11 +59,15 @@ mod tests {
 
     #[test]
     fn normalizes_android_read_only_tools_without_granting_actions() {
-        let receipt = read_only_android_receipt("loop_android_devices", &serde_json::json!({"devices":[]})).unwrap();
+        let receipt =
+            read_only_android_receipt("loop_android_devices", &serde_json::json!({"devices":[]}))
+                .unwrap();
         assert_eq!(receipt["tool"], "android");
         assert_eq!(receipt["operation"], "devices");
         assert_eq!(receipt["readOnly"], true);
-        assert!(read_only_android_receipt("loop_android_navigate", &serde_json::json!({})).is_none());
+        assert!(
+            read_only_android_receipt("loop_android_navigate", &serde_json::json!({})).is_none()
+        );
     }
 
     #[test]
@@ -55,9 +75,15 @@ mod tests {
         let store = loop_core::Store::memory()?;
         let thread = loop_core::chat::new_thread(&store, "手机只读", &[])?;
         let task = loop_core::phone_task::create(&store, &thread, "m", "usb", "读取设备", None)?;
-        let receipt = read_only_android_receipt("loop_android_devices", &serde_json::json!({"devices":[]})).unwrap();
+        let receipt =
+            read_only_android_receipt("loop_android_devices", &serde_json::json!({"devices":[]}))
+                .unwrap();
         let id = save_receipt_for_task(&store, &thread, Some(&task), &receipt)?;
-        let operation: String = store.conn().query_row("SELECT operation FROM alma_phone_receipt WHERE id=?", [&id], |row| row.get(0))?;
+        let operation: String = store.conn().query_row(
+            "SELECT operation FROM alma_phone_receipt WHERE id=?",
+            [&id],
+            |row| row.get(0),
+        )?;
         assert_eq!(operation, "devices");
         let rows = receipts(&store, &thread)?;
         assert_eq!(rows.len(), 1);

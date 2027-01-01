@@ -146,8 +146,10 @@ async fn serve_model_request(
         {
             const LIVE_TEMPLATE: &str = r#"只输出符合以下 schema 的 JSON：{{schema}}"#;
             prompt.push('\n');
-            prompt.push_str(&crate::live_prompts::template("host.sma", LIVE_TEMPLATE)
-                .replace("{{schema}}", &schema.to_string()));
+            prompt.push_str(
+                &crate::live_prompts::template("host.sma", LIVE_TEMPLATE)
+                    .replace("{{schema}}", &schema.to_string()),
+            );
         }
         ensure!(prompt.len() <= 128 * 1024, "SMA 文本请求过长");
         let answer = agent.sma_text(account, run_id, prompt).await?;
@@ -433,14 +435,23 @@ async fn execute_attempt(
         let reason = state["error"].as_str().unwrap_or("未收到业务回执");
         ensure!(
             state["status"] != "outcome_unknown",
-            "{}", if reason.contains("未确认") { reason.to_owned() }
-                else { format!("结果未确认，请先核实，勿重复执行：{reason}") }
+            "{}",
+            if reason.contains("未确认") {
+                reason.to_owned()
+            } else {
+                format!("结果未确认，请先核实，勿重复执行：{reason}")
+            }
         );
         if state["status"] == "cancelled" {
             return Err(Cancelled.into());
         }
-        ensure!(state["status"] == "succeeded" || (state["status"] == "partial"
-            && job.script.is_read_collection() && state["result"]["partial"] == true), "{reason}");
+        ensure!(
+            state["status"] == "succeeded"
+                || (state["status"] == "partial"
+                    && job.script.is_read_collection()
+                    && state["result"]["partial"] == true),
+            "{reason}"
+        );
         Ok(serde_json::from_value(state["result"].take())?)
     }
     .await;
@@ -453,11 +464,18 @@ async fn execute_attempt(
     let cancelled = result.as_ref().is_err_and(|e| e.is::<Cancelled>());
     let result = if uncertain || cancelled {
         progress("正在核对手机读屏服务");
-        match timeout(Duration::from_secs(10), loop_device::reader::wait_for_release(serial)).await {
+        match timeout(
+            Duration::from_secs(10),
+            loop_device::reader::wait_for_release(serial),
+        )
+        .await
+        {
             Err(_) => Err(CleanupFailed.into()),
             Ok(()) if uncertain => {
                 // A lost receipt remains unknown even after Android releases the device.
-                Err(anyhow::anyhow!("手机读屏连接已释放，但未收到可核实的任务结果。请先核对手机，勿重复执行"))
+                Err(anyhow::anyhow!(
+                    "手机读屏连接已释放，但未收到可核实的任务结果。请先核对手机，勿重复执行"
+                ))
             }
             Ok(()) => result,
         }

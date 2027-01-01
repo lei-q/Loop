@@ -1,7 +1,8 @@
 import { MobileThumbnail, enqueue, useQueue, removeUpload, restoreUploads } from "../files";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ago, type PhoneTask, loop, onErrand, type MessageView, type ThreadView } from "../../loop/api";
-import { ask, clearError, pendingIn, reload, select, setDraft, TODAY, useChat } from "../../loop/pages/chatStore";
+import { ChatQueue } from "../../loop/ui/ChatQueue";
+import { ask, clearError, pendingIn, queueAction, queuedIn, reload, select, setDraft, TODAY, useChat } from "../../loop/pages/chatStore";
 import { singleQuestion } from "../../loop/phoneDecision";
 import { states, threadOrder, threadState } from "../../loop/pages/threadList";
 import type { ThreadFlag } from "../../loop/api";
@@ -59,10 +60,12 @@ export function Chats({ ctx }: { ctx: MCtx }) {
   useEffect(() => onErrand((e) => { if (e.threadId === sel) loadErrands(sel); }), [sel, loadErrands]);
   useEffect(() => { if (chat.error) { ctx.toast(words(chat.error), true); clearError(); } }, [chat.error]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const msgs: MessageView[] = inThread ? chat.msgs[sel] ?? [] : [];
   const mine = pendingIn(sel);
+  const queued = queuedIn(sel);
+  const msgs: MessageView[] = chat.msgs[mine[0]?.actualThread ?? sel] ?? [];
   const theirs = inThread ? live[sel] : undefined;
-  const asking = errands.some((e) => e.status === "asking");
+  const asking = errands.some(e => e.threadId === sel && (e.status === "need_you" || (e.status === "asking" && e.question)));
+  const queueing = !asking && (mine.length || theirs || queued.length || errands.some(e => e.threadId === sel && !["done", "failed", "stopped"].includes(e.status)));
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [msgs.length, mine.map((p) => p.stream?.length ?? 0).join(), theirs?.text.length, showing]);
 
   const send = async () => {
@@ -142,13 +145,14 @@ export function Chats({ ctx }: { ctx: MCtx }) {
         })}
         {mine.map((p, i) => (
           <div key={i}>
-            <div className="m-msg user"><div>{p.text}</div></div>
+            {!msgs.some(m => m.role === "user" && m.text === p.text && m.at >= p.at - 5000) && <div className="m-msg user"><div>{p.text}</div></div>}
             <Answer text={p.stream ?? ""} timeline={p.timeline} />
           </div>
         ))}
         {theirs && <Answer text={theirs.text} timeline={theirs.timeline} />}
         <div ref={end} />
       </div>
+      <ChatQueue items={queued} act={queueAction} offline={ctx.offline}/>
       <div className="m-composer">
         {uploads.length > 0 && <div className="m-uploads">{uploads.map((f) => <span key={f.token}><MobileThumbnail item={f}/>{f.name} {f.assetId?"":f.error||Math.floor(100*f.done/(f.size||1))+"%"}<button onClick={()=>removeUpload(f,true)}>×</button></span>)}</div>}
         <textarea ref={box} rows={1} value={chat.draft} placeholder={ctx.offline ? "电脑不在线" : asking ? "回答 Loop 的问题" : "说点什么"} disabled={ctx.offline}
@@ -161,7 +165,7 @@ export function Chats({ ctx }: { ctx: MCtx }) {
         }} />
         <label className="m-btn" htmlFor="mobile-chat-files" aria-label="添加附件">📎</label>
         {/* Pressing it must not take focus from the box: the keyboard stays up, and a word being composed is committed, not dropped. */}
-        <button className="m-btn pri" disabled={ctx.offline || waiting || (!chat.draft.trim() && !uploads.length)} onMouseDown={(e) => e.preventDefault()} onClick={send}>发送</button>
+        <button className="m-btn pri" disabled={ctx.offline || waiting || (!chat.draft.trim() && !uploads.length)} onMouseDown={(e) => e.preventDefault()} onClick={send}>{queueing ? "排队" : "发送"}</button>
       </div>
     </div>
   );

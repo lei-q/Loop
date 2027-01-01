@@ -1,76 +1,92 @@
 mod account;
 mod account_cmds;
-mod alma;
-mod app_knowledge;
 mod adb_setup;
+mod alma;
 mod android_bridge;
+mod app_knowledge;
 mod browser;
 mod bus;
 mod business;
+mod chat_queue;
 mod cleanup;
 mod codex_setup;
 mod commands;
-mod recording;
 mod computer_task_cmds;
+mod core_worker;
 mod creative;
 mod cycle_cmds;
-mod core_worker;
 #[cfg(windows)]
 mod desktop_drop;
 mod desktop_voice;
-mod diagnose;
 mod device_link;
+mod diagnose;
 mod dispatch;
 mod engine;
+mod exchange;
+mod experience;
 mod ext_cmds;
-mod live_prompts;
 mod idle;
 mod idle_feedback;
-mod experience;
-mod support;
 mod keep_awake;
 mod live;
+mod live_prompts;
 mod loop_cmds;
-mod memory_cmds;
 mod mcp_client;
+mod memory_cmds;
 #[cfg(target_os = "macos")]
 mod native_mirror;
 mod pair_cmds;
+mod phone_decision;
 mod phone_engine_settings;
 mod phone_speech;
 mod phone_task_cmds;
-mod phone_decision;
 mod phone_tools;
 mod publish_check;
+mod recording;
 mod relay_link;
 mod settings_cmds;
 mod sma;
 mod sma_setup;
+mod support;
 mod takeover;
 mod teach_cmds;
 mod transfer;
-mod exchange;
 mod tray;
 mod updates;
 mod wake_run;
 mod window_frame;
 
 use anyhow::Context;
-use rusqlite::OptionalExtension;
 use commands::AppState;
 use loop_core::Store;
 use loop_device::{adb, scrcpy::SessionManager, ws};
+use rusqlite::OptionalExtension;
 use tauri::Manager;
 
 fn start_host_bridge(state: AppState) {
-    if std::env::var_os("LOOP_HOST_TOKEN").is_none() { unsafe { std::env::set_var("LOOP_HOST_TOKEN", format!("{:032x}", rand::random::<u128>())); } }
-    let Ok((address, token)) = loop_core::host_bridge::endpoint() else { return; };
+    if std::env::var_os("LOOP_HOST_TOKEN").is_none() {
+        unsafe {
+            std::env::set_var(
+                "LOOP_HOST_TOKEN",
+                format!("{:032x}", rand::random::<u128>()),
+            );
+        }
+    }
+    let Ok((address, token)) = loop_core::host_bridge::endpoint() else {
+        return;
+    };
     tauri::async_runtime::spawn(async move {
-        let Ok(listener) = tokio::net::TcpListener::bind(address).await else { return; };
+        let Ok(listener) = tokio::net::TcpListener::bind(address).await else {
+            return;
+        };
         while let Ok((stream, _)) = listener.accept().await {
-            let state = state.clone(); let token = token.clone();
+            let state = state.clone();
+            let token = token.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = loop_core::host_bridge::serve_one(stream, &token, |args| async move { host_bridge_call(&state, args).await }).await;
+                let _ = loop_core::host_bridge::serve_one(stream, &token, |args| async move {
+                    host_bridge_call(&state, args).await
+                })
+                .await;
             });
         }
     });
@@ -79,26 +95,58 @@ fn start_host_bridge(state: AppState) {
 fn redact_sma_value(value: &serde_json::Value, key: Option<&str>) -> serde_json::Value {
     if let Some(key) = key {
         let key = key.to_ascii_lowercase();
-        if ["token", "password", "cookie", "authorization", "secret", "hash", "path", "file", "localfiles"].iter().any(|needle| key.contains(needle)) {
+        if [
+            "token",
+            "password",
+            "cookie",
+            "authorization",
+            "secret",
+            "hash",
+            "path",
+            "file",
+            "localfiles",
+        ]
+        .iter()
+        .any(|needle| key.contains(needle))
+        {
             return serde_json::Value::String("[redacted]".into());
         }
     }
     match value {
         serde_json::Value::Object(map) => serde_json::Value::Object(
-            map.iter().map(|(name, child)| (name.clone(), redact_sma_value(child, Some(name)))).collect(),
+            map.iter()
+                .map(|(name, child)| (name.clone(), redact_sma_value(child, Some(name))))
+                .collect(),
         ),
         serde_json::Value::Array(items) => serde_json::Value::Array(
-            items.iter().map(|child| redact_sma_value(child, key)).collect(),
+            items
+                .iter()
+                .map(|child| redact_sma_value(child, key))
+                .collect(),
         ),
         _ => value.clone(),
     }
 }
 
 fn sma_checkpoint_summary(value: Option<&serde_json::Value>) -> serde_json::Value {
-    let Some(value) = value else { return serde_json::Value::Null; };
+    let Some(value) = value else {
+        return serde_json::Value::Null;
+    };
     let mut summary = serde_json::Map::new();
-    for key in ["kind", "status", "phase", "step", "label", "outcome", "outcomeUnknown", "verifyOnly", "submitted"] {
-        if let Some(child) = value.get(key) { summary.insert(key.into(), child.clone()); }
+    for key in [
+        "kind",
+        "status",
+        "phase",
+        "step",
+        "label",
+        "outcome",
+        "outcomeUnknown",
+        "verifyOnly",
+        "submitted",
+    ] {
+        if let Some(child) = value.get(key) {
+            summary.insert(key.into(), child.clone());
+        }
     }
     serde_json::Value::Object(summary)
 }
@@ -107,10 +155,20 @@ fn sma_checkpoint_summary(value: Option<&serde_json::Value>) -> serde_json::Valu
 /// Without a token the legacy loopback path applies. `created_at` is the
 /// task's creation time: a turn's token reaches the tasks it registers itself,
 /// whose ids could not be known when it was issued.
-fn capability_allows_task(args: &serde_json::Value, thread: &str, task: &str, created_at: i64) -> anyhow::Result<()> {
+fn capability_allows_task(
+    args: &serde_json::Value,
+    thread: &str,
+    task: &str,
+    created_at: i64,
+) -> anyhow::Result<()> {
     if let Some(capability) = args.get("_capability") {
         let secret = std::env::var("LOOP_HOST_TOKEN").context("LOOP_HOST_TOKEN 未配置")?;
-        loop_core::host_bridge::validate_signed_capability(capability, &secret, thread, loop_core::runlog::now_ms())?;
+        loop_core::host_bridge::validate_signed_capability(
+            capability,
+            &secret,
+            thread,
+            loop_core::runlog::now_ms(),
+        )?;
         anyhow::ensure!(
             loop_core::host_bridge::capability_covers_task(capability, task, created_at),
             "能力 token 与当前任务不匹配"
@@ -122,19 +180,32 @@ fn capability_allows_task(args: &serde_json::Value, thread: &str, task: &str, cr
 fn validate_optional_capability(args: &serde_json::Value, thread: &str) -> anyhow::Result<()> {
     if let Some(capability) = args.get("_capability") {
         let secret = std::env::var("LOOP_HOST_TOKEN").context("LOOP_HOST_TOKEN 未配置")?;
-        loop_core::host_bridge::validate_signed_capability(capability, &secret, thread, loop_core::runlog::now_ms())?;
+        loop_core::host_bridge::validate_signed_capability(
+            capability,
+            &secret,
+            thread,
+            loop_core::runlog::now_ms(),
+        )?;
     }
     Ok(())
 }
 
-async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+async fn host_bridge_call(
+    state: &AppState,
+    args: serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
     let op = args["op"].as_str().unwrap_or_default();
     match op {
         "capabilities" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             if let Some(capability) = args.get("_capability") {
                 let secret = std::env::var("LOOP_HOST_TOKEN").context("LOOP_HOST_TOKEN 未配置")?;
-                loop_core::host_bridge::validate_signed_capability(capability, &secret, thread, loop_core::runlog::now_ms())?;
+                loop_core::host_bridge::validate_signed_capability(
+                    capability,
+                    &secret,
+                    thread,
+                    loop_core::runlog::now_ms(),
+                )?;
             }
             Ok(serde_json::json!({
             "scope": {"threadId": args["threadId"], "taskId": args["taskId"]},
@@ -145,11 +216,14 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             "databaseWrite": false,
             "deviceExecutor": "loop-host"
             }))
-        },
+        }
         "computer_capabilities" => computer_task_cmds::readiness(&state.engine.paths.settings),
         "computer_tasks" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
-            Ok(serde_json::to_value(loop_core::computer_task::in_thread(&state.store, thread)?)?)
+            Ok(serde_json::to_value(loop_core::computer_task::in_thread(
+                &state.store,
+                thread,
+            )?)?)
         }
         "computer_stop" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
@@ -157,7 +231,13 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let task = loop_core::computer_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "电脑任务不属于当前话题");
             capability_allows_task(&args, thread, id, task.created_at)?;
-            computer_task_cmds::stop(state.engine.agent.clone(), state.store.clone(), state.engine.bus.clone(), id).await?;
+            computer_task_cmds::stop(
+                state.engine.agent.clone(),
+                state.store.clone(),
+                state.engine.bus.clone(),
+                id,
+            )
+            .await?;
             Ok(serde_json::json!({"ok":true}))
         }
         "computer_start" => {
@@ -173,12 +253,19 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             anyhow::ensure!(!active, "当前话题已有电脑任务，请先等待或停止原任务");
             let workdir = args["folder"].as_str();
             let result = computer_task_cmds::create_and_start(
-                state.engine.agent.clone(), state.store.clone(), state.engine.paths.settings.clone(),
-                &state.engine.paths.skills, thread, goal, workdir,
+                state.engine.agent.clone(),
+                state.store.clone(),
+                state.engine.paths.settings.clone(),
+                &state.engine.paths.skills,
+                thread,
+                goal,
+                workdir,
                 args["readOnly"].as_bool().unwrap_or(false),
                 args["network"].as_bool().unwrap_or(false),
                 args["video"].as_bool().unwrap_or(false),
-                args.get("deliverables").cloned().unwrap_or(serde_json::Value::Null),
+                args.get("deliverables")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
                 state.engine.bus.clone(),
             )?;
             Ok(result)
@@ -190,31 +277,71 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let goal = args["goal"].as_str().context("goal 缺失")?;
             anyhow::ensure!(!goal.trim().is_empty(), "goal 不能为空");
             anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
-            if state.engine.settings().extra.get("phoneAgentRuntime").and_then(serde_json::Value::as_str).unwrap_or("alma-mcp") == "alma-mcp" {
-                let client = state.engine.agent.alma.client_for_health(&state.engine).await?;
+            if state
+                .engine
+                .settings()
+                .extra
+                .get("phoneAgentRuntime")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("alma-mcp")
+                == "alma-mcp"
+            {
+                let client = state
+                    .engine
+                    .agent
+                    .alma
+                    .client_for_health(&state.engine)
+                    .await?;
                 let capabilities = client.capabilities().await?;
-                anyhow::ensure!(capabilities.missing().is_empty(), "Alma harness 能力未就绪: {}", capabilities.missing().join(", "));
+                anyhow::ensure!(
+                    capabilities.missing().is_empty(),
+                    "Alma harness 能力未就绪: {}",
+                    capabilities.missing().join(", ")
+                );
             }
-            anyhow::ensure!(loop_core::view::phones(&state.store)?.iter().any(|item| item.id == phone), "手机不属于 LOOP");
+            anyhow::ensure!(
+                loop_core::view::phones(&state.store)?
+                    .iter()
+                    .any(|item| item.id == phone),
+                "手机不属于 LOOP"
+            );
             let active: bool = state.store.conn().query_row(
                 "SELECT EXISTS(SELECT 1 FROM errand WHERE thread_id=? AND phone_id=? AND status IN ('running','asking','need_you','paused'))",
                 rusqlite::params![thread, phone], |row| row.get(0),
             )?;
-            anyhow::ensure!(!active, "当前话题已有这部手机的活跃任务，请先等待或停止原任务");
-            let id = loop_core::phone_task::create_from_chat(&state.store, thread, None, phone, goal, Some(package), "", false)?;
+            anyhow::ensure!(
+                !active,
+                "当前话题已有这部手机的活跃任务，请先等待或停止原任务"
+            );
+            let id = loop_core::phone_task::create_from_chat(
+                &state.store,
+                thread,
+                None,
+                phone,
+                goal,
+                Some(package),
+                "",
+                false,
+            )?;
             let runtime = phone_task_runtime(&state.engine.settings());
             state.store.conn().execute(
                 "INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
                 rusqlite::params![id, runtime, loop_core::runlog::now_ms()],
             )?;
             if should_start_legacy_phone_executor(runtime) {
-                crate::phone_task_cmds::drive(state.engine.bus.clone(), state.engine.clone(), id.clone());
+                crate::phone_task_cmds::drive(
+                    state.engine.bus.clone(),
+                    state.engine.clone(),
+                    id.clone(),
+                );
             } else {
                 // The registering turn is still running on this Alma thread, so the task's own
                 // turn waits in the thread's queue and starts when that turn ends.
                 crate::phone_task_cmds::start_alma_phone_task(state.engine.clone(), id.clone());
             }
-            Ok(serde_json::json!({"ok":true,"errandId":id,"status":"queued","runtime":runtime,"threadId":thread,"note":"已登记 LOOP 手机任务，当前回合结束后由 LOOP Host 启动执行；本回合不要再登记同一部手机的任务"}))
+            Ok(
+                serde_json::json!({"ok":true,"errandId":id,"status":"queued","runtime":runtime,"threadId":thread,"note":"已登记 LOOP 手机任务，当前回合结束后由 LOOP Host 启动执行；本回合不要再登记同一部手机的任务"}),
+            )
         }
         "phone_task_status" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
@@ -222,9 +349,55 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
             let receipts = crate::alma::phone_receipt::receipts(&state.store, thread)?;
-            let receipts: Vec<_> = receipts.into_iter().filter(|receipt| receipt["phoneTaskId"] == id).collect();
-            let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
-            Ok(serde_json::json!({"errandId":id,"runtime":runtime,"status":task.status,"phoneId":task.phone_id,"package":task.app,"goal":task.goal,"steps":task.steps,"question":task.question,"result":task.result,"error":task.error,"receipts":receipts}))
+            let receipts: Vec<_> = receipts
+                .into_iter()
+                .filter(|receipt| receipt["phoneTaskId"] == id)
+                .collect();
+            let runtime: Option<String> = state
+                .store
+                .conn()
+                .query_row(
+                    "SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(
+                serde_json::json!({"errandId":id,"runtime":runtime,"status":task.status,"phoneId":task.phone_id,"package":task.app,"goal":task.goal,"steps":task.steps,"question":task.question,"result":task.result,"error":task.error,"receipts":receipts}),
+            )
+        }
+        "sma_search" | "sma_describe" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            validate_optional_capability(&args, thread)?;
+            let mut request = args.clone();
+            request.as_object_mut().map(|object| {
+                object.remove("threadId");
+            });
+            request["_thread"] = serde_json::json!(thread);
+            crate::phone_tools::call(&state.engine.phone_host(), op, &request).await
+        }
+        "sma_register" => {
+            let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            validate_optional_capability(&args, thread)?;
+            anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
+            let mut request = args.clone();
+            request.as_object_mut().map(|object| {
+                object.remove("threadId");
+            });
+            request["_thread"] = serde_json::json!(thread);
+            let _plugin = crate::sma_setup::lease().await;
+            let host = state.engine.phone_host();
+            let result = crate::sma::routes::dispatch_standalone(&host, &request)?
+                .context("SMA 登记入口未返回结果")?;
+            if result["ok"] == true {
+                if let Some(id) = result["errandId"].as_str() {
+                    state.store.conn().execute(
+                        "INSERT OR IGNORE INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
+                        rusqlite::params![id, "alma-mcp", loop_core::runlog::now_ms()],
+                    )?;
+                }
+            }
+            Ok(result)
         }
         "sma_task_status" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
@@ -232,8 +405,20 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "SMA 任务不属于当前话题");
             anyhow::ensure!(task.mode == "sma", "当前任务不是 SMA");
-            let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
-            let brief: serde_json::Value = task.brief.as_deref().and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();
+            let runtime: Option<String> = state
+                .store
+                .conn()
+                .query_row(
+                    "SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let brief: serde_json::Value = task
+                .brief
+                .as_deref()
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default();
             let job = brief.get("job").cloned().unwrap_or_default();
             let checkpoint = sma_checkpoint_summary(task.history.last());
             let params = redact_sma_value(&job["params"], None);
@@ -253,7 +438,8 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let answer = args["answer"].as_str().context("answer 缺失")?;
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
-            crate::phone_task_cmds::errand_answer_impl(state, id.to_owned(), answer.to_owned()).map_err(anyhow::Error::msg)?;
+            crate::phone_task_cmds::errand_answer_impl(state, id.to_owned(), answer.to_owned())
+                .map_err(anyhow::Error::msg)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"accepted":true}))
         }
         "phone_task_continue" => {
@@ -261,7 +447,8 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let id = args["errandId"].as_str().context("errandId 缺失")?;
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
-            crate::phone_task_cmds::errand_continue_impl(state, id.to_owned()).map_err(anyhow::Error::msg)?;
+            crate::phone_task_cmds::errand_continue_impl(state, id.to_owned())
+                .map_err(anyhow::Error::msg)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"accepted":true}))
         }
         "phone_task_finish" => {
@@ -272,11 +459,33 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
             capability_allows_task(&args, thread, id, task.created_at)?;
-            let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
-            anyhow::ensure!(runtime.as_deref() == Some("alma-mcp"), "只有 Alma MCP runtime 任务可使用此入口");
+            let runtime: Option<String> = state
+                .store
+                .conn()
+                .query_row(
+                    "SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            anyhow::ensure!(
+                runtime.as_deref() == Some("alma-mcp"),
+                "只有 Alma MCP runtime 任务可使用此入口"
+            );
             let receipts = crate::alma::phone_receipt::receipts(&state.store, thread)?;
-            anyhow::ensure!(receipts.iter().any(|receipt| receipt["phoneTaskId"] == id), "缺少绑定手机回执，不能结束任务");
-            loop_core::phone_task::record_engine_run(&state.store, id, &task.steps, status, args["result"].as_str().map(str::to_owned), args["error"].as_str().map(str::to_owned), task.cost_cny)?;
+            anyhow::ensure!(
+                receipts.iter().any(|receipt| receipt["phoneTaskId"] == id),
+                "缺少绑定手机回执，不能结束任务"
+            );
+            loop_core::phone_task::record_engine_run(
+                &state.store,
+                id,
+                &task.steps,
+                status,
+                args["result"].as_str().map(str::to_owned),
+                args["error"].as_str().map(str::to_owned),
+                task.cost_cny,
+            )?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"status":status}))
         }
         "phone_task_sma_start" => {
@@ -284,6 +493,7 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let id = args["errandId"].as_str().context("errandId 缺失")?;
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            capability_allows_task(&args, thread, id, task.created_at)?;
             anyhow::ensure!(task.mode == "sma", "当前任务不是 SMA");
             let runtime: Option<String> = state
                 .store
@@ -295,28 +505,74 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
                 )
                 .optional()?;
             anyhow::ensure!(
-                runtime.as_deref().unwrap_or(phone_task_runtime(&state.engine.settings())) == "alma-mcp",
+                runtime
+                    .as_deref()
+                    .unwrap_or(phone_task_runtime(&state.engine.settings()))
+                    == "alma-mcp",
                 "只有 Alma MCP runtime 任务可使用此入口"
             );
-            crate::phone_task_cmds::start_sma_alma(state.engine.clone(), &task).map_err(anyhow::Error::msg)?;
+            crate::phone_task_cmds::start_sma_alma(state.engine.clone(), &task)
+                .map_err(anyhow::Error::msg)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"status":"running","runtime":"alma-mcp"}))
         }
         "phone_task_action" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let id = args["errandId"].as_str().context("errandId 缺失")?;
             let operation = args["operation"].as_str().context("operation 缺失")?;
-            anyhow::ensure!(matches!(operation, "scroll" | "navigate" | "tap" | "text" | "key" | "home" | "launch"), "不支持该手机动作");
+            anyhow::ensure!(
+                matches!(
+                    operation,
+                    "scroll" | "navigate" | "tap" | "text" | "key" | "home" | "launch"
+                ),
+                "不支持该手机动作"
+            );
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
             capability_allows_task(&args, thread, id, task.created_at)?;
-            let runtime: Option<String> = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [id], |row| row.get(0)).optional()?;
-            anyhow::ensure!(runtime.as_deref() == Some("alma-mcp"), "只有 Alma MCP runtime 任务可使用受限动作");
-            anyhow::ensure!(task.phone_id == args["phoneId"].as_str().unwrap_or_default() && task.app.as_deref().is_none_or(|app| app == args["package"].as_str().unwrap_or_default()), "手机任务设备或应用不匹配");
+            let runtime: Option<String> = state
+                .store
+                .conn()
+                .query_row(
+                    "SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            anyhow::ensure!(
+                runtime.as_deref() == Some("alma-mcp"),
+                "只有 Alma MCP runtime 任务可使用受限动作"
+            );
+            anyhow::ensure!(
+                task.phone_id == args["phoneId"].as_str().unwrap_or_default()
+                    && task
+                        .app
+                        .as_deref()
+                        .is_none_or(|app| app == args["package"].as_str().unwrap_or_default()),
+                "手机任务设备或应用不匹配"
+            );
             let mut request = serde_json::json!({"tool":operation,"phoneId":args["phoneId"],"package":args["package"]});
-            for key in ["bounds","direction","keyword","category","x","y","text","code"] { if !args[key].is_null() { request[key] = args[key].clone(); } }
+            for key in [
+                "bounds",
+                "direction",
+                "keyword",
+                "category",
+                "x",
+                "y",
+                "text",
+                "code",
+            ] {
+                if !args[key].is_null() {
+                    request[key] = args[key].clone();
+                }
+            }
             let result = loop_core::android_bridge::request(request).await?;
             let receipt = serde_json::json!({"tool":"android","operation":operation,"readOnly":false,"evidence":result});
-            crate::alma::phone_receipt::save_receipt_for_task(&state.store, thread, Some(id), &receipt)?;
+            crate::alma::phone_receipt::save_receipt_for_task(
+                &state.store,
+                thread,
+                Some(id),
+                &receipt,
+            )?;
             record_alma_phone_task_evidence(&state.store, id, operation, &result)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"operation":operation,"result":result}))
         }
@@ -324,28 +580,52 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let id = args["errandId"].as_str().context("errandId 缺失")?;
             let operation = args["operation"].as_str().context("operation 缺失")?;
-            anyhow::ensure!(matches!(operation, "observe" | "locate" | "wait" | "diagnose"), "只允许只读手机操作");
+            anyhow::ensure!(
+                matches!(operation, "observe" | "locate" | "wait" | "diagnose"),
+                "只允许只读手机操作"
+            );
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
-            anyhow::ensure!(task.phone_id == args["phoneId"].as_str().unwrap_or_default() && task.app.as_deref().is_none_or(|app| app == args["package"].as_str().unwrap_or_default()), "手机任务设备或应用不匹配");
+            anyhow::ensure!(
+                task.phone_id == args["phoneId"].as_str().unwrap_or_default()
+                    && task
+                        .app
+                        .as_deref()
+                        .is_none_or(|app| app == args["package"].as_str().unwrap_or_default()),
+                "手机任务设备或应用不匹配"
+            );
             let request = serde_json::json!({"tool":operation,"phoneId":args["phoneId"],"package":args["package"],"selector":args["selector"],"condition":args["condition"],"timeoutMs":args["timeoutMs"]});
             let result = loop_core::android_bridge::request(request).await?;
             let receipt = serde_json::json!({"tool":"android","operation":operation,"readOnly":true,"evidence":result});
-            crate::alma::phone_receipt::save_receipt_for_task(&state.store, thread, Some(id), &receipt)?;
+            crate::alma::phone_receipt::save_receipt_for_task(
+                &state.store,
+                thread,
+                Some(id),
+                &receipt,
+            )?;
             record_alma_phone_task_evidence(&state.store, id, operation, &result)?;
             Ok(serde_json::json!({"ok":true,"errandId":id,"operation":operation,"result":result}))
         }
         "alma_attachment_sync_status" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
-            Ok(serde_json::to_value(crate::alma::Harness::attachment_sync_status(&state.engine, thread)?)?)
+            Ok(serde_json::to_value(
+                crate::alma::Harness::attachment_sync_status(&state.engine, thread)?,
+            )?)
         }
         "alma_task_status" | "alma_task_resume" | "alma_task_stop" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let task_id = args["taskId"].as_str().context("taskId 缺失")?;
             anyhow::ensure!(!task_id.is_empty(), "taskId 不能为空");
-            let client = state.engine.agent.alma.client_for_health(&state.engine).await?;
+            let client = state
+                .engine
+                .agent
+                .alma
+                .client_for_health(&state.engine)
+                .await?;
             let detail = client.task_status(task_id).await?;
-            let parent = detail["task"]["parentThreadId"].as_str().or_else(|| detail["parentThreadId"].as_str());
+            let parent = detail["task"]["parentThreadId"]
+                .as_str()
+                .or_else(|| detail["parentThreadId"].as_str());
             anyhow::ensure!(parent == Some(thread), "Alma Task 不属于当前话题");
             let result = match op {
                 "alma_task_status" => detail,
@@ -353,16 +633,26 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
                 "alma_task_stop" => client.stop_task(task_id).await?,
                 _ => unreachable!(),
             };
-            Ok(serde_json::json!({"threadId":thread,"taskId":task_id,"operation":op,"result":result}))
+            Ok(
+                serde_json::json!({"threadId":thread,"taskId":task_id,"operation":op,"result":result}),
+            )
         }
         "browser_control" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             let work_id = args["workId"].as_str().context("workId 缺失")?;
             let revision = args["revision"].as_i64().context("revision 缺失")?;
-            let control: crate::browser::work::Control = serde_json::from_value(args["control"].clone())?;
+            let control: crate::browser::work::Control =
+                serde_json::from_value(args["control"].clone())?;
             let user = crate::browser::owner(state);
-            anyhow::ensure!(crate::browser::work::thread_matches(&state.store, &user, work_id, thread)?, "浏览器任务不属于当前话题");
-            let created: i64 = state.store.conn().query_row("SELECT created FROM web_work WHERE id=?1 AND owner=?2", rusqlite::params![work_id, user], |row| row.get(0))?;
+            anyhow::ensure!(
+                crate::browser::work::thread_matches(&state.store, &user, work_id, thread)?,
+                "浏览器任务不属于当前话题"
+            );
+            let created: i64 = state.store.conn().query_row(
+                "SELECT created FROM web_work WHERE id=?1 AND owner=?2",
+                rusqlite::params![work_id, user],
+                |row| row.get(0),
+            )?;
             capability_allows_task(&args, thread, work_id, created)?;
             crate::browser::work::control(state, &user, work_id, revision, control).await
         }
@@ -370,18 +660,45 @@ async fn host_bridge_call(state: &AppState, args: serde_json::Value) -> anyhow::
     }
 }
 
-fn record_alma_phone_task_evidence(store: &loop_core::Store, task_id: &str, operation: &str, result: &serde_json::Value) -> anyhow::Result<()> {
+fn record_alma_phone_task_evidence(
+    store: &loop_core::Store,
+    task_id: &str,
+    operation: &str,
+    result: &serde_json::Value,
+) -> anyhow::Result<()> {
     let task = loop_core::phone_task::get(store, task_id)?;
-    let unknown = result["outcome_unknown"] == true || result["outcomeUnknown"] == true || result["error_code"].as_str().is_some_and(|code| code == "device_offline" || code.ends_with("_unknown"));
-    let label = if unknown { format!("{operation} 结果未知，请先核对手机") } else if matches!(operation, "scroll" | "navigate") { format!("已执行 {operation}，结果待核验") } else { format!("已读取 {operation}") };
-    let mut steps = task.steps; steps.push(label.clone());
-    let mut history = task.history; history.push(serde_json::json!({"package":task.app,"action":{"kind":operation,"source":"alma-mcp-host","outcomeUnknown":unknown},"result":label,"evidence":result}));
+    let unknown = result["outcome_unknown"] == true
+        || result["outcomeUnknown"] == true
+        || result["error_code"]
+            .as_str()
+            .is_some_and(|code| code == "device_offline" || code.ends_with("_unknown"));
+    let label = if unknown {
+        format!("{operation} 结果未知，请先核对手机")
+    } else if matches!(operation, "scroll" | "navigate") {
+        format!("已执行 {operation}，结果待核验")
+    } else {
+        format!("已读取 {operation}")
+    };
+    let mut steps = task.steps;
+    steps.push(label.clone());
+    let mut history = task.history;
+    history.push(serde_json::json!({"package":task.app,"action":{"kind":operation,"source":"alma-mcp-host","outcomeUnknown":unknown},"result":label,"evidence":result}));
     store.conn().execute("UPDATE errand SET steps=?,history=? WHERE id=? AND status IN ('running','asking','need_you','paused')", rusqlite::params![serde_json::to_string(&steps)?, serde_json::to_string(&history)?, task_id])?;
     Ok(())
 }
 
 fn phone_task_runtime(settings: &loop_core::settings::Settings) -> &'static str {
-    if settings.extra.get("phoneAgentRuntime").and_then(serde_json::Value::as_str).unwrap_or("alma-mcp") == "legacy-engine" { "legacy-engine" } else { "alma-mcp" }
+    if settings
+        .extra
+        .get("phoneAgentRuntime")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("alma-mcp")
+        == "legacy-engine"
+    {
+        "legacy-engine"
+    } else {
+        "alma-mcp"
+    }
 }
 
 fn should_start_legacy_phone_executor(runtime: &str) -> bool {
@@ -399,79 +716,177 @@ mod phone_runtime_tests {
 }
 
 #[tauri::command]
-async fn alma_approve(state: tauri::State<'_, AppState>, id: String, action: String, reason: Option<String>) -> Result<serde_json::Value, String> {
+async fn alma_approve(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    action: String,
+    reason: Option<String>,
+) -> Result<serde_json::Value, String> {
     alma_approve_impl(&state, id, action, reason).await
 }
 
-pub(crate) async fn alma_approve_impl(state: &AppState, id: String, action: String, reason: Option<String>) -> Result<serde_json::Value, String> {
-    state.engine.agent.alma.approve(&state.engine, &id, &action, reason.as_deref()).await.map_err(|e| format!("{e:#}"))
+pub(crate) async fn alma_approve_impl(
+    state: &AppState,
+    id: String,
+    action: String,
+    reason: Option<String>,
+) -> Result<serde_json::Value, String> {
+    state
+        .engine
+        .agent
+        .alma
+        .approve(&state.engine, &id, &action, reason.as_deref())
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-async fn alma_question_answer(state: tauri::State<'_, AppState>, id: String, action: String, answers: Option<Vec<serde_json::Value>>) -> Result<serde_json::Value, String> {
+async fn alma_question_answer(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    action: String,
+    answers: Option<Vec<serde_json::Value>>,
+) -> Result<serde_json::Value, String> {
     alma_question_answer_impl(&state, id, action, answers).await
 }
 
-pub(crate) async fn alma_question_answer_impl(state: &AppState, id: String, action: String, answers: Option<Vec<serde_json::Value>>) -> Result<serde_json::Value, String> {
-    state.engine.agent.alma.answer_question(&state.engine, &id, &action, answers.as_deref()).await.map_err(|e| format!("{e:#}"))
+pub(crate) async fn alma_question_answer_impl(
+    state: &AppState,
+    id: String,
+    action: String,
+    answers: Option<Vec<serde_json::Value>>,
+) -> Result<serde_json::Value, String> {
+    state
+        .engine
+        .agent
+        .alma
+        .answer_question(&state.engine, &id, &action, answers.as_deref())
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-async fn loop_alma_import_thread_history(state: tauri::State<'_, AppState>, thread_id: String) -> Result<serde_json::Value, String> {
-    state.engine.agent.alma.import_thread_history(&state.engine, &thread_id).await.map_err(|e| format!("{e:#}"))
+async fn loop_alma_import_thread_history(
+    state: tauri::State<'_, AppState>,
+    thread_id: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .engine
+        .agent
+        .alma
+        .import_thread_history(&state.engine, &thread_id)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-async fn loop_alma_import_thread_histories(state: tauri::State<'_, AppState>, thread_ids: Vec<String>) -> Result<Vec<serde_json::Value>, String> {
-    state.engine.agent.alma.import_thread_histories(&state.engine, &thread_ids).await.map_err(|e| format!("{e:#}"))
+async fn loop_alma_import_thread_histories(
+    state: tauri::State<'_, AppState>,
+    thread_ids: Vec<String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    state
+        .engine
+        .agent
+        .alma
+        .import_thread_histories(&state.engine, &thread_ids)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-async fn loop_alma_import_thread_memories(state: tauri::State<'_, AppState>, thread_id: String) -> Result<serde_json::Value, String> {
-    state.engine.agent.alma.import_thread_memories(&state.engine, &thread_id).await.map_err(|e| format!("{e:#}"))
+async fn loop_alma_import_thread_memories(
+    state: tauri::State<'_, AppState>,
+    thread_id: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .engine
+        .agent
+        .alma
+        .import_thread_memories(&state.engine, &thread_id)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-async fn loop_alma_import_thread_attachments(state: tauri::State<'_, AppState>, thread_id: String) -> Result<serde_json::Value, String> {
-    state.engine.agent.alma.import_thread_attachments(&state.engine, &thread_id).await.map_err(|e| format!("{e:#}"))
+async fn loop_alma_import_thread_attachments(
+    state: tauri::State<'_, AppState>,
+    thread_id: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .engine
+        .agent
+        .alma
+        .import_thread_attachments(&state.engine, &thread_id)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn loop_alma_attachment_sync_status(state: tauri::State<'_, AppState>, thread_id: String) -> Result<Vec<serde_json::Value>, String> {
+fn loop_alma_attachment_sync_status(
+    state: tauri::State<'_, AppState>,
+    thread_id: String,
+) -> Result<Vec<serde_json::Value>, String> {
     let conn = state.engine.store.conn();
     let mut stmt = conn.prepare("SELECT message_id,local_path,alma_filename,alma_file_path,size,status,error,synced_at FROM alma_attachment_sync WHERE thread_id=? ORDER BY synced_at,local_path").map_err(|e| e.to_string())?;
     let rows = stmt.query_map([thread_id], |row| Ok(serde_json::json!({"messageId":row.get::<_,String>(0)?,"localPath":row.get::<_,String>(1)?,"almaFilename":row.get::<_,Option<String>>(2)?,"almaFilePath":row.get::<_,Option<String>>(3)?,"size":row.get::<_,Option<i64>>(4)?,"status":row.get::<_,String>(5)?,"error":row.get::<_,Option<String>>(6)?,"syncedAt":row.get::<_,i64>(7)?}))).map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn loop_alma_history_migration_plan(state: tauri::State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
+fn loop_alma_history_migration_plan(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<serde_json::Value>, String> {
     crate::alma::history_migration_plan(&state.engine.store).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn loop_alma_history_migration_progress(state: tauri::State<'_, AppState>, batch_id: String) -> Result<Vec<serde_json::Value>, String> {
-    crate::alma::Harness::history_migration_progress(&state.engine, &batch_id).map_err(|e| format!("{e:#}"))
+fn loop_alma_history_migration_progress(
+    state: tauri::State<'_, AppState>,
+    batch_id: String,
+) -> Result<Vec<serde_json::Value>, String> {
+    crate::alma::Harness::history_migration_progress(&state.engine, &batch_id)
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn loop_alma_history_migration_recovery(state: tauri::State<'_, AppState>, batch_id: String) -> Result<serde_json::Value, String> {
-    crate::alma::Harness::history_migration_recovery(&state.engine, &batch_id).map_err(|e| format!("{e:#}"))
+fn loop_alma_history_migration_recovery(
+    state: tauri::State<'_, AppState>,
+    batch_id: String,
+) -> Result<serde_json::Value, String> {
+    crate::alma::Harness::history_migration_recovery(&state.engine, &batch_id)
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-async fn loop_alma_history_migration_retry(state: tauri::State<'_, AppState>, batch_id: String) -> Result<Vec<serde_json::Value>, String> {
-    state.engine.agent.alma.retry_history_migration(&state.engine, &batch_id).await.map_err(|e| format!("{e:#}"))
+async fn loop_alma_history_migration_retry(
+    state: tauri::State<'_, AppState>,
+    batch_id: String,
+) -> Result<Vec<serde_json::Value>, String> {
+    state
+        .engine
+        .agent
+        .alma
+        .retry_history_migration(&state.engine, &batch_id)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn loop_alma_phone_receipts(state: tauri::State<'_, AppState>, thread_id: String) -> Result<Vec<serde_json::Value>, String> {
-    crate::alma::phone_receipt::receipts(&state.engine.store, &thread_id).map_err(|e| format!("{e:#}"))
+fn loop_alma_phone_receipts(
+    state: tauri::State<'_, AppState>,
+    thread_id: String,
+) -> Result<Vec<serde_json::Value>, String> {
+    crate::alma::phone_receipt::receipts(&state.engine.store, &thread_id)
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == loop_core::worker::FLAG) {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == loop_core::worker::FLAG)
+    {
         if let Err(error) = loop_core::worker::run() {
             eprintln!("Loop Core: {error:#}");
             std::process::exit(1);
@@ -535,7 +950,7 @@ pub fn run() {
             let mut remotes = store.remote_addrs().unwrap_or_default();
             // Registered phones have a single reconnect owner, including paused ones.
             if let Ok(phones) = loop_core::view::phones(&store) {
-                remotes.retain(|s| !phones.iter().any(|p| p.serial==*s || p.id==*s));
+                remotes.retain(|s| !phones.iter().any(|p| p.serial == *s || p.id == *s));
             }
             let info = tauri::async_runtime::block_on(ws::start(mgr.clone()))?;
             log::info!("ws server on 127.0.0.1:{}", info.port);
@@ -554,12 +969,20 @@ pub fn run() {
                 log::warn!("SMA 环境检查：{e}");
             }
             let engine = tauri::async_runtime::block_on(engine::Engine::start(
-                store.clone(), mgr.clone(), paths, db.clone(),
+                store.clone(),
+                mgr.clone(),
+                paths,
+                db.clone(),
             ))?;
-            tauri::async_runtime::spawn(sma_setup::phones::watch(app.handle().clone(), engine.clone()));
+            tauri::async_runtime::spawn(sma_setup::phones::watch(
+                app.handle().clone(),
+                engine.clone(),
+            ));
             exchange::init(db.with_added_extension("exchange"))?;
             exchange::connect_events(store.clone());
-            app.manage(creative::videos::Queue::open(db.with_added_extension("videos")));
+            app.manage(creative::videos::Queue::open(
+                db.with_added_extension("videos"),
+            ));
             app.manage(creative::Inboxes::start(
                 db.with_added_extension("feishu.json"),
                 engine.core.clone().context("核心进程未启动")?,
@@ -567,7 +990,10 @@ pub fn run() {
                 engine.bus.clone(),
             ));
             app.manage(experience::start(store.clone()));
-            app.manage(support::start(store.clone(), &db.with_added_extension("diagnostic")));
+            app.manage(support::start(
+                store.clone(),
+                &db.with_added_extension("diagnostic"),
+            ));
             idle::start(engine.clone());
             // Loop 官方 routes follow what the platform charges (its discounts change over time).
             {
@@ -947,6 +1373,7 @@ pub fn run() {
             loop_cmds::loop_confirm_plan,
             loop_cmds::loop_action_done,
             loop_cmds::loop_chat,
+            chat_queue::loop_chat_queue_action,
             loop_cmds::loop_chat_modes,
             loop_cmds::loop_chat_runs,
             loop_cmds::loop_chat_stop,
@@ -1151,13 +1578,16 @@ mod sma_status_tests {
 
     #[test]
     fn redacts_sma_paths_hashes_and_tokens_recursively() {
-        let value = redact_sma_value(&json!({
-            "folder_name": "LoopPost",
-            "filePath": "/tmp/private.png",
-            "hashes": ["abc"],
-            "comment_list": "公开内容",
-            "authToken": "secret"
-        }), None);
+        let value = redact_sma_value(
+            &json!({
+                "folder_name": "LoopPost",
+                "filePath": "/tmp/private.png",
+                "hashes": ["abc"],
+                "comment_list": "公开内容",
+                "authToken": "secret"
+            }),
+            None,
+        );
         assert_eq!(value["filePath"], "[redacted]");
         assert_eq!(value["hashes"], "[redacted]");
         assert_eq!(value["authToken"], "[redacted]");

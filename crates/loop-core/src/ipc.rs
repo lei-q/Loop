@@ -136,7 +136,9 @@ impl Command {
                 crate::phone_task::recover_for_dispatch(store)?;
                 crate::computer_task::recover(store)?;
                 let mut pending: Vec<String> = crate::phone_task::pending_intents(store)?
-                    .into_iter().map(|task| task.id).collect();
+                    .into_iter()
+                    .map(|task| task.id)
+                    .collect();
                 pending.extend(crate::phone_task::prepare_sma_recovery(store)?);
                 Ok(json!(pending))
             }
@@ -158,16 +160,23 @@ impl Command {
                 let conn = store.conn();
                 if let Some(url) = &link {
                     anyhow::ensure!(
-                        url.len() <= 16384 && url.split_once("://").is_some_and(|(scheme, _)|
-                            scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")),
+                        url.len() <= 16384
+                            && url
+                                .split_once("://")
+                                .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https")
+                                    || scheme.eq_ignore_ascii_case("http")),
                         "视频链接无效"
                     );
-                    if let Some(id) = conn.query_row(
-                        "SELECT id FROM creative_items WHERE removed=0
+                    if let Some(id) = conn
+                        .query_row(
+                            "SELECT id FROM creative_items WHERE removed=0
                         AND EXISTS(SELECT 1 FROM json_each(creative_items.links) WHERE value=?)
                         ORDER BY created_at DESC,id DESC LIMIT 1",
-                        [url], |r| r.get::<_, i64>(0),
-                    ).optional()? {
+                            [url],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .optional()?
+                    {
                         return Ok(json!(id));
                     }
                 }
@@ -187,9 +196,17 @@ impl Command {
                 store.change_idea(id, &action, &value)?;
                 Ok(Value::Null)
             }
-            Self::CachePreview { id, at, cover, info } => {
-                Ok(json!(store.cache_idea_preview(id, at, cover.as_deref(), info.as_ref())?))
-            }
+            Self::CachePreview {
+                id,
+                at,
+                cover,
+                info,
+            } => Ok(json!(store.cache_idea_preview(
+                id,
+                at,
+                cover.as_deref(),
+                info.as_ref()
+            )?)),
             Self::CheckBudget { account } => {
                 billing::check(store, account.as_deref(), billing::BUDGET_TZ_MIN)?;
                 Ok(Value::Null)
@@ -266,8 +283,17 @@ impl Command {
 #[test]
 fn creative_local_video_creates_a_dedicated_card() {
     let db = Store::memory().unwrap();
-    let add = || Command::AddVideoIdea { at: 100, title: "演示.mp4".into(), link:None }
-        .execute(&db, Path::new(".")).unwrap().as_i64().unwrap();
+    let add = || {
+        Command::AddVideoIdea {
+            at: 100,
+            title: "演示.mp4".into(),
+            link: None,
+        }
+        .execute(&db, Path::new("."))
+        .unwrap()
+        .as_i64()
+        .unwrap()
+    };
     let id = add();
     assert_ne!(id, add());
     let item = db.ideas_for(Some(id)).unwrap().pop().unwrap();
@@ -279,15 +305,30 @@ fn creative_local_video_creates_a_dedicated_card() {
 fn creative_video_reuses_existing_active_post() {
     let db = Store::memory().unwrap();
     let url = "https://example.org/video";
-    db.save_idea(None,1,&[url.into(),"https://example.org/other".into()],"已有备注").unwrap();
-    let add = || Command::AddVideoIdea { at: 100, title: String::new(), link: Some(url.into()) }
-        .execute(&db, Path::new(".")).unwrap().as_i64().unwrap();
-    let id=add();
-    assert_eq!(db.ideas().unwrap().len(),1);
-    assert_eq!(db.ideas_for(Some(id)).unwrap()[0].note,"已有备注");
-    db.change_idea(id,"remove","").unwrap();
-    let next=add();
-    assert_ne!(id,next);
-    assert_eq!(next,add());
-    assert_eq!(db.ideas().unwrap()[0].links,[url]);
+    db.save_idea(
+        None,
+        1,
+        &[url.into(), "https://example.org/other".into()],
+        "已有备注",
+    )
+    .unwrap();
+    let add = || {
+        Command::AddVideoIdea {
+            at: 100,
+            title: String::new(),
+            link: Some(url.into()),
+        }
+        .execute(&db, Path::new("."))
+        .unwrap()
+        .as_i64()
+        .unwrap()
+    };
+    let id = add();
+    assert_eq!(db.ideas().unwrap().len(), 1);
+    assert_eq!(db.ideas_for(Some(id)).unwrap()[0].note, "已有备注");
+    db.change_idea(id, "remove", "").unwrap();
+    let next = add();
+    assert_ne!(id, next);
+    assert_eq!(next, add());
+    assert_eq!(db.ideas().unwrap()[0].links, [url]);
 }

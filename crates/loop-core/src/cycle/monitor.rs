@@ -150,8 +150,18 @@ pub fn sync_drafts(s: &Store) -> Result<()> {
         w.draft_id = Some(draft);
         w.planned_at = None;
         if let Some(intent) = w.intent_id.take() {
-            if tx.query_row("SELECT EXISTS(SELECT 1 FROM task_intent WHERE id=?1)", [&intent], |r|r.get::<_,bool>(0))? {
-                crate::task_intent::set_result_conn(&tx, &intent, "cancelled", None, Some("发布排期已取消"))?;
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_intent WHERE id=?1)",
+                [&intent],
+                |r| r.get::<_, bool>(0),
+            )? {
+                crate::task_intent::set_result_conn(
+                    &tx,
+                    &intent,
+                    "cancelled",
+                    None,
+                    Some("发布排期已取消"),
+                )?;
             }
         }
         w.run_id.clear();

@@ -9,14 +9,14 @@ use loop_core::gateway::Gateway;
 use loop_core::phone::Phone;
 use loop_core::phone_task::{self, PhoneTask};
 use loop_device::device::{Device, ObserveMode};
+use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use rusqlite::OptionalExtension;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::State;
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 use tokio_util::sync::CancellationToken;
 
 type R<T> = Result<T, String>;
@@ -35,10 +35,14 @@ impl Drop for AlmaRunGuard {
 }
 
 pub(crate) fn stop_alma_phone_task(id: &str) -> bool {
-    alma_phone_runs().lock().unwrap().get(id).is_some_and(|token| {
-        token.cancel();
-        true
-    })
+    alma_phone_runs()
+        .lock()
+        .unwrap()
+        .get(id)
+        .is_some_and(|token| {
+            token.cancel();
+            true
+        })
 }
 
 fn alma_runtime_rejects_sma(runtime: &str, mode: &str) -> bool {
@@ -46,7 +50,12 @@ fn alma_runtime_rejects_sma(runtime: &str, mode: &str) -> bool {
 }
 
 fn alma_publish_preflight(settings: &loop_core::settings::Settings, task_status: &str) -> bool {
-    settings.extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("alma-mcp") == "alma-mcp"
+    settings
+        .extra
+        .get("phoneAgentRuntime")
+        .and_then(Value::as_str)
+        .unwrap_or("alma-mcp")
+        == "alma-mcp"
         && task_status == "running"
 }
 fn e(err: anyhow::Error) -> String {
@@ -83,7 +92,18 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
     )
     .map_err(e)?;
     loop_core::chat::action_set(s, &message_id, "errandId", json!(id)).map_err(e)?;
-    let runtime = if engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("alma-mcp") == "legacy-engine" { "legacy-engine" } else { "alma-mcp" };
+    let runtime = if engine
+        .settings()
+        .extra
+        .get("phoneAgentRuntime")
+        .and_then(Value::as_str)
+        .unwrap_or("alma-mcp")
+        == "legacy-engine"
+    {
+        "legacy-engine"
+    } else {
+        "alma-mcp"
+    };
     s.conn().execute(
         "INSERT OR IGNORE INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
         rusqlite::params![id, runtime, loop_core::runlog::now_ms()],
@@ -123,29 +143,53 @@ pub(crate) fn run_alma_phone_task(engine: Arc<Engine>, id: String) {
         return;
     }
     let stop = CancellationToken::new();
-    alma_phone_runs().lock().unwrap().insert(id.clone(), stop.clone());
+    alma_phone_runs()
+        .lock()
+        .unwrap()
+        .insert(id.clone(), stop.clone());
     tauri::async_runtime::spawn(async move {
         let _run_guard = AlmaRunGuard(id.clone());
         let task = match phone_task::get(&engine.store, &id) {
             Ok(task) => task,
-            Err(error) => { log::warn!("Alma 手机任务 {id} 读取失败: {error:#}"); return; }
+            Err(error) => {
+                log::warn!("Alma 手机任务 {id} 读取失败: {error:#}");
+                return;
+            }
         };
         // The task's turn is a turn of its thread: Loop's own turns wait for it instead of
         // colliding with it on the Alma thread.
         let _turn = crate::wake_run::TurnGuard::begin(&engine, &task.thread_id);
         let prompt = format!(
             "执行 LOOP 手机任务。必须使用当前话题绑定的 LOOP 手机 MCP 工具，不得调用旧 phone engine，不得猜测结果。errandId={}，phoneId={}，package={}，目标={}。目标应用不在前台时先用 loop_phone_task_action 的 launch 启动它（package 必须是上面这个），再用 loop_phone_task_read observe 或 locate 读取当前页面；之后只在目标仍匹配时使用 loop_phone_task_action 的受限动作。每次写动作都等待回执。完成或无法继续时必须调用 loop_phone_task_finish，status 只能是 done 或 failed，并填写 result 或 error。",
-            task.id, task.phone_id, task.app.as_deref().unwrap_or("当前前台应用"), task.goal
+            task.id,
+            task.phone_id,
+            task.app.as_deref().unwrap_or("当前前台应用"),
+            task.goal
         );
         let req = match crate::loop_cmds::chat_request(
-            &engine, &task.thread_id, &crate::loop_cmds::chat_history(&engine.store, &task.thread_id).unwrap_or_default(),
-            &[], &[], &[], Some(&format!("alma-phone-{}", task.id)), None, None, None,
+            &engine,
+            &task.thread_id,
+            &crate::loop_cmds::chat_history(&engine.store, &task.thread_id).unwrap_or_default(),
+            &[],
+            &[],
+            &[],
+            Some(&format!("alma-phone-{}", task.id)),
+            None,
+            None,
+            None,
         ) {
             Ok(mut req) => {
                 req["messages"].as_array_mut().map(|messages| messages.push(json!({"role":"user","text":prompt,"id":format!("alma-phone-{}",task.id),"at":loop_core::runlog::now_ms()})));
                 req
             }
-            Err(error) => { let _ = phone_task::fail(&engine.store, &id, &format!("Alma 手机任务启动失败：{error:#}")); return; }
+            Err(error) => {
+                let _ = phone_task::fail(
+                    &engine.store,
+                    &id,
+                    &format!("Alma 手机任务启动失败：{error:#}"),
+                );
+                return;
+            }
         };
         let result = tokio::select! {
             biased;
@@ -154,7 +198,11 @@ pub(crate) fn run_alma_phone_task(engine: Arc<Engine>, id: String) {
         };
         if let Err(error) = result {
             if phone_task::get(&engine.store, &id).is_ok_and(|task| !task.is_over()) {
-                let _ = phone_task::fail(&engine.store, &id, &format!("Alma 手机任务执行失败：{error:#}"));
+                let _ = phone_task::fail(
+                    &engine.store,
+                    &id,
+                    &format!("Alma 手机任务执行失败：{error:#}"),
+                );
             }
         }
         refresh(&engine.bus, &engine.store, &id);
@@ -192,9 +240,12 @@ fn recovered_runtime_uses_legacy(
     recorded: Option<&str>,
     settings: &loop_core::settings::Settings,
 ) -> bool {
-    recorded
-        .or_else(|| settings.extra.get("phoneAgentRuntime").and_then(Value::as_str))
-        == Some("legacy-engine")
+    recorded.or_else(|| {
+        settings
+            .extra
+            .get("phoneAgentRuntime")
+            .and_then(Value::as_str)
+    }) == Some("legacy-engine")
 }
 
 pub(crate) fn phone_task_runtime(engine: &Engine, id: &str) -> String {
@@ -238,19 +289,23 @@ pub(crate) fn start_sma_alma(engine: Arc<Engine>, task: &PhoneTask) -> R<()> {
         "INSERT OR IGNORE INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
         rusqlite::params![task.id, "alma-mcp", loop_core::runlog::now_ms()],
     ).map_err(|error| error.to_string())?;
-    engine.store.conn().execute(
-        "UPDATE errand SET history=json_insert(history,'$[#]',json(?)) WHERE id=?",
-        rusqlite::params![
-            json!({
-                "kind": "runtime",
-                "runtime": "alma-mcp",
-                "executor": "sma-deterministic",
-                "note": "Alma runtime 负责路由和取消，手机动作仍由 LOOP SMA runner 执行"
-            })
-            .to_string(),
-            task.id
-        ],
-    ).map_err(|error| error.to_string())?;
+    engine
+        .store
+        .conn()
+        .execute(
+            "UPDATE errand SET history=json_insert(history,'$[#]',json(?)) WHERE id=?",
+            rusqlite::params![
+                json!({
+                    "kind": "runtime",
+                    "runtime": "alma-mcp",
+                    "executor": "sma-deterministic",
+                    "note": "Alma runtime 负责路由和取消，手机动作仍由 LOOP SMA runner 执行"
+                })
+                .to_string(),
+                task.id
+            ],
+        )
+        .map_err(|error| error.to_string())?;
     if task.status == "asking" {
         phone_task::claim_sma(&engine.store, &task.id).map_err(e)?;
     } else {
@@ -262,20 +317,38 @@ pub(crate) fn start_sma_alma(engine: Arc<Engine>, task: &PhoneTask) -> R<()> {
     let engine_for_run = engine.clone();
     let id = task.id.clone();
     let stop = CancellationToken::new();
-    alma_phone_runs().lock().unwrap().insert(id.clone(), stop.clone());
+    alma_phone_runs()
+        .lock()
+        .unwrap()
+        .insert(id.clone(), stop.clone());
     tauri::async_runtime::spawn(async move {
         let _run_guard = AlmaRunGuard(id.clone());
         let current = match phone_task::get(&engine_for_run.store, &id) {
             Ok(task) => task,
-            Err(error) => { log::warn!("Alma SMA 任务 {id} 读取失败: {error:#}"); return; }
+            Err(error) => {
+                log::warn!("Alma SMA 任务 {id} 读取失败: {error:#}");
+                return;
+            }
         };
         let result = async {
-            let phone = loop_core::assistant::resolve_phone(&engine_for_run.store, &current.phone_id)?;
-            crate::sma::drive_with_stop(&engine_for_run, &current, &phone.serial, Some(stop.clone())).await
-        }.await;
+            let phone =
+                loop_core::assistant::resolve_phone(&engine_for_run.store, &current.phone_id)?;
+            crate::sma::drive_with_stop(
+                &engine_for_run,
+                &current,
+                &phone.serial,
+                Some(stop.clone()),
+            )
+            .await
+        }
+        .await;
         if let Err(error) = result {
             if phone_task::get(&engine_for_run.store, &id).is_ok_and(|task| !task.is_over()) {
-                let _ = phone_task::fail(&engine_for_run.store, &id, &format!("SMA 执行失败：{error:#}"));
+                let _ = phone_task::fail(
+                    &engine_for_run.store,
+                    &id,
+                    &format!("SMA 执行失败：{error:#}"),
+                );
             }
         }
         refresh(&engine_for_run.bus, &engine_for_run.store, &id);
@@ -293,11 +366,23 @@ pub async fn loop_publish_post(
 ) -> R<Vec<loop_core::social::Receipt>> {
     let (report, targets) = crate::publish_check::evaluate(&state, &post).await?;
     report.verify(&fingerprint)?;
-    let jobs = loop_core::social::prepare(&state.engine.store, &post, &targets, origin.as_deref(),None,report.use_sma).map_err(e)?;
+    let jobs = loop_core::social::prepare(
+        &state.engine.store,
+        &post,
+        &targets,
+        origin.as_deref(),
+        None,
+        report.use_sma,
+    )
+    .map_err(e)?;
     Ok(start_posts(&state, &post, jobs))
 }
 
-fn start_posts(state:&AppState,post:&loop_core::social::Post,jobs:Vec<loop_core::social::Receipt>)-> Vec<loop_core::social::Receipt> {
+fn start_posts(
+    state: &AppState,
+    post: &loop_core::social::Post,
+    jobs: Vec<loop_core::social::Receipt>,
+) -> Vec<loop_core::social::Receipt> {
     for job in &jobs {
         refresh(&state.engine.bus, &state.engine.store, &job.task_id);
     }
@@ -324,23 +409,29 @@ fn start_posts(state:&AppState,post:&loop_core::social::Post,jobs:Vec<loop_core:
                 }
                 let result = async {
                     check_phone(&engine, &job.phone)?;
-                        let alma_runtime = phone_task_runtime(&engine, id) == "alma-mcp";
-                        if alma_publish_preflight(&engine.settings(), "running") && alma_runtime && job.still_bound(s).map_err(e)? && files.is_empty() {
-                            let task = phone_task::get(s, id).map_err(e)?;
-                            if task.status == "running" {
-                                if task.mode == "sma" {
-                                    start_sma_alma(engine.clone(), &task)?;
-                                } else {
-                                    start_alma_phone_task(engine.clone(), task.id.clone());
-                                }
-                                return Ok(());
+                    let alma_runtime = phone_task_runtime(&engine, id) == "alma-mcp";
+                    if alma_publish_preflight(&engine.settings(), "running")
+                        && alma_runtime
+                        && job.still_bound(s).map_err(e)?
+                        && files.is_empty()
+                    {
+                        let task = phone_task::get(s, id).map_err(e)?;
+                        if task.status == "running" {
+                            if task.mode == "sma" {
+                                start_sma_alma(engine.clone(), &task)?;
+                            } else {
+                                start_alma_phone_task(engine.clone(), task.id.clone());
                             }
+                            return Ok(());
                         }
+                    }
                     let gw = take_phone(&engine, &job.phone).await?;
                     if alma_runtime {
                         struct Reservation<'a>(&'a crate::engine::Engine, &'a str);
                         impl Drop for Reservation<'_> {
-                            fn drop(&mut self) { self.0.orch.unreserve(self.1); }
+                            fn drop(&mut self) {
+                                self.0.orch.unreserve(self.1);
+                            }
                         }
                         let _reservation = Reservation(&engine, &job.phone);
                         if !job.still_bound(s).map_err(e)? {
@@ -348,7 +439,9 @@ fn start_posts(state:&AppState,post:&loop_core::social::Post,jobs:Vec<loop_core:
                         }
                         if !files.is_empty() {
                             let device = Device::new(gw.serial(), engine.mirrors.clone());
-                            device.push_media(&format!("/sdcard/Pictures/LoopPost-{id}"), &files).await
+                            device
+                                .push_media(&format!("/sdcard/Pictures/LoopPost-{id}"), &files)
+                                .await
                                 .map_err(|err| format!("素材传输失败：{err}"))?;
                         }
                         let task = phone_task::get(s, id).map_err(e)?;
@@ -373,7 +466,9 @@ fn start_posts(state:&AppState,post:&loop_core::social::Post,jobs:Vec<loop_core:
                         let task = phone_task::get(s, id).map_err(e)?;
                         if task.status == "running" && job.still_bound(s).map_err(e)? {
                             if task.mode == "sma" {
-                                crate::sma::drive(&engine, &task, gw.serial()).await.map_err(e)?;
+                                crate::sma::drive(&engine, &task, gw.serial())
+                                    .await
+                                    .map_err(e)?;
                             } else {
                                 drive_with_engine(&engine, &gw, &task, id).await;
                             }
@@ -402,12 +497,16 @@ fn start_posts(state:&AppState,post:&loop_core::social::Post,jobs:Vec<loop_core:
 use loop_core::social::queue;
 
 #[tauri::command]
-pub async fn loop_schedule_posts(state: State<'_, AppState>, copies: Vec<queue::CopyRequest>, origin:Option<String>) -> R<()> {
+pub async fn loop_schedule_posts(
+    state: State<'_, AppState>,
+    copies: Vec<queue::CopyRequest>,
+    origin: Option<String>,
+) -> R<()> {
     for copy in &copies {
         let (report, _) = crate::publish_check::evaluate(&state, &copy.post).await?;
         report.verify(&copy.fingerprint)?;
     }
-    queue::schedule(&state.engine.store,&copies,origin.as_deref()).map_err(e)?;
+    queue::schedule(&state.engine.store, &copies, origin.as_deref()).map_err(e)?;
     state.engine.bus.emit("changed", ());
     Ok(())
 }
@@ -418,31 +517,35 @@ pub fn loop_scheduled_posts(state: State<'_, AppState>) -> R<Vec<queue::Schedule
 }
 
 #[tauri::command]
-pub fn loop_cancel_scheduled_post(state: State<'_, AppState>, id:String) -> R<()> {
-    queue::cancel(&state.engine.store,&id).map_err(e)?;
+pub fn loop_cancel_scheduled_post(state: State<'_, AppState>, id: String) -> R<()> {
+    queue::cancel(&state.engine.store, &id).map_err(e)?;
     state.engine.bus.emit("changed", ());
     Ok(())
 }
 
 pub fn start_post_queue(state: AppState) {
     tauri::async_runtime::spawn(async move {
-        let store=&state.engine.store;
+        let store = &state.engine.store;
         loop {
             match queue::next(store) {
                 Ok(Some(due)) => {
-                    let result=async {
-                        if loop_core::runlog::now_ms()-due.planned_at > 15*60_000 {
+                    let result = async {
+                        if loop_core::runlog::now_ms() - due.planned_at > 15 * 60_000 {
                             return Err("已错过发布时间，请重新确认排期".to_string());
                         }
-                        let post=&due.post;
-                        let (report,targets)=crate::publish_check::evaluate(&state,post).await?;
+                        let post = &due.post;
+                        let (report, targets) =
+                            crate::publish_check::evaluate(&state, post).await?;
                         report.verify(&due.fingerprint)?;
-                        let jobs=queue::dispatch_with_executor(store,&due,&targets,report.use_sma).map_err(e)?;
-                        start_posts(&state,post,jobs);
-                        Ok::<(),String>(())
-                    }.await;
-                    if let Err(why)=result {
-                        if let Err(err)=queue::fail(store,&due.id,&why) {
+                        let jobs =
+                            queue::dispatch_with_executor(store, &due, &targets, report.use_sma)
+                                .map_err(e)?;
+                        start_posts(&state, post, jobs);
+                        Ok::<(), String>(())
+                    }
+                    .await;
+                    if let Err(why) = result {
+                        if let Err(err) = queue::fail(store, &due.id, &why) {
                             log::error!("无法记录排期异常: {err}");
                             tokio::time::sleep(Duration::from_secs(5)).await;
                         }
@@ -489,7 +592,9 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
             }
             return;
         }
-        if start.mode == "browser" { return; }
+        if start.mode == "browser" {
+            return;
+        }
         if runtime == "alma-mcp" {
             start_alma_phone_task(engine.clone(), id.clone());
             return;
@@ -617,7 +722,10 @@ mod alma_sma_runtime_tests {
 
 #[cfg(test)]
 mod alma_phone_cancellation_tests {
-    use super::{alma_phone_runs, alma_publish_preflight, recovered_runtime_uses_legacy, stop_alma_phone_task};
+    use super::{
+        alma_phone_runs, alma_publish_preflight, recovered_runtime_uses_legacy,
+        stop_alma_phone_task,
+    };
     use serde_json::Value;
     use tokio_util::sync::CancellationToken;
 
@@ -625,7 +733,10 @@ mod alma_phone_cancellation_tests {
     async fn stop_cancels_registered_alma_phone_run() {
         let id = "alma-cancel-test";
         let token = CancellationToken::new();
-        alma_phone_runs().lock().unwrap().insert(id.into(), token.clone());
+        alma_phone_runs()
+            .lock()
+            .unwrap()
+            .insert(id.into(), token.clone());
         assert!(stop_alma_phone_task(id));
         assert!(token.is_cancelled());
         alma_phone_runs().lock().unwrap().remove(id);
@@ -636,7 +747,10 @@ mod alma_phone_cancellation_tests {
     fn alma_sma_uses_the_same_cancellation_registry() {
         let id = "alma-sma-cancel-test";
         let token = CancellationToken::new();
-        alma_phone_runs().lock().unwrap().insert(id.into(), token.clone());
+        alma_phone_runs()
+            .lock()
+            .unwrap()
+            .insert(id.into(), token.clone());
         assert!(stop_alma_phone_task(id));
         assert!(token.is_cancelled());
         alma_phone_runs().lock().unwrap().remove(id);
@@ -656,18 +770,25 @@ mod alma_phone_cancellation_tests {
         let settings = loop_core::settings::Settings::default();
         assert!(!recovered_runtime_uses_legacy(None, &settings));
         let mut legacy = settings.clone();
-        legacy.extra.insert("phoneAgentRuntime".into(), Value::String("legacy-engine".into()));
+        legacy.extra.insert(
+            "phoneAgentRuntime".into(),
+            Value::String("legacy-engine".into()),
+        );
         assert!(recovered_runtime_uses_legacy(None, &legacy));
     }
 
     #[test]
     fn recorded_phone_task_runtime_wins_over_changed_global_setting() {
         let mut alma = loop_core::settings::Settings::default();
-        alma.extra.insert("phoneAgentRuntime".into(), Value::String("alma-mcp".into()));
+        alma.extra
+            .insert("phoneAgentRuntime".into(), Value::String("alma-mcp".into()));
         assert!(recovered_runtime_uses_legacy(Some("legacy-engine"), &alma));
 
         let mut legacy = loop_core::settings::Settings::default();
-        legacy.extra.insert("phoneAgentRuntime".into(), Value::String("legacy-engine".into()));
+        legacy.extra.insert(
+            "phoneAgentRuntime".into(),
+            Value::String("legacy-engine".into()),
+        );
         assert!(!recovered_runtime_uses_legacy(Some("alma-mcp"), &legacy));
     }
 
@@ -676,7 +797,10 @@ mod alma_phone_cancellation_tests {
         let settings = loop_core::settings::Settings::default();
         assert!(alma_publish_preflight(&settings, "running"));
         let mut legacy = settings.clone();
-        legacy.extra.insert("phoneAgentRuntime".into(), Value::String("legacy-engine".into()));
+        legacy.extra.insert(
+            "phoneAgentRuntime".into(),
+            Value::String("legacy-engine".into()),
+        );
         assert!(!alma_publish_preflight(&legacy, "running"));
         assert!(!alma_publish_preflight(&settings, "failed"));
     }
@@ -689,7 +813,6 @@ async fn drive_with_engine(
     start: &PhoneTask,
     id: &str,
 ) {
-
     use crate::phone_engine_settings as config;
     let settings = match config::load(&engine.paths.settings) {
         Ok(s) => s,
@@ -703,28 +826,30 @@ async fn drive_with_engine(
     let resolved = if search && config::enabled(&settings) {
         config::resolve(&settings, &config::default_root())
     } else if instant && !config::explicitly_disabled(&settings) {
-        config::local_engine(&settings, &config::default_root()).map(|root| Some(config::EngineConfig {
-            root, routes: loop_core::engine_host::offline_routes(),
-        }))
+        config::local_engine(&settings, &config::default_root()).map(|root| {
+            Some(config::EngineConfig {
+                root,
+                routes: loop_core::engine_host::offline_routes(),
+            })
+        })
     } else {
         config::resolve(&settings, &config::default_root())
     };
-    let config::EngineConfig { root, routes } =
-        match resolved {
-            Ok(Some(config)) => config,
-            Ok(None) => {
-                let _ = phone_task::fail(
-                    &engine.store,
-                    id,
-                    "手机操作用的模型还没配置（设置 → 用哪个模型 → 手机操作）",
-                );
-                return;
-            }
-            Err(why) => {
-                let _ = phone_task::fail(&engine.store, id, &why);
-                return;
-            }
-        };
+    let config::EngineConfig { root, routes } = match resolved {
+        Ok(Some(config)) => config,
+        Ok(None) => {
+            let _ = phone_task::fail(
+                &engine.store,
+                id,
+                "手机操作用的模型还没配置（设置 → 用哪个模型 → 手机操作）",
+            );
+            return;
+        }
+        Err(why) => {
+            let _ = phone_task::fail(&engine.store, id, &why);
+            return;
+        }
+    };
     let ran: anyhow::Result<()> = async {
         let app = match start.app.as_deref().filter(|p| !p.is_empty()) {
             Some(package) => package.to_owned(),
@@ -918,17 +1043,32 @@ async fn drive_with_engine(
     }
 }
 
-pub(crate) fn app_scope(store: &loop_core::Store, phone_id: &str, app: &str, account_id: Option<&str>) -> anyhow::Result<(String, Vec<String>)> {
-    let mut accounts: Vec<_> = loop_core::view::accounts(store)?.into_iter()
+pub(crate) fn app_scope(
+    store: &loop_core::Store,
+    phone_id: &str,
+    app: &str,
+    account_id: Option<&str>,
+) -> anyhow::Result<(String, Vec<String>)> {
+    let mut accounts: Vec<_> = loop_core::view::accounts(store)?
+        .into_iter()
         .filter(|a| a.phone_id == phone_id && account_id.is_none_or(|id| id == a.id))
-        .map(|a| a.id).collect();
+        .map(|a| a.id)
+        .collect();
     accounts.sort();
-    anyhow::ensure!(account_id.is_none() || accounts.len() == 1, "账号已变更，请重新选择");
+    anyhow::ensure!(
+        account_id.is_none() || accounts.len() == 1,
+        "账号已变更，请重新选择"
+    );
     let scope = knowledge_scope(phone_id, app, &accounts, account_id)?;
     Ok((scope, accounts))
 }
 
-fn knowledge_scope(phone_id: &str, app: &str, accounts: &[String], selected: Option<&str>) -> anyhow::Result<String> {
+fn knowledge_scope(
+    phone_id: &str,
+    app: &str,
+    accounts: &[String],
+    selected: Option<&str>,
+) -> anyhow::Result<String> {
     // 旧版单账号目录可能有账号专属内容，保留给显式选中该账号的任务。
     let key = match (selected, accounts.len()) {
         (None, 1) => serde_json::to_vec(&(phone_id, app, accounts, "unassigned"))?,
@@ -974,7 +1114,9 @@ pub(crate) async fn take_phone(
     if engine.orch.interrupt_idle(phone) {
         // 等待空闲引擎退出和释放设备，不能让新任务与最后一次派发重叠。
         for _ in 0..40 {
-            if !engine.orch.is_reserved(phone) { break; }
+            if !engine.orch.is_reserved(phone) {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
@@ -987,12 +1129,7 @@ pub(crate) async fn take_phone(
     }
     match engine.orch.phone_handle(phone) {
         Ok(h) => {
-            let gw = Gateway::new(
-                h,
-                engine.orch.takeover(phone),
-                vec![],
-                vec![],
-            );
+            let gw = Gateway::new(h, engine.orch.takeover(phone), vec![], vec![]);
             if let Err(err) = wake_phone(&gw).await {
                 engine.orch.unreserve(phone);
                 return Err(err);
@@ -1033,8 +1170,14 @@ pub async fn loop_thread_plan(
 }
 
 /// `loop_thread_plan` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn thread_plan_impl(state: &AppState, thread_id: String) -> R<Vec<loop_core::plan::Step>> {
-    state.engine.request(loop_core::ipc::Command::ThreadPlan { thread: thread_id }).await
+pub async fn thread_plan_impl(
+    state: &AppState,
+    thread_id: String,
+) -> R<Vec<loop_core::plan::Step>> {
+    state
+        .engine
+        .request(loop_core::ipc::Command::ThreadPlan { thread: thread_id })
+        .await
 }
 
 /// The user's answer to what the errand asked (a button, or a message in its thread). Shown in
@@ -1072,10 +1215,13 @@ pub(crate) fn start_sma(engine: Arc<Engine>, task: &PhoneTask) -> R<()> {
 /// Hand an answer to the errand, or (when it let the phone go) keep it and start it again.
 pub fn deliver(engine: Arc<Engine>, x: &PhoneTask, text: &str) -> R<()> {
     if x.status == "asking"
-        && x.question.as_ref().is_some_and(|q| q["assistance"] == "execution_depth")
+        && x.question
+            .as_ref()
+            .is_some_and(|q| q["assistance"] == "execution_depth")
         && text.trim().to_lowercase().contains("停止")
     {
-        phone_task::stop_with_reason(&engine.store, &x.id, "按你的选择停止，保留已有采集结果").map_err(e)?;
+        phone_task::stop_with_reason(&engine.store, &x.id, "按你的选择停止，保留已有采集结果")
+            .map_err(e)?;
         return Ok(());
     }
     if x.question.as_ref().is_some_and(|q| q["askId"].is_string()) {
@@ -1084,7 +1230,9 @@ pub fn deliver(engine: Arc<Engine>, x: &PhoneTask, text: &str) -> R<()> {
     if x.is_over() {
         return Err("这件事已经结束了".into());
     }
-    if x.mode == "browser" { return Err("请在分发空间核实浏览器发布结果".into()); }
+    if x.mode == "browser" {
+        return Err("请在分发空间核实浏览器发布结果".into());
+    }
     if x.mode == "sma" {
         return Err("脚本任务无需回答，请查看任务进度".into());
     }
@@ -1112,7 +1260,9 @@ pub fn loop_errand_continue(state: State<'_, AppState>, id: String) -> R<()> {
 pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
     let engine = state.engine.clone();
     let x = phone_task::get(&engine.store, &id).map_err(e)?;
-    if x.mode == "browser" { return Err("请在分发空间核实浏览器发布结果".into()); }
+    if x.mode == "browser" {
+        return Err("请在分发空间核实浏览器发布结果".into());
+    }
     if x.mode == "sma" {
         let result = crate::sma::recovery::retry(&engine.phone_host(), &x, true).map_err(e)?;
         if result["ok"] != true {
@@ -1138,11 +1288,18 @@ pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
     if x.question.as_ref().is_some_and(|q| q["askId"].is_string()) {
         return Err("请从当前问题作答".into());
     }
-    if x.status == "paused" && phone_task::is_active(&id) { return Err("交还手机后会自动继续".into()); }
-    if x.status == "need_you" && phone_task::is_active(&id) {
-        return phone_task::answer(&id, "好了").then_some(()).ok_or_else(|| "这次协助已结束".into());
+    if x.status == "paused" && phone_task::is_active(&id) {
+        return Err("交还手机后会自动继续".into());
     }
-    if !matches!(x.status.as_str(), "paused" | "failed" | "stopped" | "need_you") {
+    if x.status == "need_you" && phone_task::is_active(&id) {
+        return phone_task::answer(&id, "好了")
+            .then_some(())
+            .ok_or_else(|| "这次协助已结束".into());
+    }
+    if !matches!(
+        x.status.as_str(),
+        "paused" | "failed" | "stopped" | "need_you"
+    ) {
         return Err("当前任务无需继续，请查看最新进度".into());
     }
     engine.chats.update(&x.thread_id, |m| m.stopped = false);
@@ -1166,7 +1323,9 @@ pub fn loop_errand_stop(state: State<'_, AppState>, id: String) -> R<()> {
 /// `loop_errand_stop` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn errand_stop_impl(state: &AppState, id: String) -> R<()> {
     let s = &state.engine.store;
-    if phone_task::get(s,&id).map_err(e)?.mode == "browser" { return Err("请在分发空间核实浏览器发布结果".into()); }
+    if phone_task::get(s, &id).map_err(e)?.mode == "browser" {
+        return Err("请在分发空间核实浏览器发布结果".into());
+    }
     let stopped = phone_task::stop_and_persist(s, &id, "你已停止这项手机任务").map_err(e)?;
     stop_alma_phone_task(&id);
     if !stopped {

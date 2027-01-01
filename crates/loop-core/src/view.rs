@@ -306,9 +306,13 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
         for d in (0..7).rev() {
             let end = now - d * 86_400_000;
             // Never copy an old reading into a day without a measurement.
-            trend.push(snaps.iter().rev()
-                .find(|(at, f)| f.is_some() && *at <= end && *at > end - 86_400_000)
-                .and_then(|(_, f)| *f));
+            trend.push(
+                snaps
+                    .iter()
+                    .rev()
+                    .find(|(at, f)| f.is_some() && *at <= end && *at > end - 86_400_000)
+                    .and_then(|(_, f)| *f),
+            );
         }
         let needs: i64 = c.query_row(
             "SELECT (SELECT count(*) FROM ask WHERE account_id=?1 AND status='open') + (SELECT count(*) FROM draft WHERE account_id=?1 AND status='pending')",
@@ -385,47 +389,69 @@ pub fn asks(store: &Store) -> Result<Vec<AskView>> {
             created_at: r.get(8)?,
         };
         // Older pause reminders have an empty payload. Keep the UI independent of the title.
-        if ask.kind == "decide" && ask.title == crate::tasks::FAILURE_PAUSE && ask.payload.is_object() {
+        if ask.kind == "decide"
+            && ask.title == crate::tasks::FAILURE_PAUSE
+            && ask.payload.is_object()
+        {
             ask.payload["failurePause"] = Value::Bool(true);
         }
         Ok(ask)
     })?;
     let rows = rows.collect::<Result<Vec<_>, _>>()?;
     let mut seen_identity = HashSet::new();
-    Ok(rows.into_iter().filter(|ask| {
-        let identity = ask.payload.get("issue").and_then(Value::as_str) == Some("identity_mismatch")
-            || ask.body.contains("身份不符")
-            || ask.body.contains("身份不一致")
-            || ask.body.contains("不一致");
-        if !identity { return true; }
-        let key = format!("{:?}|{:?}|{}", ask.account_id, ask.phone_id, ask.kind);
-        seen_identity.insert(key)
-    }).collect())
+    Ok(rows
+        .into_iter()
+        .filter(|ask| {
+            let identity = ask.payload.get("issue").and_then(Value::as_str)
+                == Some("identity_mismatch")
+                || ask.body.contains("身份不符")
+                || ask.body.contains("身份不一致")
+                || ask.body.contains("不一致");
+            if !identity {
+                return true;
+            }
+            let key = format!("{:?}|{:?}|{}", ask.account_id, ask.phone_id, ask.kind);
+            seen_identity.insert(key)
+        })
+        .collect())
 }
 
 /// Bookmarks, not approvals. Only IDs of still-open rows are returned.
 pub fn desktop_bookmarks(store: &Store, change: Option<(&str, bool)>) -> Result<Vec<String>> {
     let c = store.conn();
     let sql = "SELECT value FROM setting WHERE key='today.desktop.v1'";
-    let mut ids: Vec<String> = c.query_row(sql, [], |r| r.get::<_, String>(0))
-        .optional()?.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
-    if ids.is_empty() && change.is_none() { return Ok(ids); }
+    let mut ids: Vec<String> = c
+        .query_row(sql, [], |r| r.get::<_, String>(0))
+        .optional()?
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?
+        .unwrap_or_default();
+    if ids.is_empty() && change.is_none() {
+        return Ok(ids);
+    }
     let mut open = c.prepare(
         "SELECT EXISTS(SELECT 1 FROM ask WHERE id=?1 AND status='open'
-         UNION ALL SELECT 1 FROM draft WHERE id=?1 AND status='pending')"
+         UNION ALL SELECT 1 FROM draft WHERE id=?1 AND status='pending')",
     )?;
     let mut active = Vec::new();
     for id in ids.drain(..) {
-        if open.query_row([&id], |r| r.get::<_, bool>(0))? { active.push(id); }
+        if open.query_row([&id], |r| r.get::<_, bool>(0))? {
+            active.push(id);
+        }
     }
     if let Some((id, mark)) = change {
         active.retain(|key| key != id);
         if mark {
-            anyhow::ensure!(open.query_row([id], |r| r.get::<_, bool>(0))?, "这项工作已处理或移除");
+            anyhow::ensure!(
+                open.query_row([id], |r| r.get::<_, bool>(0))?,
+                "这项工作已处理或移除"
+            );
             active.insert(0, id.to_owned());
         }
-        c.execute("INSERT OR REPLACE INTO setting(key,value) VALUES ('today.desktop.v1',?1)",
-            [serde_json::to_string(&active)?])?;
+        c.execute(
+            "INSERT OR REPLACE INTO setting(key,value) VALUES ('today.desktop.v1',?1)",
+            [serde_json::to_string(&active)?],
+        )?;
     }
     Ok(active)
 }
@@ -579,7 +605,9 @@ pub fn memories(store: &Store, account_id: &str) -> Result<Vec<MemoryView>> {
 pub fn close_ask(store: &Store, ask_id: &str, done: bool) -> Result<()> {
     let bound: bool = store.conn().query_row(
         "SELECT EXISTS(SELECT 1 FROM ask WHERE id=?1 AND json_extract(payload,'$.phoneBlocked')=1)",
-        [ask_id], |r| r.get(0))?;
+        [ask_id],
+        |r| r.get(0),
+    )?;
     anyhow::ensure!(!bound, "请使用这次手机任务的决策选项");
     if done {
         crate::orchestrator::resolve_ask(store, ask_id)
@@ -711,11 +739,20 @@ mod tests {
     #[test]
     fn desktop_bookmarks_never_resolve_or_revive_work() {
         let s = Store::memory().unwrap();
-        s.conn().execute("INSERT INTO ask(id,kind,title) VALUES('a','confirm','核实')", []).unwrap();
+        s.conn()
+            .execute(
+                "INSERT INTO ask(id,kind,title) VALUES('a','confirm','核实')",
+                [],
+            )
+            .unwrap();
         assert!(desktop_bookmarks(&s, Some(("missing", true))).is_err());
         desktop_bookmarks(&s, Some(("a", true))).unwrap();
         assert_eq!(desktop_bookmarks(&s, Some(("a", true))).unwrap(), ["a"]);
-        assert!(desktop_bookmarks(&s, Some(("a", false))).unwrap().is_empty());
+        assert!(
+            desktop_bookmarks(&s, Some(("a", false)))
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(asks(&s).unwrap().len(), 1);
         desktop_bookmarks(&s, Some(("a", true))).unwrap();
         close_ask(&s, "a", false).unwrap();
@@ -809,8 +846,17 @@ mod tests {
         assert_eq!(a.needs_you, 3);
         assert_eq!(a.goal, "达到 100 粉");
         assert_eq!(a.delta, None, "an old snapshot cannot compare to itself");
-        s.conn().execute("UPDATE snapshot SET at=at-20*86400000 WHERE account_id='a1'", []).unwrap();
-        let old = accounts(&s).unwrap().into_iter().find(|a| a.id == "a1").unwrap();
+        s.conn()
+            .execute(
+                "UPDATE snapshot SET at=at-20*86400000 WHERE account_id='a1'",
+                [],
+            )
+            .unwrap();
+        let old = accounts(&s)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == "a1")
+            .unwrap();
         assert_eq!(old.followers, Some(8));
         assert_eq!(old.delta, None);
         assert_eq!(old.trend, [None; 7]);
@@ -834,7 +880,13 @@ mod tests {
         let rows = runs(&s, Some("p"), None, 0).unwrap();
         let failed = rows.iter().find(|row| row.id == "failed-retry").unwrap();
         assert!(failed.recovered);
-        assert!(!rows.iter().find(|row| row.id == "done-retry").unwrap().recovered);
+        assert!(
+            !rows
+                .iter()
+                .find(|row| row.id == "done-retry")
+                .unwrap()
+                .recovered
+        );
     }
 
     #[test]

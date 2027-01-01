@@ -59,6 +59,7 @@ pub struct ChatModes {
 
 #[derive(Default)]
 pub struct Chats {
+    pub queue: crate::chat_queue::Queue,
     modes: Mutex<HashMap<String, tokio::sync::watch::Sender<ChatModes>>>,
     runs: Mutex<HashMap<String, Run>>,
 }

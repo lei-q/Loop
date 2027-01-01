@@ -412,7 +412,10 @@ impl Settings {
         self.models.get(cap).or_else(|| match cap {
             "locate" | "explore" => self.models.get("phone"),
             "sma_text" => self.models.get("reply"),
-            "sma_vision" => self.models.get("locate").or_else(|| self.models.get("phone")),
+            "sma_vision" => self
+                .models
+                .get("locate")
+                .or_else(|| self.models.get("phone")),
             _ => None,
         })
     }
@@ -426,7 +429,8 @@ impl Settings {
             return false;
         };
         if r.provider == LOCAL_MODEL_ID {
-            return p.base_url.trim_end_matches('/') == LOCAL_MODEL_URL && r.protocol == "openai"
+            return p.base_url.trim_end_matches('/') == LOCAL_MODEL_URL
+                && r.protocol == "openai"
                 && !r.model.trim().is_empty();
         }
         !p.api_key.is_empty()
@@ -750,12 +754,15 @@ mod tests {
         let provider = provider_from_builtin(builtin(LOCAL_MODEL_ID).unwrap());
         s.providers.insert(LOCAL_MODEL_ID.into(), provider);
         for cap in ["chat", "computer", "phone"] {
-            s.models.insert(cap.into(), Route {
-                provider: LOCAL_MODEL_ID.into(),
-                model: "local".into(),
-                protocol: "openai".into(),
-                ..Default::default()
-            });
+            s.models.insert(
+                cap.into(),
+                Route {
+                    provider: LOCAL_MODEL_ID.into(),
+                    model: "local".into(),
+                    protocol: "openai".into(),
+                    ..Default::default()
+                },
+            );
             assert!(s.configured(cap));
         }
         s.providers.get_mut(LOCAL_MODEL_ID).unwrap().base_url = "https://example.org/v1".into();
@@ -892,8 +899,14 @@ mod tests {
     fn sma_ai_routes_are_independent_defaults() {
         let mut s = Settings::default();
         s.fill_defaults();
-        assert_eq!(s.route("sma_text").unwrap().model, s.route("reply").unwrap().model);
-        assert_eq!(s.route("sma_vision").unwrap().model, s.route("locate").unwrap().model);
+        assert_eq!(
+            s.route("sma_text").unwrap().model,
+            s.route("reply").unwrap().model
+        );
+        assert_eq!(
+            s.route("sma_vision").unwrap().model,
+            s.route("locate").unwrap().model
+        );
         let phone_model = s.route("phone").unwrap().model.clone();
         s.models.get_mut("sma_vision").unwrap().model = "vision-special".into();
         assert_eq!(s.route("phone").unwrap().model, phone_model);

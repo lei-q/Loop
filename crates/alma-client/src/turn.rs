@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
@@ -28,6 +29,14 @@ pub struct Reply {
     pub parts: Vec<Value>,
     pub message_id: String,
     pub usage: Value,
+}
+
+/// An addition to a live generation. Only the socket owning that generation
+/// writes these, and Alma's persisted user row acknowledges each addition.
+pub struct Steering {
+    pub id: String,
+    pub parts: Vec<Value>,
+    pub accepted: oneshot::Sender<()>,
 }
 
 fn text_of(parts: &[Value]) -> String {
@@ -136,8 +145,18 @@ impl Stream {
             return;
         }
         let reset = !text.starts_with(&self.shown) || !reasoning.starts_with(&self.shown_reasoning);
-        let text_delta = if reset { &text } else { text.strip_prefix(&self.shown).unwrap_or(&text) };
-        let reasoning_delta = if reset { &reasoning } else { reasoning.strip_prefix(&self.shown_reasoning).unwrap_or(&reasoning) };
+        let text_delta = if reset {
+            &text
+        } else {
+            text.strip_prefix(&self.shown).unwrap_or(&text)
+        };
+        let reasoning_delta = if reset {
+            &reasoning
+        } else {
+            reasoning
+                .strip_prefix(&self.shown_reasoning)
+                .unwrap_or(&reasoning)
+        };
         emit(text_delta, reasoning_delta, reset);
         self.shown = text;
         self.shown_reasoning = reasoning;
@@ -151,7 +170,7 @@ fn reply_for(thread: &Value, request: &str) -> Option<Reply> {
     })?;
     let msg = messages[pos + 1..]
         .iter()
-        .take_while(|m| m["message"]["role"] != "user")
+        .take_while(|m| m["message"]["role"] != "user" || m["metadata"]["steering"] == true)
         .filter(|m| m["message"]["role"] == "assistant")
         .last()?;
     let parts = msg["message"]["parts"].as_array()?.to_vec();
@@ -169,6 +188,18 @@ impl Client {
         &self,
         turn: Turn<'_>,
         stop: CancellationToken,
+        emit: impl FnMut(&str, &str, bool),
+        step: impl FnMut(&str),
+    ) -> Result<Reply> {
+        self.generate_with_steering(turn, stop, mpsc::channel(1).1, emit, step)
+            .await
+    }
+
+    pub async fn generate_with_steering(
+        &self,
+        turn: Turn<'_>,
+        stop: CancellationToken,
+        mut steering: mpsc::Receiver<Steering>,
         mut emit: impl FnMut(&str, &str, bool),
         mut step: impl FnMut(&str),
     ) -> Result<Reply> {
@@ -190,6 +221,7 @@ impl Client {
         ws.send(Message::text(body.to_string())).await?;
         let mut stream = Stream::default();
         let mut accepted = false;
+        let mut awaiting = std::collections::HashMap::new();
         let mut stopping = false;
         let mut reconnects = 0;
         let mut last_step: Option<&'static str> = None;
@@ -210,6 +242,15 @@ impl Client {
                     continue;
                 }
                 msg=ws.next()=>msg,
+                Some(addition) = steering.recv(), if accepted && !stopping => {
+                    let frame = json!({"type":"steer_generation","data":{
+                        "threadId":tid,"userMessage":{"role":"user","parts":addition.parts},
+                        "userMessageMetadata":{"optimisticId":addition.id}
+                    }});
+                    ws.send(Message::text(frame.to_string())).await?;
+                    awaiting.insert(addition.id, addition.accepted);
+                    continue;
+                }
             };
             let frame = match frame {
                 Some(Ok(Message::Text(text))) => text,
@@ -220,6 +261,9 @@ impl Client {
                     (ws, _) = timeout(Duration::from_secs(8), connect_async(&url)).await??;
                     let status = self.run_status(tid).await?;
                     let snapshot = self.thread(tid).await?;
+                    for row in snapshot["messages"].as_array().into_iter().flatten() {
+                        acknowledge_steer(row, &mut awaiting);
+                    }
                     if status["state"] != "running" {
                         ensure!(!stopping, "已停止");
                         ensure!(status["state"] == "done", "Alma 回复中断，请核对话题记录");
@@ -247,13 +291,20 @@ impl Client {
             }
             match kind {
                 "tool_analysis_progress" | "skill_analysis_progress" => {
-                    let label = if kind == "tool_analysis_progress" { "正在判断需要哪些工具" } else { "正在判断需要哪些技能" };
+                    let label = if kind == "tool_analysis_progress" {
+                        "正在判断需要哪些工具"
+                    } else {
+                        "正在判断需要哪些技能"
+                    };
                     if last_step != Some(label) {
                         last_step = Some(label);
                         step(label);
                     }
                 }
                 "message_added" if data["message"]["role"] == "user" => {
+                    if acknowledge_steer(data, &mut awaiting) {
+                        continue;
+                    }
                     ensure!(
                         data["metadata"]["optimisticId"] == turn.request_id,
                         "话题收到另一条消息，请核对当前任务"
@@ -298,6 +349,21 @@ impl Client {
             stream.render(&parts, &mut emit);
         }
     }
+}
+
+fn acknowledge_steer(
+    row: &Value,
+    awaiting: &mut std::collections::HashMap<String, oneshot::Sender<()>>,
+) -> bool {
+    if row["metadata"]["steering"] != true {
+        return false;
+    }
+    if let Some(id) = row["metadata"]["optimisticId"].as_str()
+        && let Some(accepted) = awaiting.remove(id)
+    {
+        let _ = accepted.send(());
+    }
+    true
 }
 
 #[cfg(test)]

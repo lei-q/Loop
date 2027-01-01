@@ -1,8 +1,8 @@
 //! Cross-domain account onboarding and operator commands.
 use crate::store::Store;
 use anyhow::Result;
-use rusqlite::params;
 pub use loop_assets::DeviceMeta;
+use rusqlite::params;
 
 impl Store {
     /// Developer overview of jobs and their latest runs (`loopd job list`).
@@ -134,7 +134,6 @@ impl Store {
         )?;
         Ok(())
     }
-
 }
 
 #[cfg(test)]

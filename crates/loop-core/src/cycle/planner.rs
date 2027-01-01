@@ -43,7 +43,9 @@ pub(crate) fn plan(c: &Connection, account: &str) -> Result<Option<Plan>> {
 /// A single read-only projection for the conversation and scheduled reviews.
 /// A plan describes previous decisions. Only the scheduler can start a cycle.
 pub(crate) fn operating_state(c: &Connection, account: &str) -> Result<Option<Value>> {
-    let Some(p) = plan(c, account)? else { return Ok(None) };
+    let Some(p) = plan(c, account)? else {
+        return Ok(None);
+    };
     let current: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1 AND removed_at IS NULL
          AND phone_id=?2 AND handle=?3 AND goal=?4 AND status NOT IN ('paused','bad'))",
@@ -51,11 +53,13 @@ pub(crate) fn operating_state(c: &Connection, account: &str) -> Result<Option<Va
         |r| r.get(0),
     )?;
     let enabled = p.enabled && current && crate::spaces::has(c, "ops", "monitor")?;
-    let last: Option<String> = c.query_row(
-        "SELECT status FROM run WHERE account_id=?1 AND id=?2",
-        params![account, p.last_run],
-        |r| r.get(0),
-    ).optional()?;
+    let last: Option<String> = c
+        .query_row(
+            "SELECT status FROM run WHERE account_id=?1 AND id=?2",
+            params![account, p.last_run],
+            |r| r.get(0),
+        )
+        .optional()?;
     Ok(Some(json!({
         "revision": p.revision, "enabled": enabled,
         "goal": p.goal, "focus": p.focus, "target": p.target, "baseline": p.baseline,

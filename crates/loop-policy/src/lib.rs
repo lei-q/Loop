@@ -57,13 +57,7 @@ const HUMAN_ONLY: &[(AskKind, &[&str])] = &[
             "点击按顺序",
         ],
     ),
-    (
-        AskKind::Pay,
-        &[
-            "支付密码",
-            "输入密码完成支付",
-        ],
-    ),
+    (AskKind::Pay, &["支付密码", "输入密码完成支付"]),
     (AskKind::Face, &["人脸识别", "人脸验证", "刷脸", "活体检测"]),
     (
         AskKind::Login,
@@ -78,7 +72,6 @@ const HUMAN_ONLY: &[(AskKind, &[&str])] = &[
         ],
     ),
 ];
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

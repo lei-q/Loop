@@ -72,7 +72,9 @@ pub(crate) fn check_skill_conn(c: &rusqlite::Connection, account: &str, skill: &
     let required = if skill.starts_with("xhs.") || skill == crate::sma::BROWSE_JOB {
         Some("xhs")
     } else {
-        skill.strip_suffix(".profile_sync").filter(|id| platform_ids().any(|p| p == *id))
+        skill
+            .strip_suffix(".profile_sync")
+            .filter(|id| platform_ids().any(|p| p == *id))
     };
     if let Some(id) = required {
         let ok: bool = c.query_row(
@@ -144,7 +146,10 @@ pub fn inspect(store: &Store, post: &Post) -> Result<Vec<Target>> {
 
 fn validate(post: &Post) -> Result<()> {
     if let Some(d) = &post.distribution {
-        ensure!(!d.id.trim().is_empty() && d.id.len() <= 512 && d.title.chars().count() <= 80, "分发原稿标识无效");
+        ensure!(
+            !d.id.trim().is_empty() && d.id.len() <= 512 && d.title.chars().count() <= 80,
+            "分发原稿标识无效"
+        );
     }
     ensure!(!post.body.trim().is_empty(), "请填写正文");
     ensure!(!post.account_ids.is_empty(), "请选择发布账号");
@@ -176,14 +181,19 @@ fn targets(conn: &rusqlite::Connection, post: &Post) -> Result<Vec<Target>> {
              WHERE id=?1 AND id=?2 AND account_id IS NULL", rusqlite::params![id,post.browser_binding],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|anyhow::anyhow!("找不到发布账号，请刷新账号列表"))?;
         if let Some(binding) = &post.browser_binding {
-            ensure!(post.account_ids.len()==1 && crate::browser::matches(conn,binding,id)?, "浏览器绑定已变化，请重新检查");
+            ensure!(
+                post.account_ids.len() == 1 && crate::browser::matches(conn, binding, id)?,
+                "浏览器绑定已变化，请重新检查"
+            );
         }
         let active: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM errand e JOIN message m ON m.id=e.message_id WHERE e.status IN ('running','asking','paused','need_you') AND json_extract(m.refs,'$.publishAccount')=?1)", [id], |r|r.get(0))?;
         let blocked = match status.as_str() {
             "paused" => "账号已暂停，请先恢复",
             "bad" => "账号不可用，请先检查登录状态",
             _ if active => "还有发帖任务未结束，请在对话中核实",
-            _ if crate::browser::already_submitted(conn,id,post)? => "相同版本已在浏览器提交，请核对发布记录，勿重复发布",
+            _ if crate::browser::already_submitted(conn, id, post)? => {
+                "相同版本已在浏览器提交，请核对发布记录，勿重复发布"
+            }
             _ => "",
         };
         platform(&key)?;
@@ -220,7 +230,7 @@ pub fn prepare(
     checked: &[Target],
     origin: Option<&str>,
     scheduled: Option<&str>,
-    use_sma:bool,
+    use_sma: bool,
 ) -> Result<Vec<Receipt>> {
     use crate::runlog::{new_id, now_ms};
     use rusqlite::params;
@@ -285,10 +295,19 @@ pub fn prepare(
             app.name
         );
         let browser = post.browser_binding.as_ref();
-        let goal = if browser.is_some() { format!("在浏览器核对 {} {handle} 的发帖内容，完成后回到分发空间确认结果", app.name) } else { goal };
+        let goal = if browser.is_some() {
+            format!(
+                "在浏览器核对 {} {handle} 的发帖内容，完成后回到分发空间确认结果",
+                app.name
+            )
+        } else {
+            goal
+        };
         let action = if browser.is_some() {
             json!({"kind":"browserPost","publishAccount":id})
-        } else { json!({"kind":"do","goal":goal,"phoneId":phone,"app":app.package,"errandId":task,"publishAccount":id}) };
+        } else {
+            json!({"kind":"do","goal":goal,"phoneId":phone,"app":app.package,"errandId":task,"publishAccount":id})
+        };
         let now = now_ms();
         tx.execute(
             "INSERT INTO thread(id,title,refs,created_at,memory_account) VALUES (?1,?2,?3,?4,?5)",
@@ -298,7 +317,11 @@ pub fn prepare(
             "INSERT INTO message(id,thread_id,role,text,refs,at) VALUES (?1,?2,'loop',?3,?4,?5)",
             params![message, thread, label, action.to_string(), now],
         )?;
-        let script = (use_sma && browser.is_none()).then(|| crate::sma::Script::publisher(&app.package, crate::sma::media_kind(&post.files))).flatten();
+        let script = (use_sma && browser.is_none())
+            .then(|| {
+                crate::sma::Script::publisher(&app.package, crate::sma::media_kind(&post.files))
+            })
+            .flatten();
         let brief = if let Some(script) = script {
             let endpoint: String =
                 tx.query_row("SELECT endpoint FROM phone WHERE id=?1", [&phone], |r| {
@@ -322,11 +345,17 @@ pub fn prepare(
         } else {
             None
         };
-        let mode = if browser.is_some() { "browser" } else if brief.is_some() { "sma" } else { "do" };
+        let mode = if browser.is_some() {
+            "browser"
+        } else if brief.is_some() {
+            "sma"
+        } else {
+            "do"
+        };
         tx.execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at,mode,brief) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![task,thread,message,phone,goal,app.package,"[]",now,mode,brief])?;
         if let Some(binding) = browser {
-            tx.execute("UPDATE errand SET status='need_you' WHERE id=?1",[&task])?;
-            crate::browser::enqueue(&tx,binding,&task,post)?;
+            tx.execute("UPDATE errand SET status='need_you' WHERE id=?1", [&task])?;
+            crate::browser::enqueue(&tx, binding, &task, post)?;
         }
         let receipt = Receipt {
             account_id: id.clone(),
@@ -337,7 +366,7 @@ pub fn prepare(
             platform: key,
         };
         if browser.is_some() && receipt.phone.is_empty() {
-            crate::cycle::checked_source(&tx,origin,&id,scheduled.is_some())?;
+            crate::cycle::checked_source(&tx, origin, &id, scheduled.is_some())?;
         } else {
             crate::cycle::register_receipt(&tx, post, &receipt, origin, scheduled.is_some())?;
         }
@@ -418,7 +447,10 @@ mod tests {
         let a = s.add_phone_account("P", "cn", "@a").unwrap();
         let b = s.add_platform_account("P", "cn", "@a", "douyin").unwrap();
         let mut post = Post {
-            distribution: Some(Distribution { id: "original".into(), title: "原稿".into() }),
+            distribution: Some(Distribution {
+                id: "original".into(),
+                title: "原稿".into(),
+            }),
             browser_binding: None,
             account_ids: vec![a.clone(), b.clone()],
             body: " ".into(),

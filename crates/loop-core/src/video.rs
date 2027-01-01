@@ -71,7 +71,8 @@ fn run(program: &Path, args: &[String]) -> Result<Vec<u8>> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // Avoid console flashes while loading poster grids.
     }
-    let mut child = command.args(args)
+    let mut child = command
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

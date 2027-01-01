@@ -206,8 +206,7 @@ async fn sma_confirmed_browse_acceptance() -> anyhow::Result<()> {
     let mut interrupted = None;
     let mut rx = engine.bus.subscribe();
     let start = Instant::now();
-    phone_task_cmds::start_sma(engine.clone(), card)
-        .map_err(anyhow::Error::msg)?;
+    phone_task_cmds::start_sma(engine.clone(), card).map_err(anyhow::Error::msg)?;
     let mut guarded = false;
     let end = loop {
         if guarded && interrupted.is_none() && !mode.is_empty() {

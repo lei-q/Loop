@@ -10,13 +10,20 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 fn use_native_phone_executor(settings: &loop_core::settings::Settings) -> bool {
-    settings.extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("alma-mcp") == "alma-mcp"
+    settings
+        .extra
+        .get("phoneAgentRuntime")
+        .and_then(Value::as_str)
+        .unwrap_or("alma-mcp")
+        == "alma-mcp"
 }
 
 pub(crate) fn start(state: AppState) {
     if std::env::var_os("LOOP_ANDROID_TOKEN").is_none() {
         let token = format!("{:032x}", rand::random::<u128>());
-        unsafe { std::env::set_var("LOOP_ANDROID_TOKEN", token); }
+        unsafe {
+            std::env::set_var("LOOP_ANDROID_TOKEN", token);
+        }
     }
     let Ok((address, token)) = endpoint() else {
         log::warn!("本机 Android 工具配置无效");
@@ -47,12 +54,17 @@ pub(crate) async fn call(state: &AppState, mut args: Value) -> Result<Value> {
     let phones = view::phones(&state.store)?;
     if args["tool"] == "devices" {
         let devices = loop_device::adb::list_devices().await?;
-        let list: Vec<_> = phones.iter().map(|p| json!({
-            "phoneId": p.id, "name": p.name,
-            "online": devices.iter().any(|d| d.serial == p.serial && d.state == "device"),
-            "taken": engine.orch.takeover(&p.id).is_held(),
-            "busy": p.running.is_some() || engine.orch.is_reserved(&p.id)
-        })).collect();
+        let list: Vec<_> = phones
+            .iter()
+            .map(|p| {
+                json!({
+                    "phoneId": p.id, "name": p.name,
+                    "online": devices.iter().any(|d| d.serial == p.serial && d.state == "device"),
+                    "taken": engine.orch.takeover(&p.id).is_held(),
+                    "busy": p.running.is_some() || engine.orch.is_reserved(&p.id)
+                })
+            })
+            .collect();
         return Ok(json!({"devices":list}));
     }
     let fields = args.as_object_mut().context("缺少工具参数")?;
@@ -119,8 +131,22 @@ pub(crate) async fn call(state: &AppState, mut args: Value) -> Result<Value> {
     })?;
     let mut result = result?;
     if let Some(object) = result.as_object_mut() {
-        object.insert("executor".into(), json!(if alma_runtime { "loop-native" } else { "loop-engine-host" }));
-        object.insert("runtime".into(), json!(if alma_runtime { "alma-mcp" } else { "legacy-engine" }));
+        object.insert(
+            "executor".into(),
+            json!(if alma_runtime {
+                "loop-native"
+            } else {
+                "loop-engine-host"
+            }),
+        );
+        object.insert(
+            "runtime".into(),
+            json!(if alma_runtime {
+                "alma-mcp"
+            } else {
+                "legacy-engine"
+            }),
+        );
     }
     Ok(result)
 }
@@ -134,9 +160,13 @@ mod tests {
     fn alma_runtime_selects_native_executor() {
         let mut settings = loop_core::settings::Settings::default();
         assert!(!use_native_phone_executor(&settings));
-        settings.extra.insert("phoneAgentRuntime".into(), json!("alma-mcp"));
+        settings
+            .extra
+            .insert("phoneAgentRuntime".into(), json!("alma-mcp"));
         assert!(use_native_phone_executor(&settings));
-        settings.extra.insert("phoneAgentRuntime".into(), json!("legacy-engine"));
+        settings
+            .extra
+            .insert("phoneAgentRuntime".into(), json!("legacy-engine"));
         assert!(!use_native_phone_executor(&settings));
     }
 }

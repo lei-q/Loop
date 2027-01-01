@@ -65,7 +65,7 @@ pub fn today_impl(state: &AppState) -> R<TodayView> {
     recent.truncate(8);
     loop_core::cycle::sync_drafts(s).map_err(e)?;
     Ok(TodayView {
-        desktop_bookmarks: view::desktop_bookmarks(s,None).map_err(e)?,
+        desktop_bookmarks: view::desktop_bookmarks(s, None).map_err(e)?,
         cycle: loop_core::cycle::board(s).map_err(e)?,
         done_24h: facts.runs_done,
         failed_24h: facts.runs_failed,
@@ -220,34 +220,60 @@ pub fn step_shot_impl(state: &AppState, path: String) -> R<String> {
 // ---- actions ----
 
 #[tauri::command]
-pub fn loop_send_draft(state: State<'_, AppState>, id: String, text: Option<String>, reviewed: Option<loop_core::memory::ReviewedDraft>) -> R<Value> {
+pub fn loop_send_draft(
+    state: State<'_, AppState>,
+    id: String,
+    text: Option<String>,
+    reviewed: Option<loop_core::memory::ReviewedDraft>,
+) -> R<Value> {
     send_draft_impl(&state, id, text, reviewed)
 }
 
 /// `loop_send_draft` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn send_draft_impl(state: &AppState, id: String, text: Option<String>, reviewed: Option<loop_core::memory::ReviewedDraft>) -> R<Value> {
+pub fn send_draft_impl(
+    state: &AppState,
+    id: String,
+    text: Option<String>,
+    reviewed: Option<loop_core::memory::ReviewedDraft>,
+) -> R<Value> {
     let s = &state.engine.store;
     let kind: String = s.draft_kind(&id).map_err(e)?;
     if kind == "caption" {
         return Err("文案请在「账号 · 内容」里确认（要推素材、排时间）".into());
     }
-    let d = loop_core::memory::confirm_reviewed(s, &id, text.as_deref(), reviewed.as_ref()).map_err(e)?;
+    let d = loop_core::memory::confirm_reviewed(s, &id, text.as_deref(), reviewed.as_ref())
+        .map_err(e)?;
     Ok(json!(d))
 }
 
 #[tauri::command]
-pub fn loop_drop_draft(state: State<'_, AppState>, id: String, reason: Option<String>, reviewed: Option<loop_core::memory::ReviewedDraft>) -> R<()> {
+pub fn loop_drop_draft(
+    state: State<'_, AppState>,
+    id: String,
+    reason: Option<String>,
+    reviewed: Option<loop_core::memory::ReviewedDraft>,
+) -> R<()> {
     drop_draft_impl(&state, id, reason, reviewed)
 }
 
 /// `loop_drop_draft` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn drop_draft_impl(state: &AppState, id: String, reason: Option<String>, reviewed: Option<loop_core::memory::ReviewedDraft>) -> R<()> {
+pub fn drop_draft_impl(
+    state: &AppState,
+    id: String,
+    reason: Option<String>,
+    reviewed: Option<loop_core::memory::ReviewedDraft>,
+) -> R<()> {
     if state.engine.store.draft_kind(&id).map_err(e)? == "caption" {
         return Err("请在今天按当前审核版本撤回文案".into());
     }
-    loop_core::memory::drop_reviewed(&state.engine.store, &id, reason.as_deref(), reviewed.as_ref())
-        .map(|_| ())
-        .map_err(e)
+    loop_core::memory::drop_reviewed(
+        &state.engine.store,
+        &id,
+        reason.as_deref(),
+        reviewed.as_ref(),
+    )
+    .map(|_| ())
+    .map_err(e)
 }
 
 #[tauri::command]
@@ -472,7 +498,11 @@ pub fn loop_set_publish_zone(
     country: String,
     zone: String,
 ) -> R<()> {
-    state.engine.store.set_publish_zone(&account_id, &country, &zone).map_err(e)?;
+    state
+        .engine
+        .store
+        .set_publish_zone(&account_id, &country, &zone)
+        .map_err(e)?;
     state.engine.bus.emit("changed", ());
     Ok(())
 }
@@ -529,7 +559,13 @@ pub fn assign_persona_impl(state: &AppState, account_id: String, persona_id: Str
 
 /// `loop_set_account_topic` without Tauri for the host dispatch table.
 pub async fn set_account_topic_impl(state: &AppState, account_id: String, topic: String) -> R<()> {
-    state.engine.request(loop_core::ipc::Command::AccountTopic { account: account_id, topic }).await
+    state
+        .engine
+        .request(loop_core::ipc::Command::AccountTopic {
+            account: account_id,
+            topic,
+        })
+        .await
 }
 
 /// 添加手机 + 第一个号 (首次使用). The phone id is the adb serial.
@@ -547,7 +583,16 @@ pub fn loop_add_account(
     defer_routines: Option<bool>,
 ) -> R<String> {
     add_account_impl(
-        &state, serial, region, handle, persona, voice, rules, platform, persona_id, defer_routines,
+        &state,
+        serial,
+        region,
+        handle,
+        persona,
+        voice,
+        rules,
+        platform,
+        persona_id,
+        defer_routines,
     )
 }
 
@@ -942,7 +987,9 @@ pub fn assign_impl(
         _ => None,
     };
     // 空参数在更新日程时表示保留旧参数，须查看合并后的真实能力，不能把搜索任务当成纯浏览。
-    if skill_id == loop_core::sma::BROWSE_JOB || (skill_id == "xhs.warmup" && params.get("run_seconds").is_some()) {
+    if skill_id == loop_core::sma::BROWSE_JOB
+        || (skill_id == "xhs.warmup" && params.get("run_seconds").is_some())
+    {
         let effective = if params.is_null() {
             view::jobs(&state.engine.store, &account_id)
                 .map_err(e)?
@@ -1008,9 +1055,13 @@ pub async fn add_phone_impl(
         if !serial.contains(':') {
             serial = format!("{serial}:5555");
         }
-        tokio::time::timeout(std::time::Duration::from_secs(12), loop_device::adb::connect(&serial))
-            .await.map_err(|_| "连接超时，请核对手机无线调试主页的连接端口")?
-            .map_err(|x| format!("连不上 {serial}：{x:#}"))?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(12),
+            loop_device::adb::connect(&serial),
+        )
+        .await
+        .map_err(|_| "连接超时，请核对手机无线调试主页的连接端口")?
+        .map_err(|x| format!("连不上 {serial}：{x:#}"))?;
     }
     let list = loop_device::adb::list_devices().await.map_err(e)?;
     let model = list
@@ -1031,12 +1082,24 @@ pub async fn add_phone_impl(
     if known.iter().any(|p| p.serial == serial) {
         return Err("这部手机已经添加过了，请在手机页查看".into());
     }
-    let previous = legacy.map(|key| loop_core::spaces::known_phone(store, key)).transpose().map_err(e)?.flatten();
-    let linked = fingerprint.map(|key| crate::device_link::previous(store, key)).transpose().map_err(e)?.flatten();
-    if let (Some((old, _)), Some(id)) = (&previous, &linked) && old != id {
+    let previous = legacy
+        .map(|key| loop_core::spaces::known_phone(store, key))
+        .transpose()
+        .map_err(e)?
+        .flatten();
+    let linked = fingerprint
+        .map(|key| crate::device_link::previous(store, key))
+        .transpose()
+        .map_err(e)?
+        .flatten();
+    if let (Some((old, _)), Some(id)) = (&previous, &linked)
+        && old != id
+    {
         return Err("设备标识匹配多部手机，请先核对连接".into());
     }
-    let existing = linked.as_ref().or_else(|| previous.as_ref().map(|(id, _)| id));
+    let existing = linked
+        .as_ref()
+        .or_else(|| previous.as_ref().map(|(id, _)| id));
     if let Some(id) = existing {
         if engine.orch.takeover(id).is_held() || !engine.orch.reserve(id) {
             return Err("手机正在使用，请结束任务或交还控制后重连".into());
@@ -1045,24 +1108,49 @@ pub async fn add_phone_impl(
     let result = (|| -> R<String> {
         let id = if let Some(id) = &linked {
             let p = known.iter().find(|p| &p.id == id).ok_or("请重新查找手机")?;
-            if !crate::device_link::record(store, p, "online", "", fingerprint, &serial).map_err(e)? {
+            if !crate::device_link::record(store, p, "online", "", fingerprint, &serial)
+                .map_err(e)?
+            {
                 return Err("请先在原设备恢复连接，再切换连接方式".into());
             }
             id.clone()
         } else {
-            if let Some((id, _)) = &previous && crate::device_link::link(store, id).map_err(e)?.fingerprint.is_some() {
+            if let Some((id, _)) = &previous
+                && crate::device_link::link(store, id)
+                    .map_err(e)?
+                    .fingerprint
+                    .is_some()
+            {
                 return Err("原连接身份已变化，请在设备页核对".into());
             }
-            let id = loop_core::spaces::register_phone(store, &serial, &region, &name, model.as_deref(), legacy, previous.as_ref()).map_err(e)?;
-            let p = view::phones(store).map_err(e)?.into_iter().find(|p| p.id == id).ok_or("请重新查找手机")?;
+            let id = loop_core::spaces::register_phone(
+                store,
+                &serial,
+                &region,
+                &name,
+                model.as_deref(),
+                legacy,
+                previous.as_ref(),
+            )
+            .map_err(e)?;
+            let p = view::phones(store)
+                .map_err(e)?
+                .into_iter()
+                .find(|p| p.id == id)
+                .ok_or("请重新查找手机")?;
             crate::device_link::record(store, &p, "online", "", fingerprint, &serial).map_err(e)?;
             id
         };
         if let Some(old) = known.iter().find(|p| p.id == id) {
             engine.orch.takeover(&id).invalidate_observation();
             engine.mirrors.stop(&old.serial);
-            engine.mirrors.set_device_options(&serial, loop_device::scrcpy::MirrorOptions::quality(&old.quality));
-            engine.orch.notify("phone_connected", &id, "已核对手机身份，保留原有绑定");
+            engine.mirrors.set_device_options(
+                &serial,
+                loop_device::scrcpy::MirrorOptions::quality(&old.quality),
+            );
+            engine
+                .orch
+                .notify("phone_connected", &id, "已核对手机身份，保留原有绑定");
         }
         Ok(id)
     })();
@@ -1243,7 +1331,11 @@ pub fn loop_merge_threads(state: State<'_, AppState>, source: String, target: St
 
 pub fn merge_threads_impl(state: &AppState, source: String, target: String) -> R<()> {
     let engine = &state.engine;
-    if !engine.chats.keys(&source).is_empty() || !engine.chats.keys(&target).is_empty() {
+    if [&source, &target].iter().any(|tid| {
+        engine.chats.queue.contains(tid)
+            || engine.turns.busy(tid)
+            || !engine.chats.keys(tid).is_empty()
+    }) {
         return Err("话题正在回复，请稍后再合并".into());
     }
     loop_core::chat::merge_threads(&engine.store, &source, &target).map_err(e)?;
@@ -1269,6 +1361,9 @@ pub fn loop_delete_thread(state: State<'_, AppState>, thread_id: String) -> R<()
 
 /// `loop_delete_thread` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn delete_thread_impl(state: &AppState, thread_id: String) -> R<()> {
+    if state.engine.chats.queue.contains(&thread_id) {
+        return Err("请先移除话题中的待发消息".into());
+    }
     loop_core::chat::delete(&state.engine.store, &thread_id).map_err(e)?;
     state
         .engine
@@ -1283,8 +1378,14 @@ pub fn loop_evolution(state: State<'_, AppState>, account_id: String) -> R<Value
 }
 
 #[tauri::command]
-pub fn loop_correct_research(state: State<'_, AppState>, account_id: String, previous: String, text: Option<String>) -> R<String> {
-    loop_core::research::correct(&state.engine.store, &account_id, &previous, text.as_deref()).map_err(e)
+pub fn loop_correct_research(
+    state: State<'_, AppState>,
+    account_id: String,
+    previous: String,
+    text: Option<String>,
+) -> R<String> {
+    loop_core::research::correct(&state.engine.store, &account_id, &previous, text.as_deref())
+        .map_err(e)
 }
 
 #[tauri::command]
@@ -1293,13 +1394,22 @@ pub fn loop_experiment(state: State<'_, AppState>, account_id: String, entry: Va
 }
 
 #[tauri::command]
-pub async fn loop_confirm_plan(state: State<'_, AppState>, plan: loop_core::execution_plan::Confirmation) -> R<Value> {
+pub async fn loop_confirm_plan(
+    state: State<'_, AppState>,
+    plan: loop_core::execution_plan::Confirmation,
+) -> R<Value> {
     confirm_plan_impl(&state, plan).await
 }
 
-pub async fn confirm_plan_impl(state: &AppState, plan: loop_core::execution_plan::Confirmation) -> R<Value> {
+pub async fn confirm_plan_impl(
+    state: &AppState,
+    plan: loop_core::execution_plan::Confirmation,
+) -> R<Value> {
     let browse_ready = crate::sma::routes::plan_ready(&plan);
-    state.engine.request(loop_core::ipc::Command::ConfirmPlan { plan, browse_ready }).await
+    state
+        .engine
+        .request(loop_core::ipc::Command::ConfirmPlan { plan, browse_ready })
+        .await
 }
 
 #[tauri::command]
@@ -1446,8 +1556,23 @@ pub async fn chat_upload_impl(
         return Err("每条消息最多 10 个附件".into());
     }
     if uploads.iter().any(|u| u.asset_id.is_some()) {
-        let files = uploads.iter().map(|u| crate::exchange::attachment(owner, u.asset_id.as_deref().unwrap_or(""))).collect::<R<Vec<_>>>()?;
-        return chat_impl(state, thread_id, project_id, text, mentions, skills, Some(files), stream_key, thinking, None).await;
+        let files = uploads
+            .iter()
+            .map(|u| crate::exchange::attachment(owner, u.asset_id.as_deref().unwrap_or("")))
+            .collect::<R<Vec<_>>>()?;
+        return chat_impl(
+            state,
+            thread_id,
+            project_id,
+            text,
+            mentions,
+            skills,
+            Some(files),
+            stream_key,
+            thinking,
+            None,
+        )
+        .await;
     }
     let total_b64: usize = uploads.iter().map(|x| x.data.len()).sum();
     if total_b64 > 42 * 1024 * 1024 {
@@ -1551,7 +1676,11 @@ pub async fn chat_impl(
     thinking: Option<String>,
     modes: Option<crate::bus::ChatModes>,
 ) -> R<Value> {
-    timed_chat(state,thread_id,project_id,text,mentions,skills,files,stream_key,thinking,modes,None).await
+    timed_chat(
+        state, thread_id, project_id, text, mentions, skills, files, stream_key, thinking, modes,
+        None,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1626,9 +1755,19 @@ async fn timed_chat(
             json!({ "threadId": thread_id, "messageId": mid, "text": "", "action": null, "changes": [], "steps": [], "toErrand": x.id }),
         );
     }
+    // Reserve FIFO order before decoding attachments. A change of identity
+    // creates a separate topic and cannot steer this one.
+    let same_topic = !thread_id.is_empty()
+        && (selected.is_none()
+            || loop_core::chat::memory_account(s, &thread_id).map_err(e)? == selected);
+    let ticket = same_topic
+        .then(|| engine.chats.queue.join(&thread_id, stream_key.as_deref()))
+        .transpose()?;
     // Read attachments first: a file that can't go to the model fails before anything is stored.
     // Videos are cut into frames (ffmpeg, which takes a moment): off the async threads.
-    let attachments: Vec<Value> = {
+    let attachments: Vec<Value> = if files.is_empty() {
+        Vec::new()
+    } else {
         let paths = files.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Value>> {
             let mut all = vec![];
@@ -1690,10 +1829,70 @@ async fn timed_chat(
     )
     .map_err(e)?;
     let fresh = tid != thread_id;
+    let meta = json!({ "localFiles": files, "meta": {
+        "skills": picked.iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
+        // The frames of one video are listed once, under the video's name.
+        "files": attachments.iter().map(|a| a.get("from").unwrap_or(&a["name"]).clone()).fold(Vec::<Value>::new(), |mut v, n| { if !v.contains(&n) { v.push(n); } v }),
+        "mentions": mentioned.iter().map(|m| m["label"].clone()).collect::<Vec<_>>(),
+    }});
+    let has_meta = !picked.is_empty() || !attachments.is_empty() || !mentioned.is_empty();
+    let refs = if has_meta { &meta } else { &Value::Null };
+    let (turn_guard, queued, inserting) = if let Some(ticket) = ticket {
+        use crate::chat_queue::Delivery;
+        match ticket.wait(&engine).await.map_err(e)? {
+            Delivery::Removed => {
+                return Ok(
+                    json!({"threadId":tid,"messageId":"","replyStatus":"removed","text":"","action":null}),
+                );
+            }
+            Delivery::Insert(sender) => {
+                let mut parts = crate::alma::user_parts(&text, &attachments).map_err(e)?;
+                if !mentioned.is_empty() || !picked.is_empty() {
+                    let targets: Vec<_> = mentioned
+                        .iter()
+                        .map(|m| json!({"kind":m["kind"],"id":m["id"],"label":m["label"]}))
+                        .collect();
+                    let skills: Vec<_> = picked.iter().map(|k| &k.id).collect();
+                    parts.push(json!({"type":"text","text":format!("用户指定的对象和技能：{}",json!({"mentions":targets,"skills":skills}))}));
+                }
+                let (accepted, ack) = tokio::sync::oneshot::channel();
+                let addition = alma_client::Steering {
+                    id: loop_core::runlog::new_id("steer"),
+                    parts,
+                    accepted,
+                };
+                sender
+                    .send(addition)
+                    .await
+                    .map_err(|_| "当前回复已结束，请重新发送补充")?;
+                ack.await.map_err(|_| "未收到插入回执，请核对话题后再试")?;
+                crate::phone_tools::remember_files(&engine.thread_files, &tid, &files);
+                let mid = loop_core::chat::add_message(s, &tid, "user", &text, refs).map_err(e)?;
+                let _ = loop_core::wake::reset(s, &tid);
+                engine.bus.emit("changed", json!([]));
+                return Ok(
+                    json!({"threadId":tid,"messageId":mid,"replyStatus":"inserted","text":"","action":null}),
+                );
+            }
+            Delivery::Turn {
+                guard,
+                queued,
+                inserting,
+            } => (guard, queued, inserting),
+        }
+    } else {
+        (
+            crate::wake_run::TurnGuard::begin(&engine, &tid),
+            false,
+            false,
+        )
+    };
     engine.chats.update(&tid, |current| {
         current.stopped = false;
         // Account changes can create a different topic. Never copy grants from an existing one.
-        if let Some(next) = modes
+        // A queued message follows current permissions, including revocations during the wait.
+        if !queued
+            && let Some(next) = modes
             && (!fresh || thread_id.is_empty())
         {
             *current = next;
@@ -1705,25 +1904,10 @@ async fn timed_chat(
     let _inflight = stream_key
         .as_deref()
         .map(|k| engine.chats.begin_notify(k, &tid, &engine.bus));
-    let meta = json!({ "localFiles": files, "meta": {
-        "skills": picked.iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
-        // The frames of one video are listed once, under the video's name.
-        "files": attachments.iter().map(|a| a.get("from").unwrap_or(&a["name"]).clone()).fold(Vec::<Value>::new(), |mut v, n| { if !v.contains(&n) { v.push(n); } v }),
-        "mentions": mentioned.iter().map(|m| m["label"].clone()).collect::<Vec<_>>(),
-    }});
-    let has_meta = !picked.is_empty() || !attachments.is_empty() || !mentioned.is_empty();
-    loop_core::chat::add_message(
-        s,
-        &tid,
-        "user",
-        &text,
-        if has_meta { &meta } else { &Value::Null },
-    )
-    .map_err(e)?;
+    loop_core::chat::add_message(s, &tid, "user", &text, refs).map_err(e)?;
     // The user spoke: a chain of turns Loop took by itself starts over. And while this turn goes on,
     // a task that ends in this thread waits for it (see `wake_run`).
     loop_core::wake::reset(s, &tid).map_err(e)?;
-    let turn_guard = crate::wake_run::TurnGuard::begin(&engine, &tid);
     // Another screen looking at this thread: the question is stored and the answer is on its way (`chat-delta`s).
     if let Some(k) = stream_key.as_deref() {
         engine
@@ -1744,10 +1928,16 @@ async fn timed_chat(
         project_id.as_deref(),
     )
     .map_err(e)?;
+    if inserting {
+        req["inserted"] = json!(true);
+    }
     req["submittedMs"] = json!(submitted);
     req["browserOwner"] = json!(crate::browser::owner(state));
-    if let Some(speech) = speech.filter(|v| (submitted-60_000..=submitted).contains(&v.recognized_ms)
-        && v.speech_end_ms.is_none_or(|at| (submitted-60_000..=v.recognized_ms).contains(&at))) {
+    if let Some(speech) = speech.filter(|v| {
+        (submitted - 60_000..=submitted).contains(&v.recognized_ms)
+            && v.speech_end_ms
+                .is_none_or(|at| (submitted - 60_000..=v.recognized_ms).contains(&at))
+    }) {
         req["speech"] = json!(speech);
     }
     let t = run_turn(&engine, &tid, fresh, req).await;
@@ -1890,7 +2080,9 @@ pub(crate) fn chat_request(
     let mut mentioned = mentioned.to_vec();
     if let Some(id) = owner.as_ref() {
         for m in &mut mentioned {
-            if let Some(rows)=m["accounts"].as_array_mut(){rows.retain(|a|a["id"]==id.as_str());}
+            if let Some(rows) = m["accounts"].as_array_mut() {
+                rows.retain(|a| a["id"] == id.as_str());
+            }
         }
     }
     if let Some(a) = accounts_v.first().filter(|_| owner.is_some()) {
@@ -1925,8 +2117,12 @@ pub(crate) fn chat_request(
         .collect();
     // 用存库的原话预选，既不依赖模型是否先调用 prepare_task，也不使用附件/通知文本。
     let mut sma = None;
-    let picked_account_skill = picked.iter().any(|k| k.source == "builtin" && (k.id.starts_with("xhs.") || k.id.ends_with(".profile_sync")));
-    if !picked_account_skill && wake.is_none() && crate::sma_setup::for_chat()
+    let picked_account_skill = picked.iter().any(|k| {
+        k.source == "builtin" && (k.id.starts_with("xhs.") || k.id.ends_with(".profile_sync"))
+    });
+    if !picked_account_skill
+        && wake.is_none()
+        && crate::sma_setup::for_chat()
         && let Some((script, text)) = crate::sma::routes::original(s, tid)?
     {
         let script = if script.is_publish()
@@ -1969,8 +2165,11 @@ pub(crate) fn chat_request(
     let mut chat_ext = loop_core::ext_plugin::for_chat(&engine.settings(), &engine.paths.settings);
     // The desktop brokers the official catalog so its static metadata can be used
     // in the same turn as a confirmation card. Other MCP results remain untrusted.
-    let sma_enabled=crate::sma_setup::for_chat() && chat_ext.0["servers"].get("sma_catalog").is_some();
-    if sma_enabled && let Some(servers)=chat_ext.0["servers"].as_object_mut(){servers.remove("sma_catalog");}
+    let sma_enabled =
+        crate::sma_setup::for_chat() && chat_ext.0["servers"].get("sma_catalog").is_some();
+    if sma_enabled && let Some(servers) = chat_ext.0["servers"].as_object_mut() {
+        servers.remove("sma_catalog");
+    }
     let input = history
         .last()
         .and_then(|m| m["text"].as_str())
@@ -1983,7 +2182,9 @@ pub(crate) fn chat_request(
             .into_iter()
             .next()
     };
-    if !picked_account_skill && sma_enabled && wake.is_none()
+    if !picked_account_skill
+        && sma_enabled
+        && wake.is_none()
         && history.last().is_some_and(|m| m["role"] == "user")
         && let Some((script, scope)) =
             crate::sma::recovery::metrics_scope(s, tid, original_input.as_deref().unwrap_or(input))?
@@ -2004,20 +2205,34 @@ pub(crate) fn chat_request(
     let project =
         loop_core::chat::project_context(s, project_id.as_deref(), tid).unwrap_or(Value::Null);
     let catalog = loop_core::chat::ai_skills(&engine.paths.skills, false);
-    let phone_policy = catalog.iter()
+    let phone_policy = catalog
+        .iter()
         .find(|k| k.source == "builtin" && k.id == "phone-execution")
-        .map(|k| k.clone().load_instructions().map(|k| k.instructions)).transpose()?;
+        .map(|k| k.clone().load_instructions().map(|k| k.instructions))
+        .transpose()?;
     if let Err(err) = loop_core::chat::usage::observe(s, &catalog) {
         log::warn!("observe chat skills: {err:#}");
     }
-    let research_epoch = owner.as_ref().map(|id| {
-        s.conn().query_row("SELECT research_epoch FROM account WHERE id=?1 AND removed_at IS NULL",[id],|r|r.get::<_,i64>(0))
-    }).transpose()?;
+    let research_epoch = owner
+        .as_ref()
+        .map(|id| {
+            s.conn().query_row(
+                "SELECT research_epoch FROM account WHERE id=?1 AND removed_at IS NULL",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .transpose()?;
     let context = loop_core::chat::runtime_context(s, owner.as_deref())?;
     // The newest receipt supersedes older runs, including failed SMA tasks.
     // Never use a receipt from another identity to decide how to resume this thread.
     let latest_task = loop_core::phone_task::latest_in(s, tid)?
-        .filter(|t| t.origin == "chat" && owner.as_ref().is_none_or(|id| t.account_id.as_ref().is_none_or(|a| a == id)))
+        .filter(|t| {
+            t.origin == "chat"
+                && owner
+                    .as_ref()
+                    .is_none_or(|id| t.account_id.as_ref().is_none_or(|a| a == id))
+        })
         .map(|t| {
             let clip = |v: &str| v.chars().take(180).collect::<String>();
             json!({"id":t.id,"intentId":t.intent_id,"mode":t.mode,"account":t.account_id,
@@ -2064,7 +2279,8 @@ pub(crate) fn chat_request(
             "levels": ["loop-read", "loop-host-actions", "computer-workspace", "skills", "mcp-discovery", "task-subagents"],
             "shellBroker": "computer-task-host",
             "databaseWrite": false,
-            "deviceExecutor": "loop-host"
+            "deviceExecutor": "loop-host",
+            "sma": req_sma_summary(&sma)
         },
         "tools": picked.iter().flat_map(|k| k.tools.clone()).collect::<Vec<_>>(),
         "smaEnabled":sma_enabled,
@@ -2072,6 +2288,22 @@ pub(crate) fn chat_request(
         // Set when this turn is Loop's own, after a phone task ended: `{ final, depth }`.
         "wake": wake,
     }))
+}
+
+fn req_sma_summary(sma: &Option<Value>) -> Value {
+    let Some(hint) = sma else {
+        return Value::Null;
+    };
+    serde_json::json!({
+        "preselected": true,
+        "script": hint["id"],
+        "app": hint["app"],
+        "ready": hint["ready"],
+        "needs": hint["needs"],
+        "gates": hint["gates"],
+        "runSeconds": hint["runSeconds"],
+        "repeating": hint["repeating"],
+    })
 }
 
 fn alma_native_passthrough(settings: &loop_core::settings::Settings) -> bool {
@@ -2128,13 +2360,29 @@ pub(crate) async fn run_turn_with_stop(
 
 /// Start the Alma phone tasks a turn registered in this thread. Their own turn
 /// could not run while that turn was going (one turn at a time per Alma thread).
-pub(crate) fn start_queued_alma_phone_tasks(engine: &std::sync::Arc<crate::engine::Engine>, tid: &str) {
-    let queued = engine.alma_phone_tasks.lock().unwrap().remove(tid).unwrap_or_default();
+pub(crate) fn start_queued_alma_phone_tasks(
+    engine: &std::sync::Arc<crate::engine::Engine>,
+    tid: &str,
+) {
+    let queued = engine
+        .alma_phone_tasks
+        .lock()
+        .unwrap()
+        .remove(tid)
+        .unwrap_or_default();
     for id in queued {
-        let Ok(task) = loop_core::phone_task::get(&engine.store, &id) else { continue };
-        if task.is_over() { continue; }
+        let Ok(task) = loop_core::phone_task::get(&engine.store, &id) else {
+            continue;
+        };
+        if task.is_over() {
+            continue;
+        }
         if engine.chats.modes(tid).stopped {
-            let _ = loop_core::phone_task::stop_with_reason(&engine.store, &id, "话题已停止，未启动这项任务");
+            let _ = loop_core::phone_task::stop_with_reason(
+                &engine.store,
+                &id,
+                "话题已停止，未启动这项任务",
+            );
             crate::phone_task_cmds::refresh(&engine.bus, &engine.store, &id);
             continue;
         }
@@ -2161,8 +2409,18 @@ async fn run_turn_inner(
     let route = req["sma"].clone();
     let submitted = req["submittedMs"].as_i64();
     let speech = req["speech"].clone();
-    let root = engine.paths.settings.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let alma_phone_runtime = engine.settings().extra.get("phoneAgentRuntime").and_then(Value::as_str).unwrap_or("alma-mcp") == "alma-mcp";
+    let root = engine
+        .paths
+        .settings
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let alma_phone_runtime = engine
+        .settings()
+        .extra
+        .get("phoneAgentRuntime")
+        .and_then(Value::as_str)
+        .unwrap_or("alma-mcp")
+        == "alma-mcp";
     // Alma-native passthrough keeps the conversation turn in Alma so it can
     // plan, discover tools and delegate to LOOP Host. Local shortcuts remain
     // available as an explicit compatibility switch for older installations.
@@ -2170,9 +2428,11 @@ async fn run_turn_inner(
     let local = if alma_phone_runtime {
         None
     } else {
-        loop_core::device_query::answer(s, engine.mirrors.clone(), tid, &req, root, || engine.skill_files())
-            .await
-            .map_err(e)?
+        loop_core::device_query::answer(s, engine.mirrors.clone(), tid, &req, root, || {
+            engine.skill_files()
+        })
+        .await
+        .map_err(e)?
     };
     let user_turn = req["wake"].is_null() && local.is_none();
     let mut observation = None;
@@ -2183,11 +2443,14 @@ async fn run_turn_inner(
         Ok(json!({}))
     } else if (!alma_passthrough || explicit_sma)
         && !crate::phone_engine_settings::explicitly_disabled(&engine.settings())
-        && let Some(answer) = crate::phone_tools::instant::answer(&engine.phone_host(), tid, &req).map_err(e)? {
+        && let Some(answer) =
+            crate::phone_tools::instant::answer(&engine.phone_host(), tid, &req).map_err(e)?
+    {
         instant = answer["instantTask"].as_str().map(str::to_owned);
         Ok(answer)
-    } else if (!alma_passthrough || explicit_sma) && let Some(answer) =
-        crate::sma::recovery::local_resume(&engine.phone_host(), tid, &req).map_err(e)?
+    } else if (!alma_passthrough || explicit_sma)
+        && let Some(answer) =
+            crate::sma::recovery::local_resume(&engine.phone_host(), tid, &req).map_err(e)?
     {
         Ok(answer)
     } else if let Some(answer) = local {
@@ -2204,14 +2467,30 @@ async fn run_turn_inner(
         if engine.chats.modes(tid).stopped {
             Ok(json!({}))
         } else {
-            let mut req=req;
-            let started=crate::support::trace::start(s,&mut req);
+            let mut req = req;
+            let started = crate::support::trace::start(s, &mut req);
             let response = match stop.clone() {
-                Some(stop) => engine.agent.alma.chat_with_stop(engine, tid, &req, stop).await,
+                Some(stop) => {
+                    engine
+                        .agent
+                        .alma
+                        .chat_with_stop(engine, tid, &req, stop)
+                        .await
+                }
                 None => engine.agent.alma.chat(engine, tid, &req).await,
             };
             engine.agent.note(&response);
-            crate::support::trace::finish(s,started,if engine.chats.modes(tid).stopped{"stopped"}else if response.is_err(){"failed"}else{"done"});
+            crate::support::trace::finish(
+                s,
+                started,
+                if engine.chats.modes(tid).stopped {
+                    "stopped"
+                } else if response.is_err() {
+                    "failed"
+                } else {
+                    "done"
+                },
+            );
             response
         }
     };
@@ -2302,11 +2581,14 @@ async fn run_turn_inner(
             // The intent is durable work. A failed chat response must not cancel
             // a task that was already registered by the user. Startup dispatch
             // and the durable queue will pick it up.
-            if let Ok(x) = loop_core::phone_task::get(s, id) { cards.push((id.clone(), task_card(&x))); }
+            if let Ok(x) = loop_core::phone_task::get(s, id) {
+                cards.push((id.clone(), task_card(&x)));
+            }
         } else if let Ok(x) = loop_core::phone_task::get(s, id) {
             let mut card = task_card(&x);
             if let Some(at) = submitted {
-                card["timing"] = json!({"submittedMs":at, "registeredMs":x.created_at, "speech":speech});
+                card["timing"] =
+                    json!({"submittedMs":at, "registeredMs":x.created_at, "speech":speech});
             }
             if instant.as_ref() == Some(id) {
                 card["instant"] = json!(true);
@@ -2317,7 +2599,8 @@ async fn run_turn_inner(
     let proposed_schedule = matches!(action["kind"].as_str(), Some("assign" | "plan"));
     crate::sma::routes::constrain_action(&route, &mut action);
     if proposed_schedule && action.is_null() {
-        reply = "未登记日程。当前浏览脚本或参数无法满足原委托，请核对浏览方式、时长和重复条件。".into();
+        reply =
+            "未登记日程。当前浏览脚本或参数无法满足原委托，请核对浏览方式、时长和重复条件。".into();
     }
     if modes.goal
         && !modes.stopped
@@ -2326,20 +2609,16 @@ async fn run_turn_inner(
         && action.is_null()
         && match goal_status.as_deref() {
             Some("continue" | "waiting") => true,
-            None | Some("done") => (goal_status.is_none() && user_turn)
-                || loop_core::plan::get(s, tid).map_err(e)?
-                    .iter().any(|step| matches!(step.status.as_str(), "todo" | "doing")),
+            None | Some("done") => {
+                (goal_status.is_none() && user_turn)
+                    || loop_core::plan::get(s, tid)
+                        .map_err(e)?
+                        .iter()
+                        .any(|step| matches!(step.status.as_str(), "todo" | "doing"))
+            }
             _ => false,
         }
-        && engine.orch.chat_runs(tid).map_err(e)?.is_empty()
-        && !loop_core::phone_task::in_thread(s, tid)
-            .map_err(e)?
-            .iter()
-            .any(|t| !t.is_over())
-        && !loop_core::computer_task::in_thread(s, tid)
-            .map_err(e)?
-            .iter()
-            .any(|t| matches!(t.status.as_str(), "queued" | "running" | "waiting"))
+        && !crate::chat_queue::tasks_active(engine, tid).map_err(e)?
     {
         engine.wake_queue.push(tid, loop_core::wake::Ended::Goal);
     }
@@ -2385,7 +2664,9 @@ async fn run_turn_inner(
     };
     let mut refs = loop_core::chat::loop_refs(&action, &changes, &steps, &thought);
     if output_images.is_array() {
-        if !refs.is_object() || refs.get("kind").is_some() { refs = json!({"action":refs}); }
+        if !refs.is_object() || refs.get("kind").is_some() {
+            refs = json!({"action":refs});
+        }
         refs["images"] = output_images;
     }
     if reply_status != "replied" {
@@ -2407,7 +2688,9 @@ async fn run_turn_inner(
         refs["reportFile"] = json!(path);
     }
     let mid = loop_core::chat::add_message(s, tid, "loop", &reply, &refs).map_err(|error| {
-        if let Some(path) = &report { let _ = std::fs::remove_file(path); }
+        if let Some(path) = &report {
+            let _ = std::fs::remove_file(path);
+        }
         e(error)
     })?;
     let permissions = engine.chats.modes(tid);
@@ -2452,8 +2735,14 @@ async fn run_turn_inner(
         log::warn!("chat trace {mid}: {err:#}");
     }
     // Only now do the tasks start: their questions and results come after the reply that announces them.
-    if let Some(state) = engine.agent.web_host.get().and_then(std::sync::Weak::upgrade) {
-        crate::browser::work::dispatch(&state, tid, failed || engine.chats.modes(tid).stopped).map_err(e)?;
+    if let Some(state) = engine
+        .agent
+        .web_host
+        .get()
+        .and_then(std::sync::Weak::upgrade)
+    {
+        crate::browser::work::dispatch(&state, tid, failed || engine.chats.modes(tid).stopped)
+            .map_err(e)?;
     }
     for (id, card) in cards {
         let card_mid = if on_reply.as_deref() == Some(id.as_str()) {
@@ -2476,11 +2765,12 @@ async fn run_turn_inner(
             let _ = loop_core::phone_task::stop_with_reason(s, &id, "话题已停止，未启动这项任务");
         } else if task.mode == "sma" {
             if task.status == "asking" {
-                let start = if crate::phone_task_cmds::phone_task_runtime(&engine, &id) == "alma-mcp" {
-                    crate::phone_task_cmds::start_sma_alma(engine.clone(), &task)
-                } else {
-                    crate::phone_task_cmds::start_sma(engine.clone(), &task)
-                };
+                let start =
+                    if crate::phone_task_cmds::phone_task_runtime(&engine, &id) == "alma-mcp" {
+                        crate::phone_task_cmds::start_sma_alma(engine.clone(), &task)
+                    } else {
+                        crate::phone_task_cmds::start_sma(engine.clone(), &task)
+                    };
                 if let Err(error) = start
                     && loop_core::phone_task::get(s, &id).is_ok_and(|t| t.status == "asking")
                 {
@@ -2665,8 +2955,14 @@ pub async fn loop_phone_files(
 
 /// Only a resized frame leaves the phone while browsing.
 #[tauri::command]
-pub async fn loop_phone_file_preview(serial: String, path: String, large: Option<bool>) -> R<(String, u64)> {
-    crate::transfer::preview(&serial, &path, large.unwrap_or(false)).await.map_err(e)
+pub async fn loop_phone_file_preview(
+    serial: String,
+    path: String,
+    large: Option<bool>,
+) -> R<(String, u64)> {
+    crate::transfer::preview(&serial, &path, large.unwrap_or(false))
+        .await
+        .map_err(e)
 }
 
 /// Phone → computer files: into ~/Downloads/Loop; returns the local paths.
@@ -2728,7 +3024,7 @@ pub async fn add_cloud_phone_impl(
     let id = loop_core::spaces::add_cloud_phone(&engine.store, &phone_code, &region, &name)
         .map_err(e)?;
     view::set_phone_serial(&engine.store, &id, &serial).map_err(e)?;
-    crate::device_link::cloud_state(&engine.store,&id,true).map_err(e)?;
+    crate::device_link::cloud_state(&engine.store, &id, true).map_err(e)?;
     crate::sma_setup::phones::wake();
     Ok(id)
 }
@@ -2877,23 +3173,26 @@ pub async fn remove_phone_impl(state: &AppState, phone_id: String, purge: bool) 
 // ---- 互传文件：进度、取消、记录 ----
 
 fn phone_of(state: &AppState, phone_id: &str) -> R<view::PhoneView> {
-    let p=view::phones(&state.engine.store)
+    let p = view::phones(&state.engine.store)
         .map_err(e)?
         .into_iter()
         .find(|p| p.id == phone_id)
         .ok_or_else(|| "找不到这部手机".to_string())?;
-    if p.link_state.as_deref().is_some_and(|s|s!="online") {
+    if p.link_state.as_deref().is_some_and(|s| s != "online") {
         return Err("连接尚未核实，请在设备健康中重新连接".into());
     }
     Ok(p)
 }
 
 #[tauri::command]
-pub async fn loop_transfer_retry(state:State<'_,AppState>,id:String)->R<loop_core::transfer::Transfer>{
-    let store=&state.engine.store;
-    let t=loop_core::transfer::get(store,&id).map_err(e)?;
-    let p=phone_of(&state,&t.phone_id)?;
-    crate::transfer::retry(store.clone(),&p.serial,&id).map_err(e)
+pub async fn loop_transfer_retry(
+    state: State<'_, AppState>,
+    id: String,
+) -> R<loop_core::transfer::Transfer> {
+    let store = &state.engine.store;
+    let t = loop_core::transfer::get(store, &id).map_err(e)?;
+    let p = phone_of(&state, &t.phone_id)?;
+    crate::transfer::retry(store.clone(), &p.serial, &id).map_err(e)
 }
 
 /// Computer → phone (into 下载/Loop). Returns the queued files; progress comes as `loop://transfer`.
@@ -2914,8 +3213,11 @@ pub async fn transfer_send_impl(
 ) -> R<Vec<loop_core::transfer::Transfer>> {
     let p = phone_of(state, &phone_id)?;
     let online = loop_device::adb::list_devices().await.map_err(e)?;
-    if !online.iter().any(|d| d.serial == p.serial && d.state == "device") {
-        return Err(format!("「{}」当前未连接，未发送文件",p.name));
+    if !online
+        .iter()
+        .any(|d| d.serial == p.serial && d.state == "device")
+    {
+        return Err(format!("「{}」当前未连接，未发送文件", p.name));
     }
     crate::transfer::send(
         state.engine.store.clone(),
@@ -2970,9 +3272,16 @@ pub fn loop_transfer_pull(
     use tauri::Manager;
     let p = phone_of(&state, &phone_id)?;
     let dest = if stage.unwrap_or(false) {
-        app.path().app_local_data_dir().map_err(|x| x.to_string())?.join("media").join(format!("{:032x}", rand::random::<u128>()))
+        app.path()
+            .app_local_data_dir()
+            .map_err(|x| x.to_string())?
+            .join("media")
+            .join(format!("{:032x}", rand::random::<u128>()))
     } else {
-        app.path().download_dir().map_err(|x| x.to_string())?.join("Loop")
+        app.path()
+            .download_dir()
+            .map_err(|x| x.to_string())?
+            .join("Loop")
     };
     let files: Vec<(String, u64, bool)> =
         files.into_iter().map(|f| (f.path, f.size, f.dir)).collect();
@@ -3217,9 +3526,13 @@ mod alma_passthrough_tests {
         let settings = loop_core::settings::Settings::default();
         assert!(alma_native_passthrough(&settings));
         let mut legacy = settings.clone();
-        legacy.extra.insert("almaNativePassthrough".into(), json!(false));
+        legacy
+            .extra
+            .insert("almaNativePassthrough".into(), json!(false));
         assert!(!alma_native_passthrough(&legacy));
-        legacy.extra.insert("almaNativePassthrough".into(), json!(true));
+        legacy
+            .extra
+            .insert("almaNativePassthrough".into(), json!(true));
         assert!(alma_native_passthrough(&legacy));
     }
 }
@@ -3433,13 +3746,19 @@ pub fn billing_impl(state: &AppState) -> R<Value> {
 }
 
 #[tauri::command]
-pub async fn loop_set_budget(state: State<'_, AppState>, budget: loop_core::billing::Budget) -> R<()> {
+pub async fn loop_set_budget(
+    state: State<'_, AppState>,
+    budget: loop_core::billing::Budget,
+) -> R<()> {
     set_budget_impl(&state, budget).await
 }
 
 /// `loop_set_budget` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn set_budget_impl(state: &AppState, budget: loop_core::billing::Budget) -> R<()> {
-    state.engine.request(loop_core::ipc::Command::Budget { budget }).await
+    state
+        .engine
+        .request(loop_core::ipc::Command::Budget { budget })
+        .await
 }
 
 /// Play a phone's sound on this computer (`serial`), or stop (`None`). One phone at a time.
@@ -3731,11 +4050,12 @@ pub fn run_skill_now_impl(
 ) -> R<String> {
     let engine = &state.engine;
     if skill_id == loop_core::sma::BROWSE_JOB
-        && crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] != true {
+        && crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] != true
+    {
         return Err("SMA 纯浏览环境尚未就绪".into());
     }
     let skill = loop_core::orchestrator::flow(&engine.paths.skills, &skill_id)
-    .map_err(|x| format!("没有这个流程：{skill_id}（{x:#}）"))?;
+        .map_err(|x| format!("没有这个流程：{skill_id}（{x:#}）"))?;
     let run = loop_core::orchestrator::queue_once(
         &engine.store,
         &skill,
@@ -3773,12 +4093,20 @@ pub fn routines_impl(state: &AppState) -> R<Value> {
 }
 
 #[tauri::command]
-pub fn loop_apply_routines(state: State<'_, AppState>, changes: Vec<loop_core::routines::Change>) -> R<()> {
+pub fn loop_apply_routines(
+    state: State<'_, AppState>,
+    changes: Vec<loop_core::routines::Change>,
+) -> R<()> {
     apply_routines_impl(&state, changes)
 }
 
 pub fn apply_routines_impl(state: &AppState, changes: Vec<loop_core::routines::Change>) -> R<()> {
     let ready = crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] == true;
-    loop_core::routines::apply(&state.engine.store, &state.engine.paths.skills, ready, changes)
-        .map_err(|e| format!("{e:#}"))
+    loop_core::routines::apply(
+        &state.engine.store,
+        &state.engine.paths.skills,
+        ready,
+        changes,
+    )
+    .map_err(|e| format!("{e:#}"))
 }

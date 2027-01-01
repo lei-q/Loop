@@ -36,8 +36,14 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         .map(|b| json!({ "id": b.id, "name": b.name, "baseUrl": b.base_url, "protocol": b.protocol, "json": b.json, "modelsUrl": b.models_url, "keyUrl": b.key_url, "note": b.note }))
         .collect();
     let alma_bundle = crate::engine::repo_dir().join("src-tauri/resources/alma-server");
-    let alma_ready = alma_bundle.join("go").join(format!("alma-server{}", std::env::consts::EXE_SUFFIX)).is_file()
-        && alma_bundle.join("runtime").join(format!("node{}", std::env::consts::EXE_SUFFIX)).is_file()
+    let alma_ready = alma_bundle
+        .join("go")
+        .join(format!("alma-server{}", std::env::consts::EXE_SUFFIX))
+        .is_file()
+        && alma_bundle
+            .join("runtime")
+            .join(format!("node{}", std::env::consts::EXE_SUFFIX))
+            .is_file()
         && alma_bundle.join("lib/server.mjs").is_file();
     json!({
         "path": path.display().to_string(),
@@ -80,20 +86,31 @@ pub fn loop_set_phone_agent_runtime(state: State<'_, AppState>, runtime: String)
     }
     let path = state.engine.paths.settings.clone();
     let mut settings = state.engine.settings();
-    settings.extra.insert("phoneAgentRuntime".into(), Value::String(runtime));
+    settings
+        .extra
+        .insert("phoneAgentRuntime".into(), Value::String(runtime));
     settings::save(&path, &settings).map_err(e)?;
     Ok(view(&settings, &path))
 }
 
 fn validate_phone_agent_runtime(runtime: &str) -> R<()> {
-    if ["legacy-engine", "alma-mcp"].contains(&runtime) { Ok(()) }
-    else { Err(format!("不支持的手机 Agent runtime：{runtime}")) }
+    if ["legacy-engine", "alma-mcp"].contains(&runtime) {
+        Ok(())
+    } else {
+        Err(format!("不支持的手机 Agent runtime：{runtime}"))
+    }
 }
 
 fn alma_bundle_ready() -> bool {
     let bundle = crate::engine::repo_dir().join("src-tauri/resources/alma-server");
-    bundle.join("go").join(format!("alma-server{}", std::env::consts::EXE_SUFFIX)).is_file()
-        && bundle.join("runtime").join(format!("node{}", std::env::consts::EXE_SUFFIX)).is_file()
+    bundle
+        .join("go")
+        .join(format!("alma-server{}", std::env::consts::EXE_SUFFIX))
+        .is_file()
+        && bundle
+            .join("runtime")
+            .join(format!("node{}", std::env::consts::EXE_SUFFIX))
+            .is_file()
         && bundle.join("lib/server.mjs").is_file()
 }
 
@@ -225,13 +242,30 @@ pub fn loop_settings(state: State<'_, AppState>) -> R<Value> {
 /// registry and discovery source.
 #[tauri::command]
 pub async fn loop_alma_mcp_catalog(state: State<'_, AppState>) -> R<Value> {
-    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let client = state
+        .engine
+        .agent
+        .alma
+        .client_for_health(&state.engine)
+        .await
+        .map_err(e)?;
     client.mcp_servers().await.map_err(e)
 }
 
 #[tauri::command]
-pub async fn loop_alma_mcp_save(state: State<'_, AppState>, name: String, config: Value, id: Option<String>) -> R<Value> {
-    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+pub async fn loop_alma_mcp_save(
+    state: State<'_, AppState>,
+    name: String,
+    config: Value,
+    id: Option<String>,
+) -> R<Value> {
+    let client = state
+        .engine
+        .agent
+        .alma
+        .client_for_health(&state.engine)
+        .await
+        .map_err(e)?;
     let body = json!({"name":name,"config":config,"enabled":true});
     if let Some(id) = id.filter(|value| !value.trim().is_empty()) {
         client.update_mcp_server(&id, &body).await.map_err(e)
@@ -244,16 +278,42 @@ pub async fn loop_alma_mcp_save(state: State<'_, AppState>, name: String, config
 pub async fn loop_alma_import_plugin_mcps(state: State<'_, AppState>) -> R<Value> {
     let settings_path = state.engine.paths.settings.clone();
     let settings = state.engine.settings();
-    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let client = state
+        .engine
+        .agent
+        .alma
+        .client_for_health(&state.engine)
+        .await
+        .map_err(e)?;
     let mut imported = Vec::new();
     let mut skipped = Vec::new();
-    for (_plugin, name, server, enabled, _approved) in loop_core::ext_plugin::plugin_servers(&settings, &settings_path) {
-        if !enabled { skipped.push(name); continue; }
+    for (_plugin, name, server, enabled, _approved) in
+        loop_core::ext_plugin::plugin_servers(&settings, &settings_path)
+    {
+        if !enabled {
+            skipped.push(name);
+            continue;
+        }
         let config = json!({"command":server.command,"args":server.args,"env":server.env,"cwd":server.cwd,"url":server.url,"headers":server.headers,"enabled":true});
         let existing = client.mcp_servers().await.map_err(e)?;
-        let id = existing.as_array().and_then(|items| items.iter().find(|item| item["name"] == name)).and_then(|item| item["id"].as_str()).map(str::to_owned);
-        let saved = if let Some(id) = id { client.update_mcp_server(&id, &json!({"name":name,"config":config,"enabled":true})).await } else { client.create_mcp_server(&json!({"name":name,"config":config,"enabled":true})).await };
-        match saved { Ok(_) => imported.push(name), Err(_) => skipped.push(name) }
+        let id = existing
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["name"] == name))
+            .and_then(|item| item["id"].as_str())
+            .map(str::to_owned);
+        let saved = if let Some(id) = id {
+            client
+                .update_mcp_server(&id, &json!({"name":name,"config":config,"enabled":true}))
+                .await
+        } else {
+            client
+                .create_mcp_server(&json!({"name":name,"config":config,"enabled":true}))
+                .await
+        };
+        match saved {
+            Ok(_) => imported.push(name),
+            Err(_) => skipped.push(name),
+        }
     }
     Ok(json!({"imported":imported,"skipped":skipped}))
 }
@@ -262,11 +322,20 @@ pub async fn loop_alma_import_plugin_mcps(state: State<'_, AppState>) -> R<Value
 pub async fn loop_alma_import_plugins(state: State<'_, AppState>) -> R<Value> {
     let settings_path = state.engine.paths.settings.clone();
     let settings = state.engine.settings();
-    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let client = state
+        .engine
+        .agent
+        .alma
+        .client_for_health(&state.engine)
+        .await
+        .map_err(e)?;
     let mut imported = Vec::new();
     let mut skipped = Vec::new();
     for plugin in loop_core::ext_plugin::plugins(&settings, &settings_path) {
-        if !plugin.enabled { skipped.push(plugin.id); continue; }
+        if !plugin.enabled {
+            skipped.push(plugin.id);
+            continue;
+        }
         match client.install_plugin(&plugin.dir, "global").await {
             Ok(_) => imported.push(plugin.id),
             Err(_) => skipped.push(plugin.id),
@@ -277,7 +346,13 @@ pub async fn loop_alma_import_plugins(state: State<'_, AppState>) -> R<Value> {
 
 #[tauri::command]
 pub async fn loop_alma_runtime_catalog(state: State<'_, AppState>) -> R<Value> {
-    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let client = state
+        .engine
+        .agent
+        .alma
+        .client_for_health(&state.engine)
+        .await
+        .map_err(e)?;
     let skills = client.skills().await.map_err(e)?;
     let hooks = client.hooks().await.map_err(e)?;
     let hooks_path = client.hooks_path().await.ok();
@@ -287,20 +362,34 @@ pub async fn loop_alma_runtime_catalog(state: State<'_, AppState>) -> R<Value> {
 
 #[tauri::command]
 pub async fn loop_alma_sync_skills(state: State<'_, AppState>) -> R<Value> {
-    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
+    let client = state
+        .engine
+        .agent
+        .alma
+        .client_for_health(&state.engine)
+        .await
+        .map_err(e)?;
     let catalog = client.skills().await.map_err(e)?;
     let rows = catalog["skills"].as_array().cloned().unwrap_or_default();
     let local = loop_core::chat::ai_skills(&state.engine.paths.skills, false);
     let mut enabled = Vec::new();
     let mut pending = Vec::new();
     for skill in local {
-        let mapped = if skill.id == "phone-execution" { "loop-phone-execution".to_owned() } else { skill.id.clone() };
+        let mapped = if skill.id == "phone-execution" {
+            "loop-phone-execution".to_owned()
+        } else {
+            skill.id.clone()
+        };
         let id = rows.iter().find_map(|row| {
             (row["id"] == skill.id || row["id"] == mapped || row["name"] == skill.name)
-                .then(|| row["id"].as_str().map(str::to_owned)).flatten()
+                .then(|| row["id"].as_str().map(str::to_owned))
+                .flatten()
         });
         if let Some(id) = id {
-            client.update_skill(&id, Some(true), None).await.map_err(e)?;
+            client
+                .update_skill(&id, Some(true), None)
+                .await
+                .map_err(e)?;
             enabled.push(id);
         } else {
             pending.push(skill.id);
@@ -311,14 +400,29 @@ pub async fn loop_alma_sync_skills(state: State<'_, AppState>) -> R<Value> {
 
 #[tauri::command]
 pub async fn loop_alma_install_builtin_skills(state: State<'_, AppState>) -> R<Value> {
-    let client = state.engine.agent.alma.client_for_health(&state.engine).await.map_err(e)?;
-    let target = client.skills_path().await.map_err(e)?["path"].as_str().ok_or("Alma 没有返回 Skills 目录")?.to_owned();
+    let client = state
+        .engine
+        .agent
+        .alma
+        .client_for_health(&state.engine)
+        .await
+        .map_err(e)?;
+    let target = client.skills_path().await.map_err(e)?["path"]
+        .as_str()
+        .ok_or("Alma 没有返回 Skills 目录")?
+        .to_owned();
     let source = state.engine.paths.skills.clone();
     let mut copied = 0u32;
-    for entry in walkdir::WalkDir::new(&source).into_iter().filter_map(Result::ok).filter(|entry| entry.file_name() == "SKILL.md") {
+    for entry in walkdir::WalkDir::new(&source)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name() == "SKILL.md")
+    {
         let relative = entry.path().strip_prefix(&source).map_err(e)?;
         let destination = std::path::Path::new(&target).join(relative);
-        if let Some(parent) = destination.parent() { std::fs::create_dir_all(parent).map_err(e)?; }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(e)?;
+        }
         std::fs::copy(entry.path(), destination).map_err(e)?;
         copied += 1;
     }
@@ -413,7 +517,9 @@ pub(crate) fn set_idle_learning_impl(
     );
     settings::save(&path, &s).map_err(e)?;
     state.engine.orch.stop_idle_checks();
-    if !config.enabled { loop_core::idle::cancel_exploration(&state.engine.store, None).map_err(e)?; }
+    if !config.enabled {
+        loop_core::idle::cancel_exploration(&state.engine.store, None).map_err(e)?;
+    }
     idle_learning_view(state, config)
 }
 
@@ -509,7 +615,9 @@ pub(crate) fn apply_model(
     if base.is_empty() && route.protocol != "anthropic" {
         return Err("还没填接口地址（Base URL）".into());
     }
-    if provider.id == settings::LOCAL_MODEL_ID && (base != settings::LOCAL_MODEL_URL || route.protocol != "openai") {
+    if provider.id == settings::LOCAL_MODEL_ID
+        && (base != settings::LOCAL_MODEL_URL || route.protocol != "openai")
+    {
         return Err("本机 llama.cpp 使用本机 8080 端口的 OpenAI 对话接口".into());
     }
     let old = s.providers.remove(&provider.id).unwrap_or_default();
@@ -742,7 +850,9 @@ pub async fn list_models_impl(
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = reqwest::Client::builder();
     if local {
-        builder = builder.no_proxy().redirect(reqwest::redirect::Policy::none());
+        builder = builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
     }
     let client = builder
         .timeout(std::time::Duration::from_secs(20))

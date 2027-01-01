@@ -9,20 +9,44 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub use loop_assets::browser::{Binding, Sample, bind, bind_in_profile, bindings, matches, matches_account, proxy, sample, set_proxy, unbind};
+pub use loop_assets::browser::{
+    Binding, Sample, bind, bind_in_profile, bindings, matches, matches_account, proxy, sample,
+    set_proxy, unbind,
+};
 
-pub fn add_browser_account(s: &Store, owner: &str, platform: &str, identity: &str, handle: &str) -> Result<String> {
+pub fn add_browser_account(
+    s: &Store,
+    owner: &str,
+    platform: &str,
+    identity: &str,
+    handle: &str,
+) -> Result<String> {
     add_browser_account_in_profile(s, owner, platform, identity, handle, 0)
 }
 
-pub fn add_browser_account_in_profile(s: &Store, owner: &str, platform: &str, identity: &str, handle: &str, profile: u32) -> Result<String> {
+pub fn add_browser_account_in_profile(
+    s: &Store,
+    owner: &str,
+    platform: &str,
+    identity: &str,
+    handle: &str,
+    profile: u32,
+) -> Result<String> {
     crate::social::platform(platform)?;
-    loop_assets::browser::add_browser_account_in_profile(s, owner, platform, identity, handle, profile)
+    loop_assets::browser::add_browser_account_in_profile(
+        s, owner, platform, identity, handle, profile,
+    )
 }
 
 /// A user-confirmed change to the public 小红书号 of the same standalone account.
 /// Never carry a pending approval across the change, even if the name matches.
-pub fn correct_xhs_identity(s: &Store, owner: &str, id: &str, previous: &str, identity: &str) -> Result<()> {
+pub fn correct_xhs_identity(
+    s: &Store,
+    owner: &str,
+    id: &str,
+    previous: &str,
+    identity: &str,
+) -> Result<()> {
     ensure!(
         !identity.trim().is_empty() && identity.len() <= 180 && identity != previous,
         "请重新核对小红书号"
@@ -37,7 +61,10 @@ pub fn correct_xhs_identity(s: &Store, owner: &str, id: &str, previous: &str, id
            AND NOT EXISTS(SELECT 1 FROM broadcast_queue WHERE json_extract(post,'$.browserBinding')=?2 AND error IS NULL)",
         params![owner,id,previous,identity,now_ms()],
     )?;
-    ensure!(n == 1, "未更新小红书号。请检查账号是否已添加、绑定是否变化，或有未处理的发布任务和排期");
+    ensure!(
+        n == 1,
+        "未更新小红书号。请检查账号是否已添加、绑定是否变化，或有未处理的发布任务和排期"
+    );
     Ok(())
 }
 

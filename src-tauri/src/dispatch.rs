@@ -148,7 +148,15 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              }| cy::generate(&h, a.id, a.revision).await
         ),
         cmd!("loop_cycle_schedule", Confirm, |h, a {id:String,revision:i64,at:Option<i64>}| cy::schedule(&h,a.id,a.revision,a.at).await),
-        cmd!("loop_desktop_bookmark", Allow, |h, a { id: String, mark: bool }| c::desktop_bookmark_impl(&h, a.id, a.mark)),
+        cmd!(
+            "loop_desktop_bookmark",
+            Allow,
+            |h,
+             a {
+                 id: String,
+                 mark: bool,
+             }| c::desktop_bookmark_impl(&h, a.id, a.mark)
+        ),
         cmd!("loop_today", Allow, |h| c::today_impl(&h)),
         cmd!("loop_phones", Allow, |h| c::phones_impl(&h)),
         cmd!("loop_accounts", Allow, |h| c::accounts_impl(&h)),
@@ -246,13 +254,41 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             c::project_delete_impl(&h, a.id)
         }),
         cmd!("loop_thread_project", Allow, |h, a { thread_id: String, project_id: Option<String> }| c::thread_project_impl(&h, a.thread_id, a.project_id)),
-        cmd!("loop_thread_flag", Allow, |h, a { thread_id: String, flag: String, value: bool }| c::thread_flag_impl(&h, a.thread_id, a.flag, a.value)),
+        cmd!(
+            "loop_thread_flag",
+            Allow,
+            |h,
+             a {
+                 thread_id: String,
+                 flag: String,
+                 value: bool,
+             }| c::thread_flag_impl(&h, a.thread_id, a.flag, a.value)
+        ),
         cmd!("loop_messages", Allow, |h, a { thread_id: String }| {
             c::messages_impl(&h, a.thread_id)
         }),
         // ---- 对话 and 交代的事 (needs the event bus) ----
+        cmd!(
+            "loop_chat_queue_action",
+            Allow,
+            |h,
+             a {
+                 thread_id: String,
+                 key: String,
+                 action: crate::chat_queue::Action,
+             }| h.engine.chats.queue.change(&a.thread_id, &a.key, a.action)
+        ),
         cmd!("loop_chat", Allow, |h, a { thread_id: String, project_id: Option<String>, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, files: Option<Vec<String>>, stream_key: Option<String>, thinking: Option<String> }| c::chat_impl(&h, a.thread_id, a.project_id, a.text, a.mentions, a.skills, a.files, a.stream_key, a.thinking, None).await),
-        cmd!("loop_exchange_mobile", Allow, |_h, who, a { op:String, data:Value }| crate::exchange::mobile_request(&who, &a.op, a.data).await),
+        cmd!(
+            "loop_exchange_mobile",
+            Allow,
+            |_h,
+             who,
+             a {
+                 op: String,
+                 data: Value,
+             }| crate::exchange::mobile_request(&who, &a.op, a.data).await
+        ),
         cmd!("loop_chat_upload", Allow, |h, who, a { thread_id: String, project_id: Option<String>, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, uploads: Vec<c::ChatUpload>, stream_key: Option<String>, thinking: Option<String> }| c::chat_upload_impl(&h, &who.id, a.thread_id, a.project_id, a.text, a.mentions, a.skills, a.uploads, a.stream_key, a.thinking).await),
         cmd!("loop_chat_inflight", Allow, |h, a { thread_id: String }| {
             c::chat_inflight_impl(&h, a.thread_id)
@@ -275,9 +311,18 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
                  text: String,
              }| phone_task::errand_answer_impl(&h, a.id, a.text)
         ),
-        cmd!("loop_decide", Allow, |h, a { ask_id: String, thread_id: String, text: String }| {
-            crate::phone_decision::decide_impl(&h, a.ask_id, a.thread_id, a.text).await
-        }),
+        cmd!(
+            "loop_decide",
+            Allow,
+            |h,
+             a {
+                 ask_id: String,
+                 thread_id: String,
+                 text: String,
+             }| {
+                crate::phone_decision::decide_impl(&h, a.ask_id, a.thread_id, a.text).await
+            }
+        ),
         cmd!("loop_errand_continue", Allow, |h, a { id: String }| {
             phone_task::errand_continue_impl(&h, a.id)
         }),
@@ -600,7 +645,15 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
                  note: String,
              }| c::flag_step_impl(&h, a.run_id, a.seq, a.reason, a.note)
         ),
-        cmd!("loop_set_account_goal", Allow, |h, a { account_id: String, goal: String }| c::set_account_goal_impl(&h, a.account_id, a.goal)),
+        cmd!(
+            "loop_set_account_goal",
+            Allow,
+            |h,
+             a {
+                 account_id: String,
+                 goal: String,
+             }| c::set_account_goal_impl(&h, a.account_id, a.goal)
+        ),
         cmd!("loop_set_persona", Allow, |h, a { account_id: String, name: String, voice: String, rules: Vec<String>, bio: Option<String>, goal: Option<String> }| c::set_persona_impl(&h, a.account_id, a.name, a.voice, a.rules, a.bio, a.goal)),
         cmd!("loop_change_persona_links", Allow, |h, a { account_id: String, persona_id: String, changes: Vec<(String, String)> }| c::change_persona_links_impl(&h, a.account_id, a.persona_id, a.changes)),
         cmd!(
@@ -711,13 +764,26 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             |h, a { account_id: String }| c::resume_account_impl(&h, a.account_id)
         ),
         cmd!("loop_new_thread", Allow, |h, a { title: String, refs: Vec<String> }| c::new_thread_impl(&h, a.title, a.refs)),
-        cmd!("loop_merge_threads", Confirm, |h, a { source: String, target: String }| {
-            c::merge_threads_impl(&h, a.source, a.target)
-        }),
+        cmd!(
+            "loop_merge_threads",
+            Confirm,
+            |h,
+             a {
+                 source: String,
+                 target: String,
+             }| { c::merge_threads_impl(&h, a.source, a.target) }
+        ),
         cmd!("loop_delete_thread", Allow, |h, a { thread_id: String }| {
             c::delete_thread_impl(&h, a.thread_id)
         }),
-        cmd!("loop_confirm_plan", Confirm, |h, a { plan: loop_core::execution_plan::Confirmation }| c::confirm_plan_impl(&h, a.plan).await),
+        cmd!(
+            "loop_confirm_plan",
+            Confirm,
+            |h,
+             a {
+                 plan: loop_core::execution_plan::Confirmation,
+             }| c::confirm_plan_impl(&h, a.plan).await
+        ),
         cmd!("loop_action_done", Allow, |h, a { message_id: String }| {
             c::action_done_impl(&h, a.message_id)
         }),

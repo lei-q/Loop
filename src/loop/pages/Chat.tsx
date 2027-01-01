@@ -1,6 +1,7 @@
 import { WebTasks, liveWork, WebReceipt } from "../ui/WebWork";
 import { PlanReview, type useApproval } from "../ui/Approval";
 import { useAccount, useIndependentChat, UserAvatar } from "../ui/Account";
+import { ChatQueue } from "../ui/ChatQueue";
 import { ChatActivity } from "./ChatActivity";
 import { ThreadRow } from "./ThreadRow";
 import { threadOrder, threadState } from "./threadList";
@@ -28,7 +29,7 @@ import { WaitBack } from "../ui/WaitBack";
 import { ComputerTaskCard } from "../ui/ComputerTaskCard";
 import { TaskPlan } from "../ui/TaskPlan";
 import { MEM_KIND, MemorySheet } from "../ui/MemorySheet";
-import { ask, decide, changeModes, defaultModes, stopChat, moveThreadState, forgetThread, AskOpts, clearError, Pending, pendingIn, reload, select, setChatVisible, setDraft, setThinkPref, thinkPref, ThinkPref, TODAY, useChat } from "./chatStore";
+import { ask, decide, changeModes, defaultModes, stopChat, moveThreadState, forgetThread, AskOpts, clearError, Pending, pendingIn, queuedIn, queueAction, reload, select, setChatVisible, setDraft, setThinkPref, thinkPref, ThinkPref, TODAY, useChat } from "./chatStore";
 
 /**
  * 对话 (prototype `#v-chat`): threads on the left (projects and topics), the
@@ -116,8 +117,9 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   const sel = st.sel;
   useEffect(()=>{setMerging(false);if(sel)setNewProject("")},[sel]);
   const text = st.draft;
-  const msgs = sel === TODAY || sel === "" ? [] : st.msgs[sel] ?? [];
   const waiting = pendingIn(sel);
+  const queued = queuedIn(sel);
+  const msgs = st.msgs[waiting[0]?.actualThread ?? sel] ?? [];
   // Loop saves your message as soon as it is sent, and the thread reloads while the answer is on
   // its way: then your message is already in `msgs`, and the waiting entry only adds Loop's「…」.
   const saved = (p: { text: string; at: number }) => msgs.some((m) => m.role === "user" && m.text.trim() === p.text && m.at >= p.at - 5000);
@@ -168,6 +170,9 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   const runningPhone = errands.find(t => t.threadId === sel && !["done","failed","stopped"].includes(t.status));
   const runningComputer = computerTasks.find(t => t.threadId === sel && !["done","failed","stopped"].includes(t.status));
   const active = !!review || waiting.length > 0 || Object.values(st.live).includes(sel) || inflight === sel || runThread === sel || !!runningPhone || !!runningComputer;
+  const answering = !!st.context?.askId || errands.some(t => t.threadId === sel && (t.status === "need_you" || (t.status === "asking" && t.question)));
+  const runningWeb = ctx.browser.data?.work?.some(w => w.thread === sel && (w.state === "queued" || w.state === "running"));
+  const queueing = (active || runningWeb || queued.length > 0) && !answering;
   const stop = async () => {
     setStopping(sel);
     try {
@@ -455,7 +460,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
   const [routine,propose]=useState<{draft:RoutineDraft;rows:RoutineRow[]}>();
   const send = async (t = text, opts: AskOpts = {}) => {
     const askId = st.context?.askId ?? singleQuestion(errands,sel);
-    if (!askId && ctx.installed.includes("ops") && !opts.files?.length && !opts.skills?.length && isRoutine(t)){
+    if (!queueing && !answering && !askId && ctx.installed.includes("ops") && !opts.files?.length && !opts.skills?.length && isRoutine(t)){
       try{
         const {rows}=await readBoard();
         const mentions=(opts.mentions??[]).filter(m=>m.kind==="account").map(m=>m.id);
@@ -691,7 +696,8 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
         {assistance.map(task => <PhoneHelp key={task.id} task={task} ctx={ctx}/>)}
         {!assistance.length && <TakenBanner ctx={ctx} />}
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => {setDraft([text,q].filter(Boolean).join("\n")); input.current?.focus()}}>{q}</button>)}</div>
-        <Composer active={active} stopping={stopping === sel} stop={stop} modes={modes} toggle={key => void changeModes(sel, {...modes, [key]: !modes[key]})} stage={stage} reuse={reuse} key={draftId} draftId={draftId} ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
+        <ChatQueue items={queued} act={queueAction}/>
+        <Composer queueing={queueing} active={active} stopping={stopping === sel} stop={stop} modes={modes} toggle={key => void changeModes(sel, {...modes, [key]: !modes[key]})} stage={stage} reuse={reuse} key={draftId} draftId={draftId} ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
       </div>
 
       {routine&&<RoutineEditor ctx={ctx} initial={routine.draft} rows={routine.rows} done={ids=>recordRoutine({key:draftId,ids,text:routine.draft.text??""})} close={()=>propose(undefined)}/>}
@@ -1183,8 +1189,8 @@ type Cand = { key: string; label: string; sub: string; icon: React.ReactNode; pi
  * 「/」 picks a skill for the model (写文档, 网页搜索 …, from skills/conversation), 📎 attaches local images,
  * videos and files. Enter sends, Shift+Enter is a new line.
  */
-function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId, ctx, data, input, text, send, capsTick }: {
-  active: boolean; stopping: boolean; stop: () => void;
+function Composer({ active, queueing, stopping, stop, modes, toggle, stage, reuse, draftId, ctx, data, input, text, send, capsTick }: {
+  queueing: boolean; active: boolean; stopping: boolean; stop: () => void;
   modes: typeof defaultModes; toggle: (key: keyof typeof defaultModes) => void;
   stage:(value:{key:string;files:string[]})=>void;
   reuse:React.RefObject<((path:string)=>void)|null>;
@@ -1407,7 +1413,7 @@ function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId
       <div className="cin">
         {/* Same text behind the box, with the「@」names marked: they show through. */}
         <div className="cin-hl" ref={hl} aria-hidden><Mentioned text={text} names={marked} />{"\n"}</div>
-        <textarea data-loop-composer ref={input} value={text} placeholder={!ctx.identities.length?"写下想法，或添加素材。可以先写草稿，稍后再接入账号。":`说你想要的结果，比如「每天下午帮 ${data?.accounts[0]?.handle ?? "@账号名"} 刷 15 分钟同类笔记」· @ 点名手机或账号 · / 选技能`}
+        <textarea data-loop-composer ref={input} value={text} placeholder={queueing ? "继续追问，Enter 排队。点「插入」可立即补充" : !ctx.identities.length?"写下想法，或添加素材。可以先写草稿，稍后再接入账号。":`说你想要的结果，比如「每天下午帮 ${data?.accounts[0]?.handle ?? "@账号名"} 刷 15 分钟同类笔记」· @ 点名手机或账号 · / 选技能`}
           onChange={(e) => { setDraft(e.target.value); detect(e.target.value, e.target.selectionStart); }}
           onClick={(e) => detect(text, e.currentTarget.selectionStart)}
           onScroll={(e) => { if (hl.current) hl.current.scrollTop = e.currentTarget.scrollTop; }}
@@ -1439,7 +1445,7 @@ function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId
         {active && <button className="btn sm pri bt-send chat-stop" disabled={stopping} title="停止当前话题的任务（Esc）" onClick={stop}><Icon name="stop" size={16}/>{stopping ? "停止中" : "停止"}</button>}
         {(!active || text.trim() || files.length > 0) && (accountAction
           ? <button className="btn sm pri bt-send" disabled={independent === undefined} onClick={submit}>{accountAction}</button>
-          : <button className="btn sm pri bt-send" title="发送（Enter）· Shift+Enter 换行" disabled={!!importing || (!text.trim() && !files.length)} onClick={submit}>发送<span className="kbd">Enter</span></button>)}
+          : <button className="btn sm pri bt-send" title={queueing ? "任务结束后依次发送，也可在队列中点「插入」立即发送" : "发送（Enter）· Shift+Enter 换行"} disabled={!!importing || (!text.trim() && !files.length)} onClick={submit}>{queueing ? "排队" : "发送"}<span className="kbd">Enter</span></button>)}
       </div>
     </div>
   );

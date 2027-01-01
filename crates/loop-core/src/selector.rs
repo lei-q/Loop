@@ -707,7 +707,14 @@ mod tests {
             r#"<hierarchy><node text="" content-desc="首页，按钮" clickable="true" selected="true" bounds="[0,1800][200,1900]"/></hierarchy>"#,
         )
         .unwrap();
-        assert!(Selector { desc_contains: Some("首页".into()), ..Default::default() }.find(&tree).is_some());
+        assert!(
+            Selector {
+                desc_contains: Some("首页".into()),
+                ..Default::default()
+            }
+            .find(&tree)
+            .is_some()
+        );
     }
 }
 

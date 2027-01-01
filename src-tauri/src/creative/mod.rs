@@ -1,6 +1,6 @@
 //! Desktop-only Feishu inbox. The mobile RPC dispatcher never receives app credentials.
-mod cache;
 mod attachments;
+mod cache;
 pub use attachments::*;
 mod history;
 mod translate;

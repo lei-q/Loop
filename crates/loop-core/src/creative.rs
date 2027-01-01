@@ -216,7 +216,7 @@ fn creative_original_cover_and_override() {
     let (id, links) = db.pending_idea().unwrap().unwrap();
     assert_eq!(db.idea_link(id, 0).unwrap().0, links[0]);
     assert_eq!(db.ideas_for(Some(id)).unwrap()[0].id, id);
-    assert!(db.ideas_for(Some(id+1)).unwrap().is_empty());
+    assert!(db.ideas_for(Some(id + 1)).unwrap().is_empty());
     assert!(db.idea_link(id, 1).is_err());
     assert_eq!(links, ["https://example.org/1"]);
     let info = PreviewInfo {

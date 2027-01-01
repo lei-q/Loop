@@ -276,7 +276,12 @@ pub fn confirm(
     })
 }
 
-pub(crate) fn checked_post(store: &Store, id: &str, account: &str, checkpoint: Option<&Value>) -> Result<Content> {
+pub(crate) fn checked_post(
+    store: &Store,
+    id: &str,
+    account: &str,
+    checkpoint: Option<&Value>,
+) -> Result<Content> {
     let send = &checkpoint.context("缺少已确认发布内容")?["send"];
     let post = &send["content"];
     let content_id = post["id"].as_str().context("缺少发布内容编号")?;
@@ -317,7 +322,8 @@ fn queue_publish(
 ) -> Result<String> {
     let c = read_content(tx, content_id)?;
     let id = new_id("run");
-    let call = crate::sma::schedule::confirmed_post(&c).context("没有适配该素材类型的 SMA 发布脚本")?;
+    let call =
+        crate::sma::schedule::confirmed_post(&c).context("没有适配该素材类型的 SMA 发布脚本")?;
     // The publish run reads its post from the checkpoint (like a confirmed reply).
     let send = json!({ "send": { "target": content_id, "content": {
         "id": c.id, "title": c.title, "body": c.body, "kind": c.kind, "count": c.media.len(), "device_media": c.device_media,

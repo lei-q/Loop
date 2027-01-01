@@ -142,7 +142,9 @@ fn stop_account(store: &Store, account_id: &str) -> Result<()> {
         "DELETE FROM setting WHERE key=?1",
         [format!("routine.hold.{account_id}")],
     )?;
-    if let Some(p) = crate::cycle::plan(&c, account_id)? && p.enabled {
+    if let Some(p) = crate::cycle::plan(&c, account_id)?
+        && p.enabled
+    {
         crate::cycle::set_routine_review(&c, account_id, p.hours, false, now)?;
     }
     c.execute(

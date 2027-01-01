@@ -58,6 +58,7 @@ export type DesktopState = {
   importing: boolean;
   messages: Line[];
   sending: boolean;
+  queued: import("../pages/chatStore").QueuedMessage[];
   listening: boolean;
   handsFree: boolean;
   voiceInterim: string;
@@ -73,6 +74,7 @@ export type Request =
   | { type: "phone"; id: string }
   | { type: "thread"; id: string }
   | { type: "edit" | "send"; draftId: string; text: string }
+  | { type: "queue"; draftId: string; key: string; action: "insert" | "remove" }
   | { type: "drop"; payload: Payload; draftId: string; item?: string }
   | { type: "remove"; path: string; draftId: string }
   | { type: "item"; key: string; action: "inspect" | "discuss" }

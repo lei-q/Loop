@@ -44,10 +44,7 @@ pub(crate) async fn browse_with_agent(
         params: serde_json::from_value(run.call.arguments["params"].clone())?,
     };
     job.validate()?;
-    let interrupt = || {
-        run.interrupted.load(Ordering::SeqCst)
-            || shutdown.load(Ordering::SeqCst)
-    };
+    let interrupt = || run.interrupted.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst);
     let a = account(&store, &job)?;
     job.expected_handle = a.handle.clone();
     let p = loop_core::assistant::resolve_phone(&store, &run.phone)?;
@@ -58,7 +55,10 @@ pub(crate) async fn browse_with_agent(
             && p.serial == run.serial,
         "账号或手机绑定已变化，未启动 SMA"
     );
-    ensure!(!run.takeover.is_held() && !interrupt(), "手机已被接管或任务已取消");
+    ensure!(
+        !run.takeover.is_held() && !interrupt(),
+        "手机已被接管或任务已取消"
+    );
     let token = CancellationToken::new();
     let work = runner::execute_with_agent(
         &run.id,
@@ -72,7 +72,8 @@ pub(crate) async fn browse_with_agent(
             let bound = account(&store, &job)?;
             let phone = loop_core::assistant::resolve_phone(&store, &run.phone)?;
             ensure!(
-                !interrupt() && !run.takeover.is_held()
+                !interrupt()
+                    && !run.takeover.is_held()
                     && bound.handle == job.expected_handle
                     && bound.id == run.account
                     && bound.phone_id == run.phone

@@ -1,8 +1,8 @@
 //! 桌面手机办事的引擎选择；设置界面和任务启动共用同一套校验。
 
-use loop_core::settings::{self, Settings};
 use loop_core::phone_model::{self, ROUTES, SOURCE, SWITCH, path_value, use_file};
 pub(crate) use loop_core::phone_model::{enabled, explicitly_disabled};
+use loop_core::settings::{self, Settings};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -338,7 +338,11 @@ mod tests {
             config.routes["roles"]["execution_decision"]["model"],
             "test-model"
         );
-        assert!(config.routes["consent"]["acknowledgedAt"].as_str().is_some_and(|s| !s.trim().is_empty()));
+        assert!(
+            config.routes["consent"]["acknowledgedAt"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+        );
         saved.providers.get_mut("demo").unwrap().base_url = "https://other.invalid/v1".into();
         assert!(resolve(&saved, dir).is_err());
         saved.extra.insert(CONSENT.into(), Value::Null);

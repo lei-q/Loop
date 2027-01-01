@@ -116,7 +116,13 @@ pub fn update(
         "UPDATE plan_step SET status=?3, note=coalesce(?4,note),
          updated_at=CASE WHEN status<>?3 OR note<>coalesce(?4,note) THEN ?5 ELSE updated_at END
          WHERE thread_id=?1 AND seq=?2",
-        params![thread_id,seq,status,note.map(|n|clip(n,NOTE_MAX)),now_ms()],
+        params![
+            thread_id,
+            seq,
+            status,
+            note.map(|n| clip(n, NOTE_MAX)),
+            now_ms()
+        ],
     )?;
     let steps = get_conn(&tx, thread_id)?;
     if changed == 0 {
@@ -152,15 +158,28 @@ pub fn sync_errand(store: &Store, errand_id: &str) -> Result<()> {
     sync_errand_conn(&store.conn(), &e)
 }
 
-pub(crate) fn sync_errand_conn(c: &rusqlite::Connection, e: &crate::phone_task::PhoneTask) -> Result<()> {
+pub(crate) fn sync_errand_conn(
+    c: &rusqlite::Connection,
+    e: &crate::phone_task::PhoneTask,
+) -> Result<()> {
     let (status, note) = match e.status.as_str() {
         "done" => ("done", e.result.clone().unwrap_or_default()),
         "asking" => ("doing", e.result.clone().unwrap_or_default()),
-        "failed" if e.has_partial_progress() => ("failed", format!("{} {}",
-            e.error.as_deref().unwrap_or_default(), e.result.as_deref().unwrap_or_default())),
+        "failed" if e.has_partial_progress() => (
+            "failed",
+            format!(
+                "{} {}",
+                e.error.as_deref().unwrap_or_default(),
+                e.result.as_deref().unwrap_or_default()
+            ),
+        ),
         "failed" => ("failed", e.error.clone().unwrap_or_default()),
-        "stopped" if e.answer.as_deref() == Some("skip") => ("skipped", e.result.clone().unwrap_or_default()),
-        "stopped" if e.answer.as_deref() == Some("end") => ("skipped", "用户已结束本次，不再重试".into()),
+        "stopped" if e.answer.as_deref() == Some("skip") => {
+            ("skipped", e.result.clone().unwrap_or_default())
+        }
+        "stopped" if e.answer.as_deref() == Some("end") => {
+            ("skipped", "用户已结束本次，不再重试".into())
+        }
         "stopped" => ("todo", "用户停掉了这一步的手机任务".to_string()),
         _ => return Ok(()),
     };
@@ -271,10 +290,13 @@ mod tests {
         set(&store, &thread, &steps(&["读取数据", "生成报告"])).unwrap();
         update(&store, &thread, 1, "done", Some("已读")).unwrap();
         let before = get(&store, &thread).unwrap();
-        store.conn().execute_batch(
-            "CREATE TEMP TRIGGER fail_second_step BEFORE INSERT ON plan_step
+        store
+            .conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_second_step BEFORE INSERT ON plan_step
              WHEN NEW.seq = 2 BEGIN SELECT RAISE(ABORT, 'write failed'); END;",
-        ).unwrap();
+            )
+            .unwrap();
         assert!(set(&store, &thread, &steps(&["替换步骤", "第二步"])).is_err());
         assert_eq!(get(&store, &thread).unwrap(), before);
     }
@@ -285,11 +307,18 @@ mod tests {
         let items = steps(&["整理文案", "发布"]);
         set(&s, &t, &items).unwrap();
         update(&s, &t, 1, "doing", Some("已选题")).unwrap();
-        s.conn().execute("UPDATE plan_step SET updated_at=123", []).unwrap();
+        s.conn()
+            .execute("UPDATE plan_step SET updated_at=123", [])
+            .unwrap();
         assert_eq!(set(&s, &t, &items).unwrap()[0].updated_at, 123);
         let same = update(&s, &t, 1, "doing", None).unwrap();
         assert_eq!(json!(same)["updatedAt"], 123);
-        assert!(update(&s, &t, 1, "doing", Some("已写好初稿")).unwrap().updated_at > 123);
+        assert!(
+            update(&s, &t, 1, "doing", Some("已写好初稿"))
+                .unwrap()
+                .updated_at
+                > 123
+        );
         assert!(update(&s, &t, 2, "doing", None).unwrap().updated_at > 123);
     }
 
@@ -350,17 +379,9 @@ mod tests {
     fn a_task_for_a_step_moves_it_on_and_its_end_moves_it_again() {
         let (s, t) = store();
         set(&s, &t, &steps(&["读数据", "发布"])).unwrap();
-        let id = crate::phone_task::create_from_chat(
-            &s,
-            &t,
-            None,
-            "fake",
-            "读数据",
-            None,
-            "",
-            false,
-        )
-        .unwrap();
+        let id =
+            crate::phone_task::create_from_chat(&s, &t, None, "fake", "读数据", None, "", false)
+                .unwrap();
         attach_errand(&s, &t, 1, &id).unwrap();
         let doing = get(&s, &t).unwrap();
         assert_eq!(
@@ -373,13 +394,24 @@ mod tests {
         assert_eq!(get(&s, &t).unwrap()[0].status, "doing");
         let save_steps = || {
             crate::phone_task::record_engine_run(
-                &s, &id, &steps(&["读取第一条"]), "running", None, None, 0.0,
-            ).unwrap();
+                &s,
+                &id,
+                &steps(&["读取第一条"]),
+                "running",
+                None,
+                None,
+                0.0,
+            )
+            .unwrap();
             get(&s, &t).unwrap()[0].updated_at
         };
-        s.conn().execute("UPDATE plan_step SET updated_at=123", []).unwrap();
+        s.conn()
+            .execute("UPDATE plan_step SET updated_at=123", [])
+            .unwrap();
         assert!(save_steps() > 123);
-        s.conn().execute("UPDATE plan_step SET updated_at=123", []).unwrap();
+        s.conn()
+            .execute("UPDATE plan_step SET updated_at=123", [])
+            .unwrap();
         assert_eq!(save_steps(), 123);
         for (end, want, note) in [
             ("failed", "failed", "没找到"),

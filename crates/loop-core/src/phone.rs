@@ -2,7 +2,9 @@
 //! phones; tests use a scripted fake, so the runtime is testable without hardware.
 
 use anyhow::Result;
-use loop_device::device::{ActResult, Action, AppEnvironment, Device, Notice, Observation, ObserveMode};
+use loop_device::device::{
+    ActResult, Action, AppEnvironment, Device, Notice, Observation, ObserveMode,
+};
 use std::future::Future;
 use std::pin::Pin;
 

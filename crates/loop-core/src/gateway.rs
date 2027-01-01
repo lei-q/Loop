@@ -32,10 +32,14 @@ impl Default for Takeover {
 
 impl Takeover {
     pub fn take(&self) {
-        self.0.send_modify(|state| { state.0 = true; state.1 = state.1.wrapping_add(1); });
+        self.0.send_modify(|state| {
+            state.0 = true;
+            state.1 = state.1.wrapping_add(1);
+        });
     }
     pub fn invalidate_observation(&self) {
-        self.0.send_modify(|state| state.1 = state.1.wrapping_add(1));
+        self.0
+            .send_modify(|state| state.1 = state.1.wrapping_add(1));
     }
     pub fn release(&self) {
         self.0.send_modify(|state| state.0 = false);
@@ -62,7 +66,9 @@ impl Takeover {
 
     async fn interrupted_since(&self, generation: u64) {
         let mut state = self.0.subscribe();
-        let _ = state.wait_for(|(held, current)| *held || *current != generation).await;
+        let _ = state
+            .wait_for(|(held, current)| *held || *current != generation)
+            .await;
     }
 }
 
@@ -133,7 +139,9 @@ impl<P: Phone> PendingTap<'_, P> {
     }
 
     pub(crate) async fn dispatch(self) -> Result<ActResult, GateError> {
-        self.gateway.act_checked(self.action, false, Some(&self.frame)).await
+        self.gateway
+            .act_checked(self.action, false, Some(&self.frame))
+            .await
     }
 }
 
@@ -262,14 +270,21 @@ impl<P: Phone> Gateway<P> {
                 });
                 // On the XHS home tab bar the central “发布” opens the editor. The
                 // final editor submit and any overlapping protected control stay gated.
-                if kind == "发布" && hit && self.commit_buttons.iter().any(|(k, _)| k == "publish")
+                if kind == "发布"
+                    && hit
+                    && self.commit_buttons.iter().any(|(k, _)| k == "publish")
                     && under.iter().any(|&i| {
                         let n = &tree.nodes[i];
-                        n.desc == "发布" && n.text.is_empty() && n.bounds.top > screen.height() * 3 / 4
+                        n.desc == "发布"
+                            && n.text.is_empty()
+                            && n.bounds.top > screen.height() * 3 / 4
                     })
                     && tree.nodes.iter().any(|n| n.desc.starts_with("首页"))
                     && tree.nodes.iter().any(|n| n.desc == "我")
-                    && !tree.nodes.iter().any(|n| n.class.ends_with("EditText") || n.text == "发笔记")
+                    && !tree
+                        .nodes
+                        .iter()
+                        .any(|n| n.class.ends_with("EditText") || n.text == "发笔记")
                 {
                     return false;
                 }
@@ -293,7 +308,11 @@ impl<P: Phone> Gateway<P> {
         self.check_generation()?;
         let generation = self.takeover.generation();
         let frame = self.observe(ObserveMode::Tree).await?;
-        Ok(TapSample { frame, generation, sampled: std::time::Instant::now() })
+        Ok(TapSample {
+            frame,
+            generation,
+            sampled: std::time::Instant::now(),
+        })
     }
 
     pub(crate) async fn prepare_tap<'a>(
@@ -304,11 +323,20 @@ impl<P: Phone> Gateway<P> {
         self.check_open()?;
         self.check_generation()?;
         let frame = match sample {
-            Some(s) if s.generation == self.takeover.generation() && s.sampled.elapsed() <= Duration::from_millis(120)
-                && s.frame.timings.total_ms <= 350 => s.frame,
+            Some(s)
+                if s.generation == self.takeover.generation()
+                    && s.sampled.elapsed() <= Duration::from_millis(120)
+                    && s.frame.timings.total_ms <= 350 =>
+            {
+                s.frame
+            }
             _ => self.observe(ObserveMode::Tree).await?,
         };
-        Ok(PendingTap { gateway: self, action, frame })
+        Ok(PendingTap {
+            gateway: self,
+            action,
+            frame,
+        })
     }
 
     // 只由宿主核对前后两帧的搜索页和聚焦输入框后调用，不借用提交令牌。
@@ -401,7 +429,10 @@ impl<P: Phone> Gateway<P> {
         let generation = self.takeover.generation();
         self.check_generation()?;
         *self.last_tree.lock().unwrap() = None;
-        if matches!(action, Action::Swipe { .. } | Action::Tap { .. } | Action::Home | Action::Back) {
+        if matches!(
+            action,
+            Action::Swipe { .. } | Action::Tap { .. } | Action::Home | Action::Back
+        ) {
             // Dropping the pending receipt cancels queued scrcpy gestures. A
             // write already in progress may have reached the phone.
             return tokio::select! {
@@ -495,7 +526,14 @@ pub(crate) mod tests {
             if let Some(next) = self.screens.lock().unwrap().pop_front() {
                 *self.current.lock().unwrap() = next;
             }
-            Box::pin(async { Ok(ActResult { ms: 1, via: None, first_change_ms: None, control: None }) })
+            Box::pin(async {
+                Ok(ActResult {
+                    ms: 1,
+                    via: None,
+                    first_change_ms: None,
+                    control: None,
+                })
+            })
         }
         fn wake<'a>(&'a self) -> BoxFut<'a, anyhow::Result<bool>> {
             let was = std::mem::replace(&mut *self.asleep.lock().unwrap(), false);
@@ -801,8 +839,12 @@ pub(crate) mod tests {
     async fn handback_cancels_an_inflight_gesture_even_without_a_poll_while_held() {
         struct Queued;
         impl Phone for Queued {
-            fn serial(&self) -> &str { "queued" }
-            fn observe(&self, _: ObserveMode) -> BoxFut<'_, Observation> { unreachable!() }
+            fn serial(&self) -> &str {
+                "queued"
+            }
+            fn observe(&self, _: ObserveMode) -> BoxFut<'_, Observation> {
+                unreachable!()
+            }
             fn act<'a>(&'a self, _: &'a Action) -> BoxFut<'a, anyhow::Result<ActResult>> {
                 Box::pin(std::future::pending())
             }
@@ -810,11 +852,17 @@ pub(crate) mod tests {
         let g = Gateway::read_only(Queued, Takeover::default());
         let gesture = g.act(&Action::Back);
         tokio::pin!(gesture);
-        assert!(tokio::time::timeout(Duration::from_millis(10), &mut gesture).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut gesture)
+                .await
+                .is_err()
+        );
         g.takeover.take();
         g.takeover.release();
-        assert!(matches!(tokio::time::timeout(Duration::from_secs(1), gesture).await,
-            Ok(Err(GateError::Device(_)))));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(1), gesture).await,
+            Ok(Err(GateError::Device(_)))
+        ));
     }
 
     #[tokio::test]
@@ -830,7 +878,10 @@ pub(crate) mod tests {
             Err(GateError::TakenOver)
         ));
         g.takeover.release();
-        assert!(matches!(g.act(&Action::Home).await, Err(GateError::TakenOver)));
+        assert!(matches!(
+            g.act(&Action::Home).await,
+            Err(GateError::TakenOver)
+        ));
         g.observe(ObserveMode::Tree).await.unwrap();
         g.act(&Action::Home).await.unwrap();
     }

@@ -8,11 +8,11 @@
 //! Time zones are fixed UTC offsets (no daylight saving). That is exact for China, which is
 //! the MVP; overseas phones need a real tz database later.
 
-use std::time::Duration;
 use anyhow::Context;
-use loop_storage::{Store,new_id};
-use rusqlite::params;
 use anyhow::{Result, bail};
+use loop_storage::{Store, new_id};
+use rusqlite::params;
+use std::time::Duration;
 
 /// Accepts `1500` (ms), `"1500ms"`, `"2s"`, `"1.5s"`, `"3m"`, `"2h"` (up to 7 days).
 pub fn parse_duration(s: &str) -> Result<Duration> {
@@ -196,7 +196,11 @@ pub fn tz_offset_min(tz: &str) -> i32 {
 }
 
 /// The headless worker and standalone loopd share the same scheduling transaction.
-pub fn schedule_due(store: &Store, now: i64, version_of: impl Fn(&str) -> u32) -> Result<Vec<Event>> {
+pub fn schedule_due(
+    store: &Store,
+    now: i64,
+    version_of: impl Fn(&str) -> u32,
+) -> Result<Vec<Event>> {
     let mut events = Vec::new();
     type ScheduledJob = (
         String,

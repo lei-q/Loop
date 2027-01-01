@@ -125,9 +125,13 @@ pub enum Action {
         keyword: Option<String>,
     },
     /// Host-only navigation. Never accept a URI, package or query parameters.
-    OpenXhsNote { id: String },
+    OpenXhsNote {
+        id: String,
+    },
     /// Batch backspaces to avoid launching a process for each character.
-    DeleteCharacters { count: usize },
+    DeleteCharacters {
+        count: usize,
+    },
     /// Force-stop an app (used to reset to a known state before a skill).
     Stop {
         package: String,
@@ -171,13 +175,20 @@ fn note_command(id: &str) -> Result<String> {
     if id.len() != 24 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
         bail!("笔记标识无效");
     }
-    Ok(format!("am start -W -a android.intent.action.VIEW -d 'https://www.xiaohongshu.com/discovery/item/{id}' -p com.xingin.xhs"))
+    Ok(format!(
+        "am start -W -a android.intent.action.VIEW -d 'https://www.xiaohongshu.com/discovery/item/{id}' -p com.xingin.xhs"
+    ))
 }
 
 fn text_confirmed(tree: &UiTree, expected: &str, package: Option<&str>) -> bool {
-    tree.nodes.iter().any(|n| n.focused && n.enabled && !n.password
-        && n.class.ends_with("EditText") && package.is_none_or(|p| n.package == p)
-        && normalize_input_text(&n.text) == expected)
+    tree.nodes.iter().any(|n| {
+        n.focused
+            && n.enabled
+            && !n.password
+            && n.class.ends_with("EditText")
+            && package.is_none_or(|p| n.package == p)
+            && normalize_input_text(&n.text) == expected
+    })
 }
 
 pub fn normalize_input_text(text: &str) -> &str {
@@ -204,7 +215,12 @@ impl Device {
 
     // A clipboard acknowledgement is not proof that an editor accepted the text.
     // Once dispatched, only observation can be retried, never the write.
-    async fn confirm_text(&self, text: &str, package: Option<&str>, before: Option<&UiTree>) -> Result<()> {
+    async fn confirm_text(
+        &self,
+        text: &str,
+        package: Option<&str>,
+        before: Option<&UiTree>,
+    ) -> Result<()> {
         for delay in [180, 350] {
             tokio::time::sleep(Duration::from_millis(delay)).await;
             if let Ok(tree) = self.ui_dump_full().await
@@ -484,7 +500,12 @@ impl Device {
     /// Posted notifications (from `dumpsys notification --noredact`), optionally for one app.
     pub async fn notifications(&self, package: Option<&str>) -> Result<Vec<Notice>> {
         let out = self.shell("dumpsys notification --noredact").await?;
-        anyhow::ensure!(!out.trim().is_empty() && !out.contains("Permission Denial:") && !out.contains("java.lang.SecurityException:"), "系统不允许读取通知");
+        anyhow::ensure!(
+            !out.trim().is_empty()
+                && !out.contains("Permission Denial:")
+                && !out.contains("java.lang.SecurityException:"),
+            "系统不允许读取通知"
+        );
         Ok(parse_notifications(&out)
             .into_iter()
             .filter(|n| package.is_none_or(|p| n.package == p))
@@ -597,10 +618,21 @@ impl Device {
                     .await?;
             }
             Action::Text { text } => {
-                let package = self.foreground().await.ok().flatten()
+                let package = self
+                    .foreground()
+                    .await
+                    .ok()
+                    .flatten()
                     .and_then(|activity| activity.split('/').next().map(str::to_owned));
-                let custom_editor = matches!(package.as_deref(), Some("com.tencent.mobileqq" | "com.tencent.tim"));
-                let before = if custom_editor { None } else { Some(self.ui_dump_full().await?) };
+                let custom_editor = matches!(
+                    package.as_deref(),
+                    Some("com.tencent.mobileqq" | "com.tencent.tim")
+                );
+                let before = if custom_editor {
+                    None
+                } else {
+                    Some(self.ui_dump_full().await?)
+                };
                 // Choose the transport before writing. Even a lost acknowledgement
                 // may mean the paste happened. Never fall through to a second paste.
                 if let Ok(session) = self.mirrors.ensure(&self.serial).await {
@@ -609,7 +641,8 @@ impl Device {
                         // These custom editors don't expose text through accessibility.
                         ack.context("输入结果未确认，请核对手机上的文字")?;
                     } else {
-                        self.confirm_text(text, package.as_deref(), before.as_ref()).await?;
+                        self.confirm_text(text, package.as_deref(), before.as_ref())
+                            .await?;
                     }
                     via = Some("paste");
                 } else {
@@ -621,7 +654,8 @@ impl Device {
                     } else {
                         bail!("未能建立文字输入通道，请检查投屏连接");
                     }
-                    self.confirm_text(text, package.as_deref(), before.as_ref()).await?;
+                    self.confirm_text(text, package.as_deref(), before.as_ref())
+                        .await?;
                 }
             }
             Action::Key { code } => {
@@ -643,13 +677,19 @@ impl Device {
             Action::OpenXhsNote { id } => {
                 let cmd = note_command(id)?;
                 let out = self.shell(&cmd).await?;
-                if out.contains("Error:") || out.contains("Exception") || !out.contains("Status: ok") {
+                if out.contains("Error:")
+                    || out.contains("Exception")
+                    || !out.contains("Status: ok")
+                {
                     bail!("小红书未确认接收笔记链接");
                 }
             }
             Action::DeleteCharacters { count } => {
-                if !(1..=32).contains(count) { bail!("删除长度超出单次上限"); }
-                self.shell(&format!("input keyevent{}", " 67".repeat(*count))).await?;
+                if !(1..=32).contains(count) {
+                    bail!("删除长度超出单次上限");
+                }
+                self.shell(&format!("input keyevent{}", " 67".repeat(*count)))
+                    .await?;
             }
             Action::Launch { package } => {
                 check_package(package)?;
@@ -674,15 +714,23 @@ impl Device {
                 launched?;
             }
             Action::OpenSearch { package, keyword } => {
-                let uri = search_route(package, keyword.as_deref()).context("目标应用没有匹配的搜索路由")?;
-                let result = self.shell(&format!(
-                    "am start -W -a android.intent.action.VIEW -p {package} -d {}", sh_quote(&uri)
-                )).await;
+                let uri = search_route(package, keyword.as_deref())
+                    .context("目标应用没有匹配的搜索路由")?;
+                let result = self
+                    .shell(&format!(
+                        "am start -W -a android.intent.action.VIEW -p {package} -d {}",
+                        sh_quote(&uri)
+                    ))
+                    .await;
                 let out = match result {
-                    Err(e) if format!("{e:#}").contains("unable to resolve Intent") => return Err(SearchRouteUnavailable.into()),
+                    Err(e) if format!("{e:#}").contains("unable to resolve Intent") => {
+                        return Err(SearchRouteUnavailable.into());
+                    }
                     other => other?,
                 };
-                if out.lines().any(|line| line.starts_with("Error:") || line.contains("unable to resolve Intent")) {
+                if out.lines().any(|line| {
+                    line.starts_with("Error:") || line.contains("unable to resolve Intent")
+                }) {
                     return Err(SearchRouteUnavailable.into());
                 }
             }
@@ -797,9 +845,10 @@ fn is_ime_id(s: &str) -> bool {
 /// false 仅表示同一可读输入框仍为空。其他不确定情况交给上层停止并核对。
 fn paste_verified(before: Option<&UiTree>, after: &UiTree, text: &str) -> Result<bool> {
     fn field(tree: &UiTree) -> Option<&crate::uitree::Node> {
-        let mut fields = tree.nodes.iter().filter(|n| {
-            n.class.ends_with("EditText") && n.focused && n.enabled && !n.password
-        });
+        let mut fields = tree
+            .nodes
+            .iter()
+            .filter(|n| n.class.ends_with("EditText") && n.focused && n.enabled && !n.password);
         let first = fields.next()?;
         fields.next().is_none().then_some(first)
     }
@@ -808,11 +857,21 @@ fn paste_verified(before: Option<&UiTree>, after: &UiTree, text: &str) -> Result
         anyhow::ensure!(current.text == text, "无法确认输入结果");
         return Ok(true);
     };
-    anyhow::ensure!(before.package == current.package && before.id == current.id && before.class == current.class
-        && (!current.id.is_empty() || before.bounds == current.bounds), "输入过程中焦点发生变化");
-    if before.text.is_empty() && current.text.is_empty() && !text.is_empty() { return Ok(false); }
+    anyhow::ensure!(
+        before.package == current.package
+            && before.id == current.id
+            && before.class == current.class
+            && (!current.id.is_empty() || before.bounds == current.bounds),
+        "输入过程中焦点发生变化"
+    );
+    if before.text.is_empty() && current.text.is_empty() && !text.is_empty() {
+        return Ok(false);
+    }
     let current_text = normalize_input_text(&current.text);
-    anyhow::ensure!(current_text == text || (current.text != before.text && current_text.contains(text)), "无法核对输入结果");
+    anyhow::ensure!(
+        current_text == text || (current.text != before.text && current_text.contains(text)),
+        "无法核对输入结果"
+    );
     Ok(true)
 }
 
@@ -830,9 +889,15 @@ impl std::error::Error for SearchRouteUnavailable {}
 pub fn search_route(package: &str, keyword: Option<&str>) -> Option<String> {
     match (package, keyword) {
         ("com.xingin.xhs", None) => Some("xhsdiscover://search/recommend".into()),
-        ("com.ss.android.ugc.aweme", Some(query)) if !query.trim().is_empty()
-            && query.chars().count() <= 100 && !query.chars().any(char::is_control) => {
-            Some(format!("snssdk1128://search/result?keyword={}", urlencoding::encode(query)))
+        ("com.ss.android.ugc.aweme", Some(query))
+            if !query.trim().is_empty()
+                && query.chars().count() <= 100
+                && !query.chars().any(char::is_control) =>
+        {
+            Some(format!(
+                "snssdk1128://search/result?keyword={}",
+                urlencoding::encode(query)
+            ))
         }
         _ => None,
     }
@@ -847,13 +912,27 @@ pub struct AppEnvironment {
 fn parse_app_environment(output: &str) -> Option<AppEnvironment> {
     let mut lines = output.lines().map(str::trim);
     let version = lines.next()?.strip_prefix("versionName=")?;
-    if version.is_empty() || version == "null" || version.len() > 64
-        || !version.bytes().all(|c| c.is_ascii_alphanumeric() || b".-_+".contains(&c)) {
+    if version.is_empty()
+        || version == "null"
+        || version.len() > 64
+        || !version
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-_+".contains(&c))
+    {
         return None;
     }
-    let locale = lines.find(|s| !s.is_empty() && s.len() <= 32 &&
-        s.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))).unwrap_or("und");
-    Some(AppEnvironment { version: version.into(), locale: locale.replace('_', "-") })
+    let locale = lines
+        .find(|s| {
+            !s.is_empty()
+                && s.len() <= 32
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        })
+        .unwrap_or("und");
+    Some(AppEnvironment {
+        version: version.into(),
+        locale: locale.replace('_', "-"),
+    })
 }
 
 pub(crate) fn check_package(p: &str) -> Result<()> {
@@ -1001,22 +1080,36 @@ mod tests {
     fn note_route_is_package_bound_and_id_only() {
         let id = "6b28e5d70000000000d03092";
         assert!(note_command(id).unwrap().ends_with("-p com.xingin.xhs"));
-        for bad in ["", "abc", "6b28e5d70000000000d0309;", "https://example.org", "abc?token=xxx"] {
+        for bad in [
+            "",
+            "abc",
+            "6b28e5d70000000000d0309;",
+            "https://example.org",
+            "abc?token=xxx",
+        ] {
             assert!(note_command(bad).is_err());
         }
     }
 
     #[test]
     fn only_the_focused_editor_can_confirm_the_whole_input() {
-        for expected in ["不吃大便", "zsiga小脾气！！！🎀好可爱啊啊", &"x".repeat(178)] {
+        for expected in [
+            "不吃大便",
+            "zsiga小脾气！！！🎀好可爱啊啊",
+            &"x".repeat(178),
+        ] {
             let tree = UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.EditText" package="app" enabled="true" focused="true" text="{expected}" bounds="[0,0][10,10]"/></hierarchy>"#)).unwrap();
-            assert!(text_confirmed(&tree,expected,Some("app")));
-            assert!(!text_confirmed(&tree,expected,Some("other")));
-            assert!(!text_confirmed(&tree,&expected.repeat(2),Some("app")));
-            assert!(!text_confirmed(&tree,&expected[..expected.chars().next().unwrap().len_utf8()],Some("app")));
+            assert!(text_confirmed(&tree, expected, Some("app")));
+            assert!(!text_confirmed(&tree, expected, Some("other")));
+            assert!(!text_confirmed(&tree, &expected.repeat(2), Some("app")));
+            assert!(!text_confirmed(
+                &tree,
+                &expected[..expected.chars().next().unwrap().len_utf8()],
+                Some("app")
+            ));
             let mut tree = tree;
-            tree.nodes[0].focused=false;
-            assert!(!text_confirmed(&tree,expected,None));
+            tree.nodes[0].focused = false;
+            assert!(!text_confirmed(&tree, expected, None));
         }
     }
 
@@ -1101,9 +1194,14 @@ mod tests {
 
     #[test]
     fn paste_checks_only_the_same_focused_field_before_retrying() {
-        let tree = |text: &str, id: &str| UiTree::parse(&format!(r#"<hierarchy>
+        let tree = |text: &str, id: &str| {
+            UiTree::parse(&format!(
+                r#"<hierarchy>
             <node class="android.widget.EditText" resource-id="{id}" text="{text}" focused="true"/>
-            <node class="android.widget.EditText" text="猫咪"/></hierarchy>"#)).unwrap();
+            <node class="android.widget.EditText" text="猫咪"/></hierarchy>"#
+            ))
+            .unwrap()
+        };
         let empty = tree("", "s");
         assert!(!paste_verified(Some(&empty), &empty, "猫咪").unwrap());
         assert!(paste_verified(Some(&empty), &tree("猫咪", "s"), "猫咪").unwrap());
@@ -1115,7 +1213,10 @@ mod tests {
     #[test]
     fn search_routes_bind_package_and_encode_only_the_query() {
         let uri = search_route("com.ss.android.ugc.aweme", Some("猫&x=1 #")).unwrap();
-        assert_eq!(uri, "snssdk1128://search/result?keyword=%E7%8C%AB%26x%3D1%20%23");
+        assert_eq!(
+            uri,
+            "snssdk1128://search/result?keyword=%E7%8C%AB%26x%3D1%20%23"
+        );
         assert!(search_route("com.xingin.xhs", Some("词")).is_none());
         assert!(search_route("other.app", None).is_none());
         assert!(search_route("com.ss.android.ugc.aweme", Some(" ")).is_none());
@@ -1123,8 +1224,13 @@ mod tests {
 
     #[test]
     fn app_environment_uses_fallback_locale_and_ignores_missing_versions() {
-        assert_eq!(parse_app_environment("  versionName=9.49.0\r\n\r\nzh_CN\n"),
-            Some(AppEnvironment { version: "9.49.0".into(), locale: "zh-CN".into() }));
+        assert_eq!(
+            parse_app_environment("  versionName=9.49.0\r\n\r\nzh_CN\n"),
+            Some(AppEnvironment {
+                version: "9.49.0".into(),
+                locale: "zh-CN".into()
+            })
+        );
         assert_eq!(parse_app_environment("zh_CN\nzh-CN"), None);
         assert_eq!(parse_app_environment("versionName=null\nzh-CN"), None);
     }
@@ -1225,7 +1331,10 @@ impl Device {
         let (roots, filter) = if limit.is_some() {
             (RECENT_DIRS, "-maxdepth 2 -type f -mtime -30")
         } else {
-            (&["DCIM", "Pictures", "Movies", "Download"][..], "-type f ! -path '*/.*'")
+            (
+                &["DCIM", "Pictures", "Movies", "Download"][..],
+                "-type f ! -path '*/.*'",
+            )
         };
         let dirs: Vec<String> = roots.iter().map(|d| format!("/sdcard/{d}")).collect();
         let cmd = format!(
@@ -1253,9 +1362,17 @@ impl Device {
                 })
             })
             .collect();
-        files.sort_by(|a,b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+        files.sort_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.path.cmp(&b.path))
+        });
         files.dedup_by(|a, b| a.path == b.path);
-        if let Some(max) = limit { files.truncate(max); } else { files.retain(|f| f.kind != "doc"); }
+        if let Some(max) = limit {
+            files.truncate(max);
+        } else {
+            files.retain(|f| f.kind != "doc");
+        }
         Ok(files)
     }
 
@@ -1447,7 +1564,10 @@ impl Device {
         // unsecured screen until the menu key is sent. Only send it while the
         // window service still reports a keyguard, so an awake app never gets a
         // stray menu event.
-        let policy = self.shell("dumpsys window policy").await.unwrap_or_default();
+        let policy = self
+            .shell("dumpsys window policy")
+            .await
+            .unwrap_or_default();
         if policy.contains("mShowingLockscreen=true") || policy.contains("isKeyguardShowing=true") {
             let _ = self.shell("input keyevent 82").await;
         }

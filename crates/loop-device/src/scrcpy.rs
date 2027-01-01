@@ -216,7 +216,9 @@ impl Session {
             queued: tokio::time::Instant::now(),
             done,
         };
-        self.control_tx.try_send(write).map_err(|_| anyhow!("投屏控制队列已满或断开，请核对手机"))?;
+        self.control_tx
+            .try_send(write)
+            .map_err(|_| anyhow!("投屏控制队列已满或断开，请核对手机"))?;
         let timing = tokio::time::timeout(duration + Duration::from_secs(2), receipt)
             .await
             .context("触控写入超时，请核对手机")?
@@ -822,13 +824,22 @@ mod gesture_tests {
 
     #[tokio::test]
     async fn control_receipt_separates_queue_from_socket_write() {
-        let (points, duration) = gesture_packets(
-            &Action::Tap { x: 40, y: 40 }, (720, 1280), (720, 1280),
-        ).unwrap();
+        let (points, duration) =
+            gesture_packets(&Action::Tap { x: 40, y: 40 }, (720, 1280), (720, 1280)).unwrap();
         let (mut writer, mut reader) = tokio::io::duplex(128);
         let (done, receipt) = oneshot::channel();
         let queued = tokio::time::Instant::now() - Duration::from_millis(30);
-        write_control(&mut writer, ControlWrite::Gesture { points, duration, queued, done }).await.unwrap();
+        write_control(
+            &mut writer,
+            ControlWrite::Gesture {
+                points,
+                duration,
+                queued,
+                done,
+            },
+        )
+        .await
+        .unwrap();
         assert!(receipt.await.unwrap().queue_ms >= 30);
         let mut packets = [0; 64];
         reader.read_exact(&mut packets).await.unwrap();

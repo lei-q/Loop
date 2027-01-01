@@ -155,7 +155,10 @@ impl Gateway {
 
     /// What Alma's helper calls billed upstream during this turn.
     pub fn helper_usage(&self) -> Usage {
-        self.helper_usage.lock().map(|usage| *usage).unwrap_or_default()
+        self.helper_usage
+            .lock()
+            .map(|usage| *usage)
+            .unwrap_or_default()
     }
 }
 
@@ -167,7 +170,11 @@ impl Target {
         // use the OpenAI chat-completions wire format, even for a model that
         // speaks the Anthropic protocol. Only the main turn uses /v1/messages.
         let translate = self.anthropic && path == "/v1/chat/completions";
-        let native = if self.anthropic { "/v1/messages" } else { "/v1/chat/completions" };
+        let native = if self.anthropic {
+            "/v1/messages"
+        } else {
+            "/v1/chat/completions"
+        };
         ensure!(
             parts.method == Method::POST
                 && (path == native || translate)
@@ -188,15 +195,17 @@ impl Target {
         let data: Value = serde_json::from_slice(&bytes)?;
         let requested_model = data["model"].as_str().unwrap_or_default().to_owned();
         ensure!(
-            requested_model == self.model
-                || requested_model.ends_with(&format!(":{}", self.model)),
+            requested_model == self.model || requested_model.ends_with(&format!(":{}", self.model)),
             "模型不匹配"
         );
         // The main turn and the OpenAI route go upstream byte for byte; only a
         // helper call on an Anthropic route is rewritten.
         let payload = if translate {
             ensure!(data["stream"] != true, "辅助请求不支持流式转换");
-            Bytes::from(serde_json::to_vec(&to_anthropic_request(&data, &requested_model)?)?)
+            Bytes::from(serde_json::to_vec(&to_anthropic_request(
+                &data,
+                &requested_model,
+            )?)?)
         } else {
             bytes
         };
@@ -246,7 +255,11 @@ impl Target {
         Ok(Response::builder()
             .status(200)
             .header("content-type", "application/json")
-            .body(Full::new(Bytes::from(reply)).map_err(|e| match e {}).boxed_unsync())?)
+            .body(
+                Full::new(Bytes::from(reply))
+                    .map_err(|e| match e {})
+                    .boxed_unsync(),
+            )?)
     }
 }
 
@@ -267,11 +280,19 @@ fn push_message(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
 
 fn text_blocks(content: &Value) -> Result<Vec<Value>> {
     if let Some(text) = content.as_str() {
-        return Ok(if text.is_empty() { Vec::new() } else { vec![json!({"type": "text", "text": text})] });
+        return Ok(if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![json!({"type": "text", "text": text})]
+        });
     }
     let mut blocks = Vec::new();
     for part in content.as_array().into_iter().flatten() {
-        ensure!(part["type"] == "text", "辅助请求包含不支持的输入片段: {}", part["type"]);
+        ensure!(
+            part["type"] == "text",
+            "辅助请求包含不支持的输入片段: {}",
+            part["type"]
+        );
         blocks.push(json!({"type": "text", "text": part["text"].as_str().unwrap_or_default()}));
     }
     Ok(blocks)
@@ -285,18 +306,25 @@ fn to_anthropic_request(data: &Value, model: &str) -> Result<Value> {
         match message["role"].as_str().unwrap_or_default() {
             "system" | "developer" => system.extend(text_blocks(&message["content"])?),
             "tool" => {
-                let id = message["tool_call_id"].as_str().context("工具结果缺少 tool_call_id")?;
+                let id = message["tool_call_id"]
+                    .as_str()
+                    .context("工具结果缺少 tool_call_id")?;
                 let mut blocks = text_blocks(&message["content"])?;
                 if blocks.is_empty() {
                     blocks.push(json!({"type": "text", "text": "(no output)"}));
                 }
-                push_message(&mut messages, "user", vec![json!({"type": "tool_result", "tool_use_id": id, "content": blocks})]);
+                push_message(
+                    &mut messages,
+                    "user",
+                    vec![json!({"type": "tool_result", "tool_use_id": id, "content": blocks})],
+                );
             }
             "assistant" => {
                 let mut blocks = text_blocks(&message["content"])?;
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
                     let arguments = call["function"]["arguments"].as_str().unwrap_or("{}");
-                    let input: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
+                    let input: Value =
+                        serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
                     blocks.push(json!({"type": "tool_use", "id": call["id"], "name": call["function"]["name"], "input": input}));
                 }
                 push_message(&mut messages, "assistant", blocks);
@@ -324,9 +352,15 @@ fn to_anthropic_request(data: &Value, model: &str) -> Result<Value> {
         .collect();
     if !tools.is_empty() {
         request["tools"] = json!(tools);
-        match data["tool_choice"]["type"].as_str().or_else(|| data["tool_choice"].as_str()) {
+        match data["tool_choice"]["type"]
+            .as_str()
+            .or_else(|| data["tool_choice"].as_str())
+        {
             Some("required") => request["tool_choice"] = json!({"type": "any"}),
-            Some("function") => request["tool_choice"] = json!({"type": "tool", "name": data["tool_choice"]["function"]["name"]}),
+            Some("function") => {
+                request["tool_choice"] =
+                    json!({"type": "tool", "name": data["tool_choice"]["function"]["name"]})
+            }
             _ => request["tool_choice"] = json!({"type": "auto"}),
         }
     }
@@ -343,7 +377,9 @@ fn to_anthropic_request(data: &Value, model: &str) -> Result<Value> {
 /// usage counts them inside the input total, so this does too.
 fn usage_of(data: &Value) -> Usage {
     let usage = &data["usage"];
-    let cached = usage["cache_read_input_tokens"].as_u64().unwrap_or_default();
+    let cached = usage["cache_read_input_tokens"]
+        .as_u64()
+        .unwrap_or_default();
     Usage {
         input: usage["input_tokens"].as_u64().unwrap_or_default() + cached,
         cached,
@@ -374,7 +410,10 @@ fn from_anthropic_response(data: &Value, model: &str, usage: Usage) -> Result<Ve
     if !calls.is_empty() {
         message["tool_calls"] = json!(calls);
     }
-    let created = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+    let created = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
     let prompt = usage.input;
     Ok(serde_json::to_vec(&json!({
         "id": data["id"], "object": "chat.completion", "created": created, "model": model,
@@ -391,11 +430,21 @@ mod tests {
     use std::convert::Infallible;
 
     fn route(protocol: &str) -> Route {
-        Route { provider: "relay".into(), model: "claude-sonnet-5-5".into(), protocol: protocol.into(), ..Default::default() }
+        Route {
+            provider: "relay".into(),
+            model: "claude-sonnet-5-5".into(),
+            protocol: protocol.into(),
+            ..Default::default()
+        }
     }
 
     fn provider(base_url: &str) -> Provider {
-        Provider { name: "relay".into(), base_url: base_url.into(), api_key: "upstream-key".into(), ..Default::default() }
+        Provider {
+            name: "relay".into(),
+            base_url: base_url.into(),
+            api_key: "upstream-key".into(),
+            ..Default::default()
+        }
     }
 
     /// An upstream that records what it received and answers with `reply`.
@@ -415,14 +464,28 @@ mod tests {
                         let reply = reply.clone();
                         async move {
                             let path = request.uri().path().to_owned();
-                            let key = request.headers().get("x-api-key").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+                            let key = request
+                                .headers()
+                                .get("x-api-key")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_owned();
                             let bytes = request.into_body().collect().await.unwrap().to_bytes();
                             let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-                            recorded.lock().unwrap().push((path, body, key, String::from_utf8_lossy(&bytes).into_owned()));
-                            Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(reply.to_string()))))
+                            recorded.lock().unwrap().push((
+                                path,
+                                body,
+                                key,
+                                String::from_utf8_lossy(&bytes).into_owned(),
+                            ));
+                            Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(
+                                reply.to_string(),
+                            ))))
                         }
                     });
-                    let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket), service).await;
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(socket), service)
+                        .await;
                 });
             }
         });
@@ -431,18 +494,28 @@ mod tests {
 
     #[test]
     fn helper_request_becomes_an_anthropic_messages_request() {
-        let request = to_anthropic_request(&json!({"model": "claude-sonnet-5-5", "messages": [
-            {"role": "system", "content": "You are a tool selection assistant."},
-            {"role": "user", "content": "first"},
-            {"role": "user", "content": [{"type": "text", "text": "second"}]},
-        ]}), "claude-sonnet-5-5").unwrap();
+        let request = to_anthropic_request(
+            &json!({"model": "claude-sonnet-5-5", "messages": [
+                {"role": "system", "content": "You are a tool selection assistant."},
+                {"role": "user", "content": "first"},
+                {"role": "user", "content": [{"type": "text", "text": "second"}]},
+            ]}),
+            "claude-sonnet-5-5",
+        )
+        .unwrap();
         assert_eq!(request["model"], "claude-sonnet-5-5");
         assert_eq!(request["max_tokens"], HELPER_MAX_TOKENS);
-        assert_eq!(request["system"], json!([{"type": "text", "text": "You are a tool selection assistant."}]));
+        assert_eq!(
+            request["system"],
+            json!([{"type": "text", "text": "You are a tool selection assistant."}])
+        );
         // Consecutive user messages become one alternating turn.
         assert_eq!(request["messages"].as_array().unwrap().len(), 1);
         assert_eq!(request["messages"][0]["role"], "user");
-        assert_eq!(request["messages"][0]["content"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            request["messages"][0]["content"].as_array().unwrap().len(),
+            2
+        );
         assert!(request.get("stream").is_none());
     }
 
@@ -458,11 +531,17 @@ mod tests {
         ]}), "m").unwrap();
         assert_eq!(request["max_tokens"], 64);
         assert_eq!(request["temperature"], 0.2);
-        assert_eq!(request["tools"][0]["input_schema"], json!({"type": "object"}));
+        assert_eq!(
+            request["tools"][0]["input_schema"],
+            json!({"type": "object"})
+        );
         assert_eq!(request["tool_choice"], json!({"type": "any"}));
         let messages = request["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 3);
-        assert_eq!(messages[1]["content"][0], json!({"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": "ls"}}));
+        assert_eq!(
+            messages[1]["content"][0],
+            json!({"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": "ls"}})
+        );
         assert_eq!(messages[2]["content"][0]["type"], "tool_result");
         assert_eq!(messages[2]["content"][0]["tool_use_id"], "call-1");
         // The tool result and the next user text share one user turn.
@@ -478,8 +557,14 @@ mod tests {
         assert_eq!(reply["object"], "chat.completion");
         assert_eq!(reply["model"], "m");
         assert_eq!(reply["choices"][0]["finish_reason"], "tool_calls");
-        assert_eq!(reply["choices"][0]["message"]["content"], "{\"tools\":[\"Bash\"]}");
-        assert_eq!(reply["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"], "{\"command\":\"ls\"}");
+        assert_eq!(
+            reply["choices"][0]["message"]["content"],
+            "{\"tools\":[\"Bash\"]}"
+        );
+        assert_eq!(
+            reply["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
+            "{\"command\":\"ls\"}"
+        );
         // Cache reads are billed inside the prompt total, as Alma counts its own turns.
         assert_eq!(reply["usage"]["prompt_tokens"], 14);
         assert_eq!(reply["usage"]["completion_tokens"], 5);
@@ -491,39 +576,77 @@ mod tests {
         let (base, seen) = upstream(json!({"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-5",
             "content": [{"type": "text", "text": "{\"tools\":[\"Bash\"]}"}], "stop_reason": "end_turn",
             "usage": {"input_tokens": 10, "output_tokens": 5}})).await;
-        let gateway = Gateway::open(&route("anthropic"), &provider(&base)).await.unwrap();
-        let url = format!("{}/chat/completions", gateway.descriptor["baseURL"].as_str().unwrap());
+        let gateway = Gateway::open(&route("anthropic"), &provider(&base))
+            .await
+            .unwrap();
+        let url = format!(
+            "{}/chat/completions",
+            gateway.descriptor["baseURL"].as_str().unwrap()
+        );
         let secret = gateway.descriptor["apiKey"].as_str().unwrap().to_owned();
-        let response = reqwest::Client::builder().no_proxy().build().unwrap()
-            .post(url).bearer_auth(secret)
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(url)
+            .bearer_auth(secret)
             .json(&json!({"model": "claude-sonnet-5-5", "messages": [
                 {"role": "system", "content": "You are a tool selection assistant."},
                 {"role": "user", "content": "pick tools"},
-            ]})).send().await.unwrap();
+            ]}))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), 200);
         let reply: Value = response.json().await.unwrap();
-        assert_eq!(reply["choices"][0]["message"]["content"], "{\"tools\":[\"Bash\"]}");
+        assert_eq!(
+            reply["choices"][0]["message"]["content"],
+            "{\"tools\":[\"Bash\"]}"
+        );
         assert_eq!(reply["choices"][0]["finish_reason"], "stop");
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].0, "/v1/messages");
         assert_eq!(seen[0].2, "upstream-key");
-        assert_eq!(seen[0].1["system"][0]["text"], "You are a tool selection assistant.");
+        assert_eq!(
+            seen[0].1["system"][0]["text"],
+            "You are a tool selection assistant."
+        );
         assert_eq!(seen[0].1["messages"][0]["content"][0]["text"], "pick tools");
-        assert_eq!(gateway.helper_usage(), Usage { input: 10, cached: 0, output: 5 });
+        assert_eq!(
+            gateway.helper_usage(),
+            Usage {
+                input: 10,
+                cached: 0,
+                output: 5
+            }
+        );
     }
 
     #[tokio::test]
     async fn anthropic_route_passes_the_main_turn_through_untouched() {
         let (base, seen) = upstream(json!({"id": "msg_1", "content": [], "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1}})).await;
-        let gateway = Gateway::open(&route("anthropic"), &provider(&base)).await.unwrap();
-        let url = format!("{}/messages", gateway.descriptor["baseURL"].as_str().unwrap());
+        let gateway = Gateway::open(&route("anthropic"), &provider(&base))
+            .await
+            .unwrap();
+        let url = format!(
+            "{}/messages",
+            gateway.descriptor["baseURL"].as_str().unwrap()
+        );
         let secret = gateway.descriptor["apiKey"].as_str().unwrap().to_owned();
         let turn = json!({"model": "claude-sonnet-5-5", "max_tokens": 128000, "stream": true, "system": [{"type": "text", "text": "sys"}], "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}], "tools": [{"name": "Bash", "input_schema": {"type": "object"}}]});
-        let response = reqwest::Client::builder().no_proxy().build().unwrap()
-            .post(url).header("x-api-key", secret).header("anthropic-version", "2023-06-01")
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(url)
+            .header("x-api-key", secret)
+            .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
-            .body(serde_json::to_vec(&turn).unwrap()).send().await.unwrap();
+            .body(serde_json::to_vec(&turn).unwrap())
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), 200);
         assert!(response.text().await.unwrap().contains("msg_1"));
         let seen = seen.lock().unwrap();
@@ -538,16 +661,36 @@ mod tests {
     #[tokio::test]
     async fn openai_route_and_unknown_paths_are_not_translated() {
         let (base, seen) = upstream(json!({"id": "msg_1", "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": {}})).await;
-        let gateway = Gateway::open(&route("openai"), &provider(&base)).await.unwrap();
+        let gateway = Gateway::open(&route("openai"), &provider(&base))
+            .await
+            .unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let secret = gateway.descriptor["apiKey"].as_str().unwrap().to_owned();
         let origin = gateway.descriptor["baseURL"].as_str().unwrap().to_owned();
         let helper = json!({"model": "claude-sonnet-5-5", "messages": [{"role": "user", "content": "pick"}]});
-        let response = client.post(format!("{origin}/chat/completions")).bearer_auth(&secret).json(&helper).send().await.unwrap();
+        let response = client
+            .post(format!("{origin}/chat/completions"))
+            .bearer_auth(&secret)
+            .json(&helper)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), 200);
-        let rejected = client.post(format!("{origin}/responses")).bearer_auth(&secret).json(&helper).send().await.unwrap();
+        let rejected = client
+            .post(format!("{origin}/responses"))
+            .bearer_auth(&secret)
+            .json(&helper)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(rejected.status(), 502);
-        let unauthenticated = client.post(format!("{origin}/chat/completions")).bearer_auth("wrong").json(&helper).send().await.unwrap();
+        let unauthenticated = client
+            .post(format!("{origin}/chat/completions"))
+            .bearer_auth("wrong")
+            .json(&helper)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(unauthenticated.status(), 502);
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
@@ -579,21 +722,49 @@ mod tests {
 
     fn anthropic_stream(call: Option<&str>, text: &str) -> String {
         let mut out = String::new();
-        let mut send = |kind: &str, data: Value| out.push_str(&format!("event: {kind}\ndata: {data}\n\n"));
-        send("message_start", json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant",
-            "model": "claude-sonnet-5-5", "content": [], "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": 7, "output_tokens": 0}}}));
+        let mut send =
+            |kind: &str, data: Value| out.push_str(&format!("event: {kind}\ndata: {data}\n\n"));
+        send(
+            "message_start",
+            json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant",
+            "model": "claude-sonnet-5-5", "content": [], "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": 7, "output_tokens": 0}}}),
+        );
         match call {
             Some(name) => {
-                send("content_block_start", json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": name, "input": {}}}));
-                send("content_block_delta", json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{}"}}));
-                send("content_block_stop", json!({"type": "content_block_stop", "index": 0}));
-                send("message_delta", json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 3}}));
+                send(
+                    "content_block_start",
+                    json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": name, "input": {}}}),
+                );
+                send(
+                    "content_block_delta",
+                    json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{}"}}),
+                );
+                send(
+                    "content_block_stop",
+                    json!({"type": "content_block_stop", "index": 0}),
+                );
+                send(
+                    "message_delta",
+                    json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 3}}),
+                );
             }
             None => {
-                send("content_block_start", json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}));
-                send("content_block_delta", json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}));
-                send("content_block_stop", json!({"type": "content_block_stop", "index": 0}));
-                send("message_delta", json!({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": {"output_tokens": 3}}));
+                send(
+                    "content_block_start",
+                    json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+                );
+                send(
+                    "content_block_delta",
+                    json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+                );
+                send(
+                    "content_block_stop",
+                    json!({"type": "content_block_stop", "index": 0}),
+                );
+                send(
+                    "message_delta",
+                    json!({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": {"output_tokens": 3}}),
+                );
             }
         }
         send("message_stop", json!({"type": "message_stop"}));
@@ -619,24 +790,51 @@ mod tests {
                             let bytes = request.into_body().collect().await.unwrap().to_bytes();
                             let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                             let system = body["system"].to_string();
-                            let answered = body["messages"].as_array().into_iter().flatten()
-                                .flat_map(|message| message["content"].as_array().into_iter().flatten())
+                            let answered = body["messages"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .flat_map(|message| {
+                                    message["content"].as_array().into_iter().flatten()
+                                })
                                 .any(|part| part["type"] == "tool_result");
                             let (mime, reply) = if body["stream"] == true {
                                 let call = (!answered).then_some(DEVICE_TOOL);
-                                ("text/event-stream", anthropic_stream(call, "LOOP 设备执行器已调用"))
+                                (
+                                    "text/event-stream",
+                                    anthropic_stream(call, "LOOP 设备执行器已调用"),
+                                )
                             } else if system.contains("tool selection assistant") {
-                                ("application/json", anthropic_reply(&json!({"tools": [DEVICE_TOOL], "reasoning": "acceptance"}).to_string()))
+                                (
+                                    "application/json",
+                                    anthropic_reply(
+                                        &json!({"tools": [DEVICE_TOOL], "reasoning": "acceptance"})
+                                            .to_string(),
+                                    ),
+                                )
                             } else if system.contains("skill selection assistant") {
-                                ("application/json", anthropic_reply(&json!({"skillIds": [], "reasoning": "acceptance"}).to_string()))
+                                (
+                                    "application/json",
+                                    anthropic_reply(
+                                        &json!({"skillIds": [], "reasoning": "acceptance"})
+                                            .to_string(),
+                                    ),
+                                )
                             } else {
                                 ("application/json", anthropic_reply("ok"))
                             };
                             recorded.lock().unwrap().push(body);
-                            Ok::<_, Infallible>(Response::builder().header("content-type", mime).body(Full::new(Bytes::from(reply))).unwrap())
+                            Ok::<_, Infallible>(
+                                Response::builder()
+                                    .header("content-type", mime)
+                                    .body(Full::new(Bytes::from(reply)))
+                                    .unwrap(),
+                            )
                         }
                     });
-                    let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket), service).await;
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(socket), service)
+                        .await;
                 });
             }
         });
@@ -655,17 +853,35 @@ mod tests {
         let mcp = root.join("fixture-device.mjs");
         std::fs::write(&mcp, DEVICE_MCP_SCRIPT).unwrap();
         let (base, seen) = anthropic_upstream().await;
-        let gateway = Gateway::open(&route("anthropic"), &provider(&base)).await.unwrap();
-        let server = Server::start(std::path::Path::new(&bundle), &root.join("alma")).await.unwrap();
+        let gateway = Gateway::open(&route("anthropic"), &provider(&base))
+            .await
+            .unwrap();
+        let server = Server::start(std::path::Path::new(&bundle), &root.join("alma"))
+            .await
+            .unwrap();
         let client = server.client();
         client.save_provider(&gateway.descriptor).await.unwrap();
         client.set_tool_model(Some(&gateway.model)).await.unwrap();
-        client.configure_mcp_server("loop-fake", "node", &[mcp.to_string_lossy().into_owned()]).await.unwrap();
+        client
+            .configure_mcp_server("loop-fake", "node", &[mcp.to_string_lossy().into_owned()])
+            .await
+            .unwrap();
         client.wait_mcp_tool("loop_fake_device").await.unwrap();
-        let thread = client.create_thread("LOOP 发现验收", &gateway.model, None).await.unwrap();
+        let thread = client
+            .create_thread("LOOP 发现验收", &gateway.model, None)
+            .await
+            .unwrap();
         let created = client.thread(&thread).await.unwrap();
-        assert_eq!(created["tools"], json!([AUTO_TOOLS]), "线程没有交给 Alma 自动发现工具");
-        assert_eq!(created["skillIds"], json!(AUTO_SKILLS), "线程没有交给 Alma 自动发现技能");
+        assert_eq!(
+            created["tools"],
+            json!([AUTO_TOOLS]),
+            "线程没有交给 Alma 自动发现工具"
+        );
+        assert_eq!(
+            created["skillIds"],
+            json!(AUTO_SKILLS),
+            "线程没有交给 Alma 自动发现技能"
+        );
         let turn = Turn {
             thread_id: &thread,
             request_id: "discovery-e2e",
@@ -676,21 +892,45 @@ mod tests {
             servers: vec!["loop-fake".to_owned()],
             user_tools: vec![AUTO_TOOLS.to_owned()],
         };
-        let reply = tokio::time::timeout(Duration::from_secs(120), client.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}))
-            .await
-            .expect("回合超时")
-            .expect("回合失败");
-        assert!(reply.text.contains("LOOP 设备执行器已调用"), "主回合没有完成: {}", reply.text);
+        let reply = tokio::time::timeout(
+            Duration::from_secs(120),
+            client.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}),
+        )
+        .await
+        .expect("回合超时")
+        .expect("回合失败");
+        assert!(
+            reply.text.contains("LOOP 设备执行器已调用"),
+            "主回合没有完成: {}",
+            reply.text
+        );
         let requests = seen.lock().unwrap().clone();
-        let main = requests.iter().find(|request| request["stream"] == true).expect("没有主回合请求");
-        let offered: Vec<_> = main["tools"].as_array().into_iter().flatten().filter_map(|tool| tool["name"].as_str()).collect();
-        assert!(offered.contains(&DEVICE_TOOL), "主回合没有拿到设备执行器: {offered:?}");
+        let main = requests
+            .iter()
+            .find(|request| request["stream"] == true)
+            .expect("没有主回合请求");
+        let offered: Vec<_> = main["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(
+            offered.contains(&DEVICE_TOOL),
+            "主回合没有拿到设备执行器: {offered:?}"
+        );
         let snapshot = client.thread(&thread).await.unwrap();
-        let part = snapshot["messages"].as_array().into_iter().flatten()
+        let part = snapshot["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .flat_map(|message| message["message"]["parts"].as_array().into_iter().flatten())
             .find(|part| part["type"] == format!("tool-{DEVICE_TOOL}"))
             .expect("没有设备执行器的工具记录");
-        assert_eq!(part["state"], "output-available", "设备执行器没有完成: {part}");
+        assert_eq!(
+            part["state"], "output-available",
+            "设备执行器没有完成: {part}"
+        );
         assert!(gateway.helper_usage().input > 0, "工具分析请求没有经过网关");
         server.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&root);

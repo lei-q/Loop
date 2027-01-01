@@ -7,7 +7,7 @@
 .main .topic-space .cc { --chat-measure:750px; --chat-inset:max(clamp(16px,2.4vw,36px), (100% - var(--chat-measure)) / 2); }
 .main .topic-space.chat-wide .cc { --chat-measure:1280px; }
 .loop .topic-space .cc :is(.msgs,.qr,.chat-position) { padding-inline:var(--chat-inset,var(--space-7)); }
-.loop .topic-space .cc :is(.comp,.taken-bar) { margin-inline:var(--chat-inset,var(--space-7)); }
+.loop .topic-space .cc :is(.comp,.taken-bar,.chat-queue) { margin-inline:var(--chat-inset,var(--space-7)); }
 /* Keep the first prompt and its actions together in tall windows. As soon as
    there is history or task context, the message list owns the spare height. */
 @media (min-height:1050px) {

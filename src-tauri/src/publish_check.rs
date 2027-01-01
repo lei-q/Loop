@@ -213,7 +213,7 @@ pub(crate) async fn evaluate_with_sites(
             _ => "READ_MEDIA_IMAGES",
         }
     });
-    let use_sma=crate::sma_setup::enabled();
+    let use_sma = crate::sma_setup::enabled();
     let mut devices = HashMap::new();
     let mut rows = Vec::new();
     for t in &targets {
@@ -240,8 +240,11 @@ pub(crate) async fn evaluate_with_sites(
             rows.push(row);
             continue;
         }
-        if use_sma && let Some(script) =
-            loop_core::sma::Script::publisher(&app.package, loop_core::sma::media_kind(&post.files))
+        if use_sma
+            && let Some(script) = loop_core::sma::Script::publisher(
+                &app.package,
+                loop_core::sma::media_kind(&post.files),
+            )
         {
             let hint = crate::sma::routes::hint(script);
             if hint["ready"] != true {
@@ -258,8 +261,15 @@ pub(crate) async fn evaluate_with_sites(
         } else if !configured {
             row.blocked.push("请在设置中配置手机操作模型".into());
         }
-        if !use_sma && loop_core::sma::Script::publisher(&app.package,loop_core::sma::media_kind(&post.files)).is_some(){
-            row.review.push("将由手机操作模型发布，请核对目标账号和素材".into());
+        if !use_sma
+            && loop_core::sma::Script::publisher(
+                &app.package,
+                loop_core::sma::media_kind(&post.files),
+            )
+            .is_some()
+        {
+            row.review
+                .push("将由手机操作模型发布，请核对目标账号和素材".into());
         }
         if media.is_none() && matches!(t.platform.as_str(), "instagram" | "channels" | "pinterest")
         {
@@ -302,9 +312,17 @@ pub(crate) async fn evaluate_with_sites(
     // Identical outbound copies retain the same fingerprint across draft groups.
     let mut outbound = post.clone();
     outbound.distribution = None;
-    let data = serde_json::to_vec(&(&outbound, &targets, &rows, files)).map_err(|e| e.to_string())?;
+    let data =
+        serde_json::to_vec(&(&outbound, &targets, &rows, files)).map_err(|e| e.to_string())?;
     let fingerprint = format!("{:x}", Sha256::digest(data));
-    Ok((Report { rows, fingerprint,use_sma }, targets))
+    Ok((
+        Report {
+            rows,
+            fingerprint,
+            use_sma,
+        },
+        targets,
+    ))
 }
 
 #[tauri::command]
@@ -360,7 +378,7 @@ mod tests {
     #[test]
     fn changed_or_blocked_report_cannot_submit() {
         let mut report = Report {
-            use_sma:false,
+            use_sma: false,
             rows: vec![row()],
             fingerprint: "before".into(),
         };

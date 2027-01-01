@@ -590,7 +590,11 @@ pub struct FailStep {
 
 pub fn prompt_files(dir: &std::path::Path) -> impl Iterator<Item = std::path::PathBuf> {
     crate::social::platform_ids()
-        .flat_map(move |platform| std::fs::read_dir(dir.join("phone").join(platform)).into_iter().flatten())
+        .flat_map(move |platform| {
+            std::fs::read_dir(dir.join("phone").join(platform))
+                .into_iter()
+                .flatten()
+        })
         .flatten()
         .map(|entry| entry.path().join("SKILL.md"))
         .filter(|path| path.is_file())
@@ -1230,7 +1234,14 @@ mod emit_tests {
             assert_eq!(file, crate::orchestrator::skill_path(&dir, &skill.id));
             let entry = catalog.iter().find(|entry| entry.id == skill.id).unwrap();
             assert!(entry.instructions.is_empty());
-            assert!(!entry.clone().load_instructions().unwrap().instructions.is_empty());
+            assert!(
+                !entry
+                    .clone()
+                    .load_instructions()
+                    .unwrap()
+                    .instructions
+                    .is_empty()
+            );
         }
     }
 }

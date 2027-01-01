@@ -35,7 +35,9 @@ pub fn results(s: &Store, owner: &str) -> Result<Vec<ResultRow>> {
                 link: r.get(6)?,
                 candidate: r.get(7)?,
                 link_checked: r.get(8)?,
-                distribution: r.get::<_, Option<String>>(9)?.and_then(|d| serde_json::from_str(&d).ok()),
+                distribution: r
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|d| serde_json::from_str(&d).ok()),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?)

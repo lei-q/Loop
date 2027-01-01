@@ -30,25 +30,41 @@ pub struct DayFacts {
 pub fn weekly_review(store: &Store) -> Result<serde_json::Value> {
     let since = now_ms() - 7 * 24 * 3_600_000;
     let c = store.conn();
-    let (completed, prompted, failures): (i64,i64,i64) = c.query_row(
+    let (completed, prompted, failures): (i64, i64, i64) = c.query_row(
         "WITH asked AS (SELECT DISTINCT run_id FROM ask WHERE run_id IS NOT NULL)
          SELECT count(*) FILTER(WHERE r.status='done'),
            count(*) FILTER(WHERE r.status='done' AND a.run_id IS NOT NULL),
            count(*) FILTER(WHERE r.status='failed')
          FROM run r LEFT JOIN asked a ON r.id=a.run_id WHERE r.ended_at>=?1",
-        [since], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-    let cost: f64 = c.query_row("SELECT coalesce(sum(cost_cny),0) FROM ledger WHERE at>=?1", [since], |r|r.get(0))?;
-    let replies: i64 = c.query_row("SELECT count(*) FROM commit_log WHERE kind='reply' AND status='done' AND at>=?1", [since], |r|r.get(0))?;
+        [since],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let cost: f64 = c.query_row(
+        "SELECT coalesce(sum(cost_cny),0) FROM ledger WHERE at>=?1",
+        [since],
+        |r| r.get(0),
+    )?;
+    let replies: i64 = c.query_row(
+        "SELECT count(*) FROM commit_log WHERE kind='reply' AND status='done' AND at>=?1",
+        [since],
+        |r| r.get(0),
+    )?;
     let mut repeated = c.prepare(
         "SELECT r.account_id,a.handle,r.skill_id,count(*) FROM run r
          LEFT JOIN account a ON r.account_id=a.id WHERE r.status='failed' AND r.ended_at>=?1
          GROUP BY r.account_id,a.handle,r.skill_id HAVING count(*)>=2 ORDER BY count(*) DESC LIMIT 5")?;
-    let repeated = repeated.query_map([since], |r| Ok(serde_json::json!({
-        "accountId":r.get::<_,Option<String>>(0)?, "handle":r.get::<_,Option<String>>(1)?,
-        "skill":r.get::<_,String>(2)?, "count":r.get::<_,i64>(3)?
-    })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(serde_json::json!({"since":since, "completed":completed, "prompted":prompted, "failures":failures,
-        "replies":replies, "cost":cost,"repeated":repeated}))
+    let repeated = repeated
+        .query_map([since], |r| {
+            Ok(serde_json::json!({
+                "accountId":r.get::<_,Option<String>>(0)?, "handle":r.get::<_,Option<String>>(1)?,
+                "skill":r.get::<_,String>(2)?, "count":r.get::<_,i64>(3)?
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(
+        serde_json::json!({"since":since, "completed":completed, "prompted":prompted, "failures":failures,
+        "replies":replies, "cost":cost,"repeated":repeated}),
+    )
 }
 
 /// Facts for the last `hours` hours.
@@ -234,7 +250,6 @@ mod tests {
         assert_eq!(week["cost"], 1.25);
     }
 
-
     #[test]
     fn sentence_reads_like_the_spec() {
         let f = DayFacts {
@@ -319,6 +334,9 @@ mod tests {
             .unwrap();
         let f = facts(&s, 24).unwrap();
         assert_eq!(f.runs_done, 1);
-        assert_eq!(f.runs_failed, 2, "已恢复尝试保留在审计中，但不计为未解决失败");
+        assert_eq!(
+            f.runs_failed, 2,
+            "已恢复尝试保留在审计中，但不计为未解决失败"
+        );
     }
 }

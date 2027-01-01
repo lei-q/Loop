@@ -36,7 +36,9 @@ pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         Err(e) => return Err(anyhow::anyhow!(e)),
     };
     let cfg = IdleLearning::from_settings(&settings);
-    if !cfg.enabled { return Ok(()); }
+    if !cfg.enabled {
+        return Ok(());
+    }
     let default_root = crate::phone_engine_settings::default_root();
     let config = crate::phone_engine_settings::resolve(&settings, &default_root);
     let day_start = loop_core::billing::day_start(now_ms(), crate::engine::BUDGET_TZ_MIN);
@@ -56,10 +58,13 @@ pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         let feedback = crate::idle_feedback::for_partition(engine, &part, &settings);
         let Ok(Some(config)) = &config else {
             if let Some(port) = feedback {
-                let result = match crate::phone_engine_settings::local_engine(&settings, &default_root) {
-                    Ok(root) => engine_host::sync_feedback_only(&root, &part.dir, &port).await.map_err(|e| e.to_string()),
-                    Err(e) => Err(e),
-                };
+                let result =
+                    match crate::phone_engine_settings::local_engine(&settings, &default_root) {
+                        Ok(root) => engine_host::sync_feedback_only(&root, &part.dir, &port)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        Err(e) => Err(e),
+                    };
                 crate::idle_feedback::save_sync_status(&part.dir, &result);
             }
             continue;
@@ -80,7 +85,11 @@ pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
                 .map(|f| f as &dyn engine_host::IdleFeedback),
         )
         .await?;
-        if budget > 0 && house.curator.as_ref().is_ok_and(|reply| reply["report"]["learningPending"] == true)
+        if budget > 0
+            && house
+                .curator
+                .as_ref()
+                .is_ok_and(|reply| reply["report"]["learningPending"] == true)
             && let Err(error) = reflect(engine, &part.dir).await
         {
             log::warn!("恢复后台反思：{error:#}");
@@ -126,33 +135,74 @@ pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             if job.app != part.app {
                 continue;
             }
-            let cloud_trial = job.trial_skill_id.as_ref().is_some_and(|id| !id.starts_with("fix."));
-            if cloud_trial && !feedback.as_ref().and_then(|f| f.config()).is_some_and(|v| v["skillTrials"] == true) {
+            let cloud_trial = job
+                .trial_skill_id
+                .as_ref()
+                .is_some_and(|id| !id.starts_with("fix."));
+            if cloud_trial
+                && !feedback
+                    .as_ref()
+                    .and_then(|f| f.config())
+                    .is_some_and(|v| v["skillTrials"] == true)
+            {
                 continue;
             }
             let Ok(_trial) = TRIAL.try_lock() else { break };
             let today = loop_core::billing::day_start(now_ms(), crate::engine::BUDGET_TZ_MIN);
             let usage = idle::usage_since(&engine.store, today)?;
-            if cfg.remaining_today(&usage) == 0 || !phone_idle(engine, &part.phone_id) { break; }
-            if cfg.daily_cost_cny > 0. && job.trial_skill_id.is_none() && !priced_decision(&config.routes) {
+            if cfg.remaining_today(&usage) == 0 || !phone_idle(engine, &part.phone_id) {
+                break;
+            }
+            if cfg.daily_cost_cny > 0.
+                && job.trial_skill_id.is_none()
+                && !priced_decision(&config.routes)
+            {
                 log::warn!("idle revalidation skipped: missing decision model price");
                 continue;
             }
             let timeout = remaining_time(&cfg, &usage);
-            if timeout.is_zero() { break; }
+            if timeout.is_zero() {
+                break;
+            }
             let rate = exchange_rate(&settings);
-            let remaining_usd = (cfg.daily_cost_cny > 0.).then(|| (cfg.daily_cost_cny - usage.cost_cny) / rate);
-            let Some(stop) = engine.orch.reserve_idle(&part.phone_id) else { break };
+            let remaining_usd =
+                (cfg.daily_cost_cny > 0.).then(|| (cfg.daily_cost_cny - usage.cost_cny) / rate);
+            let Some(stop) = engine.orch.reserve_idle(&part.phone_id) else {
+                break;
+            };
             let _reservation = IdleReservation(engine, &part.phone_id);
             // 先登记可中断的占用再核对设置，避免关闭开关与启动复验交错。
-            let current = crate::phone_engine_settings::load(&engine.paths.settings).map_err(anyhow::Error::msg)?;
-            if IdleLearning::from_settings(&current) != cfg || current.extra.get("idleFeedback") != settings.extra.get("idleFeedback") {
+            let current = crate::phone_engine_settings::load(&engine.paths.settings)
+                .map_err(anyhow::Error::msg)?;
+            if IdleLearning::from_settings(&current) != cfg
+                || current.extra.get("idleFeedback") != settings.extra.get("idleFeedback")
+            {
                 return Ok(());
             }
-            let Ok(Some(latest)) = crate::phone_engine_settings::resolve(&current, &default_root) else { return Ok(()) };
-            if latest.root != config.root || latest.routes != config.routes || exchange_rate(&current) != rate { return Ok(()); }
-            let interrupted = run_one(engine, config, &part, &job, timeout, remaining_usd, rate, stop).await;
-            if interrupted { return Ok(()); }
+            let Ok(Some(latest)) = crate::phone_engine_settings::resolve(&current, &default_root)
+            else {
+                return Ok(());
+            };
+            if latest.root != config.root
+                || latest.routes != config.routes
+                || exchange_rate(&current) != rate
+            {
+                return Ok(());
+            }
+            let interrupted = run_one(
+                engine,
+                config,
+                &part,
+                &job,
+                timeout,
+                remaining_usd,
+                rate,
+                stop,
+            )
+            .await;
+            if interrupted {
+                return Ok(());
+            }
             budget -= 1;
             if budget == 0 {
                 break;
@@ -162,17 +212,24 @@ pub(crate) async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
     config.map(|_| ()).map_err(anyhow::Error::msg)
 }
 
-fn reflection_owner(store: &loop_core::Store, data: &std::path::Path) -> anyhow::Result<Option<String>> {
+fn reflection_owner(
+    store: &loop_core::Store,
+    data: &std::path::Path,
+) -> anyhow::Result<Option<String>> {
     let path = data.join(idle::MANIFEST);
     anyhow::ensure!(!data.is_symlink() && !path.is_symlink(), "学习分区无效");
     let manifest: idle::ScopeManifest = serde_json::from_slice(&std::fs::read(path)?)?;
-    let scope = data.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    let scope = data
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
     let selected = match manifest.accounts.as_slice() {
         [id] => Some(id.as_str()),
         _ => None,
     };
     for account in [None, selected] {
-        let (current, accounts) = crate::phone_task_cmds::app_scope(store, &manifest.phone_id, &manifest.app, account)?;
+        let (current, accounts) =
+            crate::phone_task_cmds::app_scope(store, &manifest.phone_id, &manifest.app, account)?;
         if current == scope && accounts == manifest.accounts {
             return Ok(account.map(str::to_owned));
         }
@@ -184,7 +241,9 @@ pub(crate) async fn reflect(engine: &Engine, data: &std::path::Path) -> anyhow::
     // A failed operation can have two separate jobs. Re-read permissions and
     // charge the first call before considering another one.
     for _ in 0..2 {
-        if !reflect_one(engine, data).await? { break; }
+        if !reflect_one(engine, data).await? {
+            break;
+        }
     }
     Ok(())
 }
@@ -192,50 +251,93 @@ pub(crate) async fn reflect(engine: &Engine, data: &std::path::Path) -> anyhow::
 async fn reflect_one(engine: &Engine, data: &std::path::Path) -> anyhow::Result<bool> {
     let owner = reflection_owner(&engine.store, data)?;
     let account = owner.as_deref();
-    let scope = account.or_else(|| data.file_name()?.to_str()).ok_or_else(|| anyhow::anyhow!("缺少学习分区"))?;
+    let scope = account
+        .or_else(|| data.file_name()?.to_str())
+        .ok_or_else(|| anyhow::anyhow!("缺少学习分区"))?;
     loop_core::billing::check(&engine.store, account, crate::engine::BUDGET_TZ_MIN)?;
-    let settings = crate::phone_engine_settings::load(&engine.paths.settings).map_err(anyhow::Error::msg)?;
-    let Some(config) = crate::phone_engine_settings::resolve(&settings, &crate::phone_engine_settings::default_root())
-        .map_err(anyhow::Error::msg)? else { return Ok(false) };
+    let settings =
+        crate::phone_engine_settings::load(&engine.paths.settings).map_err(anyhow::Error::msg)?;
+    let Some(config) = crate::phone_engine_settings::resolve(
+        &settings,
+        &crate::phone_engine_settings::default_root(),
+    )
+    .map_err(anyhow::Error::msg)?
+    else {
+        return Ok(false);
+    };
     let rate = exchange_rate(&settings);
-    if let Some(call) = engine_host::reflect_pending(&config.root, &config.routes, data, scope).await?.first() {
+    if let Some(call) = engine_host::reflect_pending(&config.root, &config.routes, data, scope)
+        .await?
+        .first()
+    {
         record_learning_call(&engine.store, account, call, rate)?;
         if let Some(receipt) = &call.receipt_id {
-            engine_host::acknowledge_learning(&config.root, &config.routes, data, scope, receipt).await?;
+            engine_host::acknowledge_learning(&config.root, &config.routes, data, scope, receipt)
+                .await?;
         }
         if call.incomplete_usage {
-            log::warn!("后台学习有请求缺少用量，已记录已知费用，共 {} 次请求", call.attempts.unwrap_or(1));
+            log::warn!(
+                "后台学习有请求缺少用量，已记录已知费用，共 {} 次请求",
+                call.attempts.unwrap_or(1)
+            );
         }
-        if !call.ok { log::warn!("手机任务反思调用失败，费用已记录"); }
+        if !call.ok {
+            log::warn!("手机任务反思调用失败，费用已记录");
+        }
         return Ok(call.ok && matches!(call.kind, engine_host::LearningKind::Reflection));
     }
     Ok(false)
 }
 
 fn record_learning_call(
-    store: &loop_core::Store, account: Option<&str>, call: &engine_host::ReflectionCall, rate: f64,
+    store: &loop_core::Store,
+    account: Option<&str>,
+    call: &engine_host::ReflectionCall,
+    rate: f64,
 ) -> anyhow::Result<()> {
     let cap = match call.kind {
         engine_host::LearningKind::Reflection => "phone_reflection",
         engine_host::LearningKind::Research => "evolution_research",
     };
     let usage = loop_core::agent::Usage {
-        input_tokens: Some(call.input as i64), output_tokens: Some(call.output as i64), cached_tokens: None,
+        input_tokens: Some(call.input as i64),
+        output_tokens: Some(call.output as i64),
+        cached_tokens: None,
     };
-    let receipt = call.receipt_id.as_ref().map(|id| format!("learning-receipt-{id}"));
-    loop_core::runlog::record_call(store, account, receipt.as_deref(), None, cap,
-        &call.model, Some(&usage), call.cost * rate, call.ms)
+    let receipt = call
+        .receipt_id
+        .as_ref()
+        .map(|id| format!("learning-receipt-{id}"));
+    loop_core::runlog::record_call(
+        store,
+        account,
+        receipt.as_deref(),
+        None,
+        cap,
+        &call.model,
+        Some(&usage),
+        call.cost * rate,
+        call.ms,
+    )
 }
 
 fn priced_decision(routes: &serde_json::Value) -> bool {
     let roles = &routes["roles"];
     let price = &roles.get("execution_decision").unwrap_or(&roles["default"])["price"];
-    ["input", "output"].iter().all(|key| price[*key].as_f64().is_some_and(|p| p.is_finite() && p >= 0.))
+    ["input", "output"].iter().all(|key| {
+        price[*key]
+            .as_f64()
+            .is_some_and(|p| p.is_finite() && p >= 0.)
+    })
 }
 
 fn remaining_time(cfg: &IdleLearning, usage: &idle::Usage) -> Duration {
-    if cfg.daily_minutes == 0 { return RUN_TIMEOUT; }
-    let seconds = ((f64::from(cfg.daily_minutes) - usage.minutes) * 60.0).floor().max(0.0);
+    if cfg.daily_minutes == 0 {
+        return RUN_TIMEOUT;
+    }
+    let seconds = ((f64::from(cfg.daily_minutes) - usage.minutes) * 60.0)
+        .floor()
+        .max(0.0);
     RUN_TIMEOUT.min(Duration::from_secs(seconds as u64))
 }
 
@@ -248,7 +350,11 @@ fn serial_of(engine: &Arc<Engine>, phone_id: &str) -> Option<String> {
 }
 
 fn exchange_rate(settings: &loop_core::settings::Settings) -> f64 {
-    if settings.usd_cny.is_finite() && settings.usd_cny > 0.0 { settings.usd_cny } else { 7.2 }
+    if settings.usd_cny.is_finite() && settings.usd_cny > 0.0 {
+        settings.usd_cny
+    } else {
+        7.2
+    }
 }
 
 /// 失败研究（P4）的模型费用记入账本（cap=evolution_research）。
@@ -369,7 +475,9 @@ async fn run_one(
     };
     let (observed, missing_price) = cost_meter.observed();
     let cost = cost.max(observed);
-    if missing_price { change.push_str(" · 部分调用缺少计价"); }
+    if missing_price {
+        change.push_str(" · 部分调用缺少计价");
+    }
     let interrupted = outcome == "aborted";
     let entry = idle::NewLearned {
         at: started_at,
@@ -436,10 +544,14 @@ mod tests {
             "kind":"research", "model":"m", "cost":0.25, "input":30,"output":10,"ms":100,
             "ok":true, "receiptId":"fixture-charge", "attempts":2
         }))?;
-        super::record_learning_call(&store,None,&call,7.)?;
-        super::record_learning_call(&store,None,&call,7.)?;
-        let total = store.conn().query_row("SELECT sum(cost_cny) FROM ledger",[],|r|r.get::<_,f64>(0))?;
-        assert_eq!(total,1.75);
+        super::record_learning_call(&store, None, &call, 7.)?;
+        super::record_learning_call(&store, None, &call, 7.)?;
+        let total = store
+            .conn()
+            .query_row("SELECT sum(cost_cny) FROM ledger", [], |r| {
+                r.get::<_, f64>(0)
+            })?;
+        assert_eq!(total, 1.75);
         Ok(())
     }
 
@@ -450,13 +562,14 @@ mod tests {
         store.ensure_dev_account("usb", "a")?;
         let root = std::env::temp_dir().join(loop_core::runlog::new_id("reflect-scope"));
         for owner in [None, Some("a")] {
-            let (scope,accounts) = crate::phone_task_cmds::app_scope(&store,"usb","demo",owner)?;
+            let (scope, accounts) =
+                crate::phone_task_cmds::app_scope(&store, "usb", "demo", owner)?;
             let data = root.join(scope);
             std::fs::create_dir_all(&data)?;
-            idle::write_scope_manifest(&data,"usb","demo",&accounts)?;
-            assert_eq!(super::reflection_owner(&store,&data)?.as_deref(),owner);
-            idle::write_scope_manifest(&data,"usb","other",&accounts)?;
-            assert!(super::reflection_owner(&store,&data).is_err());
+            idle::write_scope_manifest(&data, "usb", "demo", &accounts)?;
+            assert_eq!(super::reflection_owner(&store, &data)?.as_deref(), owner);
+            idle::write_scope_manifest(&data, "usb", "other", &accounts)?;
+            assert!(super::reflection_owner(&store, &data).is_err());
         }
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -466,18 +579,31 @@ mod tests {
     fn budgeted_trials_require_prices_for_the_selected_model() {
         let valid = json!({"price":{"input":1,"output":0}});
         assert!(super::priced_decision(&json!({"roles":{"default":valid}})));
-        assert!(!super::priced_decision(&json!({"roles":{"default":valid,"execution_decision":{}}})));
-        assert!(!super::priced_decision(&json!({"roles":{"execution_decision":{"price":{"input":1}}}})));
+        assert!(!super::priced_decision(
+            &json!({"roles":{"default":valid,"execution_decision":{}}})
+        ));
+        assert!(!super::priced_decision(
+            &json!({"roles":{"execution_decision":{"price":{"input":1}}}})
+        ));
     }
 
     #[test]
     fn remaining_daily_time_bounds_each_trial() {
-        let cfg = IdleLearning { daily_minutes: 3, ..Default::default() };
-        let mut usage = idle::Usage { minutes: 2.5, ..Default::default() };
+        let cfg = IdleLearning {
+            daily_minutes: 3,
+            ..Default::default()
+        };
+        let mut usage = idle::Usage {
+            minutes: 2.5,
+            ..Default::default()
+        };
         assert_eq!(remaining_time(&cfg, &usage), Duration::from_secs(30));
         usage.minutes = 3.0;
         assert!(remaining_time(&cfg, &usage).is_zero());
-        assert_eq!(remaining_time(&IdleLearning::default(), &usage), RUN_TIMEOUT);
+        assert_eq!(
+            remaining_time(&IdleLearning::default(), &usage),
+            RUN_TIMEOUT
+        );
     }
 
     #[test]

@@ -33,11 +33,20 @@ pub enum Operation {
         bounds: [i32; 4],
         direction: String,
     },
-    Tap { x: i32, y: i32 },
-    Text { text: String },
-    Key { code: i32 },
+    Tap {
+        x: i32,
+        y: i32,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        code: i32,
+    },
     Home,
-    Launch { package: String },
+    Launch {
+        package: String,
+    },
     Navigate {
         keyword: Option<String>,
         category: Option<String>,
@@ -439,7 +448,11 @@ pub async fn execute_native(
 ) -> Result<Value> {
     ensure!(!takeover.is_held(), "手机已被接管");
     ensure!(
-        app.len() <= 255 && app.contains('.') && app.bytes().all(|b| b.is_ascii_alphanumeric() || b"._".contains(&b)),
+        app.len() <= 255
+            && app.contains('.')
+            && app
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._".contains(&b)),
         "请提供有效的包名"
     );
     let result = tokio::select! {
@@ -458,10 +471,18 @@ async fn run_native(device: Device, takeover: Takeover, app: &str, op: Operation
     // 启动和回到桌面不要求目标应用已经在前台，否则任务永远迈不出第一步。
     if let Operation::Launch { package } = &op {
         ensure!(package == app, "只能启动当前绑定应用");
-        let result = device.act(&loop_device::device::Action::Launch { package: package.clone() }).await?;
+        let result = device
+            .act(&loop_device::device::Action::Launch {
+                package: package.clone(),
+            })
+            .await?;
         let mut after = device.observe(ObserveMode::Tree).await;
         for _ in 0..6 {
-            let ready = after.is_in_foreground(app) && after.tree.as_ref().is_some_and(|tree| tree.package() == Some(app));
+            let ready = after.is_in_foreground(app)
+                && after
+                    .tree
+                    .as_ref()
+                    .is_some_and(|tree| tree.package() == Some(app));
             if ready {
                 break;
             }
@@ -469,38 +490,66 @@ async fn run_native(device: Device, takeover: Takeover, app: &str, op: Operation
             after = device.observe(ObserveMode::Tree).await;
         }
         checked(&after, app)?;
-        return Ok(json!({"operation":"launch","action":result,"observation":describe(&after, app, None)?}));
+        return Ok(
+            json!({"operation":"launch","action":result,"observation":describe(&after, app, None)?}),
+        );
     }
     if matches!(op, Operation::Home) {
         let result = device.act(&loop_device::device::Action::Home).await?;
         tokio::time::sleep(Duration::from_millis(300)).await;
-        return Ok(json!({"operation":"home","action":result,"foreground":device.foreground().await.ok().flatten()}));
+        return Ok(
+            json!({"operation":"home","action":result,"foreground":device.foreground().await.ok().flatten()}),
+        );
     }
     let before = device.observe(ObserveMode::Tree).await;
     checked(&before, app)?;
     match op {
         Operation::Observe => describe(&before, app, None),
         Operation::Locate { selector } => describe(&before, app, Some(&selector)),
-        Operation::Wait { condition, timeout_ms } => {
+        Operation::Wait {
+            condition,
+            timeout_ms,
+        } => {
             let root = std::env::temp_dir();
             let out = root.join(crate::runlog::new_id("alma-native"));
             std::fs::create_dir_all(&out)?;
-            let mut bridge = ShadowDevice::make(single_dispatch(device), takeover, crate::runlog::new_id("alma-native"), &out.join("host-audit.jsonl"), true)?;
+            let mut bridge = ShadowDevice::make(
+                single_dispatch(device),
+                takeover,
+                crate::runlog::new_id("alma-native"),
+                &out.join("host-audit.jsonl"),
+                true,
+            )?;
             bridge.policy = Some(ShadowPolicy::batch(app));
             bridge.last_frame = Some(before);
             let serial = bridge.gateway.serial().to_owned();
             bridge.request("device.waitUntil", &json!({"runId":bridge.run_id,"deviceId":serial,"timeoutMs":timeout_ms,"condition":condition})).await
         }
         Operation::Scroll { bounds, direction } => {
-            ensure!(matches!(direction.as_str(), "up" | "down" | "left" | "right"), "不支持的滚动方向");
+            ensure!(
+                matches!(direction.as_str(), "up" | "down" | "left" | "right"),
+                "不支持的滚动方向"
+            );
             let [left, top, right, bottom] = bounds;
             ensure!(right > left && bottom > top, "滚动区域无效");
-            let observed_panel = before.tree.as_ref().and_then(|tree| crate::popups::comment_panel(tree).map(|(node, _)| node.idx));
-            let scroll_node = before.tree.as_ref().and_then(|tree| tree.nodes.iter().find(|node| {
-                    node.package == app && (node.scrollable || observed_panel == Some(node.idx)) && node.bounds.left == left && node.bounds.top == top
-                        && node.bounds.right == right && node.bounds.bottom == bottom
-                }));
-            ensure!(scroll_node.is_some(), "滚动区域不是当前页面已观察到的可滚动容器，请先重新读取页面。请使用最近 observe 返回的 scrollTargets.bounds");
+            let observed_panel = before
+                .tree
+                .as_ref()
+                .and_then(|tree| crate::popups::comment_panel(tree).map(|(node, _)| node.idx));
+            let scroll_node = before.tree.as_ref().and_then(|tree| {
+                tree.nodes.iter().find(|node| {
+                    node.package == app
+                        && (node.scrollable || observed_panel == Some(node.idx))
+                        && node.bounds.left == left
+                        && node.bounds.top == top
+                        && node.bounds.right == right
+                        && node.bounds.bottom == bottom
+                })
+            });
+            ensure!(
+                scroll_node.is_some(),
+                "滚动区域不是当前页面已观察到的可滚动容器，请先重新读取页面。请使用最近 observe 返回的 scrollTargets.bounds"
+            );
             let x = (left + right) / 2;
             let y = (top + bottom) / 2;
             let dx = ((right - left) / 3).max(80);
@@ -511,69 +560,144 @@ async fn run_native(device: Device, takeover: Takeover, app: &str, op: Operation
                 "left" => (x + dx, y, x - dx, y),
                 _ => (x - dx, y, x + dx, y),
             };
-            let result = device.act(&loop_device::device::Action::Swipe { x1, y1, x2, y2, ms: Some(300) }).await?;
+            let result = device
+                .act(&loop_device::device::Action::Swipe {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    ms: Some(300),
+                })
+                .await?;
             tokio::time::sleep(Duration::from_millis(400)).await;
             let after = device.observe(ObserveMode::Tree).await;
             checked(&after, app)?;
-            Ok(json!({"operation":"scroll","action":result,"observation":describe(&after, app, None)?}))
+            Ok(
+                json!({"operation":"scroll","action":result,"observation":describe(&after, app, None)?}),
+            )
         }
         Operation::Tap { x, y } => {
-            ensure!(before.tree.as_ref().is_some_and(|tree| tree.nodes.iter().any(|node| {
-                node.package == app && node.clickable && node.enabled
-                    && x >= node.bounds.left && x <= node.bounds.right
-                    && y >= node.bounds.top && y <= node.bounds.bottom
-            })), "点击位置不是当前页面已观察到的可点击控件，请先重新读取页面");
-            let result = device.act(&loop_device::device::Action::Tap { x, y }).await?;
+            ensure!(
+                before
+                    .tree
+                    .as_ref()
+                    .is_some_and(|tree| tree.nodes.iter().any(|node| {
+                        node.package == app
+                            && node.clickable
+                            && node.enabled
+                            && x >= node.bounds.left
+                            && x <= node.bounds.right
+                            && y >= node.bounds.top
+                            && y <= node.bounds.bottom
+                    })),
+                "点击位置不是当前页面已观察到的可点击控件，请先重新读取页面"
+            );
+            let result = device
+                .act(&loop_device::device::Action::Tap { x, y })
+                .await?;
             tokio::time::sleep(Duration::from_millis(300)).await;
             let after = device.observe(ObserveMode::Tree).await;
             checked(&after, app)?;
-            Ok(json!({"operation":"tap","action":result,"observation":describe(&after, app, None)?}))
+            Ok(
+                json!({"operation":"tap","action":result,"observation":describe(&after, app, None)?}),
+            )
         }
         Operation::Text { text } => {
-            ensure!(!text.is_empty() && text.chars().count() <= 200 && !text.chars().any(char::is_control), "输入文本无效");
-            ensure!(focused_editable(&before).is_some(), "当前页面没有已聚焦输入框，请先重新读取页面");
-            let result = device.act(&loop_device::device::Action::Text { text }).await?;
+            ensure!(
+                !text.is_empty()
+                    && text.chars().count() <= 200
+                    && !text.chars().any(char::is_control),
+                "输入文本无效"
+            );
+            ensure!(
+                focused_editable(&before).is_some(),
+                "当前页面没有已聚焦输入框，请先重新读取页面"
+            );
+            let result = device
+                .act(&loop_device::device::Action::Text { text })
+                .await?;
             let after = device.observe(ObserveMode::Tree).await;
             checked(&after, app)?;
-            Ok(json!({"operation":"text","action":result,"observation":describe(&after, app, None)?}))
+            Ok(
+                json!({"operation":"text","action":result,"observation":describe(&after, app, None)?}),
+            )
         }
         Operation::Key { code } => {
             ensure!(matches!(code, 4 | 66 | 67), "仅支持返回、回车和删除按键");
-            let result = device.act(&loop_device::device::Action::Key { code }).await?;
+            let result = device
+                .act(&loop_device::device::Action::Key { code })
+                .await?;
             tokio::time::sleep(Duration::from_millis(250)).await;
             let after = device.observe(ObserveMode::Tree).await;
             checked(&after, app)?;
-            Ok(json!({"operation":"key","action":result,"observation":describe(&after, app, None)?}))
+            Ok(
+                json!({"operation":"key","action":result,"observation":describe(&after, app, None)?}),
+            )
         }
         Operation::Home | Operation::Launch { .. } => bail!("内部错误：启动和桌面动作应已提前处理"),
         Operation::Navigate { keyword, category } => {
             if let Some(tab) = category.as_deref() {
-                ensure!(app == DOUYIN && keyword.is_some() && CATEGORIES.contains(&tab), "分类仅适用于抖音关键词搜索");
+                ensure!(
+                    app == DOUYIN && keyword.is_some() && CATEGORIES.contains(&tab),
+                    "分类仅适用于抖音关键词搜索"
+                );
             }
             if let Some(word) = keyword.as_deref() {
-                ensure!(!word.trim().is_empty() && word.chars().count() <= 100 && !word.chars().any(char::is_control), "无效搜索词");
+                ensure!(
+                    !word.trim().is_empty()
+                        && word.chars().count() <= 100
+                        && !word.chars().any(char::is_control),
+                    "无效搜索词"
+                );
             }
             if app == "com.xingin.xhs" {
-                device.act(&loop_device::device::Action::OpenSearch { package: app.to_owned(), keyword: None }).await?;
+                device
+                    .act(&loop_device::device::Action::OpenSearch {
+                        package: app.to_owned(),
+                        keyword: None,
+                    })
+                    .await?;
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let page = device.observe(ObserveMode::Tree).await;
                 checked(&page, app)?;
                 if let Some(word) = keyword.as_deref() {
                     let field = focused_editable(&page).context("搜索输入框已变化")?;
                     let current = normalize_input_text(&field.text);
-                    ensure!(current.is_empty() || current == word, "搜索框已有其他文字，请手动清空后再试");
-                    if current.is_empty() { device.act(&loop_device::device::Action::Text { text: word.to_owned() }).await?; }
-                    device.act(&loop_device::device::Action::Key { code: 66 }).await?;
+                    ensure!(
+                        current.is_empty() || current == word,
+                        "搜索框已有其他文字，请手动清空后再试"
+                    );
+                    if current.is_empty() {
+                        device
+                            .act(&loop_device::device::Action::Text {
+                                text: word.to_owned(),
+                            })
+                            .await?;
+                    }
+                    device
+                        .act(&loop_device::device::Action::Key { code: 66 })
+                        .await?;
                 }
             } else if app == DOUYIN {
-                device.act(&loop_device::device::Action::OpenSearch { package: app.to_owned(), keyword: keyword.clone() }).await?;
+                device
+                    .act(&loop_device::device::Action::OpenSearch {
+                        package: app.to_owned(),
+                        keyword: keyword.clone(),
+                    })
+                    .await?;
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 if let (Some(word), Some(tab)) = (keyword.as_deref(), category.as_deref()) {
                     let page = device.observe(ObserveMode::Tree).await;
-                    let target = category_tab(&page, word, tab).context("无法唯一识别搜索分类，请重新观察")?;
+                    let target = category_tab(&page, word, tab)
+                        .context("无法唯一识别搜索分类，请重新观察")?;
                     if !target.selected {
                         let b = target.bounds;
-                        device.act(&loop_device::device::Action::Tap { x:(b.left+b.right)/2, y:(b.top+b.bottom)/2 }).await?;
+                        device
+                            .act(&loop_device::device::Action::Tap {
+                                x: (b.left + b.right) / 2,
+                                y: (b.top + b.bottom) / 2,
+                            })
+                            .await?;
                     }
                 }
             } else {
@@ -773,8 +897,11 @@ async fn run(
             describe(&page, app, None)
         }
         Operation::Watch { .. } | Operation::Diagnose => unreachable!(),
-        Operation::Tap { .. } | Operation::Text { .. } | Operation::Key { .. }
-        | Operation::Home | Operation::Launch { .. } => {
+        Operation::Tap { .. }
+        | Operation::Text { .. }
+        | Operation::Key { .. }
+        | Operation::Home
+        | Operation::Launch { .. } => {
             bail!("legacy engine 不支持该手机写动作，请使用 Alma MCP runtime")
         }
     }

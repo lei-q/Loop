@@ -466,10 +466,13 @@ fn personal_device_scope_is_kept_in_the_registry() {
     w.phone.finish(&m2).unwrap();
     let ct = w.phone.seal(&Inner::PairConfirm).unwrap();
     w.host.open("personal", "req", &ct, NOW).unwrap();
-    let (device,_,_) = w.host.approve_scoped("personal",NOW+1,true).unwrap();
+    let (device, _, _) = w.host.approve_scoped("personal", NOW + 1, true).unwrap();
     assert!(device.files_only && w.host.live()[0].1.files_only);
-    let mut json=serde_json::to_value(w.host.registry()).unwrap();
+    let mut json = serde_json::to_value(w.host.registry()).unwrap();
     assert_eq!(json["devices"][0]["filesOnly"], true);
-    json["devices"][0].as_object_mut().unwrap().remove("filesOnly");
+    json["devices"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("filesOnly");
     assert!(!serde_json::from_value::<Registry>(json).unwrap().devices[0].files_only);
 }

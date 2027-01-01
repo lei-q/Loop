@@ -386,7 +386,13 @@ pub fn save_at(
     Ok(at)
 }
 
-pub(crate) fn save_conn(tx: &rusqlite::Connection, phone_id: &str, at: i64, info: &DeviceInfo, apps: Option<&[InstalledApp]>) -> Result<()> {
+pub(crate) fn save_conn(
+    tx: &rusqlite::Connection,
+    phone_id: &str,
+    at: i64,
+    info: &DeviceInfo,
+    apps: Option<&[InstalledApp]>,
+) -> Result<()> {
     let (apps_json, apps_at) = match apps {
         Some(a) => (Some(serde_json::to_string(a)?), Some(at)),
         None => tx.query_row("SELECT apps,apps_at FROM phone_state WHERE phone_id=?1 AND apps_at IS NOT NULL ORDER BY at DESC LIMIT 1",[phone_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.unwrap_or_default(),

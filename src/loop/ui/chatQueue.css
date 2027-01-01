@@ -1,0 +1,43 @@
+.chat-queue {
+  flex: none;
+  max-height: min(22vh, 180px);
+  overflow: auto;
+  margin-bottom: 6px;
+  border-radius: var(--radius-control, 9px);
+  background: var(--panel2);
+  font-size: 13px;
+}
+.chat-queue > div { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px; }
+.chat-queue span { flex: none; color: var(--fg3); }
+.chat-queue .queued-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  max-height: 4.5em;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.chat-queue button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 7px;
+  font: inherit;
+  font-weight: 550;
+  border: 0;
+  border-radius: var(--radius-control, 9px);
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+.chat-queue button:first-of-type { background: var(--panel); }
+.chat-queue button:hover:enabled { background: var(--panel3); }
+.chat-queue button:focus-visible { outline: 2px solid var(--fg2); }
+.chat-queue button:disabled { opacity: .5; cursor: default; }
+.m-chat .chat-queue { margin-inline: 12px; }
+.m-chat .chat-queue button { min-width: 42px; height: 42px; }

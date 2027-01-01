@@ -114,50 +114,176 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0025_account_topic",
         include_str!("migrations/0025_account_topic.sql"),
     ),
-    ("0026_broadcast_queue", include_str!("migrations/0026_broadcast_queue.sql")),
-    ("0027_experiments", include_str!("migrations/0027_experiments.sql")),
-    ("0028_errand_account", include_str!("migrations/0028_errand_account.sql")),
-    ("0029_task_intent", include_str!("migrations/0029_task_intent.sql")),
-    ("0030_task_summary", include_str!("migrations/0030_task_summary.sql")),
-    ("0031_task_events", include_str!("migrations/0031_task_events.sql")),
-    ("0032_computer_intent", include_str!("migrations/0032_computer_intent.sql")),
-    ("0033_cycle_intent", include_str!("migrations/0033_cycle_intent.sql")),
-    ("0034_agent_profiles", include_str!("migrations/0034_agent_profiles.sql")),
-    ("0035_account_profile", include_str!("migrations/0035_account_profile.sql")),
-    ("0036_reply_rules", include_str!("migrations/0036_reply_rules.sql")),
-    ("0037_snapshot_run", include_str!("migrations/0037_snapshot_run.sql")),
-    ("0038_plan_origin", include_str!("migrations/0038_plan_origin.sql")),
-    ("0039_publish_zone", include_str!("migrations/0039_publish_zone.sql")),
+    (
+        "0026_broadcast_queue",
+        include_str!("migrations/0026_broadcast_queue.sql"),
+    ),
+    (
+        "0027_experiments",
+        include_str!("migrations/0027_experiments.sql"),
+    ),
+    (
+        "0028_errand_account",
+        include_str!("migrations/0028_errand_account.sql"),
+    ),
+    (
+        "0029_task_intent",
+        include_str!("migrations/0029_task_intent.sql"),
+    ),
+    (
+        "0030_task_summary",
+        include_str!("migrations/0030_task_summary.sql"),
+    ),
+    (
+        "0031_task_events",
+        include_str!("migrations/0031_task_events.sql"),
+    ),
+    (
+        "0032_computer_intent",
+        include_str!("migrations/0032_computer_intent.sql"),
+    ),
+    (
+        "0033_cycle_intent",
+        include_str!("migrations/0033_cycle_intent.sql"),
+    ),
+    (
+        "0034_agent_profiles",
+        include_str!("migrations/0034_agent_profiles.sql"),
+    ),
+    (
+        "0035_account_profile",
+        include_str!("migrations/0035_account_profile.sql"),
+    ),
+    (
+        "0036_reply_rules",
+        include_str!("migrations/0036_reply_rules.sql"),
+    ),
+    (
+        "0037_snapshot_run",
+        include_str!("migrations/0037_snapshot_run.sql"),
+    ),
+    (
+        "0038_plan_origin",
+        include_str!("migrations/0038_plan_origin.sql"),
+    ),
+    (
+        "0039_publish_zone",
+        include_str!("migrations/0039_publish_zone.sql"),
+    ),
     ("0040_browser", include_str!("migrations/0040_browser.sql")),
-    ("0041_preference_observation", include_str!("migrations/0041_preference_observation.sql")),
-    ("0042_browser_monitor", include_str!("migrations/0042_browser_monitor.sql")),
-    ("0043_chat_skill_usage", include_str!("migrations/0043_chat_skill_usage.sql")),
-    ("0044_browser_accounts", include_str!("migrations/0044_browser_accounts.sql")),
-    ("0045_creative", include_str!("migrations/0045_creative.sql")),
-    ("0046_creative_preview", include_str!("migrations/0046_creative_preview.sql")),
-    ("0047_account_references", include_str!("migrations/0047_account_references.sql")),
-    ("0048_message_search", include_str!("migrations/0048_message_search.sql")),
-    ("0049_mcp_call", include_str!("migrations/0049_mcp_call.sql")),
-    ("0050_run_grants", include_str!("migrations/0050_run_grants.sql")),
-    ("0051_account_research", include_str!("migrations/0051_account_research.sql")),
-    ("0052_research_analysis", include_str!("migrations/0052_research_analysis.sql")),
-    ("0053_idea_info", include_str!("migrations/0053_idea_info.sql")),
-    ("0054_browser_profiles", include_str!("migrations/0054_browser_profiles.sql")),
-    ("0055_device_events", include_str!("migrations/0055_device_events.sql")),
-    ("0056_transfer_check", include_str!("migrations/0056_transfer_check.sql")),
-    ("0057_web_work", include_str!("migrations/0057_web_work.sql")),
-    ("0058_thread_list", include_str!("migrations/0058_thread_list.sql")),
+    (
+        "0041_preference_observation",
+        include_str!("migrations/0041_preference_observation.sql"),
+    ),
+    (
+        "0042_browser_monitor",
+        include_str!("migrations/0042_browser_monitor.sql"),
+    ),
+    (
+        "0043_chat_skill_usage",
+        include_str!("migrations/0043_chat_skill_usage.sql"),
+    ),
+    (
+        "0044_browser_accounts",
+        include_str!("migrations/0044_browser_accounts.sql"),
+    ),
+    (
+        "0045_creative",
+        include_str!("migrations/0045_creative.sql"),
+    ),
+    (
+        "0046_creative_preview",
+        include_str!("migrations/0046_creative_preview.sql"),
+    ),
+    (
+        "0047_account_references",
+        include_str!("migrations/0047_account_references.sql"),
+    ),
+    (
+        "0048_message_search",
+        include_str!("migrations/0048_message_search.sql"),
+    ),
+    (
+        "0049_mcp_call",
+        include_str!("migrations/0049_mcp_call.sql"),
+    ),
+    (
+        "0050_run_grants",
+        include_str!("migrations/0050_run_grants.sql"),
+    ),
+    (
+        "0051_account_research",
+        include_str!("migrations/0051_account_research.sql"),
+    ),
+    (
+        "0052_research_analysis",
+        include_str!("migrations/0052_research_analysis.sql"),
+    ),
+    (
+        "0053_idea_info",
+        include_str!("migrations/0053_idea_info.sql"),
+    ),
+    (
+        "0054_browser_profiles",
+        include_str!("migrations/0054_browser_profiles.sql"),
+    ),
+    (
+        "0055_device_events",
+        include_str!("migrations/0055_device_events.sql"),
+    ),
+    (
+        "0056_transfer_check",
+        include_str!("migrations/0056_transfer_check.sql"),
+    ),
+    (
+        "0057_web_work",
+        include_str!("migrations/0057_web_work.sql"),
+    ),
+    (
+        "0058_thread_list",
+        include_str!("migrations/0058_thread_list.sql"),
+    ),
     ("0059_alma", include_str!("migrations/0059_alma.sql")),
-    ("0060_alma_scope", include_str!("migrations/0060_alma_scope.sql")),
-    ("0061_alma_history_sync", include_str!("migrations/0061_alma_history_sync.sql")),
-    ("0062_alma_phone_receipt", include_str!("migrations/0062_alma_phone_receipt.sql")),
-    ("0063_alma_phone_receipt_task", include_str!("migrations/0063_alma_phone_receipt_task.sql")),
-    ("0064_alma_history_project", include_str!("migrations/0064_alma_history_project.sql")),
-    ("0065_alma_history_attachments", include_str!("migrations/0065_alma_history_attachments.sql")),
-    ("0066_alma_phone_task_runtime", include_str!("migrations/0066_alma_phone_task_runtime.sql")),
-    ("0067_alma_history_memory", include_str!("migrations/0067_alma_history_memory.sql")),
-    ("0068_alma_history_migration", include_str!("migrations/0068_alma_history_migration.sql")),
-    ("0069_alma_attachment_sync", include_str!("migrations/0069_alma_attachment_sync.sql")),
+    (
+        "0060_alma_scope",
+        include_str!("migrations/0060_alma_scope.sql"),
+    ),
+    (
+        "0061_alma_history_sync",
+        include_str!("migrations/0061_alma_history_sync.sql"),
+    ),
+    (
+        "0062_alma_phone_receipt",
+        include_str!("migrations/0062_alma_phone_receipt.sql"),
+    ),
+    (
+        "0063_alma_phone_receipt_task",
+        include_str!("migrations/0063_alma_phone_receipt_task.sql"),
+    ),
+    (
+        "0064_alma_history_project",
+        include_str!("migrations/0064_alma_history_project.sql"),
+    ),
+    (
+        "0065_alma_history_attachments",
+        include_str!("migrations/0065_alma_history_attachments.sql"),
+    ),
+    (
+        "0066_alma_phone_task_runtime",
+        include_str!("migrations/0066_alma_phone_task_runtime.sql"),
+    ),
+    (
+        "0067_alma_history_memory",
+        include_str!("migrations/0067_alma_history_memory.sql"),
+    ),
+    (
+        "0068_alma_history_migration",
+        include_str!("migrations/0068_alma_history_migration.sql"),
+    ),
+    (
+        "0069_alma_attachment_sync",
+        include_str!("migrations/0069_alma_attachment_sync.sql"),
+    ),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -170,9 +296,16 @@ impl Store {
     /// Only the live desktop or loopd executor may recover interrupted device work.
     /// Inspectors and the scheduling worker can still open the database normally.
     pub fn executor_lock(&self) -> Result<Option<std::fs::File>> {
-        let Some(path) = self.conn().path().map(std::path::PathBuf::from) else { return Ok(None) };
-        if path.as_os_str().is_empty() { return Ok(None); }
-        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+        let Some(path) = self.conn().path().map(std::path::PathBuf::from) else {
+            return Ok(None);
+        };
+        if path.as_os_str().is_empty() {
+            return Ok(None);
+        }
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
             .open(path.with_added_extension("executor.lock"))?;
         lock.try_lock().context("这份工作库已有 Loop 在执行任务")?;
         Ok(Some(lock))
@@ -293,14 +426,21 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     // The pre-merge Core build used version 46 for the FTS index. The released
     // browser migration instead made account_id nullable at this same version.
     // Discard only the derived index and replay from the last common schema.
-    if current == 46 && conn.table_exists(None, "message_search")?
-        && conn.query_row("SELECT [notnull] FROM pragma_table_info('browser_binding') WHERE name='account_id'", [], |r| r.get::<_, bool>(0))?
+    if current == 46
+        && conn.table_exists(None, "message_search")?
+        && conn.query_row(
+            "SELECT [notnull] FROM pragma_table_info('browser_binding') WHERE name='account_id'",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
     {
         let tx = conn.transaction()?;
-        tx.execute_batch("DROP TRIGGER IF EXISTS message_search_insert;
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS message_search_insert;
             DROP TRIGGER IF EXISTS message_search_delete;
             DROP TRIGGER IF EXISTS message_search_update;
-            DROP TABLE message_search;")?;
+            DROP TABLE message_search;",
+        )?;
         current = 45;
         tx.pragma_update(None, "user_version", current)?;
         tx.commit()?;
@@ -342,10 +482,14 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         for field in ["platform", "handle"] {
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('browser_post') WHERE name=?1)",
-                [field], |r| r.get(0),
+                [field],
+                |r| r.get(0),
             )?;
             if !exists {
-                tx.execute(&format!("ALTER TABLE browser_post ADD COLUMN {field} TEXT"), [])?;
+                tx.execute(
+                    &format!("ALTER TABLE browser_post ADD COLUMN {field} TEXT"),
+                    [],
+                )?;
                 changed = true;
             }
         }
@@ -405,22 +549,36 @@ mod tests {
                 db.execute_batch(include_str!("migrations/0048_message_search.sql"))?;
             }
             db.pragma_update(None, "user_version", version)?;
-            db.execute_batch("INSERT INTO thread(id,title) VALUES('t','话题');
-                INSERT INTO message(id,thread_id,role,text) VALUES('m','t','user','独立账号记忆');")?;
+            db.execute_batch(
+                "INSERT INTO thread(id,title) VALUES('t','话题');
+                INSERT INTO message(id,thread_id,role,text) VALUES('m','t','user','独立账号记忆');",
+            )?;
             if version == 49 {
                 db.execute_batch("INSERT INTO creative_items(message_key,created_at,links,note) VALUES('m',1,'[]','创意');
                     INSERT INTO business_reference(id,title,body,source,updated_at) VALUES('r','价格','399','csv',1);")?;
             }
             migrate(&mut db)?;
             migrate(&mut db)?;
-            assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_,u32>(0))?, SCHEMA_VERSION);
-            assert!(db.prepare("SELECT 1 FROM message_search WHERE text LIKE '%账号记忆%'")?.exists([])?);
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
+                SCHEMA_VERSION
+            );
+            assert!(
+                db.prepare("SELECT 1 FROM message_search WHERE text LIKE '%账号记忆%'")?
+                    .exists([])?
+            );
             db.execute_batch("INSERT INTO message_search(message_search,rank) VALUES('integrity-check',1);
                 INSERT INTO browser_binding(id,owner,platform,handle,identity,checked_at) VALUES('b','u','xhs','demo','test',1);")?;
             db.prepare("SELECT memory_account FROM thread")?;
             if version == 49 {
-                assert!(db.prepare("SELECT 1 FROM creative_items WHERE note='创意'")?.exists([])?);
-                assert!(db.prepare("SELECT 1 FROM business_reference WHERE body='399'")?.exists([])?);
+                assert!(
+                    db.prepare("SELECT 1 FROM creative_items WHERE note='创意'")?
+                        .exists([])?
+                );
+                assert!(
+                    db.prepare("SELECT 1 FROM business_reference WHERE body='399'")?
+                        .exists([])?
+                );
             }
             assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
         }
@@ -456,11 +614,14 @@ mod tests {
     #[test]
     fn browser_upgrade_preserves_phone_bindings_and_samples() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
-        let index = MIGRATIONS.iter().position(|(name,_)| *name=="0044_browser_accounts").unwrap();
+        let index = MIGRATIONS
+            .iter()
+            .position(|(name, _)| *name == "0044_browser_accounts")
+            .unwrap();
         for (_, sql) in &MIGRATIONS[..index] {
             db.execute_batch(sql)?;
         }
-        db.pragma_update(None,"user_version",index as u32)?;
+        db.pragma_update(None, "user_version", index as u32)?;
         db.execute_batch("PRAGMA foreign_keys=ON;
             INSERT INTO phone(id,name,region,endpoint) VALUES('test','test','cn','usb:test');
             INSERT INTO persona(id,name) VALUES('test','test');
@@ -480,20 +641,32 @@ mod tests {
     fn transcript_search_backfills_then_tracks_edits_and_cascade_deletes() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         db.execute_batch("PRAGMA foreign_keys=ON")?;
-        for (_, sql) in &MIGRATIONS[..45] { db.execute_batch(sql)?; }
-        db.execute_batch("PRAGMA user_version=45;
+        for (_, sql) in &MIGRATIONS[..45] {
+            db.execute_batch(sql)?;
+        }
+        db.execute_batch(
+            "PRAGMA user_version=45;
             INSERT INTO thread(id,title) VALUES('t','历史');
-            INSERT INTO message(id,thread_id,role,text) VALUES('m','t','user','蓝莓手机电量');")?;
+            INSERT INTO message(id,thread_id,role,text) VALUES('m','t','user','蓝莓手机电量');",
+        )?;
         migrate(&mut db)?;
-        let hits = |word: &str| db.query_row("SELECT count(*) FROM message_search WHERE text LIKE ?1",[format!("%{word}%")],|r| r.get::<_,i64>(0));
-        assert_eq!(hits("蓝莓手机")?,1);
-        assert_eq!(hits("电量")?,1);
-        db.execute("UPDATE message SET text='柚子手机'",[])?;
-        assert_eq!(hits("蓝莓手机")?,0);
-        assert_eq!(hits("柚子手机")?,1);
-        db.execute("DELETE FROM thread",[])?;
-        assert_eq!(hits("柚子手机")?,0);
-        db.execute_batch("INSERT INTO message_search(message_search,rank) VALUES('integrity-check',1)")?;
+        let hits = |word: &str| {
+            db.query_row(
+                "SELECT count(*) FROM message_search WHERE text LIKE ?1",
+                [format!("%{word}%")],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        assert_eq!(hits("蓝莓手机")?, 1);
+        assert_eq!(hits("电量")?, 1);
+        db.execute("UPDATE message SET text='柚子手机'", [])?;
+        assert_eq!(hits("蓝莓手机")?, 0);
+        assert_eq!(hits("柚子手机")?, 1);
+        db.execute("DELETE FROM thread", [])?;
+        assert_eq!(hits("柚子手机")?, 0);
+        db.execute_batch(
+            "INSERT INTO message_search(message_search,rank) VALUES('integrity-check',1)",
+        )?;
         Ok(())
     }
 
@@ -510,7 +683,12 @@ mod tests {
             }
             db.pragma_update(None, "user_version", version).unwrap();
             migrate(&mut db).unwrap();
-            for table in ["computer_task", "cycle_work", "chat_project", "experiment_event"] {
+            for table in [
+                "computer_task",
+                "cycle_work",
+                "chat_project",
+                "experiment_event",
+            ] {
                 assert!(db.table_exists(None, table).unwrap());
             }
             db.prepare("SELECT sma_script FROM run").unwrap();
@@ -530,9 +708,7 @@ mod tests {
         migrate(&mut db).unwrap();
         assert!(db.table_exists(None, "task_intent").unwrap());
         assert!(db.table_exists(None, "task_event").unwrap());
-        assert!(db
-            .prepare("SELECT summary FROM task_intent")
-            .is_ok());
+        assert!(db.prepare("SELECT summary FROM task_intent").is_ok());
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
                 .unwrap(),
@@ -542,9 +718,21 @@ mod tests {
 
     #[test]
     fn upgrades_main_and_browser_preview_databases() -> Result<()> {
-        for (start, count) in [(38, 0), (38, 1), (38, 2), (40, 1), (40, 2), (40, 3), (40, 4), (40, 5)] {
+        for (start, count) in [
+            (38, 0),
+            (38, 1),
+            (38, 2),
+            (40, 1),
+            (40, 2),
+            (40, 3),
+            (40, 4),
+            (40, 5),
+        ] {
             let mut db = Connection::open_in_memory()?;
-            for (_, sql) in MIGRATIONS[..38].iter().chain(&MIGRATIONS[start..start + count]) {
+            for (_, sql) in MIGRATIONS[..38]
+                .iter()
+                .chain(&MIGRATIONS[start..start + count])
+            {
                 db.execute_batch(sql)?;
             }
             db.pragma_update(None, "user_version", 38 + count)?;
@@ -556,36 +744,60 @@ mod tests {
             db.prepare("SELECT publish_zone FROM account")?;
             db.prepare("SELECT platform, handle FROM browser_post")?;
             db.prepare("SELECT skill_id FROM chat_skill_usage")?;
-            assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?, SCHEMA_VERSION);
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
+                SCHEMA_VERSION
+            );
         }
         Ok(())
     }
 
     #[test]
     fn repairs_early_browser_monitor_without_advancing_version() -> Result<()> {
-        for missing in [&["platform","handle"][..], &["platform"], &["handle"]] {
+        for missing in [&["platform", "handle"][..], &["platform"], &["handle"]] {
             let mut db = Connection::open_in_memory()?;
             migrate(&mut db)?;
-            db.execute_batch("PRAGMA foreign_keys=OFF;
+            db.execute_batch(
+                "PRAGMA foreign_keys=OFF;
                 INSERT INTO browser_binding(id,owner,platform,account_id,handle,identity,checked_at)
                     VALUES('b','u','xhs','a','creator','uid',0);
                 INSERT INTO browser_post(task,owner,binding,post,handle,link) VALUES
                     ('t','u','b','{}','original','https://example.test/work'),
                     ('old','u','unbound','{}',NULL,NULL),
-                    ('other','else','b','{}',NULL,NULL);")?;
+                    ('other','else','b','{}',NULL,NULL);",
+            )?;
             for field in missing {
                 db.execute(&format!("ALTER TABLE browser_post DROP COLUMN {field}"), [])?;
             }
-            assert!(db.prepare("SELECT p.platform,p.handle FROM browser_post p").is_err());
+            assert!(
+                db.prepare("SELECT p.platform,p.handle FROM browser_post p")
+                    .is_err()
+            );
             migrate(&mut db)?;
             migrate(&mut db)?;
-            let row:(String,String,String) = db.query_row(
-                "SELECT p.platform,p.handle,p.link FROM browser_post p WHERE task='t'", [],
-                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-            let expected = if missing.contains(&"handle") { "creator" } else { "original" };
-            assert_eq!(row, ("xhs".into(),expected.into(),"https://example.test/work".into()));
+            let row: (String, String, String) = db.query_row(
+                "SELECT p.platform,p.handle,p.link FROM browser_post p WHERE task='t'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let expected = if missing.contains(&"handle") {
+                "creator"
+            } else {
+                "original"
+            };
+            assert_eq!(
+                row,
+                (
+                    "xhs".into(),
+                    expected.into(),
+                    "https://example.test/work".into()
+                )
+            );
             assert_eq!(db.query_row("SELECT count(*) FROM browser_post WHERE task!='t' AND platform IS NULL AND handle IS NULL",[], |r| r.get::<_,i64>(0))?,2);
-            assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,u32>(0))?, SCHEMA_VERSION);
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
+                SCHEMA_VERSION
+            );
         }
         Ok(())
     }
@@ -675,7 +887,14 @@ mod tests {
         .unwrap();
         let s = Store::init(conn).unwrap();
         assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
-        let alias: String = s.conn().query_row("SELECT alias FROM devices WHERE serial=?1", ["10.0.0.2:5555"], |row| row.get(0)).unwrap();
+        let alias: String = s
+            .conn()
+            .query_row(
+                "SELECT alias FROM devices WHERE serial=?1",
+                ["10.0.0.2:5555"],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(alias, "一号机");
     }
 }

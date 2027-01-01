@@ -3,9 +3,9 @@
 //! Rules (MVP §3 / PLAN D2): a post's「比平时」= its engagement ÷ the median of the account's
 //! last 20 posts. Missing reads keep the previous snapshot; we never invent numbers.
 
+use anyhow::{Result, bail};
 use loop_storage::Store;
 use loop_storage::now_ms;
-use anyhow::{Result, bail};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -73,10 +73,12 @@ pub fn merge_posts(prev: &[PostStat], prev_at: i64, read: &[PostStat], now: i64)
         .collect();
     for p in prev {
         let at = p.read_at.unwrap_or(prev_at);
-        if now - at > CARRY_MAX_AGE_MS || out.iter().any(|q| match (&p.source_url, &q.source_url) {
-            (Some(a), Some(b)) => a == b,
-            _ => q.title.trim() == p.title.trim(),
-        }) {
+        if now - at > CARRY_MAX_AGE_MS
+            || out.iter().any(|q| match (&p.source_url, &q.source_url) {
+                (Some(a), Some(b)) => a == b,
+                _ => q.title.trim() == p.title.trim(),
+            })
+        {
             continue;
         }
         out.push(PostStat {
@@ -99,7 +101,13 @@ pub fn save_snapshot(
     save_observation(store, account_id, followers, posts, None)
 }
 
-pub fn save_observation(store: &Store, account_id: &str, followers: Option<i64>, posts: &[PostStat], run_id: Option<&str>) -> Result<i64> {
+pub fn save_observation(
+    store: &Store,
+    account_id: &str,
+    followers: Option<i64>,
+    posts: &[PostStat],
+    run_id: Option<&str>,
+) -> Result<i64> {
     if followers.is_none() && posts.is_empty() {
         bail!("empty read, snapshot not saved");
     }
@@ -112,7 +120,11 @@ pub fn save_observation(store: &Store, account_id: &str, followers: Option<i64>,
         anyhow::ensure!(bound, "采集任务与账号或手机不匹配");
     }
     let mut at = now_ms();
-    while tx.query_row("SELECT EXISTS(SELECT 1 FROM snapshot WHERE account_id=?1 AND at=?2)", params![account_id,at], |r| r.get::<_,bool>(0))? {
+    while tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM snapshot WHERE account_id=?1 AND at=?2)",
+        params![account_id, at],
+        |r| r.get::<_, bool>(0),
+    )? {
         at += 1;
     }
     let merged = match latest_conn(&tx, account_id)? {
@@ -138,19 +150,24 @@ pub fn latest(store: &Store, account_id: &str) -> Result<Option<Snapshot>> {
 }
 
 fn latest_conn(c: &rusqlite::Connection, account_id: &str) -> Result<Option<Snapshot>> {
-    Ok(c
-        .query_row(
-            "SELECT at, followers, posts FROM snapshot WHERE account_id=?1 ORDER BY at DESC LIMIT 1",
-            params![account_id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?)),
-        )
-        .optional()?
-        .map(|(at, followers, posts)| Snapshot {
-            account_id: account_id.into(),
-            at,
-            followers,
-            posts: serde_json::from_str(&posts).unwrap_or_default(),
-        }))
+    Ok(c.query_row(
+        "SELECT at, followers, posts FROM snapshot WHERE account_id=?1 ORDER BY at DESC LIMIT 1",
+        params![account_id],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )
+    .optional()?
+    .map(|(at, followers, posts)| Snapshot {
+        account_id: account_id.into(),
+        at,
+        followers,
+        posts: serde_json::from_str(&posts).unwrap_or_default(),
+    }))
 }
 
 /// Median of the values, `None` if empty.

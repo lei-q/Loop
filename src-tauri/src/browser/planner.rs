@@ -129,7 +129,10 @@ async fn infer(
 kind 可为 click/select/search（仅按 items 中的 op 用 ref_id 数字操作；value 只能是所列选项或用户原话里的搜索词）、inspect（ref_id 的局部结构）、scroll、wait、finish、ask。
 每次只做一步。用 evidence 数字数组指定本页能证明结论的 ref，最多 12 个。分析数据要分清累计和周期、未知和零。页面无变化时不要反复操作。依据不足、需要用户处理时用 ask，summary 写下一步。完成时用 finish 和 summary 中文回答，必须有实际证据，不编造结果。仅返回 kind、ref_id、value、summary、evidence，未用字段可省略。"#;
     let instruction = crate::live_prompts::template("host.browser", LIVE_TEMPLATE);
-    let prompt = format!("{instruction}\n{}", json!({"goal":w.goal,"page":page,"changes":changed,"observations":observations,"history":history}));
+    let prompt = format!(
+        "{instruction}\n{}",
+        json!({"goal":w.goal,"page":page,"changes":changed,"observations":observations,"history":history})
+    );
     let account = if w.source.is_some() || w.bound(state)?.standalone {
         None
     } else {

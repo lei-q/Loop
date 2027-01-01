@@ -122,7 +122,9 @@ pub async fn call(h: &PhoneHost, name: &str, args: &Value) -> Result<Value> {
             anyhow::ensure!(crate::sma_setup::for_chat(), "SMA 插件未启用对话权限");
             crate::sma::routes::discover(name, args).await
         }
-        "run_sma" => crate::sma::routes::dispatch(h,name,args)?.ok_or_else(||anyhow!("未登记 SMA 任务")),
+        "run_sma" => {
+            crate::sma::routes::dispatch(h, name, args)?.ok_or_else(|| anyhow!("未登记 SMA 任务"))
+        }
         "phone_task" => task(h, args),
         "phone_task_result" => result_page(&h.store, args),
         "prepare_task" => prepare(h, args).await,
@@ -182,10 +184,20 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
 
     let p = pick_phone(&h.store, args)?;
     check_phone_in(&h.store, &h.orch, &p.id)?;
-    let account = args.get("account").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty())
-        .map(|who| loop_core::assistant::resolve_account(&h.store, who)).transpose()?;
+    let account = args
+        .get("account")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|who| loop_core::assistant::resolve_account(&h.store, who))
+        .transpose()?;
     if let Some(a) = &account {
-        anyhow::ensure!(a.phone_id == p.id, "账号「{}」不在手机「{}」上", a.handle, p.name);
+        anyhow::ensure!(
+            a.phone_id == p.id,
+            "账号「{}」不在手机「{}」上",
+            a.handle,
+            p.name
+        );
     }
     let asked_research = args
         .get("research")
@@ -243,7 +255,9 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         .unwrap_or(false);
     let account_read = explore && account.is_some() && args["accountRead"] == true;
     if account_read {
-        brief = format!("只读核对当前账号的实际数据。先确认账号与目标一致，给出可见指标、单位、时间范围和缺失项。不得切换账号、互动、提交或修改任何内容。账号不符或需验证时停下交还用户。\n{brief}");
+        brief = format!(
+            "只读核对当前账号的实际数据。先确认账号与目标一致，给出可见指标、单位、时间范围和缺失项。不得切换账号、互动、提交或修改任何内容。账号不符或需验证时停下交还用户。\n{brief}"
+        );
     } else if explore {
         brief = format!(
             "这是摸索，不是办事：只读，目的是摸清「这类事在这个 App 里怎么走」。能搜索、浏览、进详情、选规格、加入购物车；不付款、不提交订单、不发送、不关注点赞。走到收不回的那一步（提交订单、支付、发送、发布）之前停下，把沿途页面的特点和那一步的位置读出来，然后 done。步数有限，别被推荐流带走。\n{brief}"
@@ -286,7 +300,11 @@ fn user_prefs(store: &Store) -> Vec<loop_core::memory::Mem> {
     loop_core::memory::list(store, loop_core::memory::Scope::User, &["active"])
         .unwrap_or_default()
         .into_iter()
-        .filter(|m| m.account_id.is_none() && m.persona_id.is_none() && m.valid_until.is_none_or(|t| t > now))
+        .filter(|m| {
+            m.account_id.is_none()
+                && m.persona_id.is_none()
+                && m.valid_until.is_none_or(|t| t > now)
+        })
         .collect()
 }
 
@@ -557,8 +575,15 @@ async fn publish_post(h: &PhoneHost, args: &Value) -> Result<Value> {
     )?;
     loop_core::cycle::sync_drafts(&h.store)?;
     let linked = if let Some(thread) = arg(args, "_thread") {
-        loop_core::cycle::link_research_caption(&h.store, &post.content_id, thread, arg(args,"researchId"))?
-    } else {false};
+        loop_core::cycle::link_research_caption(
+            &h.store,
+            &post.content_id,
+            thread,
+            arg(args, "researchId"),
+        )?
+    } else {
+        false
+    };
     Ok(json!({
         "ok": true, "researchLinked": linked, "account": account.handle, "contentId": post.content_id, "draftId": post.draft_id, "published": false,
         "note": "草稿已存入本话题。用户已交办发布时继续通过手机完成。",
@@ -636,15 +661,29 @@ fn result_page(store: &Store, args: &Value) -> Result<Value> {
     let id = arg(args, "id").ok_or_else(|| anyhow!("缺少原任务编号"))?;
     let task = phone_task::get(store, id)?;
     let depth_waiting = task.status == "asking"
-        && task.question.as_ref().is_some_and(|q| q["assistance"] == "execution_depth");
-    anyhow::ensure!(task.thread_id == thread && (task.is_over() || depth_waiting), "当前话题没有这条可读取的任务");
-    let result = task.result.as_deref().ok_or_else(|| anyhow!("没有保存可读取的结果"))?;
-    let offset = args.get("offset").map_or(Some(0), Value::as_u64).ok_or_else(|| anyhow!("起点无效"))?;
+        && task
+            .question
+            .as_ref()
+            .is_some_and(|q| q["assistance"] == "execution_depth");
+    anyhow::ensure!(
+        task.thread_id == thread && (task.is_over() || depth_waiting),
+        "当前话题没有这条可读取的任务"
+    );
+    let result = task
+        .result
+        .as_deref()
+        .ok_or_else(|| anyhow!("没有保存可读取的结果"))?;
+    let offset = args
+        .get("offset")
+        .map_or(Some(0), Value::as_u64)
+        .ok_or_else(|| anyhow!("起点无效"))?;
     let mut chars = result.chars().skip(usize::try_from(offset)?);
     let page: String = chars.by_ref().take(6000).collect();
     let next = chars.next().map(|_| offset + 6000);
-    Ok(json!({"ok":true,"errandId":id,"taskStatus":task.status,"taskError":task.error,
-        "offset":offset,"result":page,"nextOffset":next}))
+    Ok(
+        json!({"ok":true,"errandId":id,"taskStatus":task.status,"taskError":task.error,
+        "offset":offset,"result":page,"nextOffset":next}),
+    )
 }
 
 /// Stop a task of this thread (the card also has 停止).
@@ -653,12 +692,17 @@ fn stop(h: &PhoneHost, args: &Value) -> Result<Value> {
     let id = arg(args, "id").ok_or_else(|| anyhow!("id 不能为空：phone_task 返回的 errandId"))?;
     let e = phone_task::get(&h.store, id)?;
     anyhow::ensure!(e.thread_id == thread, "这件事不在这个话题里");
-    anyhow::ensure!(!h.pending.lock().unwrap().get(thread).is_some_and(|ids| ids.iter().any(|new|new==id)),
-        "不能把本轮新登记的任务作为旧任务停止，请核对原任务编号");
+    anyhow::ensure!(
+        !h.pending
+            .lock()
+            .unwrap()
+            .get(thread)
+            .is_some_and(|ids| ids.iter().any(|new| new == id)),
+        "不能把本轮新登记的任务作为旧任务停止，请核对原任务编号"
+    );
     anyhow::ensure!(!e.is_over(), "这件事已经结束，请查看任务卡片");
     let stopping = phone_task::stop_with_reason(&h.store, id, "对话请求停止了这项任务")?;
-    if !stopping && let Ok(x) = phone_task::get(&h.store, id)
-    {
+    if !stopping && let Ok(x) = phone_task::get(&h.store, id) {
         h.bus.emit("errand", &x);
     }
     Ok(json!({ "ok": true, "errandId":id, "note": if stopping {
@@ -747,9 +791,15 @@ fn result_pages_are_scoped_and_preserve_unicode() -> Result<()> {
     let args = json!({"_thread":tid,"id":id});
     assert!(result_page(&store, &args).is_err());
     let text = "汉".repeat(5999) + "👍结尾";
-    store.conn().execute("UPDATE errand SET status='failed',result=?1 WHERE id=?2", [&text, &id])?;
+    store.conn().execute(
+        "UPDATE errand SET status='failed',result=?1 WHERE id=?2",
+        [&text, &id],
+    )?;
     let first = result_page(&store, &args)?;
-    let last = result_page(&store, &json!({"_thread":tid,"id":id,"offset":first["nextOffset"]}))?;
+    let last = result_page(
+        &store,
+        &json!({"_thread":tid,"id":id,"offset":first["nextOffset"]}),
+    )?;
     assert_eq!(last["result"], "结尾");
     assert!(last["nextOffset"].is_null());
     assert!(result_page(&store, &json!({"_thread":"other","id":id})).is_err());

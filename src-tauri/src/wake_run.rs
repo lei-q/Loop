@@ -32,7 +32,7 @@ impl TurnGuard {
     }
 
     /// Loop's own turn: only when the thread is quiet.
-    fn try_begin(engine: &Arc<Engine>, tid: &str) -> Option<TurnGuard> {
+    pub(crate) fn try_begin(engine: &Arc<Engine>, tid: &str) -> Option<TurnGuard> {
         engine.turns.try_begin(tid).then(|| TurnGuard {
             engine: engine.clone(),
             tid: tid.to_string(),
@@ -53,7 +53,9 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
         return;
     };
     let depth_choice = x.status == "asking"
-        && x.question.as_ref().is_some_and(|q| q["assistance"] == "execution_depth");
+        && x.question
+            .as_ref()
+            .is_some_and(|q| q["assistance"] == "execution_depth");
     if x.origin != "chat" || (!x.is_over() && !depth_choice) || x.status == "stopped" {
         return;
     }
@@ -66,7 +68,9 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
         }
     }
     // The card already carries the result of this complete, single user command.
-    if crate::phone_tools::instant::registered(&engine.store, &x) && !engine.chats.modes(&x.thread_id).goal {
+    if crate::phone_tools::instant::registered(&engine.store, &x)
+        && !engine.chats.modes(&x.thread_id).goal
+    {
         return;
     }
     engine.wake_queue.push(&x.thread_id, Ended::PhoneTask(id));
@@ -74,14 +78,20 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
 }
 
 pub async fn computer_over(engine: Arc<Engine>, id: String) {
-    let Ok(x) = loop_core::computer_task::get(&engine.store, &id) else { return; };
+    let Ok(x) = loop_core::computer_task::get(&engine.store, &id) else {
+        return;
+    };
     if let Some(intent_id) = x.intent_id.as_deref() {
         if let Ok(Some(summary)) = loop_core::task_intent::summary(&engine.store, intent_id) {
             let _ = loop_core::task_intent::summarize(&engine.store, intent_id, &summary, &summary);
         }
     }
-    if x.status == "stopped" { return; }
-    engine.wake_queue.push(&x.thread_id, Ended::ComputerTask(id));
+    if x.status == "stopped" {
+        return;
+    }
+    engine
+        .wake_queue
+        .push(&x.thread_id, Ended::ComputerTask(id));
     settle(engine, x.thread_id).await;
 }
 
@@ -131,7 +141,12 @@ pub async fn settle(engine: Arc<Engine>, tid: String) {
             policy.enabled = true;
             policy.max_depth = u32::MAX;
             // Goal mode opts into continued work. Keep any explicit cost ceiling and model budgets.
-            if settings.extra.get("chat").and_then(|chat| chat.pointer("/autoWake/maxCostCny")).is_none() {
+            if settings
+                .extra
+                .get("chat")
+                .and_then(|chat| chat.pointer("/autoWake/maxCostCny"))
+                .is_none()
+            {
                 policy.max_cost_cny = f64::INFINITY;
             }
         }
@@ -148,10 +163,18 @@ pub async fn settle(engine: Arc<Engine>, tid: String) {
                 if modes.goal && ids.iter().all(|id| matches!(id, Ended::Goal)) {
                     if previous.as_ref() == Some(&current) && engine.wake_queue.pending(&tid) {
                         let queued = engine.wake_queue.take(&tid);
-                        let results = queued.into_iter().filter(|x| !matches!(x, Ended::Goal)).collect();
+                        let results = queued
+                            .into_iter()
+                            .filter(|x| !matches!(x, Ended::Goal))
+                            .collect();
                         engine.wake_queue.put_back(&tid, results);
-                        let _ = loop_core::chat::add_message(&engine.store, &tid, "loop",
-                            "连续核验得到相同结果，目标尚未确认完成，已暂停自动执行。", &Value::Null);
+                        let _ = loop_core::chat::add_message(
+                            &engine.store,
+                            &tid,
+                            "loop",
+                            "连续核验得到相同结果，目标尚未确认完成，已暂停自动执行。",
+                            &Value::Null,
+                        );
                         engine.bus.emit("changed", json!([]));
                     }
                     previous = Some(current);
@@ -206,15 +229,44 @@ async fn turn(
     let mut history = crate::loop_cmds::chat_history(s, tid).map_err(|x| format!("{x:#}"))?;
     // A skill only went through its steps: what it says is not proof the phone shows what the user asked for.
     let sma = ids.iter().any(|x| matches!(x, Ended::PhoneTask(id) if phone_task::get(s, id).is_ok_and(|t| t.mode == "sma")));
-    let check = if notes.iter().any(|n| n["error"].as_str().is_some_and(|e| e.contains("任务总用时"))) {
+    let check = if notes.iter().any(|n| {
+        n["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("任务总用时"))
+    }) {
         "任务总用时包含执行时间，等待时长只采用本次请求的实际计时，不能推断用户已经看到请求。"
-    } else if notes.iter().any(|n| n["error"].as_str().is_some_and(|e| e.starts_with("已点击提交") || e.starts_with("提交结果未确认"))) {
+    } else if notes.iter().any(|n| {
+        n["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("已点击提交") || e.starts_with("提交结果未确认"))
+    }) {
         "已尝试提交。先只读检查实际结果，逐项区分已核实、待核实和未执行，跳过已完成项，确认未完成的继续执行，结果不明时避免重复提交。"
-    } else if notes.iter().any(|n| n["question"]["assistance"] == "execution_depth") {
+    } else if notes
+        .iter()
+        .any(|n| n["question"]["assistance"] == "execution_depth")
+    {
         "手机模型已达到本轮执行深度上限，但任务没有失败，已保留已有进展。请把执行深度选择交给用户，询问继续读取还是停止并分析已有内容。用户选择前不要自动重启，不要把部分内容说成全部内容。"
-    } else if sma && notes.len() == 1 && notes[0]["readCollection"] == true
+    } else if sma
+        && notes.len() == 1
+        && notes[0]["readCollection"] == true
         && matches!(notes[0]["status"].as_str(), Some("failed" | "done"))
-        && !notes[0]["error"].as_str().is_some_and(|v| ["未确认", "会话", "接管", "停止", "登录", "安全验证", "取消", "授权", "账号", "设备"].iter().any(|s| v.contains(s))) {
+        && !notes[0]["error"].as_str().is_some_and(|v| {
+            [
+                "未确认",
+                "会话",
+                "接管",
+                "停止",
+                "登录",
+                "安全验证",
+                "取消",
+                "授权",
+                "账号",
+                "设备",
+            ]
+            .iter()
+            .any(|s| v.contains(s))
+        })
+    {
         "这是只读采集。先用原始记录分析，只有分析缺失时不要重采。按已读条数、页面总数和起止证据核对覆盖范围，部分结果不得声称全量。仍有缺口时先用 phone_screen 核实仍在同一目标页面，在原授权内用 phone_task 只读补齐缺失段，smaGap 说明缺口及起点。不可反复重跑、切换目标或互动。"
     } else if sma {
         "核对 SMA 的实际结果。提交状态不明时先查证，禁止重复提交或换执行器重做已提交动作。"
@@ -239,12 +291,31 @@ async fn turn(
     engine
         .bus
         .emit("chat-start", json!({ "key": key, "threadId": tid }));
-    let completed: Vec<_> = notes.iter().filter(|n|n["status"]=="done" && n["result"].is_string())
-        .filter_map(|n|n["errandId"].as_str()).collect();
-    let ended: Vec<_> = notes.iter().filter_map(|n| n["errandId"].as_str().or_else(|| n["computerTaskId"].as_str())).collect();
-    let verified = notes.iter().filter(|n| n["status"] == "done" && n["filesVerified"] == true);
-    let files: Vec<_> = verified.clone().filter_map(|n| n["computerTaskId"].as_str()).collect();
-    let sources: Vec<_> = verified.filter_map(|n| n["sourceTasks"].as_array()).flatten().filter_map(Value::as_str).collect();
+    let completed: Vec<_> = notes
+        .iter()
+        .filter(|n| n["status"] == "done" && n["result"].is_string())
+        .filter_map(|n| n["errandId"].as_str())
+        .collect();
+    let ended: Vec<_> = notes
+        .iter()
+        .filter_map(|n| {
+            n["errandId"]
+                .as_str()
+                .or_else(|| n["computerTaskId"].as_str())
+        })
+        .collect();
+    let verified = notes
+        .iter()
+        .filter(|n| n["status"] == "done" && n["filesVerified"] == true);
+    let files: Vec<_> = verified
+        .clone()
+        .filter_map(|n| n["computerTaskId"].as_str())
+        .collect();
+    let sources: Vec<_> = verified
+        .filter_map(|n| n["sourceTasks"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     let completed_apps = wake::completed_apps(s, tid).map_err(|x| format!("{x:#}"))?;
     let mut req = crate::loop_cmds::chat_request(
         engine,
@@ -255,8 +326,10 @@ async fn turn(
         &[],
         Some(&key),
         None,
-        Some(json!({ "last": last, "depth": depth + 1, "completed":completed, "ended":ended,
-            "completedFiles":files,"sourceTasks":sources,"completedApps":completed_apps })),
+        Some(
+            json!({ "last": last, "depth": depth + 1, "completed":completed, "ended":ended,
+            "completedFiles":files,"sourceTasks":sources,"completedApps":completed_apps }),
+        ),
         None,
     )
     .map_err(|x| format!("{x:#}"))?;
@@ -265,5 +338,9 @@ async fn turn(
     let t = crate::loop_cmds::run_turn(engine, tid, false, req).await?;
     let _ = wake::bump(s, tid, t.cost);
     engine.bus.emit("changed", json!([]));
-    Ok(json!([t.reply, t.steps, loop_core::plan::text(s, tid).unwrap_or_default()]))
+    Ok(json!([
+        t.reply,
+        t.steps,
+        loop_core::plan::text(s, tid).unwrap_or_default()
+    ]))
 }

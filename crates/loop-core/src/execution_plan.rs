@@ -7,11 +7,11 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, TransactionBehavior, params};
-use serde::{Deserialize,Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
 
-#[derive(Deserialize,Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Confirmation {
     pub message_id: String,
@@ -23,7 +23,7 @@ pub struct Confirmation {
     pub prior: Vec<String>,
 }
 
-#[derive(Deserialize,Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reviewed {
     id: String,
@@ -37,7 +37,9 @@ pub struct Reviewed {
 
 impl Confirmation {
     pub fn needs_keyword_script(&self) -> bool {
-        self.steps.iter().any(|step| step.id.ends_with("/xhs.warmup"))
+        self.steps
+            .iter()
+            .any(|step| step.id.ends_with("/xhs.warmup"))
     }
 }
 
@@ -68,8 +70,10 @@ pub fn automatic(store: &Store, dir: &Path, thread: &str, message: &str) -> Resu
         let account = step["accountId"].as_str().context("缺少账号")?;
         let id = step["skillId"].as_str().context("缺少流程")?;
         ensure!(
-            id == sma::BROWSE_JOB || id.chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')),
+            id == sma::BROWSE_JOB
+                || id
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')),
             "流程无效"
         );
         let skill = plan_flow(dir, id)?;
@@ -202,11 +206,12 @@ fn schedule_step(
     let browse = skill_id == sma::BROWSE_JOB;
     let key = skill_id;
     ensure!(
-        browse || !key.ends_with(".publish")
-            && key.split('.').all(|part| !part.is_empty()
-                && part
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))),
+        browse
+            || !key.ends_with(".publish")
+                && key.split('.').all(|part| !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))),
         "请在内容页核对发布或重新选择流程"
     );
     let skill = plan_flow(dir, key)?;
@@ -233,16 +238,30 @@ fn schedule_step(
     };
     let keyword = key == "xhs.warmup";
     if keyword {
-        ensure!(!once && browse_ready(), "请确认定时关键词浏览脚本与日程可用");
+        ensure!(
+            !once && browse_ready(),
+            "请确认定时关键词浏览脚本与日程可用"
+        );
         ensure!(job.is_none(), "已有养号安排，请先核对原日程再修改");
-        let topics: Vec<_> = step["guidedDetail"].as_str().unwrap_or_default()
-            .split(['、', ',', '，', '\n']).map(str::trim).filter(|s| !s.is_empty()).collect();
-        ensure!((1..=3).contains(&topics.len()), "关键词日程需要 1 至 3 个关键词");
+        let topics: Vec<_> = step["guidedDetail"]
+            .as_str()
+            .unwrap_or_default()
+            .split(['、', ',', '，', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        ensure!(
+            (1..=3).contains(&topics.len()),
+            "关键词日程需要 1 至 3 个关键词"
+        );
         let seconds = step["runSeconds"].as_u64().context("缺少每次浏览时长")?;
         ensure!((10..=1800).contains(&seconds), "每次浏览须为 10 至 1800 秒");
         values = json!({"topics":topics, "run_seconds":seconds, "like":false, "follow":false});
     } else if browse {
-        ensure!(step["guidedDetail"].is_null() || step["guidedDetail"] == "", "首页纯浏览无法保留关键词");
+        ensure!(
+            step["guidedDetail"].is_null() || step["guidedDetail"] == "",
+            "首页纯浏览无法保留关键词"
+        );
         values["run_seconds"] = step["runSeconds"].clone();
     } else if let Some(detail) = step["guidedDetail"]
         .as_str()
@@ -264,7 +283,9 @@ fn schedule_step(
             _ => {}
         }
     }
-    if (browse || values.get("run_seconds").is_some()) && let Some(seconds) = sma::queued(skill_id, &values) {
+    if (browse || values.get("run_seconds").is_some())
+        && let Some(seconds) = sma::queued(skill_id, &values)
+    {
         seconds?;
         ensure!(browse_ready(), "SMA 纯浏览环境尚未准备好");
     } else if !keyword {
@@ -285,8 +306,19 @@ fn schedule_step(
         Some(false) => Trust::Auto,
         None => trust, // 兼容旧计划和用户手工编辑的安排。
     };
-    let job_id = spaces::assign_conn(c, account, skill_id, schedule, Some(execution_trust), values,browse_ready())?;
-    c.execute("UPDATE job SET origin_thread=?2 WHERE id=?1",params![job_id,thread])?;
+    let job_id = spaces::assign_conn(
+        c,
+        account,
+        skill_id,
+        schedule,
+        Some(execution_trust),
+        values,
+        browse_ready(),
+    )?;
+    c.execute(
+        "UPDATE job SET origin_thread=?2 WHERE id=?1",
+        params![job_id, thread],
+    )?;
     let busy: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM run WHERE job_id=?1 AND (status='running' OR (status IN ('queued','yielded') AND checkpoint IS NOT NULL)))",[&job_id],|r|r.get(0))?;
     ensure!(!busy, "已有任务正在执行，请结束后再调整");
     if extra && schedule.starts_with("at ") {
@@ -339,7 +371,8 @@ mod tests {
         let propose = |key: &str, detail: &str, schedule: &str, ready: bool| -> Result<Value> {
             let action = json!({"kind":"assign","accountId":"a","skillId":key,"schedule":schedule,
                 "guidedDetail":detail,"runSeconds":90});
-            let message = chat::add_message(&db, thread, "loop", "定时浏览", &json!({"action":action}))?;
+            let message =
+                chat::add_message(&db, thread, "loop", "定时浏览", &json!({"action":action}))?;
             let plan = automatic(&db, &dir, thread, &message)?;
             assert_eq!(plan.needs_keyword_script(), key == "xhs.warmup");
             submit(&db, &dir, plan, || ready)
@@ -356,11 +389,17 @@ mod tests {
         propose("xhs.warmup", "AI 工具、办公", "at 09:00", true)?;
         assert!(propose("xhs.warmup", "旅游", "at 11:00", true).is_err());
         let call: String = db.conn().query_row(
-            "SELECT mcp_call FROM job WHERE skill_id='xhs.warmup' AND schedule='at 09:00'", [], |r| r.get(0))?;
+            "SELECT mcp_call FROM job WHERE skill_id='xhs.warmup' AND schedule='at 09:00'",
+            [],
+            |r| r.get(0),
+        )?;
         let args = &serde_json::from_str::<Value>(&call)?["arguments"];
         assert_eq!(args["script"], sma::Script::Keyword.id());
         assert_eq!(args["allow"], json!([]));
-        assert_eq!(args["params"], json!({"run_seconds":90,"search_keywords":"AI 工具\n办公"}));
+        assert_eq!(
+            args["params"],
+            json!({"run_seconds":90,"search_keywords":"AI 工具\n办公"})
+        );
         Ok(())
     }
 
@@ -371,14 +410,33 @@ mod tests {
             let thread = card["threadId"].as_str().unwrap();
             let action = json!({"kind":"assign", "accountId":"a", "skillId":sma::BROWSE_JOB,
                 "schedule":"every 2h", "runSeconds":45, "review":review});
-            let message = chat::add_message(&db, thread, "loop", "安排限时浏览", &json!({"action":action}))?;
+            let message = chat::add_message(
+                &db,
+                thread,
+                "loop",
+                "安排限时浏览",
+                &json!({"action":action}),
+            )?;
             let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
             let plan = automatic(&db, &dir, thread, &message)?;
             submit(&db, &dir, plan, || true)?;
             let jobs = crate::view::jobs_conn(&db.conn(), "a")?;
-            let call: String = db.conn().query_row("SELECT mcp_call FROM job WHERE skill_id=?1", [sma::BROWSE_JOB], |r| r.get(0))?;
-            assert_eq!(serde_json::from_str::<Value>(&call)?["arguments"]["params"]["run_seconds"], 45);
-            assert_eq!(jobs.iter().find(|job| job.skill_id == sma::BROWSE_JOB).unwrap().trust, expected);
+            let call: String = db.conn().query_row(
+                "SELECT mcp_call FROM job WHERE skill_id=?1",
+                [sma::BROWSE_JOB],
+                |r| r.get(0),
+            )?;
+            assert_eq!(
+                serde_json::from_str::<Value>(&call)?["arguments"]["params"]["run_seconds"],
+                45
+            );
+            assert_eq!(
+                jobs.iter()
+                    .find(|job| job.skill_id == sma::BROWSE_JOB)
+                    .unwrap()
+                    .trust,
+                expected
+            );
         }
         Ok(())
     }
@@ -423,10 +481,19 @@ mod tests {
             2
         );
         assert_eq!(crate::view::jobs(&db, "a")?.len(), 1);
-        let assignments = crate::tasks::assigned(&db,None,None)?;
-        assert_eq!(assignments.jobs[0].origin_thread.as_deref(),Some(thread));
-        assert!(assignments.upcoming.iter().all(|run| run.origin_thread.as_deref()==Some(thread)));
-        assert!(crate::view::runs(&db,None,None,0)?.iter().all(|run| run.origin_thread.as_deref()==Some(thread)));
+        let assignments = crate::tasks::assigned(&db, None, None)?;
+        assert_eq!(assignments.jobs[0].origin_thread.as_deref(), Some(thread));
+        assert!(
+            assignments
+                .upcoming
+                .iter()
+                .all(|run| run.origin_thread.as_deref() == Some(thread))
+        );
+        assert!(
+            crate::view::runs(&db, None, None, 0)?
+                .iter()
+                .all(|run| run.origin_thread.as_deref() == Some(thread))
+        );
         assert_eq!(
             chat::threads(&db)?[0].plan_status.as_deref(),
             Some("计划已提交")

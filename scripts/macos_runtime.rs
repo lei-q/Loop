@@ -9,6 +9,9 @@ pub fn link() {
     let path = String::from_utf8(output.stdout).expect("invalid Clang runtime path");
     let archive = std::path::Path::new(path.trim());
     assert!(archive.is_file(), "missing {}", archive.display());
-    println!("cargo:rustc-link-search=native={}", archive.parent().unwrap().display());
+    println!(
+        "cargo:rustc-link-search=native={}",
+        archive.parent().unwrap().display()
+    );
     println!("cargo:rustc-link-lib=static:-bundle=clang_rt.osx");
 }

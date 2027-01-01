@@ -5,7 +5,9 @@ async fn isolated_phones() -> anyhow::Result<(AppState, std::path::PathBuf, usiz
     isolated_workspace(true).await
 }
 
-async fn isolated_workspace(discover:bool) -> anyhow::Result<(AppState, std::path::PathBuf, usize)> {
+async fn isolated_workspace(
+    discover: bool,
+) -> anyhow::Result<(AppState, std::path::PathBuf, usize)> {
     use crate::engine::{AgentSlot, Engine, Paths};
     use loop_core::{Store, orchestrator::Orchestrator};
     use loop_device::{adb, device::Device, scrcpy::SessionManager};
@@ -15,11 +17,12 @@ async fn isolated_workspace(discover:bool) -> anyhow::Result<(AppState, std::pat
     let settings = home.join("settings.json");
     let store = Arc::new(Store::open(&home.join("test.db"))?);
     let mut count = 0;
-    let devices=if discover {adb::list_devices().await?} else {Vec::new()};
-    for phone in devices
-        .into_iter()
-        .filter(|p| p.state == "device")
-    {
+    let devices = if discover {
+        adb::list_devices().await?
+    } else {
+        Vec::new()
+    };
+    for phone in devices.into_iter().filter(|p| p.state == "device") {
         count += 1;
         loop_core::spaces::add_phone(
             &store,
@@ -113,7 +116,8 @@ async fn browser_control_host_bridge_enforces_thread_and_stops_work() -> anyhow:
 }
 
 #[tokio::test]
-async fn alma_phone_task_host_registers_thread_bound_task_and_rejects_duplicate_phone() -> anyhow::Result<()> {
+async fn alma_phone_task_host_registers_thread_bound_task_and_rejects_duplicate_phone()
+-> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let result = async {
         loop_core::spaces::add_phone(&state.store, "usb-fixture", "cn", "测试手机", None)?;
@@ -193,7 +197,8 @@ async fn alma_phone_task_finish_requires_a_bound_receipt() -> anyhow::Result<()>
 }
 
 #[tokio::test]
-async fn alma_phone_task_action_rejects_mismatched_device_and_requires_alma_runtime() -> anyhow::Result<()> {
+async fn alma_phone_task_action_rejects_mismatched_device_and_requires_alma_runtime()
+-> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let result = async {
         loop_core::spaces::add_phone(&state.store, "usb-action", "cn", "动作手机", None)?;
@@ -213,21 +218,60 @@ async fn alma_phone_task_action_rejects_mismatched_device_and_requires_alma_runt
 }
 
 #[tokio::test]
-async fn alma_phone_task_replay_finishes_only_after_receipt_without_legacy_run() -> anyhow::Result<()> {
+async fn alma_phone_task_replay_finishes_only_after_receipt_without_legacy_run()
+-> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let result = async {
         loop_core::spaces::add_phone(&state.store, "usb-replay", "cn", "回放手机", None)?;
         let thread = loop_core::chat::new_thread(&state.store, "回放", &[])?;
-        let id = loop_core::phone_task::create_from_chat(&state.store, &thread, None, "usb-replay", "观察页面", Some("com.example"), "", false)?;
-        state.store.conn().execute("INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)", rusqlite::params![id, "alma-mcp", loop_core::runlog::now_ms()])?;
-        anyhow::ensure!(loop_core::phone_task::get(&state.store, &id)?.run_id.is_none());
-        let receipt = crate::alma::phone_receipt::read_only_android_receipt("loop_android_observe", &serde_json::json!({"package":"com.example","foreground":"com.example"})).unwrap();
-        crate::alma::phone_receipt::save_receipt_for_task(&state.store, &thread, Some(&id), &receipt)?;
-        loop_core::phone_task::record_engine_run(&state.store, &id, &["已读取 observe".into()], "done", Some("已读取当前页面".into()), None, 0.)?;
+        let id = loop_core::phone_task::create_from_chat(
+            &state.store,
+            &thread,
+            None,
+            "usb-replay",
+            "观察页面",
+            Some("com.example"),
+            "",
+            false,
+        )?;
+        state.store.conn().execute(
+            "INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
+            rusqlite::params![id, "alma-mcp", loop_core::runlog::now_ms()],
+        )?;
+        anyhow::ensure!(
+            loop_core::phone_task::get(&state.store, &id)?
+                .run_id
+                .is_none()
+        );
+        let receipt = crate::alma::phone_receipt::read_only_android_receipt(
+            "loop_android_observe",
+            &serde_json::json!({"package":"com.example","foreground":"com.example"}),
+        )
+        .unwrap();
+        crate::alma::phone_receipt::save_receipt_for_task(
+            &state.store,
+            &thread,
+            Some(&id),
+            &receipt,
+        )?;
+        loop_core::phone_task::record_engine_run(
+            &state.store,
+            &id,
+            &["已读取 observe".into()],
+            "done",
+            Some("已读取当前页面".into()),
+            None,
+            0.,
+        )?;
         let task = loop_core::phone_task::get(&state.store, &id)?;
-        anyhow::ensure!(task.status == "done" && task.run_id.is_none() && task.result.as_deref() == Some("已读取当前页面"));
+        anyhow::ensure!(
+            task.status == "done"
+                && task.run_id.is_none()
+                && task.result.as_deref() == Some("已读取当前页面")
+        );
         Ok::<(), anyhow::Error>(())
-    }.await;
+    }
+    .await;
     drop(state);
     std::fs::remove_dir_all(home)?;
     result
@@ -262,20 +306,47 @@ async fn alma_phone_task_continue_keeps_alma_runtime_after_stop() -> anyhow::Res
     let result = async {
         loop_core::spaces::add_phone(&state.store, "usb-continue", "cn", "继续手机", None)?;
         let mut settings = loop_core::settings::Settings::default();
-        settings.extra.insert("phoneAgentRuntime".into(), serde_json::json!("alma-mcp"));
+        settings
+            .extra
+            .insert("phoneAgentRuntime".into(), serde_json::json!("alma-mcp"));
         loop_core::settings::save(&state.engine.paths.settings, &settings)?;
         let thread = loop_core::chat::new_thread(&state.store, "继续任务", &[])?;
-        let id = loop_core::phone_task::create_from_chat(&state.store, &thread, None, "usb-continue", "读取页面", Some("com.example"), "", false)?;
-        state.store.conn().execute("INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)", rusqlite::params![id, "alma-mcp", loop_core::runlog::now_ms()])?;
+        let id = loop_core::phone_task::create_from_chat(
+            &state.store,
+            &thread,
+            None,
+            "usb-continue",
+            "读取页面",
+            Some("com.example"),
+            "",
+            false,
+        )?;
+        state.store.conn().execute(
+            "INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
+            rusqlite::params![id, "alma-mcp", loop_core::runlog::now_ms()],
+        )?;
         loop_core::phone_task::stop_and_persist(&state.store, &id, "用户停止")?;
-        let continued = crate::host_bridge_call(&state, serde_json::json!({"op":"phone_task_continue","threadId":thread,"errandId":id})).await?;
+        let continued = crate::host_bridge_call(
+            &state,
+            serde_json::json!({"op":"phone_task_continue","threadId":thread,"errandId":id}),
+        )
+        .await?;
         anyhow::ensure!(continued["accepted"] == true);
-        let runtime: String = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [&id], |row| row.get(0))?;
+        let runtime: String = state.store.conn().query_row(
+            "SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?",
+            [&id],
+            |row| row.get(0),
+        )?;
         anyhow::ensure!(runtime == "alma-mcp");
         let task = loop_core::phone_task::get(&state.store, &id)?;
-        anyhow::ensure!(task.status == "stopped" || task.status == "running", "继续后任务状态异常: {}", task.status);
+        anyhow::ensure!(
+            task.status == "stopped" || task.status == "running",
+            "继续后任务状态异常: {}",
+            task.status
+        );
         Ok::<(), anyhow::Error>(())
-    }.await;
+    }
+    .await;
     drop(state);
     std::fs::remove_dir_all(home)?;
     result
@@ -398,37 +469,154 @@ async fn loop_computer_readonly_acceptance() -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "requires a local Alma bundle and loopback"]
 async fn alma_chat_acceptance() -> anyhow::Result<()> {
-    let (state,home,_)=isolated_workspace(false).await?;
-    let result=async {
-        let mut config=loop_core::settings::Settings::default();
-        config.providers.insert("fixture".into(),loop_core::settings::Provider{
-            name:"Fixture".into(),base_url:alma_client::fixture::fixture_model().await?,api_key:"local-fixture-only".into(),..Default::default()
-        });
-        config.models.insert("chat".into(),loop_core::settings::Route{provider:"fixture".into(),model:"loop-test".into(),protocol:"openai".into(),..Default::default()});
-        loop_core::settings::save(&state.engine.paths.settings,&config)?;
-        let mut events=state.engine.bus.subscribe();
-        let mut thread=String::new();
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        let mut config = loop_core::settings::Settings::default();
+        config.providers.insert(
+            "fixture".into(),
+            loop_core::settings::Provider {
+                name: "Fixture".into(),
+                base_url: alma_client::fixture::fixture_model().await?,
+                api_key: "local-fixture-only".into(),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "chat".into(),
+            loop_core::settings::Route {
+                provider: "fixture".into(),
+                model: "loop-test".into(),
+                protocol: "openai".into(),
+                ..Default::default()
+            },
+        );
+        loop_core::settings::save(&state.engine.paths.settings, &config)?;
+        let mut events = state.engine.bus.subscribe();
+        let mut thread = String::new();
         for i in 0..2 {
-            let key=format!("accept-{i}");
-            let answer=tokio::time::timeout(std::time::Duration::from_secs(50),chat_impl(&state,thread.clone(),None,format!("对话连接测试 {i}"),None,None,None,Some(key.clone()),None,None)).await?.map_err(anyhow::Error::msg)?;
-            anyhow::ensure!(answer["text"]=="LOOP 已连接","回复错误 {}",answer["text"]);
-            if i==0 {thread=answer["threadId"].as_str().unwrap().to_owned();}
-            anyhow::ensure!(answer["threadId"]==thread);
-            let mut sequence=Vec::new();
-            while let Ok(evt)=events.try_recv(){
-                if evt.payload["key"]==key {sequence.push(evt.name);}
+            let key = format!("accept-{i}");
+            let answer = tokio::time::timeout(
+                std::time::Duration::from_secs(50),
+                chat_impl(
+                    &state,
+                    thread.clone(),
+                    None,
+                    format!("对话连接测试 {i}"),
+                    None,
+                    None,
+                    None,
+                    Some(key.clone()),
+                    None,
+                    None,
+                ),
+            )
+            .await?
+            .map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(
+                answer["text"] == "LOOP 已连接",
+                "回复错误 {}",
+                answer["text"]
+            );
+            if i == 0 {
+                thread = answer["threadId"].as_str().unwrap().to_owned();
             }
-            anyhow::ensure!(sequence.first().is_some_and(|s|s=="chat-start") && sequence.iter().any(|s|s=="chat-delta") && sequence.last().is_some_and(|s|s=="chat-done"),"事件顺序异常 {sequence:?}");
+            anyhow::ensure!(answer["threadId"] == thread);
+            let mut sequence = Vec::new();
+            while let Ok(evt) = events.try_recv() {
+                if evt.payload["key"] == key {
+                    sequence.push(evt.name);
+                }
+            }
+            anyhow::ensure!(
+                sequence.first().is_some_and(|s| s == "chat-start")
+                    && sequence.iter().any(|s| s == "chat-delta")
+                    && sequence.last().is_some_and(|s| s == "chat-done"),
+                "事件顺序异常 {sequence:?}"
+            );
             state.engine.agent.alma.shutdown().await;
         }
-        anyhow::ensure!(loop_core::chat::desktop_messages(&state.store,&thread)?.len()==4);
-        let count:i64=state.store.conn().query_row("SELECT count(DISTINCT alma_id) FROM alma_turn WHERE status='done'",[],|r|r.get(0))?;
-        anyhow::ensure!(count==1);
-        let scopes:i64=state.store.conn().query_row("SELECT count(*) FROM alma_scope",[],|r|r.get(0))?;
-        anyhow::ensure!(scopes==1, "同一 LOOP scope 应复用一个 Alma workspace，实际 {scopes}");
-        let workspace:String=state.store.conn().query_row("SELECT workspace_id FROM alma_scope",[],|r|r.get(0))?;
+        anyhow::ensure!(loop_core::chat::desktop_messages(&state.store, &thread)?.len() == 4);
+        let count: i64 = state.store.conn().query_row(
+            "SELECT count(DISTINCT alma_id) FROM alma_turn WHERE status='done'",
+            [],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(count == 1);
+        let scopes: i64 =
+            state
+                .store
+                .conn()
+                .query_row("SELECT count(*) FROM alma_scope", [], |r| r.get(0))?;
+        anyhow::ensure!(
+            scopes == 1,
+            "同一 LOOP scope 应复用一个 Alma workspace，实际 {scopes}"
+        );
+        let workspace: String =
+            state
+                .store
+                .conn()
+                .query_row("SELECT workspace_id FROM alma_scope", [], |r| r.get(0))?;
         anyhow::ensure!(!workspace.is_empty(), "Alma workspace boundary 缺失");
-        Ok::<(),anyhow::Error>(())
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    state.engine.agent.alma.shutdown().await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a local Alma bundle and loopback"]
+async fn alma_chat_queue_and_steer() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        let mut config = loop_core::settings::Settings::default();
+        config.providers.insert("fixture".into(), loop_core::settings::Provider {
+            name: "Fixture".into(), base_url: alma_client::fixture::fixture_model().await?,
+            api_key: "fixture".into(), ..Default::default()
+        });
+        config.models.insert("chat".into(), loop_core::settings::Route {
+            provider: "fixture".into(), model: "loop-test".into(), protocol: "openai".into(), ..Default::default()
+        });
+        loop_core::settings::save(&state.engine.paths.settings, &config)?;
+        let tid = loop_core::chat::new_thread(&state.store, "追问", &[])?;
+        let mut events = state.engine.bus.subscribe();
+        let send = |key: &str| chat_impl(&state, tid.clone(), None, key.to_owned(), None, None, None, Some(key.to_owned()), None, None);
+        let controls = async {
+            let mut queued = Vec::new();
+            while queued.len() < 4 {
+                let event = events.recv().await?;
+                if event.name == "chat-queued" { queued.push(event.payload["key"].clone()); }
+            }
+            assert_eq!(queued, ["later", "remove", "insert", "last"]);
+            assert_eq!(loop_core::chat::desktop_messages(&state.store, &tid)?.len(), 1);
+            use crate::chat_queue::Action;
+            let queue = &state.engine.chats.queue;
+            queue.change(&tid, "remove", Action::Remove).map_err(anyhow::Error::msg)?;
+            queue.change(&tid, "insert", Action::Insert).map_err(anyhow::Error::msg)?;
+            Ok::<(), anyhow::Error>(())
+        };
+        let (first, later, removed, inserted, last, action) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::join!(biased; send("first"), send("later"), send("remove"), send("insert"), send("last"), controls)
+        }).await?;
+        action?;
+        assert_eq!(removed.unwrap()["replyStatus"], "removed");
+        assert_eq!(inserted.unwrap()["replyStatus"], "inserted");
+        for answer in [first, later, last] {
+            assert_eq!(answer.unwrap()["text"], "LOOP 已连接");
+        }
+        let messages = loop_core::chat::desktop_messages(&state.store, &tid)?;
+        assert_eq!(messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            ["first", "insert", "LOOP 已连接", "later", "LOOP 已连接", "last", "LOOP 已连接"]);
+        let alma_id: String = state.store.conn().query_row("SELECT alma_id FROM alma_thread WHERE thread_id=?", [&tid], |r| r.get(0))?;
+        let client = state.engine.agent.alma.client_for_health(&state.engine).await?;
+        let snapshot = client.thread(&alma_id).await?;
+        let steers: Vec<_> = snapshot["messages"].as_array().unwrap().iter().filter(|m| m["metadata"]["steering"] == true).collect();
+        assert_eq!(steers.len(), 1);
+        assert_eq!(steers[0]["metadata"]["steeringState"], "delivered");
+        assert!(!state.engine.chats.queue.contains(&tid));
+        Ok::<(), anyhow::Error>(())
     }.await;
     state.engine.agent.alma.shutdown().await;
     drop(state);
@@ -438,7 +626,8 @@ async fn alma_chat_acceptance() -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires a packaged Alma Server, loopback and fixture provider"]
-async fn alma_loop_host_history_batch_import_restart_and_recovery_acceptance() -> anyhow::Result<()> {
+async fn alma_loop_host_history_batch_import_restart_and_recovery_acceptance() -> anyhow::Result<()>
+{
     let (state, home, _) = isolated_workspace(false).await?;
     let result = async {
         let mut config = loop_core::settings::Settings::default();
@@ -537,7 +726,9 @@ async fn alma_question_loop_ui_handoff_acceptance() -> anyhow::Result<()> {
         });
         let mut question_id = None;
         for _ in 0..160 {
-            if let Ok(Ok(event)) = tokio::time::timeout(std::time::Duration::from_millis(500), events.recv()).await {
+            if let Ok(Ok(event)) =
+                tokio::time::timeout(std::time::Duration::from_millis(500), events.recv()).await
+            {
                 if event.name == "approval"
                     && event.payload["operation"] == "alma-question"
                     && event.payload["kind"] == "computer-question"
@@ -556,7 +747,8 @@ async fn alma_question_loop_ui_handoff_acceptance() -> anyhow::Result<()> {
         )
         .await
         .map_err(anyhow::Error::msg)?;
-        let answer = tokio::time::timeout(std::time::Duration::from_secs(90), task).await??
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(90), task)
+            .await??
             .map_err(anyhow::Error::msg)?;
         anyhow::ensure!(answer["text"].as_str().is_some_and(|text| !text.is_empty()));
         Ok::<(), anyhow::Error>(())
@@ -614,7 +806,9 @@ async fn alma_approval_loop_ui_handoff_acceptance() -> anyhow::Result<()> {
         });
         let mut approval_id = None;
         for _ in 0..160 {
-            if let Ok(Ok(event)) = tokio::time::timeout(std::time::Duration::from_millis(500), events.recv()).await {
+            if let Ok(Ok(event)) =
+                tokio::time::timeout(std::time::Duration::from_millis(500), events.recv()).await
+            {
                 if event.name == "approval"
                     && event.payload["operation"] == "alma"
                     && event.payload["kind"] == "tool"
@@ -625,10 +819,16 @@ async fn alma_approval_loop_ui_handoff_acceptance() -> anyhow::Result<()> {
             }
         }
         let approval_id = approval_id.context("LOOP 没有收到 Alma approval 事件")?;
-        crate::alma_approve_impl(&state, approval_id, "allow_once".into(), Some("LOOP UI E2E".into()))
-            .await
-            .map_err(anyhow::Error::msg)?;
-        let answer = tokio::time::timeout(std::time::Duration::from_secs(90), task).await??
+        crate::alma_approve_impl(
+            &state,
+            approval_id,
+            "allow_once".into(),
+            Some("LOOP UI E2E".into()),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(90), task)
+            .await??
             .map_err(anyhow::Error::msg)?;
         anyhow::ensure!(answer["text"].as_str().is_some_and(|text| !text.is_empty()));
         Ok::<(), anyhow::Error>(())
@@ -646,13 +846,51 @@ async fn alma_approval_loop_ui_handoff_acceptance() -> anyhow::Result<()> {
 async fn alma_loop_skill_tool_roundtrip_acceptance() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let mut config = loop_core::settings::Settings::default();
-    config.providers.insert("fixture".into(), loop_core::settings::Provider { name: "Fixture".into(), base_url: alma_client::fixture::fixture_skill_model().await?, api_key: "local-fixture-only".into(), ..Default::default() });
-    config.models.insert("chat".into(), loop_core::settings::Route { provider: "fixture".into(), model: "loop-test".into(), protocol: "openai".into(), ..Default::default() });
+    config.providers.insert(
+        "fixture".into(),
+        loop_core::settings::Provider {
+            name: "Fixture".into(),
+            base_url: alma_client::fixture::fixture_skill_model().await?,
+            api_key: "local-fixture-only".into(),
+            ..Default::default()
+        },
+    );
+    config.models.insert(
+        "chat".into(),
+        loop_core::settings::Route {
+            provider: "fixture".into(),
+            model: "loop-test".into(),
+            protocol: "openai".into(),
+            ..Default::default()
+        },
+    );
     loop_core::settings::save(&state.engine.paths.settings, &config)?;
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(90), chat_impl(&state, String::new(), None, "加载 phone-execution 手机执行技能并回答当前状态".into(), None, Some(vec!["conversation.execution.phone-execution".into()]), None, Some("skill-tool-roundtrip".into()), None, None)).await?.map_err(anyhow::Error::msg)?;
-    anyhow::ensure!(answer["text"] == "Skill tool 已加载 LOOP Android 内容", "Skill tool 回合回复错误 {}", answer["text"]);
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        chat_impl(
+            &state,
+            String::new(),
+            None,
+            "加载 phone-execution 手机执行技能并回答当前状态".into(),
+            None,
+            Some(vec!["conversation.execution.phone-execution".into()]),
+            None,
+            Some("skill-tool-roundtrip".into()),
+            None,
+            None,
+        ),
+    )
+    .await?
+    .map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        answer["text"] == "Skill tool 已加载 LOOP Android 内容",
+        "Skill tool 回合回复错误 {}",
+        answer["text"]
+    );
     state.engine.agent.alma.shutdown().await;
-    drop(state); std::fs::remove_dir_all(home)?; Ok(())
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -660,13 +898,51 @@ async fn alma_loop_skill_tool_roundtrip_acceptance() -> anyhow::Result<()> {
 async fn alma_task_tool_catalog_acceptance() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let mut config = loop_core::settings::Settings::default();
-    config.providers.insert("fixture".into(), loop_core::settings::Provider { name: "Fixture".into(), base_url: alma_client::fixture::fixture_task_model().await?, api_key: "local-fixture-only".into(), ..Default::default() });
-    config.models.insert("chat".into(), loop_core::settings::Route { provider: "fixture".into(), model: "loop-test".into(), protocol: "openai".into(), ..Default::default() });
+    config.providers.insert(
+        "fixture".into(),
+        loop_core::settings::Provider {
+            name: "Fixture".into(),
+            base_url: alma_client::fixture::fixture_task_model().await?,
+            api_key: "local-fixture-only".into(),
+            ..Default::default()
+        },
+    );
+    config.models.insert(
+        "chat".into(),
+        loop_core::settings::Route {
+            provider: "fixture".into(),
+            model: "loop-test".into(),
+            protocol: "openai".into(),
+            ..Default::default()
+        },
+    );
     loop_core::settings::save(&state.engine.paths.settings, &config)?;
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(90), chat_impl(&state, String::new(), None, "用子 Agent 检查当前 LOOP 状态".into(), None, None, None, Some("task-catalog".into()), None, None)).await?.map_err(anyhow::Error::msg)?;
-    anyhow::ensure!(answer["text"] == "LOOP 已连接", "Task catalog 回合回复错误 {}", answer["text"]);
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        chat_impl(
+            &state,
+            String::new(),
+            None,
+            "用子 Agent 检查当前 LOOP 状态".into(),
+            None,
+            None,
+            None,
+            Some("task-catalog".into()),
+            None,
+            None,
+        ),
+    )
+    .await?
+    .map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        answer["text"] == "LOOP 已连接",
+        "Task catalog 回合回复错误 {}",
+        answer["text"]
+    );
     state.engine.agent.alma.shutdown().await;
-    drop(state); std::fs::remove_dir_all(home)?; Ok(())
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -679,30 +955,79 @@ async fn alma_loop_android_tool_call_acceptance() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
     let (called, called_rx) = oneshot::channel();
-    unsafe { std::env::set_var("LOOP_ANDROID_TOKEN", &token); std::env::set_var("LOOP_ANDROID_PORT", port.to_string()); }
+    unsafe {
+        std::env::set_var("LOOP_ANDROID_TOKEN", &token);
+        std::env::set_var("LOOP_ANDROID_PORT", port.to_string());
+    }
     let gateway_state = state.clone();
     let gateway = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
         loop_core::android_bridge::serve_one(stream, &token, |args| {
             let gateway_state = gateway_state.clone();
-            async move { let _ = called.send(args.clone()); crate::android_bridge::call(&gateway_state, args).await }
-        }).await
+            async move {
+                let _ = called.send(args.clone());
+                crate::android_bridge::call(&gateway_state, args).await
+            }
+        })
+        .await
     });
     let result = async {
         let mut config = loop_core::settings::Settings::default();
-        config.providers.insert("fixture".into(), loop_core::settings::Provider { name: "Fixture".into(), base_url: alma_client::fixture::fixture_tool_model().await?, api_key: "local-fixture-only".into(), ..Default::default() });
-        config.models.insert("chat".into(), loop_core::settings::Route { provider: "fixture".into(), model: "loop-test".into(), protocol: "openai".into(), ..Default::default() });
+        config.providers.insert(
+            "fixture".into(),
+            loop_core::settings::Provider {
+                name: "Fixture".into(),
+                base_url: alma_client::fixture::fixture_tool_model().await?,
+                api_key: "local-fixture-only".into(),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "chat".into(),
+            loop_core::settings::Route {
+                provider: "fixture".into(),
+                model: "loop-test".into(),
+                protocol: "openai".into(),
+                ..Default::default()
+            },
+        );
         loop_core::settings::save(&state.engine.paths.settings, &config)?;
-        let answer = tokio::time::timeout(std::time::Duration::from_secs(90), chat_impl(&state, String::new(), None, "列出当前 LOOP 手机".into(), None, None, None, Some("android-tool-call".into()), None, None)).await?.map_err(anyhow::Error::msg)?;
-        anyhow::ensure!(answer["text"] == "LOOP Android 工具已执行", "工具回合回复错误 {}", answer["text"]);
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            chat_impl(
+                &state,
+                String::new(),
+                None,
+                "列出当前 LOOP 手机".into(),
+                None,
+                None,
+                None,
+                Some("android-tool-call".into()),
+                None,
+                None,
+            ),
+        )
+        .await?
+        .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            answer["text"] == "LOOP Android 工具已执行",
+            "工具回合回复错误 {}",
+            answer["text"]
+        );
         let args = tokio::time::timeout(std::time::Duration::from_secs(5), called_rx).await??;
         anyhow::ensure!(args["tool"] == "devices", "gateway 收到的工具错误 {args}");
         Ok::<(), anyhow::Error>(())
-    }.await;
+    }
+    .await;
     state.engine.agent.alma.shutdown().await;
     gateway.abort();
-    unsafe { std::env::remove_var("LOOP_ANDROID_TOKEN"); std::env::remove_var("LOOP_ANDROID_PORT"); }
-    drop(state); std::fs::remove_dir_all(home)?; result
+    unsafe {
+        std::env::remove_var("LOOP_ANDROID_TOKEN");
+        std::env::remove_var("LOOP_ANDROID_PORT");
+    }
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
 }
 
 #[tokio::test]
@@ -710,15 +1035,57 @@ async fn alma_loop_android_tool_call_acceptance() -> anyhow::Result<()> {
 async fn alma_loop_domain_tool_call_acceptance() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let mut config = loop_core::settings::Settings::default();
-    config.providers.insert("fixture".into(), loop_core::settings::Provider { name: "Fixture".into(), base_url: alma_client::fixture::fixture_domain_tool_model().await?, api_key: "local-fixture-only".into(), ..Default::default() });
-    config.models.insert("chat".into(), loop_core::settings::Route { provider: "fixture".into(), model: "loop-test".into(), protocol: "openai".into(), ..Default::default() });
+    config.providers.insert(
+        "fixture".into(),
+        loop_core::settings::Provider {
+            name: "Fixture".into(),
+            base_url: alma_client::fixture::fixture_domain_tool_model().await?,
+            api_key: "local-fixture-only".into(),
+            ..Default::default()
+        },
+    );
+    config.models.insert(
+        "chat".into(),
+        loop_core::settings::Route {
+            provider: "fixture".into(),
+            model: "loop-test".into(),
+            protocol: "openai".into(),
+            ..Default::default()
+        },
+    );
     loop_core::settings::save(&state.engine.paths.settings, &config)?;
-    unsafe { std::env::set_var("LOOP_SETTINGS", &state.engine.paths.settings); }
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(90), chat_impl(&state, String::new(), None, "列出当前 LOOP 设备".into(), None, None, None, Some("domain-tool-call".into()), None, None)).await?.map_err(anyhow::Error::msg)?;
-    anyhow::ensure!(answer["text"] == "LOOP domain 执行器已执行", "domain 工具回合回复错误 {}", answer["text"]);
+    unsafe {
+        std::env::set_var("LOOP_SETTINGS", &state.engine.paths.settings);
+    }
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        chat_impl(
+            &state,
+            String::new(),
+            None,
+            "列出当前 LOOP 设备".into(),
+            None,
+            None,
+            None,
+            Some("domain-tool-call".into()),
+            None,
+            None,
+        ),
+    )
+    .await?
+    .map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        answer["text"] == "LOOP domain 执行器已执行",
+        "domain 工具回合回复错误 {}",
+        answer["text"]
+    );
     state.engine.agent.alma.shutdown().await;
-    unsafe { std::env::remove_var("LOOP_SETTINGS"); }
-    drop(state); std::fs::remove_dir_all(home)?; Ok(())
+    unsafe {
+        std::env::remove_var("LOOP_SETTINGS");
+    }
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -726,15 +1093,57 @@ async fn alma_loop_domain_tool_call_acceptance() -> anyhow::Result<()> {
 async fn alma_loop_browser_state_tool_call_acceptance() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let mut config = loop_core::settings::Settings::default();
-    config.providers.insert("fixture".into(), loop_core::settings::Provider { name: "Fixture".into(), base_url: alma_client::fixture::fixture_browser_tool_model().await?, api_key: "local-fixture-only".into(), ..Default::default() });
-    config.models.insert("chat".into(), loop_core::settings::Route { provider: "fixture".into(), model: "loop-test".into(), protocol: "openai".into(), ..Default::default() });
+    config.providers.insert(
+        "fixture".into(),
+        loop_core::settings::Provider {
+            name: "Fixture".into(),
+            base_url: alma_client::fixture::fixture_browser_tool_model().await?,
+            api_key: "local-fixture-only".into(),
+            ..Default::default()
+        },
+    );
+    config.models.insert(
+        "chat".into(),
+        loop_core::settings::Route {
+            provider: "fixture".into(),
+            model: "loop-test".into(),
+            protocol: "openai".into(),
+            ..Default::default()
+        },
+    );
     loop_core::settings::save(&state.engine.paths.settings, &config)?;
-    unsafe { std::env::set_var("LOOP_SETTINGS", &state.engine.paths.settings); }
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(90), chat_impl(&state, String::new(), None, "读取浏览器账号状态".into(), None, None, None, Some("browser-tool-call".into()), None, None)).await?.map_err(anyhow::Error::msg)?;
-    anyhow::ensure!(answer["text"] == "LOOP 浏览器状态已读取", "browser 工具回合回复错误 {}", answer["text"]);
+    unsafe {
+        std::env::set_var("LOOP_SETTINGS", &state.engine.paths.settings);
+    }
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        chat_impl(
+            &state,
+            String::new(),
+            None,
+            "读取浏览器账号状态".into(),
+            None,
+            None,
+            None,
+            Some("browser-tool-call".into()),
+            None,
+            None,
+        ),
+    )
+    .await?
+    .map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        answer["text"] == "LOOP 浏览器状态已读取",
+        "browser 工具回合回复错误 {}",
+        answer["text"]
+    );
     state.engine.agent.alma.shutdown().await;
-    unsafe { std::env::remove_var("LOOP_SETTINGS"); }
-    drop(state); std::fs::remove_dir_all(home)?; Ok(())
+    unsafe {
+        std::env::remove_var("LOOP_SETTINGS");
+    }
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -742,15 +1151,57 @@ async fn alma_loop_browser_state_tool_call_acceptance() -> anyhow::Result<()> {
 async fn alma_loop_computer_state_tool_call_acceptance() -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
     let mut config = loop_core::settings::Settings::default();
-    config.providers.insert("fixture".into(), loop_core::settings::Provider { name: "Fixture".into(), base_url: alma_client::fixture::fixture_computer_tool_model().await?, api_key: "local-fixture-only".into(), ..Default::default() });
-    config.models.insert("chat".into(), loop_core::settings::Route { provider: "fixture".into(), model: "loop-test".into(), protocol: "openai".into(), ..Default::default() });
+    config.providers.insert(
+        "fixture".into(),
+        loop_core::settings::Provider {
+            name: "Fixture".into(),
+            base_url: alma_client::fixture::fixture_computer_tool_model().await?,
+            api_key: "local-fixture-only".into(),
+            ..Default::default()
+        },
+    );
+    config.models.insert(
+        "chat".into(),
+        loop_core::settings::Route {
+            provider: "fixture".into(),
+            model: "loop-test".into(),
+            protocol: "openai".into(),
+            ..Default::default()
+        },
+    );
     loop_core::settings::save(&state.engine.paths.settings, &config)?;
-    unsafe { std::env::set_var("LOOP_SETTINGS", &state.engine.paths.settings); }
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(90), chat_impl(&state, String::new(), None, "读取当前电脑任务状态".into(), None, None, None, Some("computer-tool-call".into()), None, None)).await?.map_err(anyhow::Error::msg)?;
-    anyhow::ensure!(answer["text"] == "LOOP 电脑任务状态已读取", "computer 工具回合回复错误 {}", answer["text"]);
+    unsafe {
+        std::env::set_var("LOOP_SETTINGS", &state.engine.paths.settings);
+    }
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        chat_impl(
+            &state,
+            String::new(),
+            None,
+            "读取当前电脑任务状态".into(),
+            None,
+            None,
+            None,
+            Some("computer-tool-call".into()),
+            None,
+            None,
+        ),
+    )
+    .await?
+    .map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        answer["text"] == "LOOP 电脑任务状态已读取",
+        "computer 工具回合回复错误 {}",
+        answer["text"]
+    );
     state.engine.agent.alma.shutdown().await;
-    unsafe { std::env::remove_var("LOOP_SETTINGS"); }
-    drop(state); std::fs::remove_dir_all(home)?; Ok(())
+    unsafe {
+        std::env::remove_var("LOOP_SETTINGS");
+    }
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -897,7 +1348,11 @@ async fn idle_search_exploration() -> anyhow::Result<()> {
     let app = "com.xingin.xhs";
     let result = async {
         loop_core::settings::save(&state.engine.paths.settings, &Default::default())?;
-        let phone = loop_core::view::phones(&state.store)?.into_iter().find(|p| p.serial == serial).context("测试手机未连接")?.id;
+        let phone = loop_core::view::phones(&state.store)?
+            .into_iter()
+            .find(|p| p.serial == serial)
+            .context("测试手机未连接")?
+            .id;
         let (part, _) = crate::app_knowledge::partition(&state, &phone, app, None)?;
         std::fs::create_dir_all(&part.dir)?;
         idle::write_scope_manifest(&part.dir, &phone, app, &[])?;
@@ -908,30 +1363,56 @@ async fn idle_search_exploration() -> anyhow::Result<()> {
             let frame = gateway.observe(ObserveMode::Tree).await?;
             ensure!(frame.is_in_foreground(app), "需要小红书前台");
             let activity = frame.foreground.as_deref().unwrap_or_default();
-            if activity.ends_with(".IndexActivityV2") { break; }
-            ensure!(activity.ends_with(".GlobalSearchActivity"), "需要小红书首页或搜索页");
+            if activity.ends_with(".IndexActivityV2") {
+                break;
+            }
+            ensure!(
+                activity.ends_with(".GlobalSearchActivity"),
+                "需要小红书首页或搜索页"
+            );
             gateway.act(&Action::Back).await?;
             tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         }
         let takeover = state.engine.orch.takeover(&phone);
         takeover.take();
-        let request = crate::idle::exploration::Request::Queue { scope: part.scope.clone(), request: "0".repeat(36) };
+        let request = crate::idle::exploration::Request::Queue {
+            scope: part.scope.clone(),
+            request: "0".repeat(36),
+        };
         crate::idle::exploration::change(&state, request).map_err(anyhow::Error::msg)?;
         crate::idle::tick(&state.engine).await?;
         ensure!(idle::pending_exploration(&state.store, loop_core::runlog::now_ms())?.is_some());
         takeover.release();
         crate::idle::tick(&state.engine).await?;
         let rows = idle::learned_since(&state.store, 0)?;
-        ensure!(rows.len()==1 && rows[0].outcome=="success", "探索未完成 {:?}", rows.first().map(|r|&r.change));
+        ensure!(
+            rows.len() == 1 && rows[0].outcome == "success",
+            "探索未完成 {:?}",
+            rows.first().map(|r| &r.change)
+        );
         ensure!(!state.engine.orch.is_reserved(&phone));
         let root = crate::phone_engine_settings::default_root();
-        let inventory = engine_host::knowledge_inventory(&root, &part.dir, &serial, app, &env.version, &env.locale).await?;
+        let inventory = engine_host::knowledge_inventory(
+            &root,
+            &part.dir,
+            &serial,
+            app,
+            &env.version,
+            &env.locale,
+        )
+        .await?;
         let skill = &inventory["skills"][0];
-        ensure!(skill["source"] == "exploration" && skill["verified"] == false && skill["steps"] == 1);
+        ensure!(
+            skill["source"] == "exploration" && skill["verified"] == false && skill["steps"] == 1
+        );
         ensure!(!part.dir.join("trajectory").exists() && !part.dir.join("outbox").exists());
-        eprintln!("idle exploration {} duration={}ms cost={} candidate=1 verified=0", env.version, rows[0].duration_ms, rows[0].cost_cny);
+        eprintln!(
+            "idle exploration {} duration={}ms cost={} candidate=1 verified=0",
+            env.version, rows[0].duration_ms, rows[0].cost_cny
+        );
         Ok(())
-    }.await;
+    }
+    .await;
     drop(state);
     std::fs::remove_dir_all(home)?;
     result
@@ -958,8 +1439,13 @@ async fn demonstrated_search_trial() -> anyhow::Result<()> {
                 let screen = gw.observe(ObserveMode::Tree).await?;
                 ensure!(screen.is_in_foreground(app), "请先打开小红书");
                 let activity = screen.foreground.as_deref().unwrap_or_default();
-                if activity.ends_with(".IndexActivityV2") { return Ok(()); }
-                ensure!(activity.ends_with(".GlobalSearchActivity"), "请先回到小红书首页");
+                if activity.ends_with(".IndexActivityV2") {
+                    return Ok(());
+                }
+                ensure!(
+                    activity.ends_with(".GlobalSearchActivity"),
+                    "请先回到小红书首页"
+                );
                 gw.act(&Action::Back).await?;
                 tokio::time::sleep(Duration::from_millis(1200)).await;
             }
@@ -967,13 +1453,27 @@ async fn demonstrated_search_trial() -> anyhow::Result<()> {
         };
         restore().await?;
         crate::teach_cmds::start_recording(&state, phone.clone(), Some(app), None)
-            .await.map_err(anyhow::Error::msg)?;
+            .await
+            .map_err(anyhow::Error::msg)?;
         let frame = gw.observe(ObserveMode::Tree).await?;
-        ensure!(frame.is_in_foreground(app) && frame.foreground.as_deref()
-            .is_some_and(|s| s.ends_with(".IndexActivityV2")), "请先回到小红书首页");
+        ensure!(
+            frame.is_in_foreground(app)
+                && frame
+                    .foreground
+                    .as_deref()
+                    .is_some_and(|s| s.ends_with(".IndexActivityV2")),
+            "请先回到小红书首页"
+        );
         let tree = frame.tree.context("读屏失败")?;
-        let targets: Vec<_> = tree.interesting().filter(|n| n.package == app && n.enabled &&
-            n.clickable && (n.text == "搜索" || n.desc == "搜索")).collect();
+        let targets: Vec<_> = tree
+            .interesting()
+            .filter(|n| {
+                n.package == app
+                    && n.enabled
+                    && n.clickable
+                    && (n.text == "搜索" || n.desc == "搜索")
+            })
+            .collect();
         ensure!(targets.len() == 1, "搜索入口不唯一");
         let (x, y) = targets[0].bounds.center();
         let bounds = tree.root_bounds();
@@ -987,11 +1487,22 @@ async fn demonstrated_search_trial() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_secs(2)).await;
         crate::teach_cmds::save_search(&state).await?;
         let root = crate::phone_engine_settings::default_root();
-        let inventory = || engine_host::knowledge_inventory(
-            &root, &part.dir, &serial, app, &env.version, &env.locale);
+        let inventory = || {
+            engine_host::knowledge_inventory(
+                &root,
+                &part.dir,
+                &serial,
+                app,
+                &env.version,
+                &env.locale,
+            )
+        };
         let pending = inventory().await?;
         let skill = &pending["skills"][0];
-        ensure!(skill["source"] == "demonstration" && skill["verified"] == false, "没有待复验的示范");
+        ensure!(
+            skill["source"] == "demonstration" && skill["verified"] == false,
+            "没有待复验的示范"
+        );
         let request = serde_json::from_value(json!({
             "phoneId": phone, "package": app, "scope": part.scope, "version": env.version,
             "requestId": loop_core::runlog::new_id("demo"),
@@ -1000,11 +1511,15 @@ async fn demonstrated_search_trial() -> anyhow::Result<()> {
         restore().await?;
         crate::takeover::end_setup(&state.engine, &phone).map_err(anyhow::Error::msg)?;
         let reply = crate::app_knowledge::verify(&state, request).await?;
-        ensure!(inventory().await?["skills"][0]["verified"] == true, "{reply}");
+        ensure!(
+            inventory().await?["skills"][0]["verified"] == true,
+            "{reply}"
+        );
         ensure!(!state.engine.orch.is_reserved(&phone), "复验未释放设备");
         eprintln!("{} {reply}", env.version);
         Ok(())
-    }.await;
+    }
+    .await;
     let _ = crate::teach_cmds::teach_cancel_impl();
     drop(state);
     std::fs::remove_dir_all(home)?;
@@ -1211,8 +1726,10 @@ async fn android_app_page_acceptance() -> anyhow::Result<()> {
             let input = json!({"scene": scene, "frame": {"pkg": app, "activity": activity,
                 "treeXml": tree.raw_xml().context("缺少控件树")?, "png": null, "screen": null }});
             let mut child = tokio::process::Command::new("node")
-                .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../engine/scripts/eval/app-page.ts"))
+                .arg(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../engine/scripts/eval/app-page.ts"),
+                )
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .kill_on_drop(true)
@@ -1299,15 +1816,35 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
     let serial = std::env::var("LOOP_LATENCY_PHONE")?;
     let (state, home, _) = isolated_phones().await?;
     let engine_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine");
-    std::fs::write(&state.engine.paths.settings, json!({"engine":engine_root}).to_string())?;
+    std::fs::write(
+        &state.engine.paths.settings,
+        json!({"engine":engine_root}).to_string(),
+    )?;
     let mirrored = std::env::var_os("LOOP_TEST_MIRROR").is_some();
-    if mirrored { state.mgr.ensure(&serial).await?; }
-    let phone = loop_core::view::phones(&state.store)?.into_iter()
-        .find(|p| p.serial == serial).context("测试手机未连接")?;
+    if mirrored {
+        state.mgr.ensure(&serial).await?;
+    }
+    let phone = loop_core::view::phones(&state.store)?
+        .into_iter()
+        .find(|p| p.serial == serial)
+        .context("测试手机未连接")?;
     let result = async {
-        let stale = chat_impl(&state, String::new(), None, "向上滑一次".into(),
-            Some(vec![Mention { kind: "phone".into(), id: "removed-phone".into() }]),
-            None, None, None, None, None).await;
+        let stale = chat_impl(
+            &state,
+            String::new(),
+            None,
+            "向上滑一次".into(),
+            Some(vec![Mention {
+                kind: "phone".into(),
+                id: "removed-phone".into(),
+            }]),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
         ensure!(stale.is_err_and(|s| s.contains("重新选择")));
         let send = async |text: &str| -> anyhow::Result<_> {
             if mirrored {
@@ -1323,13 +1860,31 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
                 "threadId":"", "text":text, "mentions":[{"kind":"phone", "id":phone.id}],
                 "speech":speech,
             }))?;
-            let response = timed_chat(&state, request.thread_id, request.project_id, request.text,
-                request.mentions, request.skills, request.files, request.stream_key,
-                request.thinking, request.modes, request.speech).await.map_err(anyhow::Error::msg)?;
+            let response = timed_chat(
+                &state,
+                request.thread_id,
+                request.project_id,
+                request.text,
+                request.mentions,
+                request.skills,
+                request.files,
+                request.stream_key,
+                request.thinking,
+                request.modes,
+                request.speech,
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
             let registered = started.elapsed();
             let action = &response["action"];
-            ensure!(action["instant"] == true && action["phoneId"] == phone.id, "没有命中选中的手机");
-            ensure!(action["timing"]["submittedMs"].as_i64() <= action["timing"]["registeredMs"].as_i64());
+            ensure!(
+                action["instant"] == true && action["phoneId"] == phone.id,
+                "没有命中选中的手机"
+            );
+            ensure!(
+                action["timing"]["submittedMs"].as_i64()
+                    <= action["timing"]["registeredMs"].as_i64()
+            );
             let id = action["errandId"].as_str().context("没有登记任务")?;
             let task = tokio::time::timeout(Duration::from_secs(45), async {
                 loop {
@@ -1339,34 +1894,61 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
                     }
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
-            }).await??;
+            })
+            .await??;
             ensure!(crate::phone_tools::instant::registered(&state.store, &task));
             let (_, card) = loop_core::chat::message_action(&state.store, &task.message_id)?;
             let timing = &card["timing"];
             ensure!(timing["speech"] == speech, "语音计时未随任务卡保存");
             ensure!(timing["submittedMs"].as_i64().is_some_and(|at| at >= mark));
-            ensure!(timing["finishedMs"].is_i64() && timing["verifiedMs"].is_i64(), "缺少结束计时");
+            ensure!(
+                timing["finishedMs"].is_i64() && timing["verifiedMs"].is_i64(),
+                "缺少结束计时"
+            );
             eprintln!("timing={timing}");
             for entry in &task.history {
                 let op = &entry["action"];
-                eprintln!("{} via={} device_ms={} preflight_ms={} dispatched_ms={:?}",
-                    op["kind"], op["via"], op["device_ms"], op["preflight_ms"],
-                    op["dispatch_at_ms"].as_i64().map(|ms| ms-task.created_at));
-                if mirrored && matches!(op["kind"].as_str(),Some("swipe" | "home" | "back" | "tap")) {
+                eprintln!(
+                    "{} via={} device_ms={} preflight_ms={} dispatched_ms={:?}",
+                    op["kind"],
+                    op["via"],
+                    op["device_ms"],
+                    op["preflight_ms"],
+                    op["dispatch_at_ms"].as_i64().map(|ms| ms - task.created_at)
+                );
+                if mirrored
+                    && matches!(op["kind"].as_str(), Some("swipe" | "home" | "back" | "tap"))
+                {
                     ensure!(op["via"] == "scrcpy", "没有走投屏控制");
-                    ensure!(op["queue_ms"].is_u64() && op["write_ms"].is_u64(), "缺少投屏写入计时");
+                    ensure!(
+                        op["queue_ms"].is_u64() && op["write_ms"].is_u64(),
+                        "缺少投屏写入计时"
+                    );
                     eprintln!("queue_ms={} write_ms={}", op["queue_ms"], op["write_ms"]);
                 }
             }
-            eprintln!("{text} registered_ms={} finished_ms={} status={} steps={} cost={}",
-                registered.as_millis(), started.elapsed().as_millis(), task.status, task.steps.len(), task.cost_cny);
-            ensure!(task.status == "done" && task.cost_cny == 0. && task.result.is_some(),
-                "任务未通过核验 {:?}", task.error);
+            eprintln!(
+                "{text} registered_ms={} finished_ms={} status={} steps={} cost={}",
+                registered.as_millis(),
+                started.elapsed().as_millis(),
+                task.status,
+                task.steps.len(),
+                task.cost_cny
+            );
+            ensure!(
+                task.status == "done" && task.cost_cny == 0. && task.result.is_some(),
+                "任务未通过核验 {:?}",
+                task.error
+            );
             Ok(task)
         };
         if std::env::var_os("LOOP_SEARCH_LATENCY").is_some() {
-            for (goal, term) in [("在小红书搜咖啡", "咖啡"), ("在抖音搜猫咪", "猫咪"),
-                ("在小红书搜露营", "露营"), ("在抖音搜狗狗", "狗狗")] {
+            for (goal, term) in [
+                ("在小红书搜咖啡", "咖啡"),
+                ("在抖音搜猫咪", "猫咪"),
+                ("在小红书搜露营", "露营"),
+                ("在抖音搜狗狗", "狗狗"),
+            ] {
                 let task = send(goal).await?;
                 ensure!(task.result.as_deref().is_some_and(|s| s.contains(term)));
                 let device = loop_device::device::Device::new(&serial, state.mgr.clone());
@@ -1377,7 +1959,10 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
                 ensure!(nodes.iter().any(|n| n.text == "综合" && n.selected));
                 if term == "咖啡" {
                     let same = send(goal).await?;
-                    ensure!(same.steps.is_empty(), "同词已在综合结果页，不能重复输入或搜索");
+                    ensure!(
+                        same.steps.is_empty(),
+                        "同词已在综合结果页，不能重复输入或搜索"
+                    );
                 }
                 if matches!(term, "露营" | "狗狗") {
                     ensure!(!task.steps.is_empty(), "不同关键词必须有新动作");
@@ -1391,13 +1976,27 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
         let device = loop_device::device::Device::new(&serial, state.mgr.clone());
         for _ in 0..3 {
             let activity = device.foreground().await?.unwrap_or_default();
-            if !activity.starts_with("com.xingin.xhs/") || !(activity.ends_with(".MsgCenterActivity") || activity.ends_with(".GlobalSearchActivity")) { break; }
+            if !activity.starts_with("com.xingin.xhs/")
+                || !(activity.ends_with(".MsgCenterActivity")
+                    || activity.ends_with(".GlobalSearchActivity"))
+            {
+                break;
+            }
             let back = send("返回上一页").await?;
             ensure!(back.steps.len() == 1);
         }
         let before = device.observe(loop_device::device::ObserveMode::Tree).await;
-        ensure!(before.is_in_foreground("com.xingin.xhs") && before.foreground.as_deref().is_some_and(|s| s.ends_with(".IndexActivityV2")), "请使用小红书首页测试手势");
-        let samples = std::env::var("LOOP_SWIPE_SAMPLES").unwrap_or_else(|_| "1".into()).parse::<usize>()?;
+        ensure!(
+            before.is_in_foreground("com.xingin.xhs")
+                && before
+                    .foreground
+                    .as_deref()
+                    .is_some_and(|s| s.ends_with(".IndexActivityV2")),
+            "请使用小红书首页测试手势"
+        );
+        let samples = std::env::var("LOOP_SWIPE_SAMPLES")
+            .unwrap_or_else(|_| "1".into())
+            .parse::<usize>()?;
         ensure!((1..=30).contains(&samples));
         for _ in 0..samples {
             let swiped = send("向上滑一次").await?;
@@ -1406,7 +2005,8 @@ async fn instant_phone_chat_acceptance() -> anyhow::Result<()> {
         let home = send("回到手机桌面").await?;
         ensure!(home.steps.len() == 1);
         Ok(())
-    }.await;
+    }
+    .await;
     loop_device::reader::stop(&serial).await;
     state.mgr.stop_all();
     drop(state);

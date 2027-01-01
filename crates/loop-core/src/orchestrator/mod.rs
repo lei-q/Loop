@@ -15,7 +15,7 @@
 
 pub mod context;
 mod mcp;
-pub use mcp::{McpCall,McpRun,McpExecutor,ResolveCall};
+pub use mcp::{McpCall, McpExecutor, McpRun, ResolveCall};
 
 use crate::Store;
 use crate::agent::Agent;
@@ -67,20 +67,44 @@ pub fn is_comment_notice(title: &str, text: &str) -> bool {
 pub fn is_inbound_notice(title: &str, text: &str) -> bool {
     let t = format!("{title} {text}").to_lowercase();
     is_comment_notice(title, text)
-        || ["私信", "新消息", "发来消息", "message", "direct message", "dm"]
-            .iter()
-            .any(|w| t.contains(w))
+        || [
+            "私信",
+            "新消息",
+            "发来消息",
+            "message",
+            "direct message",
+            "dm",
+        ]
+        .iter()
+        .any(|w| t.contains(w))
 }
 pub const FAILS_TO_PAUSE: i64 = 3;
 
 /// A failed automation is not evidence against the account. Only explicit
 /// account-state diagnostics count, including when reading pre-upgrade history.
 fn account_failure(reason: &str) -> bool {
-    let detail = reason.rsplit_once([':', '：']).map_or(reason, |(_, s)| s).trim();
-    ["账号异常", "账号已被封禁", "账号被封禁", "账号已封禁", "账号已冻结",
-     "登录状态失效", "登录已失效", "账号需要验证", "账号已被限制", "账号受限"]
-        .iter().any(|state| detail.strip_prefix(state)
-            .is_some_and(|tail| tail.is_empty() || tail.starts_with(['。','，',',','！',' ', '（'])))
+    let detail = reason
+        .rsplit_once([':', '：'])
+        .map_or(reason, |(_, s)| s)
+        .trim();
+    [
+        "账号异常",
+        "账号已被封禁",
+        "账号被封禁",
+        "账号已封禁",
+        "账号已冻结",
+        "登录状态失效",
+        "登录已失效",
+        "账号需要验证",
+        "账号已被限制",
+        "账号受限",
+    ]
+    .iter()
+    .any(|state| {
+        detail.strip_prefix(state).is_some_and(|tail| {
+            tail.is_empty() || tail.starts_with(['。', '，', ',', '！', ' ', '（'])
+        })
+    })
 }
 
 const RETRY_DELAYS_MS: [i64; 2] = [60_000, 300_000];
@@ -151,7 +175,7 @@ pub struct Orchestrator<A: Agent + 'static> {
     cfg: Config,
     wake_executor: tokio::sync::Notify,
     busy: Mutex<HashMap<String, Busy>>,
-    providers: Mutex<std::collections::BTreeMap<String,mcp::Provider>>,
+    providers: Mutex<std::collections::BTreeMap<String, mcp::Provider>>,
     takeovers: Mutex<HashMap<String, Takeover>>,
     /// Phones something else is using (交代的一件事): no runs start on them.
     // None is an exclusive foreground reservation. Idle work can be asked to yield.
@@ -222,7 +246,8 @@ impl<A: Agent + 'static> Orchestrator<A> {
 
     /// Reserve without preempting a queued or active task. The owner releases only after stopping.
     pub fn reserve_idle(&self, phone_id: &str) -> Option<Takeover> {
-        if self.takeover(phone_id).is_held() || self.next_queued(phone_id, now_ms()).ok()?.is_some() {
+        if self.takeover(phone_id).is_held() || self.next_queued(phone_id, now_ms()).ok()?.is_some()
+        {
             return None;
         }
         let busy = self.busy.lock().unwrap();
@@ -276,12 +301,15 @@ impl<A: Agent + 'static> Orchestrator<A> {
             .into_iter()
             .find(|p| p.id == phone_id)
             .with_context(|| format!("没有这部手机（{phone_id}）"))?;
-        Ok(self.bound_phone(&p.id,&p.endpoint))
+        Ok(self.bound_phone(&p.id, &p.endpoint))
     }
 
-    fn bound_phone(&self,id:&str,endpoint:&str)->Box<dyn Phone> {
-        Box::new(crate::phone::BoundPhone{
-            store:self.store.clone(), id:id.into(),endpoint:endpoint.into(),inner:(self.phones)(endpoint),
+    fn bound_phone(&self, id: &str, endpoint: &str) -> Box<dyn Phone> {
+        Box::new(crate::phone::BoundPhone {
+            store: self.store.clone(),
+            id: id.into(),
+            endpoint: endpoint.into(),
+            inner: (self.phones)(endpoint),
         })
     }
 
@@ -531,7 +559,20 @@ impl<A: Agent + 'static> Orchestrator<A> {
             )
             .optional()?;
         Ok(row.map(
-            |(id, account_id, skill_id, priority, cp, trust, params, manual, own, thread_id, mcp_call, chat_task)| {
+            |(
+                id,
+                account_id,
+                skill_id,
+                priority,
+                cp,
+                trust,
+                params,
+                manual,
+                own,
+                thread_id,
+                mcp_call,
+                chat_task,
+            )| {
                 QueuedRun {
                     chat_task,
                     mcp_call,
@@ -605,7 +646,9 @@ impl<A: Agent + 'static> Orchestrator<A> {
                     "UPDATE run SET status='cancelled',ended_at=?2,error='技能已停用' WHERE id=?1 AND status IN ('queued','yielded')",
                     params![next.id,now],
                 )?;
-                if next.skill_id.ends_with(".profile_sync") && let Some(account) = &next.account_id {
+                if next.skill_id.ends_with(".profile_sync")
+                    && let Some(account) = &next.account_id
+                {
                     crate::profile::mark_failed(&self.store, account, "资料同步技能已停用")?;
                 }
                 continue;
@@ -733,7 +776,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
         yield_flag: Arc<AtomicBool>,
     ) -> Result<()> {
         let skill = self.skill(&run.skill_id)?;
-        let device = self.bound_phone(&phone.id,&phone.endpoint);
+        let device = self.bound_phone(&phone.id, &phone.endpoint);
         let gw = Gateway::new(
             device,
             self.takeover(&phone.id),
@@ -925,13 +968,24 @@ impl<A: Agent + 'static> Orchestrator<A> {
                     }
                     // read_stats style results become a snapshot.
                     let followers = result.get("followers").and_then(|f| f.as_i64());
-                    if result["posts"].is_array() || (run.skill_id.ends_with(".read_stats") && followers.is_some()) {
-                        let posts = result["posts"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    if result["posts"].is_array()
+                        || (run.skill_id.ends_with(".read_stats") && followers.is_some())
+                    {
+                        let posts = result["posts"]
+                            .as_array()
+                            .map(Vec::as_slice)
+                            .unwrap_or_default();
                         let posts: Vec<crate::stats::PostStat> = posts
                             .iter()
                             .filter_map(|p| serde_json::from_value(p.clone()).ok())
                             .collect();
-                        match crate::stats::save_observation(&self.store, acc, followers, &posts, Some(&run.id)) {
+                        match crate::stats::save_observation(
+                            &self.store,
+                            acc,
+                            followers,
+                            &posts,
+                            Some(&run.id),
+                        ) {
                             Ok(_) => match crate::publish::check_hot(&self.store, acc) {
                                 Ok(Some(r)) => self.emit(
                                     "pace",
@@ -1019,16 +1073,26 @@ impl<A: Agent + 'static> Orchestrator<A> {
         }
         let streak = if account_failure(reason) {
             let c = self.store.conn();
-            let mut stmt = c.prepare("SELECT status,coalesce(error,'') FROM run
+            let mut stmt = c.prepare(
+                "SELECT status,coalesce(error,'') FROM run
                 WHERE account_id=?1 AND status IN ('done','failed')
                 AND coalesce(ended_at,0) > coalesce((SELECT max(resolved_at) FROM ask
                   WHERE account_id=?1 AND title=?3 AND status='done'),0)
-                ORDER BY ended_at DESC,rowid DESC LIMIT ?2")?;
-            let recent = stmt.query_map(params![acc, FAILS_TO_PAUSE, crate::tasks::FAILURE_PAUSE], |r|
-                Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?
+                ORDER BY ended_at DESC,rowid DESC LIMIT ?2",
+            )?;
+            let recent = stmt
+                .query_map(
+                    params![acc, FAILS_TO_PAUSE, crate::tasks::FAILURE_PAUSE],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            recent.iter().take_while(|(s,e)| s == "failed" && account_failure(e)).count() as i64
-        } else { 0 };
+            recent
+                .iter()
+                .take_while(|(s, e)| s == "failed" && account_failure(e))
+                .count() as i64
+        } else {
+            0
+        };
         if streak >= FAILS_TO_PAUSE {
             let mut conn = self.store.conn();
             let tx = conn.transaction()?;
@@ -1057,9 +1121,23 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 .checkpoint
                 .as_ref()
                 .is_some_and(|c| c.get("send").is_some());
-        let unsafe_retry = ["输入结果未确认", "结果未知", "结果未确认", "未提供 topics", "缺少话题", "SMA 会话"]
-            .iter().any(|s| reason.contains(s));
-        if retry && !unsafe_retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() && !single_reply && run.skill_id != "xhs.publish" {
+        let unsafe_retry = [
+            "输入结果未确认",
+            "结果未知",
+            "结果未确认",
+            "未提供 topics",
+            "缺少话题",
+            "SMA 会话",
+        ]
+        .iter()
+        .any(|s| reason.contains(s));
+        if retry
+            && !unsafe_retry
+            && attempt < MAX_ATTEMPTS
+            && run.thread_id.is_none()
+            && !single_reply
+            && run.skill_id != "xhs.publish"
+        {
             let delay = RETRY_DELAYS_MS[(attempt - 1).clamp(0, 1) as usize];
             let id = new_id("run");
             self.store.conn().execute(
@@ -1081,16 +1159,27 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// transport must never block the scheduler or postpone other phone actions.
     pub async fn poll_notifications(&self) -> Result<()> {
         for source in crate::device_events::sources(&self.store)? {
-            let id=&source.phone;
-            if self.busy.lock().unwrap().contains_key(id) || self.takeover(id).is_held() || self.is_reserved(id) {
+            let id = &source.phone;
+            if self.busy.lock().unwrap().contains_key(id)
+                || self.takeover(id).is_held()
+                || self.is_reserved(id)
+            {
                 continue;
             }
-            let phone = self.bound_phone(id,&source.endpoint);
-            let notes=tokio::time::timeout(Duration::from_secs(8),phone.notifications(&source.app)).await.ok().and_then(Result::ok);
-            if self.takeover(id).is_held() {continue}
-            if crate::device_events::ingest(&self.store,&source,notes.as_deref())?>0 {
+            let phone = self.bound_phone(id, &source.endpoint);
+            let notes =
+                tokio::time::timeout(Duration::from_secs(8), phone.notifications(&source.app))
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+            if self.takeover(id).is_held() {
+                continue;
+            }
+            if crate::device_events::ingest(&self.store, &source, notes.as_deref())? > 0 {
                 while let Some((seq, thread)) = crate::device_events::next_inbound_reminder(
-                    &self.store, &source.phone, &source.app,
+                    &self.store,
+                    &source.phone,
+                    &source.app,
                 )? {
                     let refs = json!({
                         "kind": "inbound_notice",
@@ -1106,7 +1195,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
                         &refs,
                     )?;
                 }
-                self.emit("notice",None,id,"有新的手机提醒，请核对原应用");
+                self.emit("notice", None, id, "有新的手机提醒，请核对原应用");
             }
         }
         Ok(())
@@ -1163,8 +1252,11 @@ pub fn schedule_due(store: &Store, skills: &std::path::Path, now: i64) -> Result
         log::warn!("??????????????{e}");
     }
     loop_scheduler::schedule_due(store, now, |id| {
-        flow(skills, id).ok().filter(|skill| skill.id == id)
-            .map(|skill| skill.version).unwrap_or(0)
+        flow(skills, id)
+            .ok()
+            .filter(|skill| skill.id == id)
+            .map(|skill| skill.version)
+            .unwrap_or(0)
     })
 }
 
@@ -1318,10 +1410,24 @@ pub fn queue_once(
     params: &Value,
     thread_id: Option<&str>,
 ) -> Result<String> {
-    queue_once_conn(&store.conn(),skill,phone_id,account_id,params,thread_id)
+    queue_once_conn(
+        &store.conn(),
+        skill,
+        phone_id,
+        account_id,
+        params,
+        thread_id,
+    )
 }
 
-pub(crate) fn queue_once_conn(c: &rusqlite::Connection, skill: &Skill, phone_id: &str, account_id: Option<&str>, params: &Value, thread_id: Option<&str>) -> Result<String> {
+pub(crate) fn queue_once_conn(
+    c: &rusqlite::Connection,
+    skill: &Skill,
+    phone_id: &str,
+    account_id: Option<&str>,
+    params: &Value,
+    thread_id: Option<&str>,
+) -> Result<String> {
     if let Some(account) = account_id {
         crate::social::check_skill_conn(c, account, &skill.id)?;
     }
@@ -1339,8 +1445,10 @@ pub(crate) fn queue_once_conn(c: &rusqlite::Connection, skill: &Skill, phone_id:
     let id = new_id("run");
     // A one-shot native skill remains native even when an optional provider is installed later.
     let call = if browse {
-        crate::sma::schedule::planned(&skill.id,params)?
-    }else{None};
+        crate::sma::schedule::planned(&skill.id, params)?
+    } else {
+        None
+    };
     c.execute(
         "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, manual, params, thread_id,mcp_call)
          VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, 1, ?8, ?9,?10)",
@@ -1357,10 +1465,24 @@ pub fn ensure_job(
     priority: i64,
     trust: Trust,
 ) -> Result<String> {
-    ensure_job_conn(&store.conn(),account_id,skill_id,schedule,priority,trust)
+    ensure_job_conn(
+        &store.conn(),
+        account_id,
+        skill_id,
+        schedule,
+        priority,
+        trust,
+    )
 }
 
-pub(crate) fn ensure_job_conn(c: &rusqlite::Connection, account_id: &str, skill_id: &str, schedule: &str, priority: i64, trust: Trust) -> Result<String> {
+pub(crate) fn ensure_job_conn(
+    c: &rusqlite::Connection,
+    account_id: &str,
+    skill_id: &str,
+    schedule: &str,
+    priority: i64,
+    trust: Trust,
+) -> Result<String> {
     crate::social::check_skill_conn(c, account_id, skill_id)?;
     Schedule::parse(schedule)?;
     if let Some(id) = c

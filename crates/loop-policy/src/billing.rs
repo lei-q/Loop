@@ -4,9 +4,9 @@
 //! Loop official credits (积分) live in fast-sso and are only read there; this is what this
 //! computer spent, in ¥ at the prices set in 设置, whichever provider served it.
 
+use anyhow::Result;
 use loop_storage::Store;
 use loop_storage::now_ms;
-use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -213,10 +213,11 @@ pub fn view(store: &Store, offset_min: i64) -> Result<BillingView> {
     for r in &mut by_cap {
         r.label = cap_label(&r.key).to_string();
     }
-    let handles: std::collections::HashMap<String,String> = {
+    let handles: std::collections::HashMap<String, String> = {
         let conn = store.conn();
         let mut stmt = conn.prepare("SELECT id,handle FROM account WHERE removed_at IS NULL")?;
-        stmt.query_map([], |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
     };
     let mut by_account = grouped(store, "account_id", ms)?;
     for r in &mut by_account {
@@ -309,7 +310,6 @@ pub fn check(store: &Store, account_id: Option<&str>, offset_min: i64) -> Result
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {

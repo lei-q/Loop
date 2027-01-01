@@ -6,15 +6,21 @@ pub struct Store(loop_assets::Assets);
 
 impl Store {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
-        Ok(Self(loop_assets::Assets::new(loop_storage::Store::open(path)?)))
+        Ok(Self(loop_assets::Assets::new(loop_storage::Store::open(
+            path,
+        )?)))
     }
 
     pub fn memory() -> anyhow::Result<Self> {
-        Ok(Self(loop_assets::Assets::new(loop_storage::Store::memory()?)))
+        Ok(Self(loop_assets::Assets::new(
+            loop_storage::Store::memory()?
+        )))
     }
 }
 
 impl std::ops::Deref for Store {
     type Target = loop_assets::Assets;
-    fn deref(&self) -> &Self::Target { &self.0 }
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }

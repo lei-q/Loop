@@ -169,7 +169,9 @@ fn retire_legacy_runs(store: &Store) -> Result<()> {
             "SELECT DISTINCT i.id FROM task_intent i JOIN agent_run a ON a.intent_id=i.id
              WHERE a.status IN ('queued','running') AND i.status IN ('queued','planning','running')",
         )?;
-        query.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+        query
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let note = "升级前的后台分析尚未完成，已暂停。可在此话题让 LOOP 继续分析。";
     tx.execute(
@@ -199,22 +201,35 @@ mod tests {
         let intent = crate::task_intent::create(&store, &thread, "看表现", None, None, None)?;
         store.conn().execute_batch(
             "INSERT INTO agent_profile(id,name,role,backend,created_at,updated_at)
-             VALUES('old','old','test','loop',1,1);"
+             VALUES('old','old','test','loop',1,1);",
         )?;
         for status in ["completed", "running", "queued"] {
             store.conn().execute(
                 "INSERT INTO agent_run(id,intent_id,agent_id,input,status,created_at,updated_at)
-                 VALUES(?1,?2,'old','{}',?1,1,1)", rusqlite::params![status,intent],
+                 VALUES(?1,?2,'old','{}',?1,1,1)",
+                rusqlite::params![status, intent],
             )?;
         }
         retire_legacy_runs(&store)?;
         retire_legacy_runs(&store)?;
         let c = store.conn();
-        let count = |sql| c.query_row(sql, [], |r| r.get::<_,i64>(0));
-        assert_eq!(count("SELECT count(*) FROM agent_run WHERE status='completed'")?, 1);
-        assert_eq!(count("SELECT count(*) FROM agent_run WHERE status='cancelled'")?, 2);
-        assert_eq!(count("SELECT count(*) FROM task_intent WHERE status='waiting'")?, 1);
-        assert_eq!(count("SELECT count(*) FROM message WHERE text LIKE '%看表现%'")?, 1);
+        let count = |sql| c.query_row(sql, [], |r| r.get::<_, i64>(0));
+        assert_eq!(
+            count("SELECT count(*) FROM agent_run WHERE status='completed'")?,
+            1
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM agent_run WHERE status='cancelled'")?,
+            2
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM task_intent WHERE status='waiting'")?,
+            1
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM message WHERE text LIKE '%看表现%'")?,
+            1
+        );
         Ok(())
     }
 }

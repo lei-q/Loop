@@ -45,8 +45,11 @@ steps:
         "id: t.broken\napp: com.x\nversion: 1\nsteps:\n  - fail: { reason: boom }\n",
     )
     .unwrap();
-    std::fs::write(dir.join("t/restricted.yaml"),
-        "id: t.restricted\napp: com.x\nversion: 1\nsteps:\n  - fail: { reason: 账号已被限制 }\n").unwrap();
+    std::fs::write(
+        dir.join("t/restricted.yaml"),
+        "id: t.restricted\napp: com.x\nversion: 1\nsteps:\n  - fail: { reason: 账号已被限制 }\n",
+    )
+    .unwrap();
     dir
 }
 
@@ -218,10 +221,12 @@ async fn hand_back_from_ui_thread_wakes_executor_without_a_runtime() {
     let mut e = env(("00:00", "00:00"));
     Arc::get_mut(&mut e.orch).unwrap().cfg.tick = Duration::from_secs(60);
     e.orch.takeover("B").take();
-    let run = e.orch
+    let run = e
+        .orch
         .enqueue(None, "a1", "B", "t.quick", PRIO_HUMAN, 0)
         .unwrap();
-    e.store.conn()
+    e.store
+        .conn()
         .execute("UPDATE run SET status='waiting' WHERE id=?1", [&run])
         .unwrap();
     e.store.conn().execute(
@@ -303,28 +308,57 @@ async fn manual_run_ignores_quiet_hours_and_replaces_the_deferred_one() {
     let manual = e.orch.trigger(&job).unwrap();
     assert_eq!(status(&e.store, &deferred), "cancelled");
     // trigger uses the real clock. Put its run at the same simulated quiet minute.
-    e.store.conn().execute("UPDATE run SET planned_at=?1 WHERE id=?2", params![SHANGHAI_ONE_AM,manual]).unwrap();
+    e.store
+        .conn()
+        .execute(
+            "UPDATE run SET planned_at=?1 WHERE id=?2",
+            params![SHANGHAI_ONE_AM, manual],
+        )
+        .unwrap();
     e.orch.execute_queued(SHANGHAI_ONE_AM).unwrap();
     wait_idle(&e.orch).await;
-    assert_eq!(status(&e.store,&manual),"done");
+    assert_eq!(status(&e.store, &manual), "done");
 }
 
 #[tokio::test]
 async fn automation_failures_never_pause_the_account() {
-    for error in ["技能未完成：授权参数未提供 topics", "未能确认 SMA 会话已释放",
-                  "读屏失败", "未发现账号异常", "账号异常检测未完成"] {
+    for error in [
+        "技能未完成：授权参数未提供 topics",
+        "未能确认 SMA 会话已释放",
+        "读屏失败",
+        "未发现账号异常",
+        "账号异常检测未完成",
+    ] {
         assert!(!account_failure(error));
     }
     let e = env(("00:00", "00:00"));
-    e.orch.enqueue(None, "a1", "B", "t.broken", PRIO_READ, 0).unwrap();
+    e.orch
+        .enqueue(None, "a1", "B", "t.broken", PRIO_READ, 0)
+        .unwrap();
     for _ in 0..3 {
         e.orch.tick(now_ms()).unwrap();
         wait_idle(&e.orch).await;
-        e.store.conn().execute("UPDATE run SET planned_at=0 WHERE status='queued'", []).unwrap();
+        e.store
+            .conn()
+            .execute("UPDATE run SET planned_at=0 WHERE status='queued'", [])
+            .unwrap();
     }
     let c = e.store.conn();
-    assert_eq!(c.query_row("SELECT count(*) FROM run WHERE status='failed'", [], |r| r.get::<_,i64>(0)).unwrap(), 3);
-    assert!(!c.query_row("SELECT status='paused' FROM account WHERE id='a1'", [], |r| r.get::<_,bool>(0)).unwrap());
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM run WHERE status='failed'", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap(),
+        3
+    );
+    assert!(
+        !c.query_row(
+            "SELECT status='paused' FROM account WHERE id='a1'",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -377,16 +411,35 @@ async fn failures_retry_then_pause_the_account() {
 #[test]
 fn a_failed_queue_insert_does_not_consume_the_due_time() {
     let e = env(("00:00", "00:00"));
-    let job = ensure_job(&e.store, "a2", "t.quick", "every 1h", PRIO_READ, Trust::Confirm).unwrap();
+    let job = ensure_job(
+        &e.store,
+        "a2",
+        "t.quick",
+        "every 1h",
+        PRIO_READ,
+        Trust::Confirm,
+    )
+    .unwrap();
     let now = now_ms();
     e.orch.schedule_due(now).unwrap();
     e.store.conn().execute_batch("CREATE TEMP TRIGGER interrupt BEFORE INSERT ON run BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
     assert!(e.orch.schedule_due(now).is_err());
-    e.store.conn().execute_batch("DROP TRIGGER interrupt").unwrap();
+    e.store
+        .conn()
+        .execute_batch("DROP TRIGGER interrupt")
+        .unwrap();
     e.orch.schedule_due(now).unwrap();
     e.orch.schedule_due(now).unwrap();
-    let count: i64 = e.store.conn().query_row("SELECT count(*) FROM run WHERE job_id=?1 AND planned_at=?2", params![job,now], |row|row.get(0)).unwrap();
-    assert_eq!(count,1);
+    let count: i64 = e
+        .store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM run WHERE job_id=?1 AND planned_at=?2",
+            params![job, now],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
 }
 
 #[tokio::test]
@@ -430,24 +483,34 @@ async fn jobs_schedule_runs_and_recover_after_crash() {
 
 #[test]
 fn only_a_matching_receipt_unblocks_recovery() {
-    let e = env(("00:00","00:00"));
+    let e = env(("00:00", "00:00"));
     e.store.conn().execute("INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status,checkpoint) VALUES ('receipt', 'B', 't.quick', 1, 30, 'running','{\"progress\":42}')", []).unwrap();
-    let log = RunLog::resume(&e.store,"receipt",None).unwrap();
-    log.begin_submit("c","publish","post").unwrap();
-    assert!(log.finish_submit("old","post",&json!({})).is_err());
-    assert!(log.begin_submit("c2","publish","post").is_err());
-    assert!(log.finish_submit("c","wrong",&json!({})).is_err());
-    log.finish_submit("c","post",&json!({})).unwrap();
+    let log = RunLog::resume(&e.store, "receipt", None).unwrap();
+    log.begin_submit("c", "publish", "post").unwrap();
+    assert!(log.finish_submit("old", "post", &json!({})).is_err());
+    assert!(log.begin_submit("c2", "publish", "post").is_err());
+    assert!(log.finish_submit("c", "wrong", &json!({})).is_err());
+    log.finish_submit("c", "post", &json!({})).unwrap();
     assert!(!log.unresolved_submit().unwrap());
-    assert_eq!(e.store.conn().query_row("SELECT json_extract(checkpoint,'$.progress') FROM run WHERE id='receipt'",[], |r|r.get::<_,i64>(0)).unwrap(),42);
-    log.begin_submit("c3","reply","comment").unwrap();
-    assert_eq!(e.orch.recover().unwrap(),0);
-    assert_eq!(status(&e.store,"receipt"),"failed");
+    assert_eq!(
+        e.store
+            .conn()
+            .query_row(
+                "SELECT json_extract(checkpoint,'$.progress') FROM run WHERE id='receipt'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        42
+    );
+    log.begin_submit("c3", "reply", "comment").unwrap();
+    assert_eq!(e.orch.recover().unwrap(), 0);
+    assert_eq!(status(&e.store, "receipt"), "failed");
     e.store.conn().execute("INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status) VALUES ('next','B','t.quick',1,30,'running')", []).unwrap();
-    let next=RunLog::resume(&e.store,"next",None).unwrap();
-    assert!(next.begin_submit("c4","reply","comment").is_err());
-    assert!(next.begin_submit("c4","reply","").is_err());
-    next.begin_submit("c4","reply","unrelated").unwrap();
+    let next = RunLog::resume(&e.store, "next", None).unwrap();
+    assert!(next.begin_submit("c4", "reply", "comment").is_err());
+    assert!(next.begin_submit("c4", "reply", "").is_err());
+    next.begin_submit("c4", "reply", "unrelated").unwrap();
 }
 
 #[test]
@@ -517,7 +580,10 @@ async fn idle_check_yields_to_due_work_but_retains_exclusivity_until_stopped() {
     let e = env(("00:00", "00:00"));
     let stop = e.orch.reserve_idle("B").unwrap();
     assert!(!e.orch.reserve("B"));
-    let id = e.orch.enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0).unwrap();
+    let id = e
+        .orch
+        .enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0)
+        .unwrap();
     e.orch.tick(now_ms()).unwrap();
     assert!(stop.is_held());
     assert!(e.orch.is_reserved("B"));
@@ -1066,30 +1132,53 @@ async fn one_off_browse_keeps_duration_and_does_not_replace_schedule() {
 async fn monitored_collection_links_only_the_observed_run_and_replans() -> Result<()> {
     let e = env(("00:00", "00:00"));
     let store = e.store.clone();
-    e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(move |run| {
-        let store = store.clone();
-        Box::pin(async move {
-            assert_eq!(run.account, "a1");
-            assert_eq!(run.phone, "B");
-            assert!(crate::stats::save_observation(&store, "a2", Some(999), &[], Some(&run.id)).is_err());
-            crate::stats::save_observation(&store, &run.account, Some(321), &[], Some(&run.id))?;
-            Ok("账号主页读数 321".into())
-        })
-    }));
-    let plan = crate::cycle::configure(&e.store,"a1",0,"达到 300 粉", "followers",24,true,true,Some(300))?;
-    crate::cycle::tick(&e.store,plan.next_at)?;
+    e.orch.register_mcp(
+        "sma",
+        crate::sma::schedule::resolve,
+        Arc::new(move |run| {
+            let store = store.clone();
+            Box::pin(async move {
+                assert_eq!(run.account, "a1");
+                assert_eq!(run.phone, "B");
+                assert!(
+                    crate::stats::save_observation(&store, "a2", Some(999), &[], Some(&run.id))
+                        .is_err()
+                );
+                crate::stats::save_observation(
+                    &store,
+                    &run.account,
+                    Some(321),
+                    &[],
+                    Some(&run.id),
+                )?;
+                Ok("账号主页读数 321".into())
+            })
+        }),
+    );
+    let plan = crate::cycle::configure(
+        &e.store,
+        "a1",
+        0,
+        "达到 300 粉",
+        "followers",
+        24,
+        true,
+        true,
+        Some(300),
+    )?;
+    crate::cycle::tick(&e.store, plan.next_at)?;
     let before = crate::cycle::board(&e.store)?;
     let run = before["plans"][0]["lastRun"].as_str().unwrap();
     assert_eq!(before["reviews"][0]["runId"], "");
-    e.orch.execute_queued(now_ms()+10)?;
+    e.orch.execute_queued(now_ms() + 10)?;
     wait_idle(&e.orch).await;
-    assert_eq!(status(&e.store,run), "done");
-    crate::cycle::tick(&e.store,now_ms()+100)?;
+    assert_eq!(status(&e.store, run), "done");
+    crate::cycle::tick(&e.store, now_ms() + 100)?;
     let after = crate::cycle::board(&e.store)?;
-    assert_eq!(after["reviews"][0]["runId"],run);
-    assert_eq!(after["reviews"][0]["value"],321);
-    assert_eq!(after["plans"][0]["enabled"],false);
-    assert!(crate::stats::latest(&e.store,"a2")?.is_none());
+    assert_eq!(after["reviews"][0]["runId"], run);
+    assert_eq!(after["reviews"][0]["value"], 321);
+    assert_eq!(after["plans"][0]["enabled"], false);
+    assert!(crate::stats::latest(&e.store, "a2")?.is_none());
     Ok(())
 }
 
@@ -1098,12 +1187,20 @@ async fn sma_routes_existing_warmup_before_skill_loading_and_retains_schedule() 
     let e = env(("00:00", "00:00"));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = calls.clone();
-    e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(move |run| {
-        seen.lock()
-            .unwrap()
-            .push((run.account, run.phone, run.call.arguments["params"]["run_seconds"].as_u64().unwrap() as u32));
-        Box::pin(async { Ok("完成 3 轮".into()) })
-    }));
+    e.orch.register_mcp(
+        "sma",
+        crate::sma::schedule::resolve,
+        Arc::new(move |run| {
+            seen.lock().unwrap().push((
+                run.account,
+                run.phone,
+                run.call.arguments["params"]["run_seconds"]
+                    .as_u64()
+                    .unwrap() as u32,
+            ));
+            Box::pin(async { Ok("完成 3 轮".into()) })
+        }),
+    );
     let job = crate::spaces::assign(
         &e.store,
         "a1",
@@ -1135,9 +1232,11 @@ async fn sma_routes_existing_warmup_before_skill_loading_and_retains_schedule() 
 #[tokio::test]
 async fn sma_failure_is_terminal_and_not_replayed_after_restart() {
     let e = env(("00:00", "00:00"));
-    e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(|_| {
-        Box::pin(async { anyhow::bail!("缺少 SMA 环境") })
-    }));
+    e.orch.register_mcp(
+        "sma",
+        crate::sma::schedule::resolve,
+        Arc::new(|_| Box::pin(async { anyhow::bail!("缺少 SMA 环境") })),
+    );
     let run = e.orch.plan("a1", crate::sma::BROWSE_JOB, now_ms()).unwrap();
     e.orch.tick(now_ms() + 100).unwrap();
     wait_idle(&e.orch).await;
@@ -1173,14 +1272,18 @@ async fn sma_failure_is_terminal_and_not_replayed_after_restart() {
 #[tokio::test]
 async fn sma_preserves_keywords_and_likes_and_rejects_unavailable_follow() {
     let e = env(("00:00", "00:00"));
-    e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(|run| {
-        if run.call.arguments["script"] == crate::sma::Script::Keyword.id() {
-            assert_eq!(run.call.arguments["params"]["search_keywords"], "猫");
-        } else {
-            assert_eq!(run.call.arguments["script"], crate::sma::Script::Like.id());
-        }
-        Box::pin(async { Ok("完成".into()) })
-    }));
+    e.orch.register_mcp(
+        "sma",
+        crate::sma::schedule::resolve,
+        Arc::new(|run| {
+            if run.call.arguments["script"] == crate::sma::Script::Keyword.id() {
+                assert_eq!(run.call.arguments["params"]["search_keywords"], "猫");
+            } else {
+                assert_eq!(run.call.arguments["script"], crate::sma::Script::Like.id());
+            }
+            Box::pin(async { Ok("完成".into()) })
+        }),
+    );
     for params in [
         json!({"topics":["猫"],"run_seconds":60}),
         json!({"like":true,"run_seconds":60}),
@@ -1192,7 +1295,17 @@ async fn sma_preserves_keywords_and_likes_and_rejects_unavailable_follow() {
         wait_idle(&e.orch).await;
         assert_eq!(status(&e.store, &run), "done");
     }
-    assert!(crate::spaces::assign(&e.store, "a1", "xhs.warmup", "manual", None, json!({"follow":"是"})).is_err());
+    assert!(
+        crate::spaces::assign(
+            &e.store,
+            "a1",
+            "xhs.warmup",
+            "manual",
+            None,
+            json!({"follow":"是"})
+        )
+        .is_err()
+    );
     assert_eq!(e.phones_made.load(Ordering::SeqCst), 0);
 }
 
@@ -1218,16 +1331,28 @@ async fn sma_publish_uses_the_confirmed_album_once() {
     .unwrap();
     let scheduled = crate::publish::confirm(&e.store, &draft, None, None, None).unwrap();
     // New confirmations must pin the reviewed SMA call without any native skill file.
-    let saved: String = e.store.conn().query_row("SELECT mcp_call FROM run WHERE id=?1",
-        [&scheduled.run_id], |row| row.get(0)).unwrap();
-    let expected = crate::sma::schedule::confirmed_post(&crate::publish::get(&e.store, &id).unwrap()).unwrap();
+    let saved: String = e
+        .store
+        .conn()
+        .query_row(
+            "SELECT mcp_call FROM run WHERE id=?1",
+            [&scheduled.run_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let expected =
+        crate::sma::schedule::confirmed_post(&crate::publish::get(&e.store, &id).unwrap()).unwrap();
     assert_eq!(serde_json::from_str::<McpCall>(&saved).unwrap(), expected);
-    e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(move |run| {
-        assert_eq!(run.call.arguments["script"], "xhs/base/xhs_note_publisher");
-        assert_eq!(run.call.arguments["params"]["folder_name"], folder);
-        assert_eq!(run.call.arguments["params"]["body"], "正文");
-        Box::pin(async { Ok("已提交".into()) })
-    }));
+    e.orch.register_mcp(
+        "sma",
+        crate::sma::schedule::resolve,
+        Arc::new(move |run| {
+            assert_eq!(run.call.arguments["script"], "xhs/base/xhs_note_publisher");
+            assert_eq!(run.call.arguments["params"]["folder_name"], folder);
+            assert_eq!(run.call.arguments["params"]["body"], "正文");
+            Box::pin(async { Ok("已提交".into()) })
+        }),
+    );
     e.orch.tick(scheduled.planned_at + 1).unwrap();
     wait_idle(&e.orch).await;
     std::fs::remove_file(image).unwrap();
@@ -1294,13 +1419,23 @@ fn sma_assignment_preserves_custom_rhythm_without_duplicate_jobs() {
 
 #[tokio::test]
 async fn retained_handle_rejects_pause_and_old_endpoint() -> Result<()> {
-    let e=env(("00:00","00:00"));
-    let device=e.orch.phone_handle("B")?;
-    e.store.conn().execute("INSERT INTO phone_link(phone_id,mode,state) VALUES('B','paused','paused')",[])?;
+    let e = env(("00:00", "00:00"));
+    let device = e.orch.phone_handle("B")?;
+    e.store.conn().execute(
+        "INSERT INTO phone_link(phone_id,mode,state) VALUES('B','paused','paused')",
+        [],
+    )?;
     assert!(e.orch.phone_handle("B").is_err());
     assert!(device.wake().await.is_err());
-    e.store.conn().execute_batch("UPDATE phone SET endpoint='adb:new';UPDATE phone_link SET mode='auto',state='online';")?;
-    assert!(device.act(&loop_device::device::Action::Key{code:66}).await.is_err());
+    e.store.conn().execute_batch(
+        "UPDATE phone SET endpoint='adb:new';UPDATE phone_link SET mode='auto',state='online';",
+    )?;
+    assert!(
+        device
+            .act(&loop_device::device::Action::Key { code: 66 })
+            .await
+            .is_err()
+    );
     assert!(e.orch.phone_handle("B")?.wake().await.is_ok());
     Ok(())
 }

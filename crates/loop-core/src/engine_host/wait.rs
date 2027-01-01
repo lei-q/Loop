@@ -153,7 +153,9 @@ impl<P: Phone> ShadowDevice<P> {
                 Ok(Err(e)) => return Err(e.into()),
                 Ok(Ok(frame)) => frame,
             };
-            if self.gateway.takeover().is_held() || self.gateway.takeover().generation() != generation {
+            if self.gateway.takeover().is_held()
+                || self.gateway.takeover().generation() != generation
+            {
                 break "takeover";
             }
             let Some(tree) = &frame.tree else {
@@ -200,9 +202,9 @@ impl<P: Phone> ShadowDevice<P> {
             }
             if matches!(condition, Condition::Stable)
                 || (matches!(condition, Condition::ListUpdated)
-                    && reference.as_ref().is_none_or(|previous| {
-                        !same_window(previous, &frame)
-                    }))
+                    && reference
+                        .as_ref()
+                        .is_none_or(|previous| !same_window(previous, &frame)))
             {
                 reference = Some(frame);
             }

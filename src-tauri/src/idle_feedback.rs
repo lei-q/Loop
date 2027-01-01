@@ -33,8 +33,12 @@ fn deployment() -> Option<(String, Value)> {
     // 自定义部署必须完整指定地址和公钥，避免跨部署混用。
     let (origin, value) = match (origin, keys) {
         (None, None) => {
-            let built_in: Value = serde_json::from_str(include_str!("../../deploy/cloud/desktop.json")).ok()?;
-            (built_in["origin"].as_str()?.to_owned(), built_in["releaseKeys"].clone())
+            let built_in: Value =
+                serde_json::from_str(include_str!("../../deploy/cloud/desktop.json")).ok()?;
+            (
+                built_in["origin"].as_str()?.to_owned(),
+                built_in["releaseKeys"].clone(),
+            )
         }
         (Some(origin), Some(keys)) => (origin, serde_json::from_str(&keys).ok()?),
         _ => return None,
@@ -149,7 +153,8 @@ fn permitted(path: &str, body: &str, grant: &Consent) -> bool {
     } else if !matches!(
         receipt["status"].as_str(),
         Some("installed" | "reverted" | "rejected")
-    ) || receipt.get("counters").is_some() || receipt.get("effect").is_some()
+    ) || receipt.get("counters").is_some()
+        || receipt.get("effect").is_some()
     {
         return false;
     }
@@ -323,7 +328,9 @@ fn validate_erasure(request: &Request, through: i64) -> Result<()> {
         request.path == "/v1/evolution/installations/erase"
             && request.body.len() <= 512
             && body.as_object().is_some_and(|m| m.len() == 3)
-            && body["publicKey"].as_str().is_some_and(|s| s.starts_with("-----BEGIN PUBLIC KEY-----"))
+            && body["publicKey"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("-----BEGIN PUBLIC KEY-----"))
             && body["throughMs"] == through
             && id.len() == 29
             && id.starts_with("anon-")
@@ -339,7 +346,9 @@ pub(crate) async fn loop_erase_feedback(
     state: tauri::State<'_, crate::AppState>,
     expected_since: Option<i64>,
 ) -> Result<String, String> {
-    let _erasing = MANUAL.try_lock().map_err(|_| "撤回正在进行，请稍后重新读取")?;
+    let _erasing = MANUAL
+        .try_lock()
+        .map_err(|_| "撤回正在进行，请稍后重新读取")?;
     let (origin, _) = deployment().ok_or("当前版本未配置进化服务")?;
     let path = &state.engine.paths.settings;
     let pending = erase_path(path);
@@ -598,7 +607,11 @@ mod tests {
             &grant
         ));
         for op in ["history", "submit", "withdraw"] {
-            assert!(!permitted(&format!("/v1/evolution/diagnostics/{op}"), "{}", &grant));
+            assert!(!permitted(
+                &format!("/v1/evolution/diagnostics/{op}"),
+                "{}",
+                &grant
+            ));
         }
         grant.mode = "aggregate".into();
         let path = "/v1/evolution/bundles/bnd-0123456789abcdef/receipt";
@@ -669,12 +682,14 @@ mod tests {
         grant["mode"] = json!("receive");
         grant["sinceMs"] = json!(now_ms());
         let receive = LocalFeedback::new(&s, "phone", || true).unwrap();
-        let report = loop_core::engine_host::sync_feedback_only(&engine_root, &dir, &receive).await?;
+        let report =
+            loop_core::engine_host::sync_feedback_only(&engine_root, &dir, &receive).await?;
         assert_eq!(report["ran"], true);
         assert_eq!(report["uploads"]["uploaded"], 0);
         assert_eq!(report["installed"], 0);
         assert_eq!(report["warnings"], json!([]));
-        let repeat = loop_core::engine_host::sync_feedback_only(&engine_root, &dir, &receive).await?;
+        let repeat =
+            loop_core::engine_host::sync_feedback_only(&engine_root, &dir, &receive).await?;
         assert_eq!(repeat["reason"], "not_due");
         Ok(())
     }

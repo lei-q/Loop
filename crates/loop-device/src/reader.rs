@@ -82,8 +82,7 @@ pub async fn exclusive(serial: &str) -> tokio::sync::OwnedRwLockWriteGuard<()> {
 }
 
 fn instrumentation_gone(names: &str) -> bool {
-    names.lines().any(|s| s.trim() == "init")
-        && !names.contains("io.appium.uiautomator2.server")
+    names.lines().any(|s| s.trim() == "init") && !names.contains("io.appium.uiautomator2.server")
 }
 
 /// Require two independent snapshots. An unavailable device, empty response
@@ -91,10 +90,15 @@ fn instrumentation_gone(names: &str) -> bool {
 pub async fn wait_for_release(serial: &str) {
     let mut previous = false;
     loop {
-        let result = tokio::time::timeout(Duration::from_secs(4),
-            adb::run_serial(serial, &["shell", "ps", "-A", "-o", "NAME"])).await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(4),
+            adb::run_serial(serial, &["shell", "ps", "-A", "-o", "NAME"]),
+        )
+        .await;
         let gone = matches!(result, Ok(Ok(names)) if instrumentation_gone(&names));
-        if gone && previous { return; }
+        if gone && previous {
+            return;
+        }
         previous = gone;
         tokio::time::sleep(Duration::from_millis(400)).await;
     }
@@ -568,10 +572,12 @@ mod tests {
     async fn release_is_per_device_and_needs_a_real_process_list() {
         assert!(!instrumentation_gone(""));
         assert!(!instrumentation_gone("permission denied"));
-        assert!(!instrumentation_gone("NAME\ninit\nio.appium.uiautomator2.server.test"));
+        assert!(!instrumentation_gone(
+            "NAME\ninit\nio.appium.uiautomator2.server.test"
+        ));
         assert!(instrumentation_gone("NAME\ninit\ncom.example"));
         let s = slot("release-probe");
-        *s.avoid.lock().unwrap() = Some((Instant::now()+REFUSED_FOR, "busy".into()));
+        *s.avoid.lock().unwrap() = Some((Instant::now() + REFUSED_FOR, "busy".into()));
         let _guard = exclusive("release-probe").await;
         assert!(s.avoid.lock().unwrap().is_none());
     }
@@ -617,10 +623,19 @@ esac; done"#;
     #[tokio::test]
     async fn cancelled_reader_never_reuses_the_interrupted_response() {
         let slot = Slot::new(Duration::from_secs(5));
-        let slow = Client::start(fake("echo 'LRD READY 1'; read request; read more"),
-            Duration::from_secs(5), Duration::from_secs(5)).await.unwrap();
+        let slow = Client::start(
+            fake("echo 'LRD READY 1'; read request; read more"),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
         let read = slot.dump(DumpMode::Compressed, || async { Ok(slow) });
-        assert!(tokio::time::timeout(Duration::from_millis(100), read).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), read)
+                .await
+                .is_err()
+        );
         assert!(!slot.running().await);
         assert_eq!(slot.dump(DumpMode::Full, good).await.unwrap(), "<full/>");
         slot.shutdown().await;

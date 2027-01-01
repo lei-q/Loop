@@ -1,7 +1,7 @@
 //! adb device metadata (alias, group, tags, remembered remote address).
 //! Kept from the echo-hand prototype; the developer device page still uses it.
-pub mod references;
 pub mod browser;
+pub mod references;
 pub mod stats;
 pub mod transfer;
 
@@ -9,7 +9,9 @@ pub struct Assets(loop_storage::Store);
 
 impl std::ops::Deref for Assets {
     type Target = loop_storage::Store;
-    fn deref(&self) -> &Self::Target { &self.0 }
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 use anyhow::Result;
 use rusqlite::params;
@@ -29,7 +31,9 @@ pub struct DeviceMeta {
 }
 
 impl Assets {
-    pub fn new(store: loop_storage::Store) -> Self { Self(store) }
+    pub fn new(store: loop_storage::Store) -> Self {
+        Self(store)
+    }
 
     pub fn device_metas(&self) -> Result<HashMap<String, DeviceMeta>> {
         let conn = self.conn();
@@ -258,9 +262,13 @@ impl Assets {
     pub fn set_publish_zone(&self, id: &str, country: &str, zone: &str) -> Result<()> {
         anyhow::ensure!(
             (country.is_empty() && zone.is_empty())
-                || (country.len() == 2 && country.bytes().all(|c| c.is_ascii_uppercase())
-                    && zone.len() <= 80 && zone.contains('/')
-                    && zone.bytes().all(|c| c.is_ascii_alphanumeric() || b"/_+-".contains(&c))),
+                || (country.len() == 2
+                    && country.bytes().all(|c| c.is_ascii_uppercase())
+                    && zone.len() <= 80
+                    && zone.contains('/')
+                    && zone
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"/_+-".contains(&c))),
             "请选择国家或地区和发布时区"
         );
         let n = self.conn().execute(

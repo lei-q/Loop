@@ -22,10 +22,7 @@ pub fn save_run(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let bio = result
-        .get("bio")
-        .and_then(Value::as_str)
-        .map(str::trim);
+    let bio = result.get("bio").and_then(Value::as_str).map(str::trim);
     let avatar = result
         .get("avatar_bounds")
         .and_then(Value::as_str)

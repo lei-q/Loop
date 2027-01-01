@@ -195,7 +195,11 @@ pub struct Queue(std::sync::Mutex<std::collections::HashMap<String, Vec<Ended>>>
 
 impl Queue {
     pub fn pending(&self, tid: &str) -> bool {
-        self.0.lock().unwrap().get(tid).is_some_and(|ids| !ids.is_empty())
+        self.0
+            .lock()
+            .unwrap()
+            .get(tid)
+            .is_some_and(|ids| !ids.is_empty())
     }
 
     pub fn push(&self, tid: &str, ended: Ended) {
@@ -237,7 +241,9 @@ pub fn completed_apps(store: &Store, thread: &str) -> anyhow::Result<Vec<String>
          AND app IS NOT NULL AND length(trim(result))>0
          AND created_at >= (SELECT max(at) FROM message WHERE thread_id=?1 AND role='user')",
     )?;
-    Ok(query.query_map([thread], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?)
+    Ok(query
+        .query_map([thread], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?)
 }
 
 /// What the 对话 is told when a task it started ends (data for the model, not words of the user).
@@ -252,9 +258,12 @@ pub fn note(e: &PhoneTask) -> Value {
         .rev()
         .collect();
     let read_collection = e.is_read_collection();
-    let limit = if read_collection || e.result.as_deref().is_some_and(|r| r.contains("逐屏记录 ")) {
+    let limit = if read_collection || e.result.as_deref().is_some_and(|r| r.contains("逐屏记录 "))
+    {
         16000
-    } else { 4000 };
+    } else {
+        4000
+    };
     json!({
         "errandId": e.id,
         "status": e.status,
@@ -482,13 +491,30 @@ mod turn_tests {
     #[test]
     fn completed_apps_require_this_instruction_and_real_results() -> Result<()> {
         let (s, tid) = run_env();
-        crate::chat::add_message(&s,&tid,"user","打开两个应用",&Value::Null)?;
-        let id = crate::phone_task::create_from_chat(&s,&tid,None,"B","打开应用",Some("a"),"",false)?;
-        assert!(completed_apps(&s,&tid)?.is_empty());
-        crate::phone_task::record_engine_run(&s,&id,&[],"done",Some("已到首页".into()),None,0.)?;
-        assert_eq!(completed_apps(&s,&tid)?,["a"]);
-        s.conn().execute("UPDATE errand SET created_at=0",[])?;
-        assert!(completed_apps(&s,&tid)?.is_empty());
+        crate::chat::add_message(&s, &tid, "user", "打开两个应用", &Value::Null)?;
+        let id = crate::phone_task::create_from_chat(
+            &s,
+            &tid,
+            None,
+            "B",
+            "打开应用",
+            Some("a"),
+            "",
+            false,
+        )?;
+        assert!(completed_apps(&s, &tid)?.is_empty());
+        crate::phone_task::record_engine_run(
+            &s,
+            &id,
+            &[],
+            "done",
+            Some("已到首页".into()),
+            None,
+            0.,
+        )?;
+        assert_eq!(completed_apps(&s, &tid)?, ["a"]);
+        s.conn().execute("UPDATE errand SET created_at=0", [])?;
+        assert!(completed_apps(&s, &tid)?.is_empty());
         Ok(())
     }
 

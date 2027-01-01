@@ -81,14 +81,25 @@ fn base_url(raw: &str) -> Result<String> {
 /// SMA agents use OpenAI-compatible chat / images contracts. A missing key or
 /// an Anthropic-only route leaves the capability unavailable so the script can
 /// use its documented fallback instead of receiving a misleading endpoint.
-fn sma_ai_route(s: &Settings, cap: &str, endpoint_name: &str, vision: bool) -> Result<Option<(Value, Value)>> {
-    let Some(route) = s.route(cap) else { return Ok(None); };
+fn sma_ai_route(
+    s: &Settings,
+    cap: &str,
+    endpoint_name: &str,
+    vision: bool,
+) -> Result<Option<(Value, Value)>> {
+    let Some(route) = s.route(cap) else {
+        return Ok(None);
+    };
     if route.protocol != "openai" || route.model.trim().is_empty() {
         return Ok(None);
     }
-    let Some(provider) = s.providers.get(&route.provider) else { return Ok(None); };
+    let Some(provider) = s.providers.get(&route.provider) else {
+        return Ok(None);
+    };
     let key = provider.api_key.trim();
-    if key.is_empty() { return Ok(None); }
+    if key.is_empty() {
+        return Ok(None);
+    }
     let url = base_url(&provider.base_url)?;
     let mut endpoint = json!({
         "baseUrl": url,
@@ -100,7 +111,13 @@ fn sma_ai_route(s: &Settings, cap: &str, endpoint_name: &str, vision: bool) -> R
         endpoint["json"] = json!(route.json);
     }
     if provider.builtin == "loop" {
-        endpoint["appId"] = json!(provider.extra.get("appId").and_then(nonempty).unwrap_or("loop"));
+        endpoint["appId"] = json!(
+            provider
+                .extra
+                .get("appId")
+                .and_then(nonempty)
+                .unwrap_or("loop")
+        );
     }
     let role = json!({
         "endpoint": endpoint_name,

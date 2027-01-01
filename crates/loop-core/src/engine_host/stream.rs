@@ -94,7 +94,12 @@ impl Frame {
         };
         let mut data = Vec::new();
         PngEncoder::new_with_quality(&mut data, CompressionType::Fast, FilterType::Sub)
-            .write_image(self.rgb.as_deref()?, self.width, self.height, ExtendedColorType::Rgb8)
+            .write_image(
+                self.rgb.as_deref()?,
+                self.width,
+                self.height,
+                ExtendedColorType::Rgb8,
+            )
             .ok()?;
         Some(data)
     }
@@ -168,7 +173,9 @@ impl Feed {
                 };
                 let busy = Instant::now() < *active_until.borrow();
                 let interval = Duration::from_millis(if busy { 32 } else { 350 });
-                if initial.len() != 0 || last_sample.is_some_and(|t: Instant| t.elapsed() < interval) {
+                if initial.len() != 0
+                    || last_sample.is_some_and(|t: Instant| t.elapsed() < interval)
+                {
                     continue;
                 }
                 let (w, h) = image.dimensions();
@@ -295,7 +302,8 @@ impl Sampler {
     ) -> Option<Observation> {
         let mut latest = self.subscribe(&session);
         if let Some(feed) = self.active.lock().unwrap().as_ref() {
-            feed.color_until.send_replace(Instant::now() + Duration::from_millis(750));
+            feed.color_until
+                .send_replace(Instant::now() + Duration::from_millis(750));
         }
         let mut obs = Phone::observe(device, ObserveMode::Tree).await;
         if !super::usable_tree_frame(&obs) {

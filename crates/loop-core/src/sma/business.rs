@@ -125,14 +125,37 @@ pub(super) fn business_goal(text: &str, app: Option<&str>) -> Option<Script> {
         return Script::publisher(pkg, media);
     }
     if pkg == "com.ss.android.ugc.aweme"
-        && (has(&["养号", "养护", "刷视频", "刷抖音", "浏览"]) || (has(&["刷"]) && super::DURATION.is_match(text)))
+        && (has(&["养号", "养护", "刷视频", "刷抖音", "浏览"])
+            || (has(&["刷"]) && super::DURATION.is_match(text)))
         && !super::COUNT.is_match(text)
-        && !has(&["关注", "收藏", "评论", "智能", "直播", "私信", "转发", "分享", "不点赞", "不搜索", "http", "采集", "作者"])
+        && !has(&[
+            "关注",
+            "收藏",
+            "评论",
+            "智能",
+            "直播",
+            "私信",
+            "转发",
+            "分享",
+            "不点赞",
+            "不搜索",
+            "http",
+            "采集",
+            "作者",
+        ])
     {
         if has(&["点赞", "点个赞"]) {
             return Some(Script::DouyinLike);
         }
-        if has(&["关键词", "话题", "搜", "方向是", "方向为", "方向：", "方向:"]) {
+        if has(&[
+            "关键词",
+            "话题",
+            "搜",
+            "方向是",
+            "方向为",
+            "方向：",
+            "方向:",
+        ]) {
             return Some(Script::DouyinKeyword);
         }
     }
@@ -143,7 +166,16 @@ pub(super) fn business_goal(text: &str, app: Option<&str>) -> Option<Script> {
         if has(&["点赞", "点个赞"]) {
             return Some(Script::Like);
         }
-        if has(&["关键词", "话题", "搜索", "搜", "方向是", "方向为", "方向：", "方向:"]) {
+        if has(&[
+            "关键词",
+            "话题",
+            "搜索",
+            "搜",
+            "方向是",
+            "方向为",
+            "方向：",
+            "方向:",
+        ]) {
             return Some(Script::Keyword);
         }
     }
@@ -156,16 +188,37 @@ pub(super) fn business_goal(text: &str, app: Option<&str>) -> Option<Script> {
     ]) {
         return find("metrics_tsdb_scraper");
     }
-    if pkg == "com.xingin.xhs" && has(&["评论"])
-        && (has(&["分析"]) || (has(&["抓取", "抓全", "采集", "收集", "抓整个", "抓全部", "抓所有"])
-            && has(&["帖子", "笔记", "评论区", "评论内容", "全部评论", "所有评论", "整个评论"])
-            && !has(&["用户", "意向", "直播", "发评论", "评论者"])))
-        && !has(&["只看当前屏", "只看主评", "只读主评", "顶级评论", "不展开", "不要展开", "不要回顶"])
+    if pkg == "com.xingin.xhs"
+        && has(&["评论"])
+        && (has(&["分析"])
+            || (has(&["抓取", "抓全", "采集", "收集", "抓整个", "抓全部", "抓所有"])
+                && has(&[
+                    "帖子",
+                    "笔记",
+                    "评论区",
+                    "评论内容",
+                    "全部评论",
+                    "所有评论",
+                    "整个评论",
+                ])
+                && !has(&["用户", "意向", "直播", "发评论", "评论者"])))
+        && !has(&[
+            "只看当前屏",
+            "只看主评",
+            "只读主评",
+            "顶级评论",
+            "不展开",
+            "不要展开",
+            "不要回顶",
+        ])
     {
         return find("public_opinion");
     }
     let rules: &[(&[&str], &str)] = &[
-        (&["搜索联想词", "采集联想词", "搜索建议词"], "search_suggest_collect"),
+        (
+            &["搜索联想词", "采集联想词", "搜索建议词"],
+            "search_suggest_collect",
+        ),
         (&["采集热榜"], "hot_rank_leads"),
         (&["采集评论用户"], "commit_user_collect"),
         (&["采集公共主页"], "page_search_collect"),
@@ -288,10 +341,20 @@ fn publish_routes_match_confirmed_media_and_exclude_drafts() {
 
 #[test]
 fn xhs_comment_analysis_routes_to_public_opinion() {
-    for text in ["小红书抓整个评论的内容", "采集小红书当前帖子的全部评论", "小红书号：123 分析一下我打开的这个帖子的评论内容"] {
-        assert_eq!(super::goal(text, None).map(|s| s.id()), Some("xhs/base/xhs_public_opinion"));
+    for text in [
+        "小红书抓整个评论的内容",
+        "采集小红书当前帖子的全部评论",
+        "小红书号：123 分析一下我打开的这个帖子的评论内容",
+    ] {
+        assert_eq!(
+            super::goal(text, None).map(|s| s.id()),
+            Some("xhs/base/xhs_public_opinion")
+        );
     }
-    assert_ne!(super::goal("小红书采集评论用户", None).map(|s| s.id()), Some("xhs/base/xhs_public_opinion"));
+    assert_ne!(
+        super::goal("小红书采集评论用户", None).map(|s| s.id()),
+        Some("xhs/base/xhs_public_opinion")
+    );
     let script = super::goal("收集当前已经打开的小红书帖子评论，并进行分析", None);
     assert_eq!(script.map(|s| s.id()), Some("xhs/base/xhs_public_opinion"));
     let script = super::goal(

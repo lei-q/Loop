@@ -30,7 +30,8 @@ pub fn skills_all_impl(
     state: &AppState,
     summary_only: Option<bool>,
 ) -> R<Vec<loop_core::chat::AiSkill>> {
-    let mut skills = loop_core::chat::ai_skills_all(&state.engine.paths.skills, !summary_only.unwrap_or(false));
+    let mut skills =
+        loop_core::chat::ai_skills_all(&state.engine.paths.skills, !summary_only.unwrap_or(false));
     if let Err(err) = loop_core::chat::usage::populate(&state.engine.store, &mut skills) {
         log::warn!("load chat skill usage: {err:#}");
     }
@@ -340,7 +341,13 @@ pub fn ext_approve_impl(state: &AppState, id: String, decision: String) -> R<()>
     if !matches!(decision.as_str(), "once" | "thread" | "always" | "deny") {
         return Err(format!("不认识的回答：{decision}"));
     }
-    let tx = state.engine.approvals.lock().unwrap().get_mut(&id).and_then(|p|p.reply.take());
+    let tx = state
+        .engine
+        .approvals
+        .lock()
+        .unwrap()
+        .get_mut(&id)
+        .and_then(|p| p.reply.take());
     match tx {
         Some(tx) => tx.send(decision).map_err(|_| "已经过期了".to_string()),
         None => Err("这个请求已经过期了（超过 5 分钟没回答会按「不允许」处理）".into()),
@@ -355,8 +362,14 @@ pub fn loop_permission_remove(state: State<'_, AppState>, server: String, tool: 
 
 /// `loop_permission_remove` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn permission_remove_impl(state: &AppState, server: String, tool: String) -> R<()> {
-    crate::engine::revoke_approval(&state.engine.approvals,&settings_path(state),&server,&tool).map_err(e)?;
-    if server=="Codex" && tool=="computer" {
+    crate::engine::revoke_approval(
+        &state.engine.approvals,
+        &settings_path(state),
+        &server,
+        &tool,
+    )
+    .map_err(e)?;
+    if server == "Codex" && tool == "computer" {
         state.engine.computer_threads.lock().unwrap().clear();
     }
     Ok(())
@@ -400,9 +413,15 @@ pub async fn plugins_list_impl(state: &AppState) -> R<Vec<plug::Plugin>> {
 /// Install the plugin found in a preview (it starts on; its programs wait for the yes).
 #[tauri::command]
 pub async fn loop_plugin_install_commit(token: String, overwrite: bool) -> R<plug::Plugin> {
-    let _guard=if overwrite && ins::find_plugin(&token).map_err(e)?.is_some_and(|(_,p)|p.id=="sma") {
+    let _guard = if overwrite
+        && ins::find_plugin(&token)
+            .map_err(e)?
+            .is_some_and(|(_, p)| p.id == "sma")
+    {
         Some(crate::sma_setup::disconnect().await.map_err(e)?)
-    }else{None};
+    } else {
+        None
+    };
     ins::commit_plugin(&token, overwrite).map_err(e)
 }
 
@@ -417,7 +436,11 @@ pub async fn loop_plugin_set_enabled(
 
 /// `loop_plugin_set_enabled` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn plugin_set_enabled_impl(state: &AppState, id: String, enabled: bool) -> R<()> {
-    let _guard=if id=="sma" && !enabled {Some(crate::sma_setup::disconnect().await.map_err(e)?)}else{None};
+    let _guard = if id == "sma" && !enabled {
+        Some(crate::sma_setup::disconnect().await.map_err(e)?)
+    } else {
+        None
+    };
     plug::set_enabled(&settings_path(state), &id, enabled).map_err(e)?;
     if !enabled {
         drop_plugin_servers(state, &id).await;
@@ -464,7 +487,11 @@ pub async fn loop_plugin_remove(state: State<'_, AppState>, id: String) -> R<()>
 
 /// `loop_plugin_remove` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn plugin_remove_impl(state: &AppState, id: String) -> R<()> {
-    let _guard=if id=="sma" {Some(crate::sma_setup::disconnect().await.map_err(e)?)}else{None};
+    let _guard = if id == "sma" {
+        Some(crate::sma_setup::disconnect().await.map_err(e)?)
+    } else {
+        None
+    };
     drop_plugin_servers(state, &id).await;
     if id == "sma" {
         crate::sma_setup::remember_removal(&settings_path(state)).map_err(e)?;

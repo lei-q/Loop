@@ -48,7 +48,10 @@ fn purpose_name(p: Purpose) -> String {
 }
 
 fn browser_work_is_read_only(purpose: Purpose) -> bool {
-    matches!(purpose, Purpose::Analytics | Purpose::Overview | Purpose::Research)
+    matches!(
+        purpose,
+        Purpose::Analytics | Purpose::Overview | Purpose::Research
+    )
 }
 
 pub fn recover(store: &Store) -> Result<usize> {
@@ -163,7 +166,11 @@ mod control_scope_tests {
     #[test]
     fn recovery_pauses_only_queued_and_running_work_and_bumps_revision() -> Result<()> {
         let store = Store::memory()?;
-        for (id, state, revision) in [("queued", "queued", 0_i64), ("running", "running", 2_i64), ("done", "done", 4_i64)] {
+        for (id, state, revision) in [
+            ("queued", "queued", 0_i64),
+            ("running", "running", 2_i64),
+            ("done", "done", 4_i64),
+        ] {
             store.conn().execute(
                 "INSERT INTO web_work(id,owner,account,source,goal,purpose,route_reason,state,revision,created,updated,thread) VALUES(?1,'owner',?1,'https://example.com','goal','research','test',?2,?3,1,1,NULL)",
                 params![id, state, revision],
@@ -175,7 +182,14 @@ mod control_scope_tests {
             .prepare("SELECT state,revision FROM web_work ORDER BY id")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        assert_eq!(rows, vec![("done".into(), 4), ("paused".into(), 1), ("paused".into(), 3)]);
+        assert_eq!(
+            rows,
+            vec![
+                ("done".into(), 4),
+                ("paused".into(), 1),
+                ("paused".into(), 3)
+            ]
+        );
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 use crate::Store;
 use anyhow::{Result, bail};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -104,23 +104,28 @@ pub fn get(store: &Store, id: &str) -> Result<ComputerTask> {
 /// assistant output is not an artifact and cannot declare an earlier export valid.
 pub fn latest_receipt(store: &Store, thread: &str) -> Result<Option<Value>> {
     let conn = store.conn();
-    let latest = conn.query_row(
-        "SELECT t.id,t.status,t.created_at,substr(t.goal,1,120),
+    let latest = conn
+        .query_row(
+            "SELECT t.id,t.status,t.created_at,substr(t.goal,1,120),
          (SELECT json_extract(e.payload,'$.video') FROM computer_task_event e
           WHERE e.task_id=t.id AND e.kind='finished' ORDER BY e.seq DESC LIMIT 1)
          FROM computer_task t WHERE t.thread_id=?1 ORDER BY t.created_at DESC,t.rowid DESC LIMIT 1",
-        [thread],
-        |r| {
-            let status: String = r.get(1)?;
-            let video = if status == "done" {
-                r.get::<_, Option<String>>(4)?.and_then(|v| serde_json::from_str::<Value>(&v).ok())
-            } else { None };
-            Ok(serde_json::json!({
-                "id":r.get::<_,String>(0)?, "status":status, "at":r.get::<_,i64>(2)?,
-                "goal":r.get::<_,String>(3)?, "video":video
-            }))
-        },
-    ).optional()?;
+            [thread],
+            |r| {
+                let status: String = r.get(1)?;
+                let video = if status == "done" {
+                    r.get::<_, Option<String>>(4)?
+                        .and_then(|v| serde_json::from_str::<Value>(&v).ok())
+                } else {
+                    None
+                };
+                Ok(serde_json::json!({
+                    "id":r.get::<_,String>(0)?, "status":status, "at":r.get::<_,i64>(2)?,
+                    "goal":r.get::<_,String>(3)?, "video":video
+                }))
+            },
+        )
+        .optional()?;
     Ok(latest)
 }
 
@@ -244,11 +249,20 @@ pub fn recover(store: &Store) -> Result<usize> {
     let mut conn = store.conn();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let ids = {
-        let mut st = tx.prepare("SELECT id FROM computer_task WHERE status IN ('queued','running','waiting')")?;
-        st.query_map([], |row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+        let mut st = tx.prepare(
+            "SELECT id FROM computer_task WHERE status IN ('queued','running','waiting')",
+        )?;
+        st.query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for id in &ids {
-        transition(&tx,id,"stopped",None,Some("Loop 重启前电脑任务中断，请核对已生成的文件"))?;
+        transition(
+            &tx,
+            id,
+            "stopped",
+            None,
+            Some("Loop 重启前电脑任务中断，请核对已生成的文件"),
+        )?;
     }
     tx.commit()?;
     Ok(ids.len())
@@ -271,7 +285,8 @@ mod tests {
         let other = crate::chat::new_thread(&s, "其他", &[])?;
         let start = || create(&s, &t, "做动画", "", "workspace-write", false, None);
         let id = start()?;
-        let receipt = serde_json::json!({"status":"done","video":{"path":"clip/output.mp4","seconds":3}});
+        let receipt =
+            serde_json::json!({"status":"done","video":{"path":"clip/output.mp4","seconds":3}});
         append_event(&s, &id, "finished", &receipt)?;
         assert_eq!(latest_receipt(&s, &t)?.unwrap()["video"]["seconds"], 3);
         assert_eq!(in_thread(&s, &t)?[0].output_files, ["clip/output.mp4"]);
@@ -333,16 +348,7 @@ mod tests {
     fn recovery_stops_inflight_tasks_and_cancels_their_intents() {
         let s = Store::memory().unwrap();
         let thread = crate::chat::new_thread(&s, "电脑", &[]).unwrap();
-        let id = create(
-            &s,
-            &thread,
-            "恢复测试",
-            "/tmp",
-            "read-only",
-            false,
-            None,
-        )
-        .unwrap();
+        let id = create(&s, &thread, "恢复测试", "/tmp", "read-only", false, None).unwrap();
         append_event(
             &s,
             &id,
@@ -356,9 +362,11 @@ mod tests {
         assert_eq!(task.codex_thread_id.as_deref(), Some("codex-recovery"));
         assert_eq!(
             s.conn()
-                .query_row("SELECT status FROM task_intent WHERE id=?1", [task.intent_id.unwrap()], |r| {
-                    r.get::<_, String>(0)
-                })
+                .query_row(
+                    "SELECT status FROM task_intent WHERE id=?1",
+                    [task.intent_id.unwrap()],
+                    |r| { r.get::<_, String>(0) }
+                )
                 .unwrap(),
             "cancelled"
         );

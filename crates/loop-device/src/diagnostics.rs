@@ -154,8 +154,11 @@ fn parse(key: &str, title: &str, raw: &str, package: &str) -> Check {
         "background" => {
             match value
                 .lines()
-                .find_map(|line| line.trim().strip_prefix("RUN_ANY_IN_BACKGROUND: ")
-                    .or_else(|| line.trim().strip_prefix("Default mode: ")))
+                .find_map(|line| {
+                    line.trim()
+                        .strip_prefix("RUN_ANY_IN_BACKGROUND: ")
+                        .or_else(|| line.trim().strip_prefix("Default mode: "))
+                })
                 .and_then(|v| v.split([';', ' ']).next())
             {
                 Some("deny" | "ignore" | "errored") => {
@@ -386,7 +389,10 @@ mod tests {
         );
         assert_eq!(read("battery", "level: 0").detail, "0%");
         assert_eq!(read("process", "").status, "warn");
-        assert_eq!(read("background", "No operations.\nDefault mode: allow").status, "ok");
+        assert_eq!(
+            read("background", "No operations.\nDefault mode: allow").status,
+            "ok"
+        );
         assert_eq!(
             read(
                 "background",

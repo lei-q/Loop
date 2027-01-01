@@ -17,8 +17,17 @@ fn node_references_accept_decimal_strings_but_not_arbitrary_input() {
     for value in [json!(7), json!("7")] {
         assert_eq!(node_index(&value), Some(7));
     }
-    for value in [json!(null), json!(false), json!("-1"), json!(""), json!("+7"),
-        json!("7.0"), json!(7.1), json!("[7]"), json!("18446744073709551616")] {
+    for value in [
+        json!(null),
+        json!(false),
+        json!("-1"),
+        json!(""),
+        json!("+7"),
+        json!("7.0"),
+        json!(7.1),
+        json!("[7]"),
+        json!("18446744073709551616"),
+    ] {
         assert_eq!(node_index(&value), None);
     }
 }
@@ -84,7 +93,9 @@ fn verified_handle(reason: &str) -> Option<String> {
         if let Some((_, rest)) = reason.split_once(marker) {
             if let Some((name, _)) = rest.split_once('」') {
                 let name = name.trim();
-                if !name.is_empty() { return Some(name.to_string()); }
+                if !name.is_empty() {
+                    return Some(name.to_string());
+                }
             }
         }
     }
@@ -173,19 +184,23 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
         let mut current_note = None;
         let mut card: Option<Node> = None;
         let mut outside = 0;
-        let feed_only = id == "xhs.warmup" && params["topics"].as_array().is_some_and(Vec::is_empty);
+        let feed_only =
+            id == "xhs.warmup" && params["topics"].as_array().is_some_and(Vec::is_empty);
         let mut reminded_feed = false;
         let mut retried_profile = false;
         let mut consecutive_waits = 0;
         let yield_flag = self.opts.yield_flag.clone();
-        let should_yield = || yield_flag.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
+        let should_yield = || {
+            yield_flag
+                .as_ref()
+                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+        };
         crate::chat::usage::record(self.log.store(), id);
         loop {
             if self.log.steps_logged() >= self.skill.budget.steps || self.out_of_time() {
                 return Err(anyhow!("本次技能执行已达上限").into());
             }
-            if should_yield()
-            {
+            if should_yield() {
                 return Ok(Outcome::Yielded { checkpoint });
             }
             self.fresh = false;
@@ -243,8 +258,7 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
             if self.gw.takeover().is_held() {
                 return Ok(Outcome::Interrupted);
             }
-            if should_yield()
-            {
+            if should_yield() {
                 return Ok(Outcome::Yielded { checkpoint });
             }
             if kind != "wait" {
@@ -260,11 +274,17 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                 "done" => {
                     // A visible creator on the recommended feed is not the signed-in user.
                     if id == "douyin.profile_sync"
-                        && tree.nodes.iter().any(|n| n.selected && matches!(label(n), "推荐" | "首页"))
+                        && tree
+                            .nodes
+                            .iter()
+                            .any(|n| n.selected && matches!(label(n), "推荐" | "首页"))
                         && !tree.nodes.iter().any(|n| n.selected && label(n) == "我")
                     {
                         if retried_profile {
-                            return Err(anyhow!("仍在抖音推荐页，未能核实本人主页，未更新账号资料").into());
+                            return Err(anyhow!(
+                                "仍在抖音推荐页，未能核实本人主页，未更新账号资料"
+                            )
+                            .into());
                         }
                         retried_profile = true;
                         history.push(json!({"kind":"rejected","reason":"当前选中首页或推荐，未进入本人主页"}));
@@ -277,8 +297,13 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                     let result = results(id, &tree, refs, &progress, &reason)?;
                     return Ok(Outcome::Done { result });
                 }
-                "fail" if feed_only && !reminded_feed &&
-                    (reason.contains("topics") || reason.contains("缺少话题") || reason.contains("未指定话题")) => {
+                "fail"
+                    if feed_only
+                        && !reminded_feed
+                        && (reason.contains("topics")
+                            || reason.contains("缺少话题")
+                            || reason.contains("未指定话题")) =>
+                {
                     // A legacy model can treat the optional filter as required.
                     // Give it one fresh observation, without granting any new actions.
                     reminded_feed = true;
@@ -294,7 +319,9 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                     };
                     let title = format!("请核对{}页面", platform.name);
                     let mut details = json!({});
-                    if id.ends_with(".profile_sync") && (reason.contains("身份不符") || reason.contains("身份不一致")) {
+                    if id.ends_with(".profile_sync")
+                        && (reason.contains("身份不符") || reason.contains("身份不一致"))
+                    {
                         details["issue"] = json!("identity_mismatch");
                         if let Some(name) = verified_handle(&reason) {
                             details["verifiedHandle"] = json!(name);
@@ -304,7 +331,12 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                         }
                     }
                     let ask_id = self.log.ask_with_details(
-                        &self.opts.phone_id, kind, &title, &reason, None, &details,
+                        &self.opts.phone_id,
+                        kind,
+                        &title,
+                        &reason,
+                        None,
+                        &details,
                     )?;
                     return Ok(Outcome::Waiting {
                         ask_id,
@@ -315,7 +347,10 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                 "wait" => {
                     consecutive_waits += 1;
                     if id == "xhs.reply_comments" && consecutive_waits >= 4 {
-                        return Err(anyhow!("小红书连续等待后仍未识别可操作的页面，请核对当前页面").into());
+                        return Err(anyhow!(
+                            "小红书连续等待后仍未识别可操作的页面，请核对当前页面"
+                        )
+                        .into());
                     }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
@@ -404,10 +439,15 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                     let posts = progress["posts"].as_array_mut().unwrap();
                     let target = params["notes"].as_u64().unwrap_or_default() as usize;
                     if posts.len() >= target {
-                        return Err(anyhow!("已采集 {target} 条作品，请用 done 汇报，不要继续点下一条").into());
+                        return Err(anyhow!(
+                            "已采集 {target} 条作品，请用 done 汇报，不要继续点下一条"
+                        )
+                        .into());
                     }
                     if !row["title"].as_str().is_some_and(|s| !s.trim().is_empty()) {
-                        return Err(anyhow!("当前作品标题未核实，请回到作品卡片或详情页补读标题").into());
+                        return Err(
+                            anyhow!("当前作品标题未核实，请回到作品卡片或详情页补读标题").into(),
+                        );
                     }
                     if !posts.iter().any(|p| p["title"] == row["title"]) {
                         posts.push(row);
@@ -533,10 +573,14 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
 
     async fn decide(&mut self, request: Value, path: &str) -> Result<Value, StepError> {
         let started = Instant::now();
-        let reply = self.agent.call("skill_step", request).await.map_err(|error| {
-            self.log.ai_failed(started.elapsed().as_millis() as u64);
-            error
-        })?;
+        let reply = self
+            .agent
+            .call("skill_step", request)
+            .await
+            .map_err(|error| {
+                self.log.ai_failed(started.elapsed().as_millis() as u64);
+                error
+            })?;
         let ms = started.elapsed().as_millis() as u64;
         let cost = reply["costCny"].as_f64().unwrap_or_default();
         if let Some(model) = reply["model"].as_str() {
@@ -566,13 +610,18 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
         self.look().await?;
         let frame = self.obs.as_ref().unwrap();
         let editor = frame.tree.as_ref().is_some_and(|tree| {
-            tree.nodes.iter().any(|n| n.text == "发笔记") && tree.nodes.iter().any(|n| {
-                n.focused && n.enabled && !n.password && n.class.ends_with("EditText")
-                    && n.package == self.skill.app
-            })
+            tree.nodes.iter().any(|n| n.text == "发笔记")
+                && tree.nodes.iter().any(|n| {
+                    n.focused
+                        && n.enabled
+                        && !n.password
+                        && n.class.ends_with("EditText")
+                        && n.package == self.skill.app
+                })
         });
         if !frame.is_in_foreground(&self.skill.app)
-            || (search && !crate::engine_host::xhs_search_input(frame)) || (!search && !editor)
+            || (search && !crate::engine_host::xhs_search_input(frame))
+            || (!search && !editor)
         {
             return Err(anyhow!("无法确认输入框").into());
         }

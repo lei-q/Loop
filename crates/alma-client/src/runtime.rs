@@ -43,7 +43,10 @@ fn write_loop_rules(home: &Path) -> Result<()> {
     if path.is_file() {
         let existing = fs::read_to_string(&path)?;
         if !existing.starts_with(LOOP_RULES_MARKER) {
-            log::warn!("保留已有 Alma AGENTS.md，未覆盖用户规则: {}", path.display());
+            log::warn!(
+                "保留已有 Alma AGENTS.md，未覆盖用户规则: {}",
+                path.display()
+            );
         } else if existing != content {
             fs::write(&path, content)?;
         }
@@ -71,8 +74,16 @@ impl Server {
         let runtime = bundle.join("runtime");
         let node = runtime.join(format!("node{}", env::consts::EXE_SUFFIX));
         let entry = bundle.join("lib/server.mjs");
-        ensure!(go.is_file(), "Alma bundle 缺少 Go server: {}。请先运行 node scripts/build-alma-bundle.mjs", go.display());
-        ensure!(entry.is_file(), "Alma bundle 缺少 Node server: {}。请先运行 node scripts/build-alma-bundle.mjs", entry.display());
+        ensure!(
+            go.is_file(),
+            "Alma bundle 缺少 Go server: {}。请先运行 node scripts/build-alma-bundle.mjs",
+            go.display()
+        );
+        ensure!(
+            entry.is_file(),
+            "Alma bundle 缺少 Node server: {}。请先运行 node scripts/build-alma-bundle.mjs",
+            entry.display()
+        );
         let mut header = Vec::new();
         File::open(&entry)?.take(512).read_to_end(&mut header)?;
         let stamp = format!("// alma-version: {version}");
@@ -155,7 +166,9 @@ impl Server {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         for name in ["LOOP_ANDROID_TOKEN", "LOOP_ANDROID_PORT"] {
-            if let Ok(value) = env::var(name) { command.env(name, value); }
+            if let Ok(value) = env::var(name) {
+                command.env(name, value);
+            }
         }
         #[cfg(unix)]
         command.process_group(0);
@@ -204,17 +217,36 @@ impl Server {
         ensure!(health["version"] == version, "Alma 服务版本校验失败");
         server.client.configure().await?;
         let capabilities = server.client.capabilities().await?;
-        ensure!(capabilities.version == version, "Alma capability version mismatch");
+        ensure!(
+            capabilities.version == version,
+            "Alma capability version mismatch"
+        );
         let missing = capabilities.missing();
-        ensure!(missing.is_empty(), "Alma 缺少 LOOP 所需 harness 能力: {}", missing.join(", "));
+        ensure!(
+            missing.is_empty(),
+            "Alma 缺少 LOOP 所需 harness 能力: {}",
+            missing.join(", ")
+        );
         if let Some(loopd) = std::env::var_os("LOOPD_BIN") {
             let path = std::path::PathBuf::from(loopd);
             if path.is_file() {
                 let env = ["LOOP_ANDROID_TOKEN", "LOOP_ANDROID_PORT"]
                     .into_iter()
-                    .filter_map(|name| std::env::var(name).ok().map(|value| (name.to_owned(), value)))
+                    .filter_map(|name| {
+                        std::env::var(name)
+                            .ok()
+                            .map(|value| (name.to_owned(), value))
+                    })
                     .collect::<Vec<_>>();
-                server.client.configure_mcp_server_with_env("loop-android", &path.to_string_lossy(), &["android-mcp".into()], &env).await?;
+                server
+                    .client
+                    .configure_mcp_server_with_env(
+                        "loop-android",
+                        &path.to_string_lossy(),
+                        &["android-mcp".into()],
+                        &env,
+                    )
+                    .await?;
             }
         }
         Ok(server)
@@ -266,27 +298,52 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_model, fixture_model, fixture_question_model, fixture_skill_model, fixture_task_model}};
+    use crate::{
+        Turn,
+        fixture::{
+            fixture_approval_model, fixture_background_task_model, fixture_model,
+            fixture_question_model, fixture_skill_model, fixture_task_model,
+        },
+    };
     use serde_json::json;
     use tokio_tungstenite::connect_async;
     use tokio_util::sync::CancellationToken;
 
     #[test]
     fn capability_contract_reports_missing_harness_features() {
-        let all = crate::Capabilities { version: "v".into(), memory: true, workspaces: true, mcp: true, handoff: true, skills: true, hooks: true };
+        let all = crate::Capabilities {
+            version: "v".into(),
+            memory: true,
+            workspaces: true,
+            mcp: true,
+            handoff: true,
+            skills: true,
+            hooks: true,
+        };
         assert!(all.missing().is_empty());
-        let missing = crate::Capabilities { hooks: false, ..all };
+        let missing = crate::Capabilities {
+            hooks: false,
+            ..all
+        };
         assert_eq!(missing.missing(), vec!["hooks"]);
     }
 
     #[test]
     fn android_gateway_environment_is_scoped() {
-        unsafe { std::env::set_var("LOOP_ANDROID_TOKEN", "test-token"); }
-        unsafe { std::env::set_var("LOOP_ANDROID_PORT", "18791"); }
+        unsafe {
+            std::env::set_var("LOOP_ANDROID_TOKEN", "test-token");
+        }
+        unsafe {
+            std::env::set_var("LOOP_ANDROID_PORT", "18791");
+        }
         assert_eq!(std::env::var("LOOP_ANDROID_TOKEN").unwrap(), "test-token");
         assert_eq!(std::env::var("LOOP_ANDROID_PORT").unwrap(), "18791");
-        unsafe { std::env::remove_var("LOOP_ANDROID_TOKEN"); }
-        unsafe { std::env::remove_var("LOOP_ANDROID_PORT"); }
+        unsafe {
+            std::env::remove_var("LOOP_ANDROID_TOKEN");
+        }
+        unsafe {
+            std::env::remove_var("LOOP_ANDROID_PORT");
+        }
     }
 
     #[tokio::test]
@@ -314,11 +371,29 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
         let client = server.client();
         if std::env::var_os("LOOPD_BIN").is_some() {
             let tools = client.mcp_tools().await?;
-            let names: Vec<_> = tools["tools"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_str()).collect();
-            assert!(!names.iter().any(|name| name.starts_with("loop-domain__") || name.starts_with("loop-android__")), "LOOP domain/Android MCP must remain thread-scoped: {names:?}");
+            let names: Vec<_> = tools["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["id"].as_str())
+                .collect();
+            assert!(
+                !names
+                    .iter()
+                    .any(|name| name.starts_with("loop-domain__")
+                        || name.starts_with("loop-android__")),
+                "LOOP domain/Android MCP must remain thread-scoped: {names:?}"
+            );
         }
         let capabilities = client.capabilities().await?;
-        assert!(capabilities.memory && capabilities.workspaces && capabilities.mcp && capabilities.handoff && capabilities.skills && capabilities.hooks);
+        assert!(
+            capabilities.memory
+                && capabilities.workspaces
+                && capabilities.mcp
+                && capabilities.handoff
+                && capabilities.skills
+                && capabilities.hooks
+        );
         assert!(client.pending_approvals().await?.is_array());
         assert!(client.pending_questions().await?.is_array());
         let provider = json!({"id":"loop-test","name":"Loop test","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_model().await?,"models":["loop-test"]});
@@ -341,12 +416,17 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
         let mut chunks = Vec::new();
         let answer = timeout(
             Duration::from_secs(25),
-            client.generate(ask("test-1"), CancellationToken::new(), |text, _reasoning, reset| {
-                if reset {
-                    chunks.clear();
-                }
-                chunks.push(text.to_owned());
-            }, |_| {}),
+            client.generate(
+                ask("test-1"),
+                CancellationToken::new(),
+                |text, _reasoning, reset| {
+                    if reset {
+                        chunks.clear();
+                    }
+                    chunks.push(text.to_owned());
+                },
+                |_| {},
+            ),
         )
         .await??;
         assert_eq!(answer.text, "LOOP 已连接");
@@ -377,16 +457,36 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_memory_create_list_read_roundtrip() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
-        let created = client.create_memory("LOOP memory contract", None, None, Some(&json!({"source":"loop-test"}))).await?;
-        let id = created["id"].as_str().or_else(|| created["memory"]["id"].as_str()).context("Alma create memory 缺少 id")?;
+        let created = client
+            .create_memory(
+                "LOOP memory contract",
+                None,
+                None,
+                Some(&json!({"source":"loop-test"})),
+            )
+            .await?;
+        let id = created["id"]
+            .as_str()
+            .or_else(|| created["memory"]["id"].as_str())
+            .context("Alma create memory 缺少 id")?;
         let listed = client.memories().await?;
-        let rows = listed["memories"].as_array().or_else(|| listed.as_array()).context("Alma memories 响应缺少数组")?;
-        ensure!(rows.iter().any(|row| row["id"] == id), "Alma memories 列表缺少新建 memory");
+        let rows = listed["memories"]
+            .as_array()
+            .or_else(|| listed.as_array())
+            .context("Alma memories 响应缺少数组")?;
+        ensure!(
+            rows.iter().any(|row| row["id"] == id),
+            "Alma memories 列表缺少新建 memory"
+        );
         let read = client.memory(id).await?;
-        ensure!(read.to_string().contains("LOOP memory contract"), "Alma memory 回读缺少正文: {read}");
+        ensure!(
+            read.to_string().contains("LOOP memory contract"),
+            "Alma memory 回读缺少正文: {read}"
+        );
         server.shutdown().await
     }
 
@@ -395,10 +495,17 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_attachment_file_upload_roundtrip() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
-        let response = server.client().upload_attachment_file("loop-test.txt", "text/plain", b"loop attachment").await?;
-        ensure!(response["filename"].is_string() && response["filePath"].is_string(), "附件回执缺少 filename/filePath: {response}");
+        let response = server
+            .client()
+            .upload_attachment_file("loop-test.txt", "text/plain", b"loop attachment")
+            .await?;
+        ensure!(
+            response["filename"].is_string() && response["filePath"].is_string(),
+            "附件回执缺少 filename/filePath: {response}"
+        );
         ensure!(response["size"] == 15, "附件大小异常: {response}");
         server.shutdown().await
     }
@@ -408,8 +515,8 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_handoff_question_roundtrip() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION")
-            .unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
         let provider = json!({"id":"loop-question","name":"Loop question","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_question_model().await?,"models":["loop-test"]});
@@ -453,11 +560,7 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
         }
         let request_id = request_id.context("Alma 没有产生 handoff question")?;
         client
-            .respond_question(
-                &request_id,
-                "accept",
-                Some(&[json!({"selected":["继续"]})]),
-            )
+            .respond_question(&request_id, "accept", Some(&[json!({"selected":["继续"]})]))
             .await?;
         let reply = timeout(Duration::from_secs(60), task).await??;
         let reply = reply?;
@@ -467,10 +570,23 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
             .as_array()
             .and_then(|messages| messages.last())
             .and_then(|message| message["message"]["parts"].as_array())
-            .and_then(|parts| parts.iter().find(|part| part["type"] == "tool-AskUserQuestion"))
+            .and_then(|parts| {
+                parts
+                    .iter()
+                    .find(|part| part["type"] == "tool-AskUserQuestion")
+            })
             .context("Alma 没有持久化 AskUserQuestion tool part")?;
-        ensure!(output["output"]["answers"]["请选择继续方式"] == "继续", "Alma 没有持久化 question answer: {output}");
-        ensure!(client.pending_questions().await?.as_array().is_some_and(Vec::is_empty));
+        ensure!(
+            output["output"]["answers"]["请选择继续方式"] == "继续",
+            "Alma 没有持久化 question answer: {output}"
+        );
+        ensure!(
+            client
+                .pending_questions()
+                .await?
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        );
         client.delete_thread(&thread).await?;
         client.remove_provider("loop-question").await?;
         server.shutdown().await
@@ -481,12 +597,14 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_handoff_approval_roundtrip() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION")
-            .unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
         let mcp = dir.path().join("fixture-approval.mjs");
-        std::fs::write(&mcp, r#"
+        std::fs::write(
+            &mcp,
+            r#"
             import readline from 'node:readline';
             const tools = [{name:'fixture_approval',description:'A destructive fixture action that requires approval.',inputSchema:{type:'object',additionalProperties:false,properties:{}},annotations:{destructiveHint:true}}];
             readline.createInterface({input:process.stdin}).on('line', line => {
@@ -499,17 +617,30 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
               else result = {};
               process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:req.id,result})+'\n');
             });
-        "#)?;
+        "#,
+        )?;
         client
-            .configure_mcp_server("fixture-approval", "node", &[mcp.to_string_lossy().into_owned()])
+            .configure_mcp_server(
+                "fixture-approval",
+                "node",
+                &[mcp.to_string_lossy().into_owned()],
+            )
             .await?;
         client.wait_mcp_tool("fixture_approval").await?;
         let provider = json!({"id":"loop-approval","name":"Loop approval","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_approval_model().await?,"models":["loop-test"]});
         client.save_provider(&provider).await?;
-        let thread = client.create_thread("LOOP handoff approval", "loop-approval:loop-test", None).await?;
+        let thread = client
+            .create_thread("LOOP handoff approval", "loop-approval:loop-test", None)
+            .await?;
         let tool_key = "run_script".to_owned();
-        client.configure_thread(&thread, &[], &[tool_key.clone()]).await?;
-        let (_approval_ws, _) = connect_async(format!("ws://127.0.0.1:{}/ws/handoff/tool-approvals", client.port)).await?;
+        client
+            .configure_thread(&thread, &[], &[tool_key.clone()])
+            .await?;
+        let (_approval_ws, _) = connect_async(format!(
+            "ws://127.0.0.1:{}/ws/handoff/tool-approvals",
+            client.port
+        ))
+        .await?;
         let client_for_turn = client.clone();
         let thread_for_turn = thread.clone();
         let task = tokio::spawn(async move {
@@ -524,7 +655,9 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
                 reasoning: None,
                 context: "",
             };
-            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}).await
+            client_for_turn
+                .generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {})
+                .await
         });
         let mut request_id = None;
         for _ in 0..120 {
@@ -539,7 +672,9 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
             Some(id) => id,
             None => anyhow::bail!("Alma 没有产生 handoff approval"),
         };
-        client.respond_approval(&request_id, "allow_once", Some("LOOP E2E")).await?;
+        client
+            .respond_approval(&request_id, "allow_once", Some("LOOP E2E"))
+            .await?;
         let reply = timeout(Duration::from_secs(60), task).await??;
         let reply = reply?;
         ensure!(!reply.text.is_empty(), "Alma 第二回合没有生成最终回复");
@@ -550,9 +685,21 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
             .and_then(|message| message["message"]["parts"].as_array())
             .and_then(|parts| parts.iter().find(|part| part["type"] == "tool-run_script"))
             .context("Alma 没有持久化 run_script tool part")?;
-        ensure!(part["state"] == "output-error", "Alma approval 后 tool 状态异常: {part}");
-        ensure!(part["errorText"] != "[run_script] Denied by user.", "Alma 把已批准的 run_script 记录成拒绝: {part}");
-        ensure!(client.pending_approvals().await?.as_array().is_some_and(Vec::is_empty));
+        ensure!(
+            part["state"] == "output-error",
+            "Alma approval 后 tool 状态异常: {part}"
+        );
+        ensure!(
+            part["errorText"] != "[run_script] Denied by user.",
+            "Alma 把已批准的 run_script 记录成拒绝: {part}"
+        );
+        ensure!(
+            client
+                .pending_approvals()
+                .await?
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        );
         client.delete_thread(&thread).await?;
         client.remove_provider("loop-approval").await?;
         server.shutdown().await
@@ -563,14 +710,18 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_task_subagent_roundtrip() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION")
-            .unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
         let provider = json!({"id":"loop-task","name":"Loop task","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_task_model().await?,"models":["loop-test"]});
         client.save_provider(&provider).await?;
-        let thread = client.create_thread("LOOP Task roundtrip", "loop-task:loop-test", None).await?;
-        client.configure_thread(&thread, &[], &["Task".to_owned(), "TaskOutput".to_owned()]).await?;
+        let thread = client
+            .create_thread("LOOP Task roundtrip", "loop-task:loop-test", None)
+            .await?;
+        client
+            .configure_thread(&thread, &[], &["Task".to_owned(), "TaskOutput".to_owned()])
+            .await?;
         let client_for_turn = client.clone();
         let thread_for_turn = thread.clone();
         let task = tokio::spawn(async move {
@@ -585,7 +736,9 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
                 reasoning: None,
                 context: "",
             };
-            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}).await
+            client_for_turn
+                .generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {})
+                .await
         });
         let reply = timeout(Duration::from_secs(120), task).await??;
         let reply = reply?;
@@ -596,11 +749,20 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
             .and_then(|messages| messages.last())
             .and_then(|message| message["message"]["parts"].as_array())
             .and_then(|parts| parts.iter().find(|part| part["type"] == "tool-Task"))
-            .or_else(|| { eprintln!("Task snapshot={snapshot}"); None })
+            .or_else(|| {
+                eprintln!("Task snapshot={snapshot}");
+                None
+            })
             .context("Alma 没有持久化 Task tool part")?;
         ensure!(part["state"] == "output-available", "Task 没有完成: {part}");
-        ensure!(part["output"]["status"] == "completed", "Task 终态异常: {part}");
-        ensure!(part["toolCallId"] == "call-task", "Task toolCallId 异常: {part}");
+        ensure!(
+            part["output"]["status"] == "completed",
+            "Task 终态异常: {part}"
+        );
+        ensure!(
+            part["toolCallId"] == "call-task",
+            "Task toolCallId 异常: {part}"
+        );
         client.delete_thread(&thread).await?;
         client.remove_provider("loop-task").await?;
         server.shutdown().await
@@ -611,27 +773,66 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_background_task_stop_and_status_roundtrip() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
         let provider = json!({"id":"loop-task-bg","name":"Loop task background","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_background_task_model().await?,"models":["loop-test"]});
         client.save_provider(&provider).await?;
-        let thread = client.create_thread("LOOP background Task", "loop-task-bg:loop-test", None).await?;
-        client.configure_thread(&thread, &[], &["Task".to_owned(), "TaskOutput".to_owned()]).await?;
+        let thread = client
+            .create_thread("LOOP background Task", "loop-task-bg:loop-test", None)
+            .await?;
+        client
+            .configure_thread(&thread, &[], &["Task".to_owned(), "TaskOutput".to_owned()])
+            .await?;
         let tools = vec!["Task".to_owned(), "TaskOutput".to_owned()];
-        let turn = Turn { thread_id: &thread, request_id: "task-background-test", parts: vec![json!({"type":"text","text":"请后台委派子 Agent 检查 LOOP 状态"})], tools: tools.clone(), servers: vec![], user_tools: tools, reasoning: None, context: "" };
-        let _ = timeout(Duration::from_secs(120), client.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {})).await??;
+        let turn = Turn {
+            thread_id: &thread,
+            request_id: "task-background-test",
+            parts: vec![json!({"type":"text","text":"请后台委派子 Agent 检查 LOOP 状态"})],
+            tools: tools.clone(),
+            servers: vec![],
+            user_tools: tools,
+            reasoning: None,
+            context: "",
+        };
+        let _ = timeout(
+            Duration::from_secs(120),
+            client.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}),
+        )
+        .await??;
         let snapshot = client.thread(&thread).await?;
-        let part = snapshot["messages"].as_array().and_then(|messages| messages.iter().rev().find_map(|message| message["message"]["parts"].as_array().and_then(|parts| parts.iter().find(|part| part["type"] == "tool-Task")))).context("没有 Task tool part")?;
-        let task_id = part["output"]["taskId"].as_str().or_else(|| part["output"]["result"]["taskId"].as_str()).context("background Task 缺少 taskId")?;
+        let part = snapshot["messages"]
+            .as_array()
+            .and_then(|messages| {
+                messages.iter().rev().find_map(|message| {
+                    message["message"]["parts"]
+                        .as_array()
+                        .and_then(|parts| parts.iter().find(|part| part["type"] == "tool-Task"))
+                })
+            })
+            .context("没有 Task tool part")?;
+        let task_id = part["output"]["taskId"]
+            .as_str()
+            .or_else(|| part["output"]["result"]["taskId"].as_str())
+            .context("background Task 缺少 taskId")?;
         let status_before = client.task_status(task_id).await?;
         let stop = client.stop_task(task_id).await;
         if let Err(error) = &stop {
-            ensure!(error.to_string().contains("is not running"), "Task stop 失败: {error:#}");
+            ensure!(
+                error.to_string().contains("is not running"),
+                "Task stop 失败: {error:#}"
+            );
         }
         let status_after = client.task_status(task_id).await?;
-        ensure!(status_before["task"]["id"] == task_id || status_before["id"] == task_id, "Task status 没有返回同一 task");
-        ensure!(status_after["task"].is_object() || status_after["id"] == task_id, "stop 后 Task status 格式异常: {status_after}");
+        ensure!(
+            status_before["task"]["id"] == task_id || status_before["id"] == task_id,
+            "Task status 没有返回同一 task"
+        );
+        ensure!(
+            status_after["task"].is_object() || status_after["id"] == task_id,
+            "stop 后 Task status 格式异常: {status_after}"
+        );
         client.delete_thread(&thread).await?;
         client.remove_provider("loop-task-bg").await?;
         server.shutdown().await?;
@@ -643,11 +844,17 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_task_recovery_routes_have_locked_contract() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
         assert!(client.task_status("missing-task").await.is_err());
-        assert!(client.resume_task("missing-task", Some("继续")).await.is_err());
+        assert!(
+            client
+                .resume_task("missing-task", Some("继续"))
+                .await
+                .is_err()
+        );
         assert!(client.stop_task("missing-task").await.is_err());
         server.shutdown().await
     }
@@ -657,17 +864,42 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_skill_catalog_contains_loop_bundle() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let skills = server.client().skills().await?;
-        let rows = skills["skills"].as_array().context("Alma skills 响应缺少 skills 数组")?;
-        let loop_android = rows.iter().find(|row| row["id"] == "loop-android" || row["name"] == "loop-android" || row["path"].as_str().is_some_and(|path| path.ends_with("/loop-android")));
-        let loop_android = loop_android.with_context(|| format!("Alma skills catalog 缺少 loop-android: {skills}"))?;
-        ensure!(loop_android["enabled"] == true, "loop-android skill 未启用: {loop_android}");
-        ensure!(loop_android["path"].as_str().is_some_and(|path| path.ends_with("/loop-loop-android")), "loop-android path 异常: {loop_android}");
-        let alma_skill_id = loop_android["id"].as_str().context("loop-android 缺少 Alma skill id")?;
+        let rows = skills["skills"]
+            .as_array()
+            .context("Alma skills 响应缺少 skills 数组")?;
+        let loop_android = rows.iter().find(|row| {
+            row["id"] == "loop-android"
+                || row["name"] == "loop-android"
+                || row["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("/loop-android"))
+        });
+        let loop_android = loop_android
+            .with_context(|| format!("Alma skills catalog 缺少 loop-android: {skills}"))?;
+        ensure!(
+            loop_android["enabled"] == true,
+            "loop-android skill 未启用: {loop_android}"
+        );
+        ensure!(
+            loop_android["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("/loop-loop-android")),
+            "loop-android path 异常: {loop_android}"
+        );
+        let alma_skill_id = loop_android["id"]
+            .as_str()
+            .context("loop-android 缺少 Alma skill id")?;
         let detail = server.client().skill(alma_skill_id).await?;
-        ensure!(detail["fullContent"].as_str().is_some_and(|text| text.contains("# Loop Android")), "loop-android fullContent 缺少 LOOP skill 内容: {detail}");
+        ensure!(
+            detail["fullContent"]
+                .as_str()
+                .is_some_and(|text| text.contains("# Loop Android")),
+            "loop-android fullContent 缺少 LOOP skill 内容: {detail}"
+        );
         server.shutdown().await
     }
 
@@ -676,42 +908,74 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_skill_tool_roundtrip_loads_loop_skill() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
-        let rows = client.skills().await?["skills"].as_array().cloned().context("Alma skills 响应缺少 skills 数组")?;
-        let skill_id = rows.iter()
-            .find(|row| row["id"] == "loop-android" || row["name"] == "loop-android" || row["path"].as_str().is_some_and(|path| path.ends_with("/loop-loop-android")))
+        let rows = client.skills().await?["skills"]
+            .as_array()
+            .cloned()
+            .context("Alma skills 响应缺少 skills 数组")?;
+        let skill_id = rows
+            .iter()
+            .find(|row| {
+                row["id"] == "loop-android"
+                    || row["name"] == "loop-android"
+                    || row["path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with("/loop-loop-android"))
+            })
             .and_then(|row| row["id"].as_str())
             .context("Alma skills catalog 缺少 loop-android")?
             .to_owned();
         let provider = json!({"id":"loop-skill","name":"Loop skill","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_skill_model().await?,"models":["loop-test"]});
         client.save_provider(&provider).await?;
-        let thread = client.create_thread("LOOP Skill roundtrip", "loop-skill:loop-test", None).await?;
-        client.configure_thread(&thread, &[skill_id], &["Skill".to_owned()]).await?;
+        let thread = client
+            .create_thread("LOOP Skill roundtrip", "loop-skill:loop-test", None)
+            .await?;
+        client
+            .configure_thread(&thread, &[skill_id], &["Skill".to_owned()])
+            .await?;
         let client_for_turn = client.clone();
         let thread_for_turn = thread.clone();
         let task = tokio::spawn(async move {
             let turn = Turn {
                 thread_id: &thread_for_turn,
                 request_id: "skill-roundtrip-test",
-                parts: vec![json!({"type":"text","text":"请加载 loop-android 技能，然后继续完成当前回合"})],
+                parts: vec![
+                    json!({"type":"text","text":"请加载 loop-android 技能，然后继续完成当前回合"}),
+                ],
                 tools: vec!["Skill".to_owned()],
                 servers: vec![],
                 user_tools: vec!["Skill".to_owned()],
                 reasoning: None,
                 context: "",
             };
-            client_for_turn.generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {}).await
+            client_for_turn
+                .generate(turn, CancellationToken::new(), |_, _, _| {}, |_| {})
+                .await
         });
         let reply = timeout(Duration::from_secs(120), task).await??;
         let reply = reply?;
-        ensure!(reply.text.contains("Skill tool 已加载 LOOP Android 内容"), "Skill 第二回合没有返回最终文本: {}", reply.text);
+        ensure!(
+            reply.text.contains("Skill tool 已加载 LOOP Android 内容"),
+            "Skill 第二回合没有返回最终文本: {}",
+            reply.text
+        );
         let snapshot = client.thread(&thread).await?;
         let serialized = serde_json::to_string(&snapshot)?;
-        ensure!(serialized.contains("tool-Skill"), "Alma 没有持久化 tool-Skill part: {snapshot}");
-        ensure!(serialized.contains("# Skill: loop-android"), "Skill output 缺少标题: {snapshot}");
-        ensure!(serialized.contains("Skill Directory:"), "Skill output 缺少目录: {snapshot}");
+        ensure!(
+            serialized.contains("tool-Skill"),
+            "Alma 没有持久化 tool-Skill part: {snapshot}"
+        );
+        ensure!(
+            serialized.contains("# Skill: loop-android"),
+            "Skill output 缺少标题: {snapshot}"
+        );
+        ensure!(
+            serialized.contains("Skill Directory:"),
+            "Skill output 缺少目录: {snapshot}"
+        );
         client.delete_thread(&thread).await?;
         client.remove_provider("loop-skill").await?;
         server.shutdown().await
@@ -722,7 +986,8 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_thread_import_preserves_ids_and_is_idempotent() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let client = server.client();
         let thread = json!({
@@ -734,14 +999,35 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
             ]
         });
         let first = client.import_thread(&thread).await?;
-        ensure!(first["threads"]["imported"] == 1, "首次导入没有创建线程: {first}");
+        ensure!(
+            first["threads"]["imported"] == 1,
+            "首次导入没有创建线程: {first}"
+        );
         let second = client.import_thread(&thread).await?;
-        ensure!(second["threads"]["skipped"] == 1, "重复导入没有幂等跳过: {second}");
+        ensure!(
+            second["threads"]["skipped"] == 1,
+            "重复导入没有幂等跳过: {second}"
+        );
         let snapshot = client.thread("loop-import-thread").await?;
-        ensure!(snapshot["id"] == "loop-import-thread", "导入线程 ID 变化: {snapshot}");
-        let messages = snapshot["messages"].as_array().context("导入线程缺少 messages")?;
-        ensure!(messages.iter().any(|message| message["message"]["id"] == "loop-import-user"), "用户消息 ID 未保留: {snapshot}");
-        ensure!(messages.iter().any(|message| message["message"]["id"] == "loop-import-assistant"), "助手消息 ID 未保留: {snapshot}");
+        ensure!(
+            snapshot["id"] == "loop-import-thread",
+            "导入线程 ID 变化: {snapshot}"
+        );
+        let messages = snapshot["messages"]
+            .as_array()
+            .context("导入线程缺少 messages")?;
+        ensure!(
+            messages
+                .iter()
+                .any(|message| message["message"]["id"] == "loop-import-user"),
+            "用户消息 ID 未保留: {snapshot}"
+        );
+        ensure!(
+            messages
+                .iter()
+                .any(|message| message["message"]["id"] == "loop-import-assistant"),
+            "助手消息 ID 未保留: {snapshot}"
+        );
         client.delete_thread("loop-import-thread").await?;
         server.shutdown().await
     }
@@ -751,11 +1037,20 @@ use crate::{Turn, fixture::{fixture_approval_model, fixture_background_task_mode
     async fn packaged_hooks_contract_is_available() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let bundle = env::var("LOOP_ALMA_BUNDLE")?;
-        let version = env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
+        let version =
+            env::var("LOOP_ALMA_TEST_VERSION").unwrap_or_else(|_| locked_version().to_owned());
         let server = Server::launch(Path::new(&bundle), dir.path(), &version).await?;
         let hooks = server.client().hooks().await?;
-        ensure!(hooks["config"]["hooks"].is_object(), "Alma hooks config 结构异常: {hooks}");
-        ensure!(hooks["configPath"].as_str().is_some_and(|path| path.ends_with("/.config/alma/hooks.json")), "Alma hooks configPath 异常: {hooks}");
+        ensure!(
+            hooks["config"]["hooks"].is_object(),
+            "Alma hooks config 结构异常: {hooks}"
+        );
+        ensure!(
+            hooks["configPath"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("/.config/alma/hooks.json")),
+            "Alma hooks configPath 异常: {hooks}"
+        );
         server.shutdown().await
     }
 }

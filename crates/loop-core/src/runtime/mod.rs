@@ -210,7 +210,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
 
     pub async fn run(mut self) -> Outcome {
         let flow = if self.log.unresolved_submit().unwrap_or(true) {
-            Ok(Flow::Stop(Outcome::Failed { step: "提交".into(), reason: "上次提交结果未知，请先核对记录".into() }))
+            Ok(Flow::Stop(Outcome::Failed {
+                step: "提交".into(),
+                reason: "上次提交结果未知，请先核对记录".into(),
+            }))
         } else if let Some(path) = &self.skill.prompt {
             match self.run_prompt(path).await {
                 Ok(outcome) => Ok(Flow::Stop(outcome)),
@@ -235,7 +238,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 step: "核实提交".into(),
                 reason: "提交结果未知，请核对原会话或已发布作品。未自动重试".into(),
             }
-        } else { outcome };
+        } else {
+            outcome
+        };
         if self.keyboard_switched {
             // Bypass the takeover check: giving the user their keyboard back is always fine.
             if let Err(e) = self
@@ -411,7 +416,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
 
     async fn look(&mut self) -> Result<&UiTree, StepError> {
         self.comment_frame = None;
-        let mode = if self.opts.screenshots || self.skill.prompt.is_some() || self.skill.id == "xhs.reply_comments" {
+        let mode = if self.opts.screenshots
+            || self.skill.prompt.is_some()
+            || self.skill.id == "xhs.reply_comments"
+        {
             ObserveMode::Both
         } else {
             ObserveMode::Tree
@@ -2263,9 +2271,17 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         || self.confirmed_send(&target).is_some()));
         let xhs_reply = self.skill.id == "xhs.reply_comments" && c.kind == "reply";
         let delegated = self.opts.chat_task;
-        let mut trust = if delegated { Trust::Auto } else { self.opts.trust };
-        let delegated_reply = delegated && payload["action"] == "reply" && payload["sensitive"].is_null()
-            && payload["text"].as_str().is_some_and(|text| !text.trim().is_empty());
+        let mut trust = if delegated {
+            Trust::Auto
+        } else {
+            self.opts.trust
+        };
+        let delegated_reply = delegated
+            && payload["action"] == "reply"
+            && payload["sensitive"].is_null()
+            && payload["text"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty());
         if xhs_reply && !confirmed && !delegated_reply {
             let approved = crate::tasks::reply_answer(
                 self.log.store(),
@@ -2342,8 +2358,13 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 return Ok(Flow::Stop(o));
             }
         }
-        let button = self.skill.commits.get(&c.kind)
-            .ok_or_else(|| anyhow!("未声明提交类型"))?.button.clone();
+        let button = self
+            .skill
+            .commits
+            .get(&c.kind)
+            .ok_or_else(|| anyhow!("未声明提交类型"))?
+            .button
+            .clone();
         // 可选互动只认当前页面可核对的小按钮，找不到就继续，不用视觉猜坐标。
         let located = if warmup {
             let tree = self.look().await?.clone();
@@ -2374,10 +2395,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             let (x, y) = n.bounds.center();
             Some((x, y, Method::Auto))
         } else if self.skill.prompt.is_some() {
-            self.wait_for(&[&button], DEFAULT_TIMEOUT).await?.map(|(_, n)| {
-                let (x, y) = n.bounds.center();
-                (x, y, Method::Auto)
-            })
+            self.wait_for(&[&button], DEFAULT_TIMEOUT)
+                .await?
+                .map(|(_, n)| {
+                    let (x, y) = n.bounds.center();
+                    (x, y, Method::Auto)
+                })
         } else {
             self.locate(&button, &c.intent, DEFAULT_TIMEOUT, path)
                 .await?
@@ -2402,7 +2425,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             let tree = self.obs.as_ref().and_then(|o| o.tree.as_ref());
             let hit = tree.and_then(|t| self.gw.commit_hit(t, x, y));
             if !hit.is_some_and(|(kind, _)| kind == c.kind)
-                || !self.obs.as_ref().is_some_and(|o| o.is_in_foreground(&self.skill.app)) {
+                || !self
+                    .obs
+                    .as_ref()
+                    .is_some_and(|o| o.is_in_foreground(&self.skill.app))
+            {
                 self.log.commit_status(&commit_id, "failed")?;
                 return Ok(self.fail(path, &c.intent, "提交控件已变化", el()).await);
             }

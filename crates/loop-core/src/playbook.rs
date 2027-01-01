@@ -634,7 +634,14 @@ mod tests {
 
     #[test]
     fn playbooks_accept_new_controls_and_require_steps() {
-        assert!(parse("x", &SAMPLE.replace("[提交订单]", "[去结算]"), Source::Builtin).is_ok());
+        assert!(
+            parse(
+                "x",
+                &SAMPLE.replace("[提交订单]", "[去结算]"),
+                Source::Builtin
+            )
+            .is_ok()
+        );
         assert!(parse("x", &SAMPLE.replace("## 步骤", "## 流程"), Source::Builtin).is_err());
         assert!(
             parse(
@@ -656,7 +663,11 @@ mod tests {
         let p = save_generated(&d, &claimed, Origin::Explored, &[]).unwrap();
         assert_eq!(
             (p.status.as_str(), p.verified, p.gates.as_slice()),
-            ("explored", false, &[String::from("提交订单"), String::from("去结算")][..])
+            (
+                "explored",
+                false,
+                &[String::from("提交订单"), String::from("去结算")][..]
+            )
         );
         let again = get(&d, &p.id).unwrap();
         assert_eq!(again.source, Source::User);

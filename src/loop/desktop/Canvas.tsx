@@ -5,7 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Ctx } from "../LoopApp";
 import type { Approval } from "../api";
-import { select, setDraft } from "../pages/chatStore";
+import { queueAction, select, setDraft } from "../pages/chatStore";
 import { deliver } from "../ui/Files";
 import { changeDraft } from "../ui/fileDraft";
 import { Icon } from "../ui/icons";
@@ -335,6 +335,8 @@ export function Canvas({ ctx, mood, approval, stale, onActive, phone, openPhone,
       case "edit":
         setDraft(a.text);
         return;
+      case "queue":
+        return void queueAction(a.key, a.action);
       case "send":
         return void chat.send(a.text);
       case "remove":
@@ -456,6 +458,7 @@ export function Canvas({ ctx, mood, approval, stale, onActive, phone, openPhone,
     // An orb or status list does not need a copy of conversation contents.
     if (panel === "orb" || panel === "todo" || panel === "tasks" || (panel === "sidebar" && tab !== "chat")) {
       state.messages = [];
+      state.queued = [];
       state.topics = [];
       state.files = [];
       state.draft = "";

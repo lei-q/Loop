@@ -54,8 +54,16 @@ pub fn validate(job: &Request) -> Result<()> {
     let spec = job.script.spec();
     let p = serde_json::to_value(&job.params)?;
     if job.script.is_read_collection() {
-        for key in ["like_action_prob", "follow_action_prob", "collect_action_prob", "comment_action_prob"] {
-            ensure!(p.get(key).is_none_or(|n| n.as_f64() == Some(0.)), "只读采集不允许互动：{key}");
+        for key in [
+            "like_action_prob",
+            "follow_action_prob",
+            "collect_action_prob",
+            "comment_action_prob",
+        ] {
+            ensure!(
+                p.get(key).is_none_or(|n| n.as_f64() == Some(0.)),
+                "只读采集不允许互动：{key}"
+            );
         }
     }
     let present = |k: &str| {
@@ -138,13 +146,26 @@ pub fn validate(job: &Request) -> Result<()> {
         );
     }
     if matches!(spec.flow.as_str(), "XHSNurturing" | "DouyinNurturing") {
-        for key in ["collect_action_prob", "follow_action_prob", "like_action_prob"] {
+        for key in [
+            "collect_action_prob",
+            "follow_action_prob",
+            "like_action_prob",
+        ] {
             if key != "like_action_prob" || !spec.gates.iter().any(|g| g == "点赞") {
-                ensure!(p.get(key).is_none_or(|n| n.as_u64() == Some(0)), "此入口未授权互动：{key}");
+                ensure!(
+                    p.get(key).is_none_or(|n| n.as_u64() == Some(0)),
+                    "此入口未授权互动：{key}"
+                );
             }
         }
-        ensure!(present("search_keywords") || p["search_action_prob"].as_u64().unwrap_or(0) == 0, "搜索需要关键词");
-        ensure!(!present("search_keywords") || p["search_action_prob"] != 0, "已指定关键词，搜索概率不能为零");
+        ensure!(
+            present("search_keywords") || p["search_action_prob"].as_u64().unwrap_or(0) == 0,
+            "搜索需要关键词"
+        );
+        ensure!(
+            !present("search_keywords") || p["search_action_prob"] != 0,
+            "已指定关键词，搜索概率不能为零"
+        );
         ensure!(
             p.get("search_keywords").is_none_or(Value::is_string),
             "搜索词格式有误"
@@ -162,7 +183,9 @@ pub fn validate(job: &Request) -> Result<()> {
     if spec.flow == "XHSPublicOpinion" {
         let resume = p["resume_current"] == true;
         ensure!(
-            resume || present("target_url") || (present("author_user_id") && present("article_title")),
+            resume
+                || present("target_url")
+                || (present("author_user_id") && present("article_title")),
             "舆情分析需要目标链接、作者与标题，或 resume_current=true"
         );
     }
@@ -334,7 +357,9 @@ pub fn snapshot(job: &Request, data: &Value) -> Result<loop_core::stats::Snapsho
 pub fn opinion(records: &[Value]) -> Result<(String, bool)> {
     use std::fmt::Write;
     let error = "只读采集未返回可核对的评论原文，请核对当前笔记后补读";
-    let [report] = records else { anyhow::bail!(error) };
+    let [report] = records else {
+        anyhow::bail!(error)
+    };
     ensure!(report["flow"] == "XHSPublicOpinion", "{error}");
     let rows = report["comments"].as_array().context(error)?;
     ensure!(!rows.is_empty(), "{error}");
@@ -343,7 +368,12 @@ pub fn opinion(records: &[Value]) -> Result<(String, bool)> {
     let mut lines = String::new();
     let mut truncated = false;
     for (i, row) in rows.iter().enumerate() {
-        let field = |key: &str| row[key].as_str().filter(|s| !s.trim().is_empty()).context(error);
+        let field = |key: &str| {
+            row[key]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .context(error)
+        };
         let author = field("author")?;
         let text = field("text")?;
         let reply = row["reply"].as_bool().context(error)?;
@@ -354,21 +384,42 @@ pub fn opinion(records: &[Value]) -> Result<(String, bool)> {
         truncated |= text.ends_with("完整回答") || text.ends_with("…展开");
         let kind = if reply { "回复" } else { "主评" };
         let owner = if row["owner"] == true { "·作者" } else { "" };
-        let liked = if row["owner_liked"] == true { "·作者赞过" } else { "" };
+        let liked = if row["owner_liked"] == true {
+            "·作者赞过"
+        } else {
+            ""
+        };
         let likes = field("likes").unwrap_or("未显示");
-        writeln!(lines, "{}. 第{screen}屏 {kind}{owner}{liked} {author}（{meta}，赞{likes}）{text}", i + 1)?;
+        writeln!(
+            lines,
+            "{}. 第{screen}屏 {kind}{owner}{liked} {author}（{meta}，赞{likes}）{text}",
+            i + 1
+        )?;
     }
     let total = report["total"].as_u64();
     let start = report["start"] == true;
     let bottom = report["bottom"] == true;
-    let partial = !start || !bottom || report["gaps"] != false || truncated
+    let partial = !start
+        || !bottom
+        || report["gaps"] != false
+        || truncated
         || total != Some(rows.len() as u64);
     let mut summary = format!(
         "小红书评论原文 {} 条（主评 {}，回复 {}），页面总数 {}。{}。{}，{}。\n",
-        rows.len(), rows.len() - replies, replies,
+        rows.len(),
+        rows.len() - replies,
+        replies,
         total.map_or_else(|| "未显示".into(), |n| n.to_string()),
-        if partial { "部分采集，不能作为全量" } else { "已从头到底，条数与页面一致" },
-        if start { "已见开头" } else { "未见开头" },
+        if partial {
+            "部分采集，不能作为全量"
+        } else {
+            "已从头到底，条数与页面一致"
+        },
+        if start {
+            "已见开头"
+        } else {
+            "未见开头"
+        },
         report["stop"].as_str().unwrap_or("停止原因未知"),
     );
     if report["gaps"] == true {
@@ -378,7 +429,11 @@ pub fn opinion(records: &[Value]) -> Result<(String, bool)> {
         summary.push_str("部分行仅显示片段，未取得全文。\n");
     }
     if let Some(analysis) = report["analysis"].as_str().filter(|s| !s.trim().is_empty()) {
-        writeln!(summary, "分析（输入 {} 条）\n{analysis}", report["analyzed"].as_u64().unwrap_or(0))?;
+        writeln!(
+            summary,
+            "分析（输入 {} 条）\n{analysis}",
+            report["analyzed"].as_u64().unwrap_or(0)
+        )?;
     } else {
         summary.push_str("脚本未生成分析，可直接依据下列原文分析。\n");
     }
@@ -489,7 +544,10 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
         "collect" | "analysis" | "question" | "lead"
     ) {
         let collection = job.script.is_read_collection();
-        for row in records.iter().take(if collection { records.len() } else { 10 }) {
+        for row in records
+            .iter()
+            .take(if collection { records.len() } else { 10 })
+        {
             let fields = [
                 "title",
                 "topic",
@@ -513,7 +571,9 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
             summary.push('\n');
             if collection {
                 summary.push_str(&line);
-                if let Some(url) = row["source_url"].as_str().and_then(|url| url.split(['?', '#']).next())
+                if let Some(url) = row["source_url"]
+                    .as_str()
+                    .and_then(|url| url.split(['?', '#']).next())
                     .filter(|url| valid_link(&spec.platform, url))
                 {
                     summary.push_str(" · ");
@@ -548,7 +608,8 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
         } else {
             searched.join("、")
         };
-        let details = record["notes"].as_u64().unwrap_or(0) + record["videos"].as_u64().unwrap_or(0);
+        let details =
+            record["notes"].as_u64().unwrap_or(0) + record["videos"].as_u64().unwrap_or(0);
         let likes = record["likes"].as_u64().unwrap_or(0);
         let saves = record["saves"].as_u64().unwrap_or(0);
         let follows = record["follows"].as_u64().unwrap_or(0);
@@ -560,8 +621,14 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
         };
         if spec.flow == "DouyinNurturing" {
             let rounds = record["rounds"].as_u64().unwrap_or(0);
-            ensure!(record["reached"] == true && rounds > 0 && record["follows"] == 0 && record["likes"].is_u64()
-                && (likes == 0 || spec.gates.iter().any(|g| g == "点赞")), "抖音养号缺少匹配回执");
+            ensure!(
+                record["reached"] == true
+                    && rounds > 0
+                    && record["follows"] == 0
+                    && record["likes"].is_u64()
+                    && (likes == 0 || spec.gates.iter().any(|g| g == "点赞")),
+                "抖音养号缺少匹配回执"
+            );
             summary.push_str(&format!(
                 "\n任务简报\n时长：{duration}\n实际提交搜索：{searched_text}\n浏览轮数：{rounds}\n点赞双击：{likes} 次（未核实平台状态）"
             ));

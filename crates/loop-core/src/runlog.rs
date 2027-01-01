@@ -4,10 +4,10 @@
 use crate::Store;
 use crate::policy::AskKind;
 use anyhow::Result;
+pub use loop_storage::{new_id, now_ms};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-pub use loop_storage::{new_id, now_ms};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -239,14 +239,22 @@ impl<'s> RunLog<'s> {
     pub fn finish_submit(&self, id: &str, target: &str, payload: &serde_json::Value) -> Result<()> {
         let mut conn = self.store.conn();
         let tx = conn.transaction()?;
-        anyhow::ensure!(tx.execute(
-            "UPDATE run SET checkpoint=json_remove(checkpoint,'$.inFlight')
+        anyhow::ensure!(
+            tx.execute(
+                "UPDATE run SET checkpoint=json_remove(checkpoint,'$.inFlight')
              WHERE id=?1 AND json_extract(checkpoint,'$.inFlight.id')=?2
                AND json_extract(checkpoint,'$.inFlight.target')=?3",
-            params![self.run_id,id,target],
-        )? == 1, "提交回执不匹配，结果未知");
-        tx.execute("UPDATE commit_log SET status='done' WHERE id=?1 AND run_id=?2", params![id,self.run_id])?;
-        if let Some(acc) = &self.account_id && !target.is_empty() {
+                params![self.run_id, id, target],
+            )? == 1,
+            "提交回执不匹配，结果未知"
+        );
+        tx.execute(
+            "UPDATE commit_log SET status='done' WHERE id=?1 AND run_id=?2",
+            params![id, self.run_id],
+        )?;
+        if let Some(acc) = &self.account_id
+            && !target.is_empty()
+        {
             tx.execute(
                 "INSERT OR IGNORE INTO progress(account_id, skill_id, key, run_id, data) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![acc, self.skill_id, target, self.run_id, payload.to_string()],
@@ -259,7 +267,9 @@ impl<'s> RunLog<'s> {
     pub fn unresolved_submit(&self) -> Result<bool> {
         Ok(self.store.conn().query_row(
             "SELECT json_extract(checkpoint,'$.inFlight') IS NOT NULL FROM run WHERE id=?1",
-            [&self.run_id], |r| r.get(0))?)
+            [&self.run_id],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn checkpoint(&self, cp: &serde_json::Value) -> Result<()> {
@@ -392,7 +402,9 @@ impl<'s> RunLog<'s> {
         shot: Option<&[u8]>,
         details: &serde_json::Value,
     ) -> Result<String> {
-        let existing: Option<String> = if details.get("issue").and_then(|v| v.as_str()) == Some("identity_mismatch") {
+        let existing: Option<String> = if details.get("issue").and_then(|v| v.as_str())
+            == Some("identity_mismatch")
+        {
             self.store.conn().query_row(
                 "SELECT id FROM ask WHERE status='open' AND phone_id=?1 AND account_id IS ?2
                  AND kind=?3 AND (json_extract(payload,'$.issue')='identity_mismatch' OR body LIKE '%身份不符%' OR body LIKE '%不一致%')
@@ -401,17 +413,23 @@ impl<'s> RunLog<'s> {
                 |r| r.get(0),
             ).optional()?
         } else {
-            self.store.conn().query_row(
-                "SELECT id FROM ask WHERE status='open' AND run_id=?1 AND kind=?2 AND title=?3
+            self.store
+                .conn()
+                .query_row(
+                    "SELECT id FROM ask WHERE status='open' AND run_id=?1 AND kind=?2 AND title=?3
                  ORDER BY created_at LIMIT 1",
-                params![self.run_id, kind.as_str(), title],
-                |r| r.get(0),
-            ).optional()?
+                    params![self.run_id, kind.as_str(), title],
+                    |r| r.get(0),
+                )
+                .optional()?
         };
         if let Some(id) = existing {
             let mut payload = details.clone();
-            if !payload.is_object() { payload = serde_json::json!({}); }
-            if let Some(path) = shot.and_then(|png| self.save_named(&format!("ask-{id}.png"), png)) {
+            if !payload.is_object() {
+                payload = serde_json::json!({});
+            }
+            if let Some(path) = shot.and_then(|png| self.save_named(&format!("ask-{id}.png"), png))
+            {
                 payload["shot"] = serde_json::json!(path);
                 payload["shotAt"] = serde_json::json!(now_ms());
             }
@@ -424,7 +442,9 @@ impl<'s> RunLog<'s> {
         let id = new_id("ask");
         let mut payload = serde_json::json!({});
         if let Some(obj) = details.as_object() {
-            for (key, value) in obj { payload[key] = value.clone(); }
+            for (key, value) in obj {
+                payload[key] = value.clone();
+            }
         }
         if let Some(path) = shot.and_then(|png| self.save_named(&format!("ask-{id}.png"), png)) {
             payload["shot"] = serde_json::json!(path);
@@ -658,7 +678,10 @@ pub fn record_call(
     let u = usage.cloned().unwrap_or_default();
     // SQLite serializes this check and insert in one write statement. Replaying an
     // unacknowledged background receipt must not charge the account twice.
-    let receipt = run_id.filter(|id| id.starts_with("learning-receipt-") && matches!(cap,"phone_reflection" | "evolution_research"));
+    let receipt = run_id.filter(|id| {
+        id.starts_with("learning-receipt-")
+            && matches!(cap, "phone_reflection" | "evolution_research")
+    });
     store.conn().execute(
         "INSERT INTO ledger(account_id, run_id, step_seq, cap, model, tokens_in, tokens_out, tokens_cached, cost_cny, ms)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
@@ -1043,9 +1066,14 @@ mod tests {
             .unwrap();
         assert_eq!(none, "{}");
         let same = log.ask("B", AskKind::Login, "same", "first", None).unwrap();
-        let same_again = log.ask("B", AskKind::Login, "same", "updated", None).unwrap();
+        let same_again = log
+            .ask("B", AskKind::Login, "same", "updated", None)
+            .unwrap();
         assert_eq!(same, same_again);
-        let body: String = s.conn().query_row("SELECT body FROM ask WHERE id=?1", [&same], |r| r.get(0)).unwrap();
+        let body: String = s
+            .conn()
+            .query_row("SELECT body FROM ask WHERE id=?1", [&same], |r| r.get(0))
+            .unwrap();
         assert_eq!(body, "updated");
         let log2 = RunLog::start(
             &s,

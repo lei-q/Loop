@@ -339,14 +339,19 @@ fn reviewed_row(store: &Store, id: &str, reviewed: Option<&ReviewedDraft>) -> Re
     if let Some(v) = reviewed {
         // view::drafts adds needsSource to legacy replies without a source.
         let mut source = v.context.clone();
-        if d.context.get("needsSource").is_none() && source["needsSource"] == true
+        if d.context.get("needsSource").is_none()
+            && source["needsSource"] == true
             && let Some(o) = source.as_object_mut()
         {
             o.remove("needsSource");
         }
         anyhow::ensure!(
-            d.text == v.text && d.account_id == v.account_id && d.kind == v.kind
-                && d.context == source && d.created_at == v.created_at && d.phone_id == v.phone_id,
+            d.text == v.text
+                && d.account_id == v.account_id
+                && d.kind == v.kind
+                && d.context == source
+                && d.created_at == v.created_at
+                && d.phone_id == v.phone_id,
             "原稿已变化，请核对最新回复"
         );
     }
@@ -354,10 +359,16 @@ fn reviewed_row(store: &Store, id: &str, reviewed: Option<&ReviewedDraft>) -> Re
 }
 
 pub fn confirm_reviewed(
-    store: &Store, draft_id: &str, edited: Option<&str>, reviewed: Option<&ReviewedDraft>,
+    store: &Store,
+    draft_id: &str,
+    edited: Option<&str>,
+    reviewed: Option<&ReviewedDraft>,
 ) -> Result<Decision> {
     let d = reviewed_row(store, draft_id, reviewed)?;
-    anyhow::ensure!(!reviewed.is_some_and(|v| v.context["needsSource"] == true), "请先核对原评论");
+    anyhow::ensure!(
+        !reviewed.is_some_and(|v| v.context["needsSource"] == true),
+        "请先核对原评论"
+    );
     let final_text = edited
         .map(str::trim)
         .filter(|t| !t.is_empty())
@@ -450,7 +461,10 @@ pub fn drop_draft(store: &Store, draft_id: &str, reason: Option<&str>) -> Result
 }
 
 pub fn drop_reviewed(
-    store: &Store, draft_id: &str, reason: Option<&str>, reviewed: Option<&ReviewedDraft>,
+    store: &Store,
+    draft_id: &str,
+    reason: Option<&str>,
+    reviewed: Option<&ReviewedDraft>,
 ) -> Result<Decision> {
     let d = reviewed_row(store, draft_id, reviewed)?;
     let reason = reason.map(str::trim).filter(|r| !r.is_empty());
@@ -602,10 +616,16 @@ mod tests {
         draft(&s, "d1", "阿花", "在哪里", "原稿");
         let row = draft_row(&s, "d1").unwrap();
         let mut seen = ReviewedDraft {
-            account_id: row.account_id, phone_id: row.phone_id, kind: row.kind,
-            text: row.text, context: row.context, created_at: row.created_at,
+            account_id: row.account_id,
+            phone_id: row.phone_id,
+            kind: row.kind,
+            text: row.text,
+            context: row.context,
+            created_at: row.created_at,
         };
-        s.conn().execute("UPDATE draft SET text='新稿' WHERE id='d1'", []).unwrap();
+        s.conn()
+            .execute("UPDATE draft SET text='新稿' WHERE id='d1'", [])
+            .unwrap();
         assert!(confirm_reviewed(&s, "d1", Some("我的稿"), Some(&seen)).is_err());
         assert!(drop_reviewed(&s, "d1", None, Some(&seen)).is_err());
         seen.text = "新稿".into();
@@ -620,14 +640,30 @@ mod tests {
         let s = setup();
         draft(&s, "race", "阿花", "好可爱", "谢谢呀");
         s.conn().execute_batch("CREATE TRIGGER fail_queue BEFORE INSERT ON run BEGIN SELECT RAISE(ABORT,'full'); END;").unwrap();
-        assert!(confirm(&s,"race",None).is_err());
+        assert!(confirm(&s, "race", None).is_err());
         s.conn().execute_batch("DROP TRIGGER fail_queue").unwrap();
         std::thread::scope(|scope| {
-            let calls = (0..8).map(|_| scope.spawn(|| confirm(&s,"race",None).is_ok())).collect::<Vec<_>>();
-            assert_eq!(calls.into_iter().map(|c|c.join().unwrap()).filter(|ok| *ok).count(), 1);
+            let calls = (0..8)
+                .map(|_| scope.spawn(|| confirm(&s, "race", None).is_ok()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                calls
+                    .into_iter()
+                    .map(|c| c.join().unwrap())
+                    .filter(|ok| *ok)
+                    .count(),
+                1
+            );
         });
-        assert_eq!(s.conn().query_row("SELECT count(*) FROM run WHERE status='queued'",[],|r| r.get::<_,i64>(0)).unwrap(),1);
-        assert!(drop_draft(&s,"race",None).is_err());
+        assert_eq!(
+            s.conn()
+                .query_row("SELECT count(*) FROM run WHERE status='queued'", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap(),
+            1
+        );
+        assert!(drop_draft(&s, "race", None).is_err());
     }
 
     #[test]

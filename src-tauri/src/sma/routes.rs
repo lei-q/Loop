@@ -24,7 +24,15 @@ pub(crate) fn hint(script: Script) -> Value {
 /// Whether the user says the target page is already open. The SMA script still
 /// verifies the page before acting, so this is only a handoff hint.
 pub(crate) fn resume_current(text: &str) -> bool {
-    let current = ["当前", "已经打开", "已打开", "现在打开", "这个帖子", "当前帖子", "当前笔记"];
+    let current = [
+        "当前",
+        "已经打开",
+        "已打开",
+        "现在打开",
+        "这个帖子",
+        "当前帖子",
+        "当前笔记",
+    ];
     let target = ["帖子", "笔记", "评论区", "评论"];
     current.iter().any(|word| text.contains(word)) && target.iter().any(|word| text.contains(word))
 }
@@ -34,37 +42,55 @@ pub(crate) fn resume_current(text: &str) -> bool {
 pub(crate) async fn discover(name: &str, args: &Value) -> Result<Value> {
     if name == "sma_search" {
         let inventory = sma_setup::call(name, json!({})).await?;
-        let ids = inventory["scripts"].as_array()
+        let ids = inventory["scripts"]
+            .as_array()
             .ok_or_else(|| anyhow::anyhow!("SMA 未返回脚本目录"))?
-            .iter().filter_map(|s| s["id"].as_str()).collect::<std::collections::HashSet<_>>();
+            .iter()
+            .filter_map(|s| s["id"].as_str())
+            .collect::<std::collections::HashSet<_>>();
         let state = sma_setup::loop_sma_env_state();
         let mut scripts = super::catalog::search(
             args["platform"].as_str().unwrap_or(""),
             args["intent"].as_str().unwrap_or(""),
         );
         scripts.retain_mut(|row| {
-            let Some(id) = row["id"].as_str().filter(|id| ids.contains(id)) else { return false };
-            let Some(script) = Script::find(id) else { return false };
-            row["ready"] = json!(ready(&state,script));
+            let Some(id) = row["id"].as_str().filter(|id| ids.contains(id)) else {
+                return false;
+            };
+            let Some(script) = Script::find(id) else {
+                return false;
+            };
+            row["ready"] = json!(ready(&state, script));
             true
         });
         return Ok(json!({"scripts":scripts}));
     }
-    let script = args["script"].as_str().and_then(Script::find)
+    let script = args["script"]
+        .as_str()
+        .and_then(Script::find)
         .ok_or_else(|| anyhow::anyhow!("脚本未登记或仅限人工处理"))?;
     let current = sma_setup::call(name, args.clone()).await?;
     let expected = json!(script.spec());
-    for key in ["id","app","kind","platform","media","needs","gates","fields","sha256","flow","browse"] {
-        ensure!(current[key] == expected[key], "本机 SMA 脚本与已加载目录不一致，请刷新插件后核对 {key}");
+    for key in [
+        "id", "app", "kind", "platform", "media", "needs", "gates", "fields", "sha256", "flow",
+        "browse",
+    ] {
+        ensure!(
+            current[key] == expected[key],
+            "本机 SMA 脚本与已加载目录不一致，请刷新插件后核对 {key}"
+        );
     }
     let mut result = super::catalog::chat_spec(script);
-    result["ready"] = json!(ready(&sma_setup::loop_sma_env_state(),script));
+    result["ready"] = json!(ready(&sma_setup::loop_sma_env_state(), script));
     Ok(result)
 }
 
 fn timed_browse(script: Script) -> bool {
     script.is_browse()
-        || matches!(script, Script::Keyword | Script::Like | Script::DouyinKeyword | Script::DouyinLike)
+        || matches!(
+            script,
+            Script::Keyword | Script::Like | Script::DouyinKeyword | Script::DouyinLike
+        )
 }
 
 /// 查询持久化的用户原话，用来核对目标与内容。
@@ -107,7 +133,8 @@ pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, Strin
             return Ok(Some((script, combined)));
         }
     }
-    if repeating(text) && text.contains("养号")
+    if repeating(text)
+        && text.contains("养号")
         && let Some(script) = warmup_route(store, tid, text)?
     {
         return Ok(Some((script, text.clone())));
@@ -125,8 +152,12 @@ pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, Strin
 // Bind an unnamed platform only inside the account topic itself.
 fn warmup_route(store: &Store, tid: &str, text: &str) -> Result<Option<Script>> {
     let script = if let Some(owner) = loop_core::chat::memory_account(store, tid)? {
-        let platform: String = store.conn().query_row(
-            "SELECT platform FROM account WHERE id=?1", [&owner], |r| r.get(0))?;
+        let platform: String =
+            store
+                .conn()
+                .query_row("SELECT platform FROM account WHERE id=?1", [&owner], |r| {
+                    r.get(0)
+                })?;
         if platform != "xhs" {
             return Ok(None);
         }
@@ -138,6 +169,19 @@ fn warmup_route(store: &Store, tid: &str, text: &str) -> Result<Option<Script>> 
 }
 
 pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Option<Value>> {
+    dispatch_inner(host, name, args, false)
+}
+
+pub(crate) fn dispatch_standalone(host: &PhoneHost, args: &Value) -> Result<Option<Value>> {
+    dispatch_inner(host, "run_sma", args, true)
+}
+
+fn dispatch_inner(
+    host: &PhoneHost,
+    name: &str,
+    args: &Value,
+    standalone: bool,
+) -> Result<Option<Value>> {
     if name != "run_sma" {
         return Ok(None);
     }
@@ -165,14 +209,21 @@ pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Opt
                 r"\d+\s*(?:个赞以上|赞以上|以上的赞)|(?:点|赞)\s*[一二两三四五六七八九十0-9]+\s*(?:次|个赞|条)"
             )).unwrap()
         });
-        let inputs = loop_core::chat::recent_user_texts(&host.store, args["_thread"].as_str().unwrap_or_default())?;
+        let inputs = loop_core::chat::recent_user_texts(
+            &host.store,
+            args["_thread"].as_str().unwrap_or_default(),
+        )?;
         let mut text = inputs.first().map_or("", String::as_str);
-        if sma::duration_only(text) || matches!(text.trim(), "重跑" | "重试" | "再试一次" | "继续执行") {
+        if sma::duration_only(text)
+            || matches!(text.trim(), "重跑" | "重试" | "再试一次" | "继续执行")
+        {
             text = inputs.get(1).map_or(text, String::as_str);
         }
         if LIMITED.is_match(text) {
-            return Ok(Some(json!({"error":"概率点赞无法保证内容相关、赞数门槛或指定次数。请保留原条件，逐条核验后再操作。",
-                "code":"UNSUPPORTED_SCOPE","executed":false,"recoverable":true})));
+            return Ok(Some(
+                json!({"error":"概率点赞无法保证内容相关、赞数门槛或指定次数。请保留原条件，逐条核验后再操作。",
+                "code":"UNSUPPORTED_SCOPE","executed":false,"recoverable":true}),
+            ));
         }
     }
     if requested.is_metrics() {
@@ -215,7 +266,11 @@ pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Opt
             );
         }
     }
-    Ok(Some(super::propose(host, args)?))
+    Ok(Some(if standalone {
+        super::propose_standalone(host, args)?
+    } else {
+        super::propose(host, args)?
+    }))
 }
 
 pub(crate) fn plan_ready(plan: &loop_core::execution_plan::Confirmation) -> bool {
@@ -226,10 +281,13 @@ pub(crate) fn plan_ready(plan: &loop_core::execution_plan::Confirmation) -> bool
 /// 保留已识别的浏览方式、日程和时长，不允许把定向浏览降级成首页纯浏览。
 pub(crate) fn constrain_action(route: &Value, action: &mut Value) {
     let keyword = route["id"] == Script::Keyword.id();
-    if (!keyword && route["intent"] != "browse") || !matches!(action["kind"].as_str(), Some("assign" | "plan")) {
+    if (!keyword && route["intent"] != "browse")
+        || !matches!(action["kind"].as_str(), Some("assign" | "plan"))
+    {
         return;
     }
-    let is_warmup = |step: &Value| step["skillId"] == "xhs.warmup" || step["skillId"] == sma::BROWSE_JOB;
+    let is_warmup =
+        |step: &Value| step["skillId"] == "xhs.warmup" || step["skillId"] == sma::BROWSE_JOB;
     let targets_browse = if action["kind"] == "plan" {
         action["steps"]
             .as_array()
@@ -240,7 +298,10 @@ pub(crate) fn constrain_action(route: &Value, action: &mut Value) {
     if !targets_browse {
         return;
     }
-    if route["repeating"] != true || route["ready"] != true || (!keyword && route["id"] != Script::Browse.id()) {
+    if route["repeating"] != true
+        || route["ready"] != true
+        || (!keyword && route["id"] != Script::Browse.id())
+    {
         *action = Value::Null;
         return;
     }
@@ -252,8 +313,10 @@ pub(crate) fn constrain_action(route: &Value, action: &mut Value) {
             return true;
         }
         let detail = step["guidedDetail"].as_str().unwrap_or("").trim();
-        if !(10..=1800).contains(&seconds) || step["schedule"] == "manual"
-            || keyword == detail.is_empty() || (keyword && step["skillId"] != "xhs.warmup")
+        if !(10..=1800).contains(&seconds)
+            || step["schedule"] == "manual"
+            || keyword == detail.is_empty()
+            || (keyword && step["skillId"] != "xhs.warmup")
         {
             return false;
         }
@@ -271,8 +334,16 @@ pub(crate) fn constrain_action(route: &Value, action: &mut Value) {
         bind(action)
     };
     if valid {
-        if action["kind"] == "assign" || action["steps"].as_array().is_some_and(|s| s.iter().all(is_warmup)) {
-            let mode = if keyword { "关键词浏览" } else { "纯浏览" };
+        if action["kind"] == "assign"
+            || action["steps"]
+                .as_array()
+                .is_some_and(|s| s.iter().all(is_warmup))
+        {
+            let mode = if keyword {
+                "关键词浏览"
+            } else {
+                "纯浏览"
+            };
             action["label"] = json!(format!("安排 SMA {mode} · 每次 {seconds} 秒"));
         }
     } else {
@@ -288,7 +359,8 @@ mod tests {
         let store = Store::memory()?;
         let account = store.add_platform_account("P1", "cn", "甲", "xhs")?;
         let tid = loop_core::chat::select_topic(&store, "", "日常", Some(&account), None)?;
-        for text in ["我要建立长期养号，方向是 AI 工具，每次三分钟", "每晚9点"] {
+        for text in ["我要建立长期养号，方向是 AI 工具，每次三分钟", "每晚9点"]
+        {
             loop_core::chat::add_message(&store, &tid, "user", text, &Value::Null)?;
             let (script, request) = original(&store, &tid)?.unwrap();
             assert_eq!(script, Script::Keyword);
@@ -441,7 +513,14 @@ mod tests {
                 .is_empty()
         );
         for script in [Script::Like, Script::DouyinLike] {
-            loop_core::chat::add_message(&store, &thread, "user", "只给潮玩相关、赞过 100 的点一个", &Value::Null).unwrap();
+            loop_core::chat::add_message(
+                &store,
+                &thread,
+                "user",
+                "只给潮玩相关、赞过 100 的点一个",
+                &Value::Null,
+            )
+            .unwrap();
             let args = json!({"_thread":thread,"script":script,"params":{"run_seconds":1200,"like_action_prob":15}});
             let denied = dispatch(&host, "run_sma", &args).unwrap().unwrap();
             assert_eq!(denied["executed"], false);

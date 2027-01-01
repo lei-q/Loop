@@ -534,11 +534,19 @@ mod tests {
     #[test]
     fn task_and_its_execution_appear_once_under_the_bound_account() -> Result<()> {
         let (s, account) = store();
-        let thread = crate::chat::new_thread(&s,"任务",&[])?;
-        let id = crate::phone_task::create_for_account(&s,&thread,"m",Some(&account),"P1","搜索",None)?;
-        let snapshot = || assigned(&s,Some(&account),Some("P1")).unwrap();
+        let thread = crate::chat::new_thread(&s, "任务", &[])?;
+        let id = crate::phone_task::create_for_account(
+            &s,
+            &thread,
+            "m",
+            Some(&account),
+            "P1",
+            "搜索",
+            None,
+        )?;
+        let snapshot = || assigned(&s, Some(&account), Some("P1")).unwrap();
         assert_eq!(snapshot().one_offs[0].status, "queued");
-        let session = crate::phone_task::TaskSession::begin(&s,&id,"app",0.,480)?;
+        let session = crate::phone_task::TaskSession::begin(&s, &id, "app", 0., 480)?;
         assert!(snapshot().upcoming.is_empty());
         assert_eq!(snapshot().one_offs[0].status, "running");
         session.finish(Ok(serde_json::json!({"outcome":"aborted"})))?;
@@ -551,7 +559,15 @@ mod tests {
     fn terminal_errand_does_not_keep_a_waiting_parent_run_in_upcoming() -> Result<()> {
         let (s, account) = store();
         let thread = crate::chat::new_thread(&s, "任务", &[])?;
-        let id = crate::phone_task::create_for_account(&s, &thread, "m", Some(&account), "P1", "搜索", None)?;
+        let id = crate::phone_task::create_for_account(
+            &s,
+            &thread,
+            "m",
+            Some(&account),
+            "P1",
+            "搜索",
+            None,
+        )?;
         let session = crate::phone_task::TaskSession::begin(&s, &id, "app", 0., 480)?;
         let run_id = session.run_id().to_owned();
         s.conn().execute(
@@ -562,12 +578,16 @@ mod tests {
             "UPDATE run SET status='waiting', ended_at=NULL WHERE id=?1",
             [&run_id],
         )?;
-        assert!(assigned(&s, Some(&account), Some("P1"))?.upcoming.is_empty());
-        let status: String = s.conn().query_row(
-            "SELECT status FROM run WHERE id=?1",
-            [&run_id],
-            |row| row.get(0),
-        )?;
+        assert!(
+            assigned(&s, Some(&account), Some("P1"))?
+                .upcoming
+                .is_empty()
+        );
+        let status: String =
+            s.conn()
+                .query_row("SELECT status FROM run WHERE id=?1", [&run_id], |row| {
+                    row.get(0)
+                })?;
         assert_eq!(status, "cancelled");
         Ok(())
     }

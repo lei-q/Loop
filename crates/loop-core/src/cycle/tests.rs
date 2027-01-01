@@ -99,7 +99,16 @@ fn content_to_proof_to_feedback_survives_reopen() {
     let path = root.join("db.sqlite");
     let s = Store::open(&path).unwrap();
     seed(&s);
-    submit_signal(&s,"ops","a","review1","idea","新手种菜","阳台花园的读者需求").unwrap();
+    submit_signal(
+        &s,
+        "ops",
+        "a",
+        "review1",
+        "idea",
+        "新手种菜",
+        "阳台花园的读者需求",
+    )
+    .unwrap();
     save_snapshot(&s, "a", Some(202), &[post("阳台花园", 51), post("旧稿", 1)]).unwrap();
     tick(&s, now_ms()).unwrap();
     let id = board(&s).unwrap()["work"][0]["id"]
@@ -226,34 +235,67 @@ fn queued_sibling_can_dispatch_after_source_account_in_an_earlier_zone() {
     let s = setup();
     s.conn().execute_batch("INSERT INTO phone(id,name,region,endpoint,timezone) VALUES ('ph2','手机2','gl','adb:two','America/New_York');
         INSERT INTO account(id,phone_id,persona_id,platform,handle,status) VALUES('b','ph2','p','xhs','@纽约','ok');").unwrap();
-    let file = std::env::temp_dir().join(new_id("test")).with_extension("jpg");
+    let file = std::env::temp_dir()
+        .join(new_id("test"))
+        .with_extension("jpg");
     std::fs::write(&file, b"jpg").unwrap();
-    crate::publish::post_from_chat(&s, "a", &[file.display().to_string()], "主题", "标题", "正文").unwrap();
+    crate::publish::post_from_chat(
+        &s,
+        "a",
+        &[file.display().to_string()],
+        "主题",
+        "标题",
+        "正文",
+    )
+    .unwrap();
     sync_drafts(&s).unwrap();
     let w = get(&s, board(&s).unwrap()["work"][0]["id"].as_str().unwrap()).unwrap();
     let w = approve(&s, &w);
     let key = format!("{}:{}", w.id, w.revision);
     let copy = |id: &str, zone: &str, delay| queue::CopyRequest {
         post: Post {
-            distribution: Some(Distribution { id: "scheduled".into(), title: "我的标题".into() }),
-            browser_binding: None, account_ids: vec![id.into()], title: "标题".into(), body: "正文".into(), files: vec![file.clone()],
+            distribution: Some(Distribution {
+                id: "scheduled".into(),
+                title: "我的标题".into(),
+            }),
+            browser_binding: None,
+            account_ids: vec![id.into()],
+            title: "标题".into(),
+            body: "正文".into(),
+            files: vec![file.clone()],
         },
         fingerprint: "test".into(),
         planned_at: now_ms() + delay,
         publish_zone: zone.into(),
     };
-    queue::schedule(&s, &[copy("a", "Asia/Shanghai", 60_000_i64), copy("b", "America/New_York", 43_260_000)], Some(&key)).unwrap();
+    queue::schedule(
+        &s,
+        &[
+            copy("a", "Asia/Shanghai", 60_000_i64),
+            copy("b", "America/New_York", 43_260_000),
+        ],
+        Some(&key),
+    )
+    .unwrap();
     let mut duplicate = copy("a", "Asia/Shanghai", 60_000_i64).post;
     duplicate.distribution = None;
     assert!(inspect(&s, &duplicate).is_ok());
     assert!(prepare_checked(&s, &duplicate, &inspect(&s, &duplicate).unwrap()).is_err());
     for id in ["a", "b"] {
-        s.conn().execute("UPDATE broadcast_queue SET planned_at=0 WHERE account_id=?1", [id]).unwrap();
+        s.conn()
+            .execute(
+                "UPDATE broadcast_queue SET planned_at=0 WHERE account_id=?1",
+                [id],
+            )
+            .unwrap();
         let due = queue::next(&s).unwrap().unwrap();
         let targets = inspect(&s, &due.post).unwrap();
         let jobs = queue::dispatch(&s, &due, &targets).unwrap();
         assert_eq!(jobs[0].account_id, id);
-        assert_eq!(history(&s, id).unwrap()[0]["distribution"]["id"], "scheduled");
+        assert_eq!(
+            history(&s, id).unwrap()[0]["distribution"]["id"],
+            "scheduled"
+        );
         assert!(queue::next(&s).unwrap().is_none());
         assert!(checked_source(&s.conn(), Some(&key), "b", false).is_err());
     }
@@ -283,7 +325,8 @@ fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
     let key = format!("{}:{}", w.id, w.revision);
     let p = Post {
         distribution: None,
-        browser_binding: None, account_ids: vec!["a".into()],
+        browser_binding: None,
+        account_ids: vec!["a".into()],
         title: "花园".into(),
         body: "花园正文".into(),
         files: vec![file.clone()],
@@ -298,12 +341,7 @@ fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
         post: p,
         fingerprint: "test".into(),
     };
-    queue::schedule(
-        &s,
-        std::slice::from_ref(&copy),
-        Some(&key),
-    )
-    .unwrap();
+    queue::schedule(&s, std::slice::from_ref(&copy), Some(&key)).unwrap();
     assert!(crate::view::drafts(&s).unwrap().is_empty());
     assert_eq!(board(&s).unwrap()["work"][0]["state"], "queued");
     assert!(reserve(&s, &w.id, w.revision, None).is_err());
@@ -330,21 +368,34 @@ fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
     let pending = get(&s, &w.id).unwrap();
     assert_eq!(pending.state, "verify");
     let intent = pending.intent_id.as_deref().unwrap();
-    let status = || s.conn().query_row("SELECT status FROM task_intent WHERE id=?1", [intent], |r|r.get::<_,String>(0)).unwrap();
+    let status = || {
+        s.conn()
+            .query_row(
+                "SELECT status FROM task_intent WHERE id=?1",
+                [intent],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+    };
     assert_eq!(status(), "waiting");
-    let mut proof = input(&pending,"verify");
+    let mut proof = input(&pending, "verify");
     proof.text = "已核对园丁账号的公开主页和作品".into();
-    let tracking = act(&s,proof).unwrap();
+    let tracking = act(&s, proof).unwrap();
     assert_eq!(status(), "completed");
-    let mut measure = input(&tracking,"measure");
-    measure.likes=Some(23);
-    measure.comments=Some(7);
-    measure.saves=Some(11);
-    let reviewed = act(&s,measure).unwrap();
+    let mut measure = input(&tracking, "measure");
+    measure.likes = Some(23);
+    measure.comments = Some(7);
+    measure.saves = Some(11);
+    let reviewed = act(&s, measure).unwrap();
     assert_eq!(reviewed.state, "reviewed");
-    assert_eq!(status(),"completed");
-    assert!(crate::task_intent::summary(&s,intent).unwrap().unwrap().contains("41"));
-    let memories = crate::memory::list(&s,crate::memory::Scope::Account,&["active"]).unwrap();
+    assert_eq!(status(), "completed");
+    assert!(
+        crate::task_intent::summary(&s, intent)
+            .unwrap()
+            .unwrap()
+            .contains("41")
+    );
+    let memories = crate::memory::list(&s, crate::memory::Scope::Account, &["active"]).unwrap();
     assert!(memories.iter().all(|m| m.meta["intentId"] != intent));
     std::fs::remove_file(file).unwrap();
 }
@@ -438,7 +489,7 @@ fn decline_and_new_observations_are_evidence_for_the_next_decision() {
     )
     .unwrap();
     tick(&s, now_ms()).unwrap();
-    submit_signal(&s,"ops","a","review2","idea","花盆","有对照的试验").unwrap();
+    submit_signal(&s, "ops", "a", "review2", "idea", "花盆", "有对照的试验").unwrap();
     let first = crate::view::asks(&s).unwrap().remove(0);
     let w = get(&s, &first.id).unwrap();
     let mut a = input(&w, "decline");
@@ -461,9 +512,9 @@ fn decline_and_new_observations_are_evidence_for_the_next_decision() {
     assert!(crate::view::asks(&s).unwrap().is_empty());
     tick(&s, now_ms() + 25 * H).unwrap();
     assert!(crate::view::asks(&s).unwrap().is_empty());
-    let facts=crate::research::evidence(&s.conn(),"a",now_ms()).unwrap();
-    assert_eq!(facts["works"][0]["feedback"],"换个题材");
-    assert_eq!(facts["snapshots"][0]["posts"][1]["title"],"浇水");
+    let facts = crate::research::evidence(&s.conn(), "a", now_ms()).unwrap();
+    assert_eq!(facts["works"][0]["feedback"], "换个题材");
+    assert_eq!(facts["snapshots"][0]["posts"][1]["title"], "浇水");
 }
 
 #[test]
@@ -562,8 +613,9 @@ fn waiting_for_platform_does_not_mark_failed_or_resubmit() {
         "依据".into(),
     )
     .unwrap();
-    let thread = crate::chat::new_thread(&s,"核实公开",&[]).unwrap();
-    let intent = crate::task_intent::create(&s,&thread,"发布",Some("a"),Some("ph"),None).unwrap();
+    let thread = crate::chat::new_thread(&s, "核实公开", &[]).unwrap();
+    let intent =
+        crate::task_intent::create(&s, &thread, "发布", Some("a"), Some("ph"), None).unwrap();
     w.intent_id = Some(intent.clone());
     w.save(&s.conn(), "verify", "等待确认", now_ms()).unwrap();
     let pending = act(&s, input(&w, "moderating")).unwrap();
@@ -578,10 +630,21 @@ fn waiting_for_platform_does_not_mark_failed_or_resubmit() {
     let private = act(&s, input(&w, "private")).unwrap();
     assert_eq!(private.state, "failed");
     assert!(private.error.contains("仅自己可见"));
-    act(&s,input(&private,"close")).unwrap();
-    let status: String = s.conn().query_row("SELECT status FROM task_intent WHERE id=?1",[intent],|r|r.get(0)).unwrap();
-    assert_eq!(status,"failed");
-    assert!(crate::memory::list(&s,crate::memory::Scope::Account,&["active"]).unwrap().is_empty());
+    act(&s, input(&private, "close")).unwrap();
+    let status: String = s
+        .conn()
+        .query_row(
+            "SELECT status FROM task_intent WHERE id=?1",
+            [intent],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "failed");
+    assert!(
+        crate::memory::list(&s, crate::memory::Scope::Account, &["active"])
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -780,20 +843,29 @@ fn verified_export_requires_matching_thread_and_independent_feedback() -> Result
     for topic in [&t, &other] {
         crate::chat::add_message(&s, topic, "user", "字幕太快，下一版多停一秒", &json!([]))?;
     }
-    let save = |thread: &str, sources: Value| crate::assistant::chat_tool(
-        &s, Path::new("skills"), "save_research",
-        &json!({"_thread":thread,"question":"字幕时长","finding":"用户反馈字幕偏快",
+    let save = |thread: &str, sources: Value| {
+        crate::assistant::chat_tool(
+            &s,
+            Path::new("skills"),
+            "save_research",
+            &json!({"_thread":thread,"question":"字幕时长","finding":"用户反馈字幕偏快",
             "scope":"这版演示","counter":"尚无观看数据","next":"复核新版本",
             "sources":sources,"reviewDays":7}),
-    );
+        )
+    };
     assert!(save(&t, json!([id, "message"])).is_err());
-    crate::computer_task::append_event(&s, &id, "finished", &json!({
-        "status":"done","video":{"width":1920,"height":1080,"seconds":3,"bytes":9000,
-            "path":"private-export-directory/output.mp4"}
-    }))?;
-    assert!(save(&other, json!([id,"message"])).is_err());
+    crate::computer_task::append_event(
+        &s,
+        &id,
+        "finished",
+        &json!({
+            "status":"done","video":{"width":1920,"height":1080,"seconds":3,"bytes":9000,
+                "path":"private-export-directory/output.mp4"}
+        }),
+    )?;
+    assert!(save(&other, json!([id, "message"])).is_err());
     assert!(save(&t, json!([id])).is_err());
-    assert!(save(&t, json!([id,"message"]))?["id"].is_string());
+    assert!(save(&t, json!([id, "message"]))?["id"].is_string());
     let history = crate::evolution::history(&s, "a")?["research"].to_string();
     assert!(!history.contains("private-export-directory"));
     assert!(history.contains("成片核验"));
@@ -840,12 +912,21 @@ fn only_completed_phone_evidence_in_own_account_topic_can_start_research() -> Re
     Ok(())
 }
 
-
 #[test]
 fn operating_context_is_scoped_and_a_pause_removes_the_next_review() -> Result<()> {
     let s = setup();
     assert!(operating_state(&s.conn(), "a")?.is_none());
-    let p = configure(&s, "a", 0, "跟踪本地预约", "followers", 24, true, true, None)?;
+    let p = configure(
+        &s,
+        "a",
+        0,
+        "跟踪本地预约",
+        "followers",
+        24,
+        true,
+        true,
+        None,
+    )?;
     tick(&s, now_ms())?;
     let state = operating_state(&s.conn(), "a")?.unwrap();
     assert_eq!(state["enabled"], true);
@@ -855,7 +936,17 @@ fn operating_context_is_scoped_and_a_pause_removes_the_next_review() -> Result<(
     assert!(chat.contains("operatingPlan"));
     assert!(!crate::chat::turn_context(&s, None, "这周怎么做")?.contains("operatingPlan"));
     assert!(operating_state(&s.conn(), "different")?.is_none());
-    configure(&s, "a", p.revision, "跟踪本地预约", "followers", 24, false, false, None)?;
+    configure(
+        &s,
+        "a",
+        p.revision,
+        "跟踪本地预约",
+        "followers",
+        24,
+        false,
+        false,
+        None,
+    )?;
     let paused = operating_state(&s.conn(), "a")?.unwrap();
     assert_eq!(paused["enabled"], false);
     assert_eq!(paused["collect"], false);
@@ -866,23 +957,44 @@ fn operating_context_is_scoped_and_a_pause_removes_the_next_review() -> Result<(
 #[test]
 fn skipped_failure_pause_does_not_reopen_or_resume() -> Result<()> {
     let s = setup();
-    s.conn().execute_batch("
+    s.conn().execute_batch(
+        "
         UPDATE account SET status='paused',status_note='连续 3 次失败：缺少 topics' WHERE id='a';
         INSERT INTO ask(id,kind,account_id,phone_id,title,body)
-        VALUES ('pause','decide','a','ph','这个号连续失败，已暂停','缺少 topics');")?;
-    let ask = crate::view::asks(&s)?.into_iter().find(|a| a.id == "pause").unwrap();
+        VALUES ('pause','decide','a','ph','这个号连续失败，已暂停','缺少 topics');",
+    )?;
+    let ask = crate::view::asks(&s)?
+        .into_iter()
+        .find(|a| a.id == "pause")
+        .unwrap();
     assert_eq!(ask.payload["failurePause"], true);
     crate::view::close_ask(&s, "pause", false)?;
     tick(&s, now_ms())?;
-    assert!(!crate::view::asks(&s)?.iter().any(|a| a.account_id.as_deref() == Some("a")));
-    assert_eq!(s.conn().query_row("SELECT status FROM account WHERE id='a'", [], |r| r.get::<_,String>(0))?, "paused");
+    assert!(
+        !crate::view::asks(&s)?
+            .iter()
+            .any(|a| a.account_id.as_deref() == Some("a"))
+    );
+    assert_eq!(
+        s.conn()
+            .query_row("SELECT status FROM account WHERE id='a'", [], |r| r
+                .get::<_, String>(0))?,
+        "paused"
+    );
     crate::tasks::resume_account(&s, "a")?;
-    assert_eq!(s.conn().query_row("SELECT status FROM ask WHERE id='pause'", [], |r| r.get::<_,String>(0))?, "done");
+    assert_eq!(
+        s.conn()
+            .query_row("SELECT status FROM ask WHERE id='pause'", [], |r| r
+                .get::<_, String>(0))?,
+        "done"
+    );
     // A new incident is independent, even with identical evidence.
-    s.conn().execute_batch("
+    s.conn().execute_batch(
+        "
         UPDATE account SET status='paused',status_note='连续 3 次失败：缺少 topics' WHERE id='a';
         INSERT INTO ask(id,kind,account_id,phone_id,title,body)
-        VALUES ('later','decide','a','ph','这个号连续失败，已暂停','缺少 topics');")?;
+        VALUES ('later','decide','a','ph','这个号连续失败，已暂停','缺少 topics');",
+    )?;
     tick(&s, now_ms())?;
     assert!(crate::view::asks(&s)?.iter().any(|a| a.id == "later"));
     Ok(())
@@ -891,16 +1003,33 @@ fn skipped_failure_pause_does_not_reopen_or_resume() -> Result<()> {
 #[test]
 fn paused_account_has_one_actionable_alert_even_after_upgrade() -> Result<()> {
     let s = setup();
-    s.conn().execute("UPDATE account SET status='paused',status_note='旧记录' WHERE id='a'",[])?;
+    s.conn().execute(
+        "UPDATE account SET status='paused',status_note='旧记录' WHERE id='a'",
+        [],
+    )?;
     let now = now_ms();
     tick(&s, now)?;
     s.conn().execute("INSERT INTO ask(id,kind,account_id,phone_id,title) VALUES ('pause','decide','a','ph','这个号连续失败，已暂停')",[])?;
     for t in 1..=2 {
-        tick(&s,now+t)?;
-        assert_eq!(s.conn().query_row("SELECT group_concat(id) FROM ask WHERE account_id='a' AND status='open'",[],|r|r.get::<_,String>(0))?, "pause");
+        tick(&s, now + t)?;
+        assert_eq!(
+            s.conn().query_row(
+                "SELECT group_concat(id) FROM ask WHERE account_id='a' AND status='open'",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            "pause"
+        );
     }
-    crate::tasks::resume_account(&s,"a")?;
-    tick(&s,now+3)?;
-    assert_eq!(s.conn().query_row("SELECT count(*) FROM ask WHERE account_id='a' AND status='open'",[],|r|r.get::<_,i64>(0))?,0);
+    crate::tasks::resume_account(&s, "a")?;
+    tick(&s, now + 3)?;
+    assert_eq!(
+        s.conn().query_row(
+            "SELECT count(*) FROM ask WHERE account_id='a' AND status='open'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
     Ok(())
 }

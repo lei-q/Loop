@@ -3,9 +3,9 @@ pub use loop_policy::billing::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Store,runlog::now_ms};
-    use rusqlite::params;
     use crate::runlog::record_call;
+    use crate::{Store, runlog::now_ms};
+    use rusqlite::params;
 
     #[test]
     fn view_and_budget() {

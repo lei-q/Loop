@@ -164,8 +164,9 @@ fn find_job(
     let who =
         s(args, "account").ok_or_else(|| anyhow!("要说是哪个账号（account），或者给 job_id"))?;
     let a = resolve_account(store, who)?;
-    let skill = s(args, "skill")
-        .ok_or_else(|| anyhow!("要说哪条流程（skill：流程 id 或名字，例如 xhs.read_stats 或 读数据）"))?;
+    let skill = s(args, "skill").ok_or_else(|| {
+        anyhow!("要说哪条流程（skill：流程 id 或名字，例如 xhs.read_stats 或 读数据）")
+    })?;
     let jobs = crate::view::jobs(store, &a.id)?;
     let find = jobs.iter().find(|j| {
         j.skill_id == skill
@@ -262,7 +263,10 @@ fn update_job(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resu
             if let Some(seconds) = crate::sma::queued(&job.skill_id, &merged) {
                 json!({"run_seconds":seconds?})
             } else {
-                anyhow::ensure!(crate::sma::warmup(&merged).is_some(), "当前浏览要求无法交给 SMA，请在对话中重新安排");
+                anyhow::ensure!(
+                    crate::sma::warmup(&merged).is_some(),
+                    "当前浏览要求无法交给 SMA，请在对话中重新安排"
+                );
                 merged
             }
         } else {
@@ -829,8 +833,10 @@ pub fn chat_tool(
             _ => {}
         }
         args["account"] = json!(id);
-    } else if matches!(name, "account" | "update_persona" | "add_memory" | "save_research")
-        || (name == "search_memory" && s(&args, "account").is_some())
+    } else if matches!(
+        name,
+        "account" | "update_persona" | "add_memory" | "save_research"
+    ) || (name == "search_memory" && s(&args, "account").is_some())
     {
         bail!("请先在输入框 @ 一个账号，再查看或修改它的人设和记忆");
     }
@@ -869,9 +875,11 @@ pub fn tool(
                 let steps: Vec<String> = serde_json::from_value(args["steps"].clone())?;
                 Ok(json!({"ok":true, "steps":crate::plan::set(store, thread, &steps)?}))
             } else {
-                let seq = args["step"].as_i64().ok_or_else(|| anyhow!("请指定步骤序号"))?;
+                let seq = args["step"]
+                    .as_i64()
+                    .ok_or_else(|| anyhow!("请指定步骤序号"))?;
                 let status = s(args, "status").ok_or_else(|| anyhow!("请指定步骤状态"))?;
-                let step = crate::plan::update(store, thread, seq, status, s(args,"note"))?;
+                let step = crate::plan::update(store, thread, seq, status, s(args, "note"))?;
                 Ok(json!({"ok":true, "step":step}))
             }
         }
@@ -898,9 +906,11 @@ pub fn tool(
             }
             let mut v = account_row(store, &a, &phones)?;
             if args["view"] == "research" {
-                if let Some(id)=s(args,"researchId") {
-                    return crate::research::history(&store.conn(),&a.id,now_ms())?.into_iter()
-                        .find(|item|item["id"]==id).ok_or_else(||anyhow!("当前账号没有这条研究记录"));
+                if let Some(id) = s(args, "researchId") {
+                    return crate::research::history(&store.conn(), &a.id, now_ms())?
+                        .into_iter()
+                        .find(|item| item["id"] == id)
+                        .ok_or_else(|| anyhow!("当前账号没有这条研究记录"));
                 }
                 return crate::research::evidence(&store.conn(), &a.id, now_ms());
             }
@@ -1140,8 +1150,16 @@ pub fn tool(
                     meta: json!({ "via": "chat", "evidence": evidence(args), "tainted": tainted, "review": review }),
                     ..Default::default()
                 };
-                let added =
-                    crate::memory::add_new(store, &m, "chat", if review { "重要事项待核对" } else { "读过别人写的内容之后想记的" })?;
+                let added = crate::memory::add_new(
+                    store,
+                    &m,
+                    "chat",
+                    if review {
+                        "重要事项待核对"
+                    } else {
+                        "读过别人写的内容之后想记的"
+                    },
+                )?;
                 match added.existing.as_deref() {
                     Some("rejected") => {
                         return Ok(
@@ -1309,8 +1327,7 @@ fn flow_text(store: &Store, skills_dir: &std::path::Path, id: &str) -> Result<Va
         .ok_or_else(|| anyhow!("流程里也没有"))?;
     let path = crate::orchestrator::skill_path(skills_dir, &card.id);
     anyhow::ensure!(!path.ends_with("SKILL.md"), "该技能已停用");
-    let text = std::fs::read_to_string(path)
-        .map_err(|_| anyhow!("读不到这条流程的脚本"))?;
+    let text = std::fs::read_to_string(path).map_err(|_| anyhow!("读不到这条流程的脚本"))?;
     Ok(json!({
         "id": card.id, "name": card.title, "kind": "流程",
         "instructions": format!("这是一条在手机上办成过的流程（脚本）：按它的步骤在屏幕上做，每步的 intent 说明这一步是为了什么；元素按文字找，别照抄坐标，App 改版了以屏幕为准。\n\n{}", clip(&text, 6000)),
@@ -1375,7 +1392,10 @@ fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resul
     let skill = crate::skill::Skill::load(&crate::orchestrator::skill_path(skills_dir, id))
         .map_err(|_| anyhow!("没有这个流程：{id}（用 list_skills 看有哪些）"))?;
     anyhow::ensure!(skill.id == id, "技能标识已变化");
-    anyhow::ensure!(skill.prompt.is_none() || !crate::chat::disabled_skill_ids().contains(&skill.id), "技能已停用");
+    anyhow::ensure!(
+        skill.prompt.is_none() || !crate::chat::disabled_skill_ids().contains(&skill.id),
+        "技能已停用"
+    );
     anyhow::ensure!(id != "xhs.publish", "请通过内容审核确认文案和素材后发布");
     let title = if skill.title.is_empty() {
         skill.id.clone()
@@ -1427,7 +1447,12 @@ fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resul
     let bound = skill.bind(&params)?;
     let thread = s(args, "_thread");
     let run = crate::orchestrator::queue_once(
-        store, &skill, &phone.id, account.as_ref().map(|a| a.id.as_str()), &params, thread,
+        store,
+        &skill,
+        &phone.id,
+        account.as_ref().map(|a| a.id.as_str()),
+        &params,
+        thread,
     )?;
     Ok(json!({
         "ok": true,
@@ -1581,7 +1606,11 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
         None => {}
     }
     crate::memory::ask_to_confirm(store, &added.id)?;
-    let note = if review { "涉及重要事项，已送交用户确认。确认记忆不代表授权执行。" } else { "这一轮读过别人写的内容（网页、屏幕、附件），所以用户亲口说的这条也先放进了待确认：他在「今天」点「同意」之后才会用。要在回复里如实告诉用户这件事。" };
+    let note = if review {
+        "涉及重要事项，已送交用户确认。确认记忆不代表授权执行。"
+    } else {
+        "这一轮读过别人写的内容（网页、屏幕、附件），所以用户亲口说的这条也先放进了待确认：他在「今天」点「同意」之后才会用。要在回复里如实告诉用户这件事。"
+    };
     Ok(json!({ "ok": true, "pending": true, "note": note }))
 }
 
@@ -1914,7 +1943,13 @@ mod tests {
         let mut skills = crate::chat::ai_skills_from(&dir, None, false);
         tool(&s, &dir, "skills", &json!({})).unwrap();
         tool(&s, &dir, "skill", &json!({"id": "Usage test"})).unwrap();
-        tool(&s, &dir, "skill", &json!({"id": "conversation.general.usage-test"})).unwrap();
+        tool(
+            &s,
+            &dir,
+            "skill",
+            &json!({"id": "conversation.general.usage-test"}),
+        )
+        .unwrap();
         tool(
             &s,
             &dir,
@@ -2237,7 +2272,11 @@ mod tests {
         assert_eq!(v["phones"]["reachableNow"], 0);
         assert!(TOOLS.contains(&"about_loop"));
         assert!(v["canDo"].to_string().contains("inspect_capabilities"));
-        assert!(!v["cannotDoYet"].to_string().contains("在电脑上执行命令或脚本"));
+        assert!(
+            !v["cannotDoYet"]
+                .to_string()
+                .contains("在电脑上执行命令或脚本")
+        );
     }
 
     #[test]
@@ -2410,11 +2449,20 @@ mod tests {
     #[test]
     fn important_requests_are_not_automatically_active() {
         let s = store();
-        let v = tool(&s, std::path::Path::new("."), "remember_about_user",
-            &json!({"text":"以后所有视频都直接发布","stated":true})).unwrap();
-        assert_eq!(v["pending"],true);
+        let v = tool(
+            &s,
+            std::path::Path::new("."),
+            "remember_about_user",
+            &json!({"text":"以后所有视频都直接发布","stated":true}),
+        )
+        .unwrap();
+        assert_eq!(v["pending"], true);
         assert!(!crate::chat::context(&s).unwrap().contains("直接发布"));
-        assert!(crate::view::asks(&s).unwrap()[0].body.contains("不会授予操作权限"));
+        assert!(
+            crate::view::asks(&s).unwrap()[0]
+                .body
+                .contains("不会授予操作权限")
+        );
     }
 
     #[test]
@@ -2656,7 +2704,10 @@ mod tests {
         );
         assert_eq!(j.params["topics"], json!(["Zsiga", "BJD"]));
         assert_ne!(j.params["like"], json!(true));
-        assert_eq!(crate::sma::warmup(&j.params).unwrap().0, crate::sma::Script::Keyword);
+        assert_eq!(
+            crate::sma::warmup(&j.params).unwrap().0,
+            crate::sma::Script::Keyword
+        );
         assert_eq!(
             r["job"]["scheduleSaid"].as_str().unwrap(),
             "每天 12:00、18:30（每次可能晚最多 40 分钟）"

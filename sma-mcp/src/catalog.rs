@@ -83,7 +83,10 @@ pub fn search(platform: &str, intent: &str) -> Vec<Value> {
             intent.is_empty()
                 || (s.kind == "nurture"
                     && matches!(s.flow.as_str(), "DouyinNurturing" | "XHSNurturing")
-                    && matches!(intent.as_str(), "关键词" | "搜索" | "search" | "keyword" | "关键词养号"))
+                    && matches!(
+                        intent.as_str(),
+                        "关键词" | "搜索" | "search" | "keyword" | "关键词养号"
+                    ))
                 || format!("{} {} {} {}", s.id, s.title, s.intent, s.kind)
                     .to_lowercase()
                     .contains(&intent)
@@ -149,7 +152,9 @@ pub fn chat_spec(script: Script) -> Value {
         if s.flow == "DouyinNurturing" && !s.browse {
             notes.push("从抖音推荐页开始。search_keywords 每行一词，有词默认每轮 50% 搜索，无词不搜索。回执区分实际提交搜索和浏览轮数，不关注、不收藏。");
             if s.gates.iter().any(|g| g == "点赞") {
-                notes.push("须明确允许点赞，默认概率 10%，推荐流与搜索结果均可能双击。回执仅证明双击。");
+                notes.push(
+                    "须明确允许点赞，默认概率 10%，推荐流与搜索结果均可能双击。回执仅证明双击。",
+                );
             }
         }
         if s.flow == "XHSNurturing" {
@@ -282,7 +287,8 @@ impl Request {
         let p = &self.params;
         let spec = self.script.spec();
         let required_gates = spec.gates.join("、");
-        let browse_like = spec.browse && !matches!(self.script, Script::DouyinBrowse | Script::Browse)
+        let browse_like = spec.browse
+            && !matches!(self.script, Script::DouyinBrowse | Script::Browse)
             && p.business.get("like_action_prob").is_some();
         ensure!(
             (browse_like && self.allow.iter().any(|gate| gate == "点赞"))
@@ -768,12 +774,21 @@ mod tests {
     fn douyin_modes_check_keyword_and_consent() {
         for intent in ["搜索", "关键词", "养号", "search"] {
             let matches = search("抖音", intent);
-            assert!(matches.iter().any(|s| s["id"] == Script::DouyinKeyword.id()));
+            assert!(
+                matches
+                    .iter()
+                    .any(|s| s["id"] == Script::DouyinKeyword.id())
+            );
             assert!(matches.iter().any(|s| s["id"] == Script::DouyinLike.id()));
         }
         let mut args = json!({"script":Script::DouyinKeyword, "params":{"run_seconds":1200,
             "search_keywords":"潮玩","search_action_prob":80},"account":"a","_thread":"t"});
-        let valid = |args: &Value| serde_json::from_value::<Request>(args.clone()).unwrap().validate().is_ok();
+        let valid = |args: &Value| {
+            serde_json::from_value::<Request>(args.clone())
+                .unwrap()
+                .validate()
+                .is_ok()
+        };
         assert!(valid(&args));
         args["params"]["like_action_prob"] = json!(15);
         assert!(!valid(&args));
@@ -783,8 +798,14 @@ mod tests {
         assert!(valid(&args));
         args["params"]["collect_action_prob"] = json!(10);
         assert!(!valid(&args));
-        args["params"].as_object_mut().unwrap().remove("collect_action_prob");
-        args["params"].as_object_mut().unwrap().remove("search_keywords");
+        args["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("collect_action_prob");
+        args["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("search_keywords");
         assert!(!valid(&args));
     }
     #[test]

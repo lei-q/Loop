@@ -7,9 +7,11 @@ fn verified_write_receipt(task: &PhoneTask, summary: &Value) -> Option<String> {
         return None;
     }
     let goal = task.goal.split("背景和限制").next().unwrap_or(&task.goal);
-    let write_goal = ["发布", "发帖", "发送", "回复", "评论", "点赞", "收藏", "关注", "私信"]
-        .iter()
-        .any(|word| goal.contains(word));
+    let write_goal = [
+        "发布", "发帖", "发送", "回复", "评论", "点赞", "收藏", "关注", "私信",
+    ]
+    .iter()
+    .any(|word| goal.contains(word));
     if !write_goal {
         return None;
     }
@@ -18,18 +20,42 @@ fn verified_write_receipt(task: &PhoneTask, summary: &Value) -> Option<String> {
     let claims = crate::engine_host::claims(summary);
     let evidence = [result, progress, claims.as_str()].join("\n");
     if evidence.is_empty()
-        || ["结果未知", "未确认", "尚未核实", "未完整核实", "不能确认", "无法确认"]
-            .iter()
-            .any(|word| evidence.contains(word))
+        || [
+            "结果未知",
+            "未确认",
+            "尚未核实",
+            "未完整核实",
+            "不能确认",
+            "无法确认",
+        ]
+        .iter()
+        .any(|word| evidence.contains(word))
     {
         return None;
     }
-    let commit = ["已发布", "发布成功", "已发送", "已回复", "已评论", "已点赞", "已收藏", "已关注"]
-        .iter()
-        .any(|word| evidence.contains(word));
-    let visible = ["主页可见", "列表中出现", "笔记已出现", "作品已出现", "详情页可见", "已出现", "可见"]
-        .iter()
-        .any(|word| evidence.contains(word));
+    let commit = [
+        "已发布",
+        "发布成功",
+        "已发送",
+        "已回复",
+        "已评论",
+        "已点赞",
+        "已收藏",
+        "已关注",
+    ]
+    .iter()
+    .any(|word| evidence.contains(word));
+    let visible = [
+        "主页可见",
+        "列表中出现",
+        "笔记已出现",
+        "作品已出现",
+        "详情页可见",
+        "已出现",
+        "可见",
+    ]
+    .iter()
+    .any(|word| evidence.contains(word));
     (commit && visible).then(|| {
         if !claims.trim().is_empty() {
             claims
@@ -60,7 +86,10 @@ impl<'a> TaskSession<'a> {
         let (_active, ctl) = Active::new(id)?;
         let mut task = get(store, id)?;
         let continuing_depth = matches!(task.status.as_str(), "paused" | "asking")
-            && task.question.as_ref().is_some_and(|q| q["assistance"] == "execution_depth");
+            && task
+                .question
+                .as_ref()
+                .is_some_and(|q| q["assistance"] == "execution_depth");
         anyhow::ensure!(task.mode != "browser", "浏览器任务不能交给手机执行");
         if task.mode == "sma" {
             anyhow::ensure!(
@@ -97,11 +126,9 @@ impl<'a> TaskSession<'a> {
             recovery_from.as_deref().and_then(|previous| {
                 store
                     .conn()
-                    .query_row(
-                        "SELECT run_id FROM errand WHERE id=?1",
-                        [previous],
-                        |row| row.get::<_, Option<String>>(0),
-                    )
+                    .query_row("SELECT run_id FROM errand WHERE id=?1", [previous], |row| {
+                        row.get::<_, Option<String>>(0)
+                    })
                     .optional()
                     .ok()
                     .flatten()
@@ -146,9 +173,11 @@ impl<'a> TaskSession<'a> {
         task.ended_at = None;
         task.cost_cny = 0.0;
         save(store, &task)?;
-        let timing = crate::chat::message_action(store, &task.message_id).ok()
+        let timing = crate::chat::message_action(store, &task.message_id)
+            .ok()
             .filter(|(thread, card)| thread == &task.thread_id && card["errandId"] == task.id)
-            .map(|(_, card)| card["timing"].clone()).unwrap_or_default();
+            .map(|(_, card)| card["timing"].clone())
+            .unwrap_or_default();
         Ok(Self {
             timing,
             _active,
@@ -205,8 +234,14 @@ impl<'a> TaskSession<'a> {
         self.task.status = "running".into();
         save(self.store, &self.task)?;
         // A missing receipt must never be treated as permission to click again.
-        let uncertain = self.submitting || self.submitted_clicks > 0 || self.pending.as_ref().is_some_and(|action|
-            matches!(action["primitive"].as_str(),Some("act.input" | "act.clear_input" | "act.key")));
+        let uncertain = self.submitting
+            || self.submitted_clicks > 0
+            || self.pending.as_ref().is_some_and(|action| {
+                matches!(
+                    action["primitive"].as_str(),
+                    Some("act.input" | "act.clear_input" | "act.key")
+                )
+            });
         let pending = self
             .pending
             .take()
@@ -252,13 +287,19 @@ impl<'a> TaskSession<'a> {
                     if timing["firstDispatchMs"].is_null() && p["dispatch_at_ms"].is_i64() {
                         timing["firstDispatchMs"] = p["dispatch_at_ms"].clone();
                     }
-                    if timing["firstChangeMs"].is_null() && !timing["firstDispatchMs"].is_null()
-                        && (p["screen_changed"] == true || ev["type"] == "AppForeground") {
+                    if timing["firstChangeMs"].is_null()
+                        && !timing["firstDispatchMs"].is_null()
+                        && (p["screen_changed"] == true || ev["type"] == "AppForeground")
+                    {
                         let observed = p["first_change_ms"].as_i64().filter(|at| {
                             (timing["firstDispatchMs"].as_i64().unwrap_or(now)..=now).contains(at)
                         });
                         timing["firstChangeMs"] = json!(observed.unwrap_or(now));
-                        timing["changeSource"] = json!(if observed.is_some() { "stream" } else { "observation" });
+                        timing["changeSource"] = json!(if observed.is_some() {
+                            "stream"
+                        } else {
+                            "observation"
+                        });
                     }
                 }
                 Some("SubgoalAccepted") => timing["targetMs"] = json!(now),
@@ -303,7 +344,8 @@ impl<'a> TaskSession<'a> {
                 };
                 self.dispatched_steps += 1;
                 let label = crate::engine_host::action_summary(&action).or_else(|| {
-                    (action["primitive"] == "act.wait" && p["ok"] == false).then(|| "等待页面就绪".to_owned())
+                    (action["primitive"] == "act.wait" && p["ok"] == false)
+                        .then(|| "等待页面就绪".to_owned())
                 });
                 let Some(label) = label else {
                     return Ok(false);
@@ -313,7 +355,9 @@ impl<'a> TaskSession<'a> {
                 // failure. It either needs a safe re-check or the shared
                 // execution loop already moved to another route.
                 let recoverable = p["outcome_unknown"] == true
-                    || p["error_code"].as_str().is_some_and(|code| code.ends_with("_recoverable"));
+                    || p["error_code"]
+                        .as_str()
+                        .is_some_and(|code| code.ends_with("_recoverable"));
                 let submitted = self.submitting && ok;
                 if submitted {
                     self.submitted_clicks += 1;
@@ -335,8 +379,20 @@ impl<'a> TaskSession<'a> {
                     .unwrap_or_default()
                     .trim_start_matches("act.");
                 let mut item = json!({"kind":kind, "summary":step, "target":action["target"], "direction":action["args"]["direction"]});
-                for field in ["outcome_unknown", "via", "device_ms", "duration_ms", "error_code", "suggestion",
-                    "dispatch_at_ms", "first_change_ms", "queue_ms", "write_ms", "preflight_ms", "post_reads"] {
+                for field in [
+                    "outcome_unknown",
+                    "via",
+                    "device_ms",
+                    "duration_ms",
+                    "error_code",
+                    "suggestion",
+                    "dispatch_at_ms",
+                    "first_change_ms",
+                    "queue_ms",
+                    "write_ms",
+                    "preflight_ms",
+                    "post_reads",
+                ] {
                     if let Some(value) = p.get(field) {
                         item[field] = value.clone();
                     }
@@ -346,7 +402,13 @@ impl<'a> TaskSession<'a> {
                     intent: step.clone(),
                     method: Method::Ai,
                     action: item.clone(),
-                    result: if ok { StepResult::Ok } else if recoverable { StepResult::Retry } else { StepResult::Fail },
+                    result: if ok {
+                        StepResult::Ok
+                    } else if recoverable {
+                        StepResult::Retry
+                    } else {
+                        StepResult::Fail
+                    },
                     reason: p["error"].as_str().unwrap_or_default().to_owned(),
                     confidence: None,
                     screenshot: None,
@@ -364,7 +426,15 @@ impl<'a> TaskSession<'a> {
                 let what = if p["kind"] == "knowledge" {
                     format!("需要协助：{}", clip(&task.goal, 80))
                 } else {
-                    clip(p["what"].as_str().unwrap_or("请协助处理手机画面").split("\n背景和限制").next().unwrap_or(""), 300)
+                    clip(
+                        p["what"]
+                            .as_str()
+                            .unwrap_or("请协助处理手机画面")
+                            .split("\n背景和限制")
+                            .next()
+                            .unwrap_or(""),
+                        300,
+                    )
                 };
                 task.question = Some(json!({
                     "kind": if clarify { "ask" } else { "need_you" },
@@ -427,8 +497,10 @@ impl<'a> TaskSession<'a> {
                     task.error = Some(reason.into());
                     raw_error = task.error.clone();
                 }
-                let partial = summary["outcome"] == "partial" && summary["pendingActionId"].is_null();
-                let exhausted = status == "stopped" && summary["result"] == "budget_exceeded"
+                let partial =
+                    summary["outcome"] == "partial" && summary["pendingActionId"].is_null();
+                let exhausted = status == "stopped"
+                    && summary["result"] == "budget_exceeded"
                     && summary["phoneStepLimit"].is_u64();
                 let depth_checkpoint = task.mode != "sma" && task.is_read_collection();
                 if (partial || exhausted)
@@ -437,8 +509,15 @@ impl<'a> TaskSession<'a> {
                 {
                     // A model budget is a checkpoint, not a failed task. Preserve the receipt and
                     // ask whether the user wants another bounded attempt.
-                    let progress = if partial { &summary["result"] } else { &summary["progress"] };
-                    let progress = progress.as_str().filter(|p| !p.trim().is_empty()).unwrap_or("尚未核实最终结果");
+                    let progress = if partial {
+                        &summary["result"]
+                    } else {
+                        &summary["progress"]
+                    };
+                    let progress = progress
+                        .as_str()
+                        .filter(|p| !p.trim().is_empty())
+                        .unwrap_or("尚未核实最终结果");
                     let limit = summary["phoneStepLimit"].as_u64();
                     let reason = limit.map_or_else(
                         || "手机已取得部分进展，仍有内容待核实。".to_owned(),
@@ -479,8 +558,12 @@ impl<'a> TaskSession<'a> {
                             .unwrap_or("已取得部分进展，但没有完整核验结果");
                         task.result = Some(format!("部分进展（未完整核实）：{progress}"));
                     }
-                    let reason = self.ctl.stop_reason.get().copied()
-                        .or_else(||summary["result"].as_str().filter(|s| !s.is_empty()))
+                    let reason = self
+                        .ctl
+                        .stop_reason
+                        .get()
+                        .copied()
+                        .or_else(|| summary["result"].as_str().filter(|s| !s.is_empty()))
                         .unwrap_or("执行中断，未收到完成回执");
                     raw_error = Some(reason.into());
                     task.error = Some(plain_failure(reason));
@@ -488,8 +571,11 @@ impl<'a> TaskSession<'a> {
                     raw_error = summary["result"].as_str().map(str::to_owned);
                     task.error = raw_error.as_deref().map(plain_failure);
                     // These are separately observed rows, never the rejected model claim.
-                    if self.submitted_clicks == 0 && self.ctl.stop_reason.get().is_none()
-                        && let Some(rows) = summary["progress"].as_str().filter(|v| v.starts_with("逐屏记录 "))
+                    if self.submitted_clicks == 0
+                        && self.ctl.stop_reason.get().is_none()
+                        && let Some(rows) = summary["progress"]
+                            .as_str()
+                            .filter(|v| v.starts_with("逐屏记录 "))
                     {
                         task.result = Some(format!("部分进展（未完整核实）：{rows}"));
                     }
@@ -499,15 +585,17 @@ impl<'a> TaskSession<'a> {
                 task.status = "failed".into();
                 raw_error = Some(format!("{error:#}"));
                 task.error = raw_error.as_deref().map(plain_failure);
-
             }
         }
         let refusal = decision::refusal(&self.store.conn(), &task.id)?;
         if refusal.as_ref().is_some_and(|(choice, _)| choice == "end") {
             task.status = "stopped".into();
             task.answer = Some("end".into());
-            let progress = pending.as_ref().filter(|q| q["assistance"]=="clarify")
-                .and_then(|q| q["why"].as_str()).filter(|v| !v.is_empty());
+            let progress = pending
+                .as_ref()
+                .filter(|q| q["assistance"] == "clarify")
+                .and_then(|q| q["why"].as_str())
+                .filter(|v| !v.is_empty());
             task.result = Some(match progress {
                 Some(note) => format!("已结束本次。此前进展（未完整核实）：{note}"),
                 None => "按你的决定结束本次，未完成的部分不再重试。".into(),
@@ -527,13 +615,21 @@ impl<'a> TaskSession<'a> {
         }
         if self.submitted_clicks > 0 && task.status != "done" {
             let detail = task.error.as_deref().unwrap_or("任务已停止");
-            task.error = Some(format!("已点击提交 {} 次，尚未核实完整结果。恢复时将先核对实际结果。{detail}", self.submitted_clicks));
+            task.error = Some(format!(
+                "已点击提交 {} 次，尚未核实完整结果。恢复时将先核对实际结果。{detail}",
+                self.submitted_clicks
+            ));
         }
         // Keep a read-only notification watch after a completed social write.
         // A later reply belongs to the user's conversation and must surface
         // there as a reminder instead of disappearing in the notification bar.
         if task.status == "done" && task.is_write_task() && self.package.contains('.') {
-            if let Err(error) = crate::device_events::watch_business(self.store, &task.phone_id, &self.package, true) {
+            if let Err(error) = crate::device_events::watch_business(
+                self.store,
+                &task.phone_id,
+                &self.package,
+                true,
+            ) {
                 log::warn!("开启后续消息提醒失败：{error:#}");
             }
         }
@@ -549,7 +645,9 @@ impl<'a> TaskSession<'a> {
         crate::plan::sync_errand(self.store, &task.id)?;
         if self.timing.is_object() {
             self.timing["finishedMs"] = json!(task.ended_at);
-            if let Err(error) = crate::chat::action_set(self.store, &task.message_id, "timing", self.timing) {
+            if let Err(error) =
+                crate::chat::action_set(self.store, &task.message_id, "timing", self.timing)
+            {
                 log::warn!("保存任务分段计时失败：{error}");
             }
         }
@@ -570,7 +668,11 @@ mod tests {
         let rows = format!("逐屏记录 {}最后一条", "原文".repeat(2500));
         for outcome in ["fail", "partial"] {
             let id = create(&s, &thread, outcome, "fake", "抓取全部评论内容", None)?;
-            let result = if outcome == "fail" { "核验未通过" } else { &rows };
+            let result = if outcome == "fail" {
+                "核验未通过"
+            } else {
+                &rows
+            };
             TaskSession::begin(&s, &id, "app", 0., 480)?.finish(Ok(json!({
                 "outcome":outcome, "result":result, "progress":rows, "acceptedClaims":["错误结论"]
             })))?;
@@ -579,7 +681,10 @@ mod tests {
                 assert_eq!(task.status, "failed");
             } else {
                 assert_eq!(task.status, "asking");
-                assert_eq!(task.question.as_ref().unwrap()["assistance"], "execution_depth");
+                assert_eq!(
+                    task.question.as_ref().unwrap()["assistance"],
+                    "execution_depth"
+                );
             }
             let data = task.result.unwrap();
             assert!(data.ends_with("最后一条") && !data.contains("错误结论"));
@@ -592,13 +697,13 @@ mod tests {
         let s = Store::memory()?;
         s.ensure_dev_phone("fake")?;
         let thread = crate::chat::new_thread(&s, "视频", &[])?;
-        let old = create(&s,&thread,"m1","fake","旧任务",None)?;
-        let session = TaskSession::begin(&s,&old,"app",0.,480)?;
-        let new = create(&s,&thread,"m2","fake","抓取全部评论内容",None)?;
-        assert!(stop_with_reason(&s,&old,"对话请求停止")?);
+        let old = create(&s, &thread, "m1", "fake", "旧任务", None)?;
+        let session = TaskSession::begin(&s, &old, "app", 0., 480)?;
+        let new = create(&s, &thread, "m2", "fake", "抓取全部评论内容", None)?;
+        assert!(stop_with_reason(&s, &old, "对话请求停止")?);
         session.finish(Ok(json!({"outcome":"aborted"})))?;
-        assert_eq!(get(&s,&old)?.error.as_deref(),Some("对话请求停止"));
-        assert_eq!(get(&s,&new)?.status,"running");
+        assert_eq!(get(&s, &old)?.error.as_deref(), Some("对话请求停止"));
+        assert_eq!(get(&s, &new)?.status, "running");
         TaskSession::begin(&s,&new,"app",0.,480)?.finish(Ok(json!({"outcome":"aborted","result":"budget_exceeded","phoneStepLimit":30,"progress":"已读 2 条，待核实第 3 条"})))?;
         let task = get(&s, &new)?;
         assert_eq!(task.status, "asking");
@@ -627,7 +732,14 @@ mod tests {
         let s = Store::memory()?;
         s.ensure_dev_phone("fake")?;
         let thread = crate::chat::new_thread(&s, "发布", &[])?;
-        let id = create(&s, &thread, "m1", "fake", "发布一条视频，核对主页可见", None)?;
+        let id = create(
+            &s,
+            &thread,
+            "m1",
+            "fake",
+            "发布一条视频，核对主页可见",
+            None,
+        )?;
         TaskSession::begin(&s, &id, "com.example.social", 0., 480)?.finish(Ok(json!({
             "outcome":"aborted",
             "result":"已发布视频，主页可见，但没有读到分享链接",
@@ -705,12 +817,22 @@ mod tests {
             ("success", json!([]), "failed"),
             ("aborted", json!([]), "cancelled"),
         ] {
-            let id = create_from_chat(&s, &thread, None, "fake", "读取主页", None, "", false).unwrap();
+            let id =
+                create_from_chat(&s, &thread, None, "fake", "读取主页", None, "", false).unwrap();
             let session = TaskSession::begin(&s, &id, "app", 0., 480).unwrap();
-            session.finish(Ok(json!({"outcome":outcome,"acceptedClaims":claims}))).unwrap();
+            session
+                .finish(Ok(json!({"outcome":outcome,"acceptedClaims":claims})))
+                .unwrap();
             let task = get(&s, &id).unwrap();
             assert!(task.is_over());
-            let status: String = s.conn().query_row("SELECT status FROM task_intent WHERE id=?1", [task.intent_id.unwrap()], |r| r.get(0)).unwrap();
+            let status: String = s
+                .conn()
+                .query_row(
+                    "SELECT status FROM task_intent WHERE id=?1",
+                    [task.intent_id.unwrap()],
+                    |r| r.get(0),
+                )
+                .unwrap();
             assert_eq!(status, expected);
         }
     }
@@ -720,24 +842,35 @@ mod tests {
         let store = Store::memory()?;
         store.ensure_dev_phone("fake")?;
         let thread = crate::chat::new_thread(&store, "恢复", &[])?;
-        let request = |goal| create_from_chat(&store,&thread,None,"fake",goal,None,"",false);
+        let request = |goal| create_from_chat(&store, &thread, None, "fake", goal, None, "", false);
         let queued = request("读数据")?;
         let running = request("打开应用")?;
-        crate::plan::set(&store,&thread,&["打开应用".to_owned()])?;
-        crate::plan::attach_errand(&store,&thread,1,&running)?;
-        drop(TaskSession::begin(&store,&running,"app",0.,480)?);
-        let computer = crate::computer_task::create(&store,&thread,"整理文件","/tmp","workspace-write",false,None)?;
-        assert_eq!(recover_for_dispatch(&store)?,1);
-        assert_eq!(recover_for_dispatch(&store)?,0);
-        assert_eq!(get(&store,&running)?.status,"stopped");
-        assert_eq!(crate::plan::get(&store,&thread)?[0].status,"todo");
+        crate::plan::set(&store, &thread, &["打开应用".to_owned()])?;
+        crate::plan::attach_errand(&store, &thread, 1, &running)?;
+        drop(TaskSession::begin(&store, &running, "app", 0., 480)?);
+        let computer = crate::computer_task::create(
+            &store,
+            &thread,
+            "整理文件",
+            "/tmp",
+            "workspace-write",
+            false,
+            None,
+        )?;
+        assert_eq!(recover_for_dispatch(&store)?, 1);
+        assert_eq!(recover_for_dispatch(&store)?, 0);
+        assert_eq!(get(&store, &running)?.status, "stopped");
+        assert_eq!(crate::plan::get(&store, &thread)?[0].status, "todo");
         let pending = pending_intents(&store)?;
-        assert_eq!(pending.len(),1);
-        assert_eq!(pending[0].id,queued);
-        assert_eq!(crate::computer_task::recover(&store)?,1);
-        assert_eq!(crate::computer_task::recover(&store)?,0);
-        assert_eq!(crate::computer_task::get(&store,&computer)?.status,"stopped");
-        assert_eq!(crate::task_intent::queued(&store)?.len(),1);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, queued);
+        assert_eq!(crate::computer_task::recover(&store)?, 1);
+        assert_eq!(crate::computer_task::recover(&store)?, 0);
+        assert_eq!(
+            crate::computer_task::get(&store, &computer)?.status,
+            "stopped"
+        );
+        assert_eq!(crate::task_intent::queued(&store)?.len(), 1);
         Ok(())
     }
 
@@ -746,7 +879,16 @@ mod tests {
         let store = Store::memory()?;
         store.ensure_dev_phone("fake")?;
         let thread = crate::chat::new_thread(&store, "SMA 恢复", &[])?;
-        let id = create_from_chat(&store, &thread, None, "fake", "小红书养号", Some("com.xingin.xhs"), "", false)?;
+        let id = create_from_chat(
+            &store,
+            &thread,
+            None,
+            "fake",
+            "小红书养号",
+            Some("com.xingin.xhs"),
+            "",
+            false,
+        )?;
         store.conn().execute(
             "UPDATE errand SET mode='sma',status='running',run_id='old-run',ended_at=123,error='old' WHERE id=?",
             [&id],
@@ -806,8 +948,7 @@ mod tests {
         assert_eq!(task.result.as_deref(), Some("完成 3 轮"));
         assert!(serde_json::to_value(task).unwrap().get("brief").is_none());
         assert!(TaskSession::begin(&s, &id, "app", 0., 480).is_err());
-        let pending =
-            propose_sma(&s, &thread, "fake", "app", "goal", &json!({})).unwrap();
+        let pending = propose_sma(&s, &thread, "fake", "app", "goal", &json!({})).unwrap();
         attach_message(&s, &pending, "card2").unwrap();
         recover(&s).unwrap();
         assert!(claim_sma(&s, &pending).is_err());
@@ -830,7 +971,12 @@ mod tests {
         let (_, checkpoint) = session.resume_after_takeover()?;
         assert_eq!(checkpoint["verifyOnly"], true);
         session.finish(Ok(json!({"outcome":"fail","result":"核验失败"})))?;
-        assert!(get(&store, &id)?.error.unwrap().starts_with("已点击提交 1 次"));
+        assert!(
+            get(&store, &id)?
+                .error
+                .unwrap()
+                .starts_with("已点击提交 1 次")
+        );
         Ok(())
     }
 
@@ -938,7 +1084,10 @@ mod tests {
 
         let task = get(&s, &id).unwrap();
         assert_eq!(task.status, "need_you");
-        assert_eq!(task.question.as_ref().unwrap()["completionCondition"], "弹窗消失");
+        assert_eq!(
+            task.question.as_ref().unwrap()["completionCondition"],
+            "弹窗消失"
+        );
         let (kind, phone, title, body, status, payload): (String, Option<String>, String, String, String, String) = s
             .conn()
             .query_row(

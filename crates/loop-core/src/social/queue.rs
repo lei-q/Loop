@@ -43,11 +43,7 @@ pub(super) fn pending(c: &Connection, account: &str, post: &Post) -> Result<bool
         params![account, serde_json::to_string(post)?], |r| r.get(0))?)
 }
 
-pub fn schedule(
-    store: &Store,
-    copies: &[CopyRequest],
-    origin: Option<&str>,
-) -> Result<()> {
+pub fn schedule(store: &Store, copies: &[CopyRequest], origin: Option<&str>) -> Result<()> {
     ensure!(!copies.is_empty(), "请选择平台");
     let mut c = store.conn();
     let tx = c.transaction()?;
@@ -79,7 +75,10 @@ pub fn schedule(
              FROM browser_binding WHERE id=?1 AND id=?2 AND account_id IS NULL",
             params![id,post.browser_binding], |r| r.get(0),
         )?;
-        ensure!(zone == copy.publish_zone && !zone.is_empty(), "账号时区已变化，请重新核对排期");
+        ensure!(
+            zone == copy.publish_zone && !zone.is_empty(),
+            "账号时区已变化，请重新核对排期"
+        );
         ensure!(!pending(&tx, id, post)?, "同一版本已有排期");
         crate::cycle::checked_source(&tx, origin, id, false)?;
         let targets = super::targets(&tx, post)?;
@@ -104,7 +103,9 @@ pub fn list(store: &Store) -> Result<Vec<Scheduled>> {
                 error: r.get(4)?,
                 publish_zone: r.get(5)?,
                 browser: r.get(6)?,
-                distribution: r.get::<_, Option<String>>(7)?.and_then(|raw| serde_json::from_str(&raw).ok()),
+                distribution: r
+                    .get::<_, Option<String>>(7)?
+                    .and_then(|raw| serde_json::from_str(&raw).ok()),
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -126,7 +127,9 @@ pub fn next(store: &Store) -> Result<Option<Due>> {
     loop {
         let mut stmt=c.prepare("SELECT id,post,fingerprint,origin,planned_at,publish_zone FROM broadcast_queue WHERE planned_at<=?1 AND error IS NULL ORDER BY planned_at,rowid LIMIT 1")?;
         let mut rows = stmt.query([now_ms()])?;
-        let Some(r) = rows.next()? else { return Ok(None); };
+        let Some(r) = rows.next()? else {
+            return Ok(None);
+        };
         let id: String = r.get(0)?;
         let post: Post = serde_json::from_str(&r.get::<_, String>(1)?)?;
         let account = post.account_ids.first().cloned().unwrap_or_default();
@@ -137,12 +140,27 @@ pub fn next(store: &Store) -> Result<Option<Due>> {
              FROM browser_binding WHERE id=? AND account_id IS NULL",
             rusqlite::params![account, account], |row| row.get(0),
         ).optional()?;
-        if current_zone.as_deref() != Some(stored_zone.as_str()) || current_zone.as_deref().is_none_or(str::is_empty) {
-            let reason = if current_zone.is_none() { "账号已移除，请重新核对排期" } else { "账号发布时区已变化，请重新核对排期" };
-            c.execute("UPDATE broadcast_queue SET error=?2 WHERE id=?1", params![id, reason])?;
+        if current_zone.as_deref() != Some(stored_zone.as_str())
+            || current_zone.as_deref().is_none_or(str::is_empty)
+        {
+            let reason = if current_zone.is_none() {
+                "账号已移除，请重新核对排期"
+            } else {
+                "账号发布时区已变化，请重新核对排期"
+            };
+            c.execute(
+                "UPDATE broadcast_queue SET error=?2 WHERE id=?1",
+                params![id, reason],
+            )?;
             continue;
         }
-        return Ok(Some(Due { id, post, fingerprint: r.get(2)?, origin: r.get(3)?, planned_at: r.get(4)? }));
+        return Ok(Some(Due {
+            id,
+            post,
+            fingerprint: r.get(2)?,
+            origin: r.get(3)?,
+            planned_at: r.get(4)?,
+        }));
     }
 }
 
@@ -155,10 +173,15 @@ pub fn fail(store: &Store, id: &str, reason: &str) -> Result<()> {
 }
 
 pub fn dispatch(store: &Store, due: &Due, targets: &[Target]) -> Result<Vec<Receipt>> {
-    dispatch_with_executor(store,due,targets,true)
+    dispatch_with_executor(store, due, targets, true)
 }
 
-pub fn dispatch_with_executor(store:&Store,due:&Due,targets:&[Target],use_sma:bool)->Result<Vec<Receipt>> {
+pub fn dispatch_with_executor(
+    store: &Store,
+    due: &Due,
+    targets: &[Target],
+    use_sma: bool,
+) -> Result<Vec<Receipt>> {
     prepare(
         store,
         &due.post,
@@ -193,10 +216,15 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let account = store.add_phone_account("P", "cn", "@测试").unwrap();
         let at = now_ms() + 60000;
-        store.set_publish_zone(&account, "JP", "Asia/Tokyo").unwrap();
+        store
+            .set_publish_zone(&account, "JP", "Asia/Tokyo")
+            .unwrap();
         let mut post = copy(&account, at);
         post.publish_zone = "Asia/Tokyo".into();
-        post.post.distribution = Some(crate::social::Distribution { id: "batch".into(), title: "原稿".into() });
+        post.post.distribution = Some(crate::social::Distribution {
+            id: "batch".into(),
+            title: "原稿".into(),
+        });
         schedule(&store, &[post], None).unwrap();
         drop(store);
         let reopened = Store::open(&path).unwrap();
@@ -239,10 +267,15 @@ mod tests {
         let at = now_ms() + 60_000;
         let post = copy(&account, at);
         schedule(&s, &[post], None).unwrap();
-        s.conn().execute("UPDATE broadcast_queue SET planned_at=0", []).unwrap();
+        s.conn()
+            .execute("UPDATE broadcast_queue SET planned_at=0", [])
+            .unwrap();
         s.set_publish_zone(&account, "JP", "Asia/Tokyo").unwrap();
         assert!(next(&s).unwrap().is_none());
-        assert_eq!(list(&s).unwrap()[0].error.as_deref(), Some("账号发布时区已变化，请重新核对排期"));
+        assert_eq!(
+            list(&s).unwrap()[0].error.as_deref(),
+            Some("账号发布时区已变化，请重新核对排期")
+        );
     }
 
     #[test]
@@ -250,10 +283,17 @@ mod tests {
         let s = Store::memory().unwrap();
         let account = s.add_phone_account("P", "cn", "@测试").unwrap();
         schedule(&s, &[copy(&account, now_ms() + 60_000)], None).unwrap();
-        s.conn().execute("UPDATE broadcast_queue SET planned_at=0", []).unwrap();
-        s.conn().execute("UPDATE account SET removed_at=1 WHERE id=?", [&account]).unwrap();
+        s.conn()
+            .execute("UPDATE broadcast_queue SET planned_at=0", [])
+            .unwrap();
+        s.conn()
+            .execute("UPDATE account SET removed_at=1 WHERE id=?", [&account])
+            .unwrap();
         assert!(next(&s).unwrap().is_none());
-        assert_eq!(list(&s).unwrap()[0].error.as_deref(), Some("账号已移除，请重新核对排期"));
+        assert_eq!(
+            list(&s).unwrap()[0].error.as_deref(),
+            Some("账号已移除，请重新核对排期")
+        );
     }
 
     #[test]
@@ -269,7 +309,10 @@ mod tests {
         let at = now_ms() + 60_000;
         let later = at + 12 * 3_600_000;
         assert!(schedule(&s, &[copy(&a, at), copy(&b, later)], None).is_err());
-        let ny_copy = |t| CopyRequest { publish_zone: "America/New_York".into(), ..copy(&b, t) };
+        let ny_copy = |t| CopyRequest {
+            publish_zone: "America/New_York".into(),
+            ..copy(&b, t)
+        };
         assert!(schedule(&s, &[copy(&a, at), ny_copy(0)], None).is_err());
         assert!(list(&s).unwrap().is_empty());
         schedule(&s, &[ny_copy(later), copy(&a, at)], None).unwrap();

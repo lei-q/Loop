@@ -73,9 +73,12 @@ impl AgentSlot {
     }
     pub(crate) async fn check_budget(&self, account: Option<&str>) -> anyhow::Result<()> {
         if let Some(gateway) = &self.gateway {
-            return gateway.call(loop_core::ipc::Command::CheckBudget {
-                account: account.map(str::to_owned),
-            }).await.map_err(anyhow::Error::msg);
+            return gateway
+                .call(loop_core::ipc::Command::CheckBudget {
+                    account: account.map(str::to_owned),
+                })
+                .await
+                .map_err(anyhow::Error::msg);
         }
         loop_core::billing::check(&self.store, account, BUDGET_TZ_MIN)
     }
@@ -342,7 +345,8 @@ pub struct Engine {
 }
 
 /// Where the answer goes for each question the model process asked and is waiting on.
-type Questions = Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>>;
+type Questions =
+    Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>>;
 pub struct PendingApproval {
     server: String,
     tool: String,
@@ -351,13 +355,16 @@ pub struct PendingApproval {
 pub type Approvals = Arc<Mutex<std::collections::HashMap<String, PendingApproval>>>;
 
 pub fn revoke_approval(
-    approvals:&Approvals, settings:&std::path::Path, server:&str, tool:&str,
+    approvals: &Approvals,
+    settings: &std::path::Path,
+    server: &str,
+    tool: &str,
 ) -> anyhow::Result<()> {
     // Serialize revocation with consuming a decision, including a reply that
     // has already arrived but has not yet been consumed or remembered.
-    let mut pending=approvals.lock().unwrap();
-    pending.retain(|_,p|p.server!=server || p.tool!=tool);
-    loop_core::ext_mcp::remove_always(settings,server,tool)?;
+    let mut pending = approvals.lock().unwrap();
+    pending.retain(|_, p| p.server != server || p.tool != tool);
+    loop_core::ext_mcp::remove_always(settings, server, tool)?;
     Ok(())
 }
 
@@ -386,7 +393,12 @@ pub fn repo_dir() -> PathBuf {
 }
 
 impl Engine {
-    pub async fn start(store: Arc<Store>, mirrors: Arc<SessionManager>, paths: Paths, db: PathBuf) -> anyhow::Result<Arc<Engine>> {
+    pub async fn start(
+        store: Arc<Store>,
+        mirrors: Arc<SessionManager>,
+        paths: Paths,
+        db: PathBuf,
+    ) -> anyhow::Result<Arc<Engine>> {
         log::info!(
             "skills {} · settings {} · agent {}",
             paths.skills.display(),
@@ -402,8 +414,10 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let bus = crate::bus::EventBus::new();
         let gateway = crate::core_worker::supervise(db, &paths, bus.clone(), stop.clone());
-        let pending: Vec<String> = gateway.call(loop_core::ipc::Command::RecoverHost)
-            .await.map_err(anyhow::Error::msg)?;
+        let pending: Vec<String> = gateway
+            .call(loop_core::ipc::Command::RecoverHost)
+            .await
+            .map_err(anyhow::Error::msg)?;
         let mut slot = AgentSlot::new(store.clone());
         slot.gateway = Some(gateway.clone());
         let agent = Arc::new(slot);
@@ -426,14 +440,18 @@ impl Engine {
         let sma_store = store.clone();
         let sma_stop = stop.clone();
         let sma_agent = agent.clone();
-        orch.register_mcp("sma",loop_core::sma::schedule::resolve,Arc::new(move |run| {
-            Box::pin(crate::sma::scheduled::browse_with_agent(
-                sma_store.clone(),
-                sma_stop.clone(),
-                run,
-                Some(sma_agent.clone()),
-            ))
-        }));
+        orch.register_mcp(
+            "sma",
+            loop_core::sma::schedule::resolve,
+            Arc::new(move |run| {
+                Box::pin(crate::sma::scheduled::browse_with_agent(
+                    sma_store.clone(),
+                    sma_stop.clone(),
+                    run,
+                    Some(sma_agent.clone()),
+                ))
+            }),
+        );
         let engine = Arc::new(Engine {
             core: Some(gateway),
             tunnels: Arc::default(),
@@ -603,7 +621,9 @@ impl Engine {
             if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
-            if loop_core::device_events::allowed(&self.store,&p.id).is_err() { continue; }
+            if loop_core::device_events::allowed(&self.store, &p.id).is_err() {
+                continue;
+            }
             if let Err(e) = self.check_phone(&p.id, &p.serial).await {
                 log::debug!("phone check {}: {e:#}", p.id);
             }
@@ -642,15 +662,17 @@ impl Engine {
     /// `127.0.0.1:<port>`. When the port had to change, the old adb connection and mirror are
     /// dropped and the UI is told, so nothing keeps using the dead serial.
     pub async fn ensure_cloud_phones(&self) {
-        static CLOUD:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
-        let _guard=CLOUD.lock().await;
+        static CLOUD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _guard = CLOUD.lock().await;
         let rows = loop_core::view::cloud_phones(&self.store).unwrap_or_default();
         if rows.is_empty() {
             return;
         }
         let Ok(client) = self.vmaos() else {
-            for p in rows {let _=crate::device_link::cloud_state(&self.store,&p.id,false);}
-            return
+            for p in rows {
+                let _ = crate::device_link::cloud_state(&self.store, &p.id, false);
+            }
+            return;
         };
         for p in rows {
             let prefer = p
@@ -660,22 +682,29 @@ impl Engine {
                 .and_then(|x| x.parse().ok());
             match self.tunnels.ensure(&client, &p.code, prefer).await {
                 Ok(serial) => {
-                    let moved=p.serial.as_deref()!=Some(serial.as_str());
-                    let recovered=crate::device_link::link(&self.store,&p.id).is_ok_and(|l|l.state!="online");
+                    let moved = p.serial.as_deref() != Some(serial.as_str());
+                    let recovered = crate::device_link::link(&self.store, &p.id)
+                        .is_ok_and(|l| l.state != "online");
                     if moved || !p.online {
-                        if let Err(err)=loop_core::view::set_phone_serial(&self.store,&p.id,&serial) {
+                        if let Err(err) =
+                            loop_core::view::set_phone_serial(&self.store, &p.id, &serial)
+                        {
                             log::warn!("记录云机连接失败: {err:#}");
-                            let _=crate::device_link::cloud_state(&self.store,&p.id,false);
+                            let _ = crate::device_link::cloud_state(&self.store, &p.id, false);
                             continue;
                         }
                     }
-                    if moved || recovered {self.orch.takeover(&p.id).invalidate_observation();}
-                    if let Err(err)=crate::device_link::cloud_state(&self.store,&p.id,true){
+                    if moved || recovered {
+                        self.orch.takeover(&p.id).invalidate_observation();
+                    }
+                    if let Err(err) = crate::device_link::cloud_state(&self.store, &p.id, true) {
                         log::warn!("更新云机状态失败: {err:#}");
                         continue;
                     }
                     if !moved {
-                        if !p.online || recovered { self.orch.notify("phone_connected",&p.id,serial); }
+                        if !p.online || recovered {
+                            self.orch.notify("phone_connected", &p.id, serial);
+                        }
                         continue;
                     }
                     if let Some(old) = p.serial.as_deref().filter(|s| s.contains(':')) {
@@ -687,7 +716,7 @@ impl Engine {
                 }
                 Err(e) => {
                     log::warn!("cloud phone {}: {e:#}", p.code);
-                    let _=crate::device_link::cloud_state(&self.store,&p.id,false);
+                    let _ = crate::device_link::cloud_state(&self.store, &p.id, false);
                     if p.online {
                         self.orch.takeover(&p.id).invalidate_observation();
                         let _ = loop_core::view::set_phone_offline(&self.store, &p.id);
@@ -700,9 +729,9 @@ impl Engine {
 
     /// Check connected phones and reconnect remembered WiFi phones that dropped.
     pub async fn reconnect_phones(self: &Arc<Self>, app: &tauri::AppHandle) {
-        match crate::device_link::scan(self,None).await {
-            Ok((phones,online))=>crate::sma_setup::phones::observe(app,self,&phones,&online),
-            Err(e)=>log::debug!("检查设备连接失败：{e:#}"),
+        match crate::device_link::scan(self, None).await {
+            Ok((phones, online)) => crate::sma_setup::phones::observe(app, self, &phones, &online),
+            Err(e) => log::debug!("检查设备连接失败：{e:#}"),
         }
     }
 
@@ -755,8 +784,8 @@ impl Engine {
         let computer_store = self.store.clone();
         let computer_settings = self.paths.settings.clone();
         let computer_bus = self.bus.clone();
-        let host: loop_core::agent::sidecar::Host =
-            Arc::new(move |method: String, params: serde_json::Value| {
+        let host: loop_core::agent::sidecar::Host = Arc::new(
+            move |method: String, params: serde_json::Value| {
                 let (store, settings, bus, chats, approvals) = (
                     store.clone(),
                     settings.clone(),
@@ -777,7 +806,7 @@ impl Engine {
                         return crate::computer_task_cmds::event(&store, &bus, &params);
                     }
                     if method == "trace_event" {
-                        let _=crate::support::trace::event(&store,&params);
+                        let _ = crate::support::trace::event(&store, &params);
                         return Ok(serde_json::Value::Null);
                     }
                     if method == "chat_delta" {
@@ -789,7 +818,9 @@ impl Engine {
                     }
                     if method == "computer_question" {
                         let thread = params["taskId"].as_str().and_then(|id| {
-                            loop_core::computer_task::get(&computer_store, id).ok().map(|t| t.thread_id)
+                            loop_core::computer_task::get(&computer_store, id)
+                                .ok()
+                                .map(|t| t.thread_id)
                         });
                         let mut modes = chats.watch(thread.as_deref().unwrap_or_default());
                         if modes.borrow().stopped {
@@ -837,7 +868,10 @@ impl Engine {
                                 .ok()
                                 .map(|t| t.thread_id)
                         });
-                        if loop_thread.as_deref().is_some_and(|id| chats.modes(id).stopped) {
+                        if loop_thread
+                            .as_deref()
+                            .is_some_and(|id| chats.modes(id).stopped)
+                        {
                             return Ok(serde_json::json!({"decision":"deny"}));
                         }
                         if let Some(decision) = auto_computer_decision(
@@ -888,19 +922,35 @@ impl Engine {
                         }
                         args["account"] = serde_json::json!(id);
                     }
-                    if matches!(name.as_str(), "account_task" | "account_channels" | "research_pages") {
-                        let state = computer_agent.web_host.get().and_then(std::sync::Weak::upgrade)
+                    if matches!(
+                        name.as_str(),
+                        "account_task" | "account_channels" | "research_pages"
+                    ) {
+                        let state = computer_agent
+                            .web_host
+                            .get()
+                            .and_then(std::sync::Weak::upgrade)
                             .ok_or_else(|| anyhow::anyhow!("桌面执行环境尚未就绪"))?;
-                        let thread = args.as_object_mut().and_then(|v| v.remove("_thread"))
+                        let thread = args
+                            .as_object_mut()
+                            .and_then(|v| v.remove("_thread"))
                             .and_then(|v| v.as_str().map(str::to_owned))
-                            .ok_or_else(||anyhow::anyhow!("请从对话安排账号任务"))?;
+                            .ok_or_else(|| anyhow::anyhow!("请从对话安排账号任务"))?;
                         if name == "research_pages" {
-                            return Box::pin(crate::browser::public::from_chat(&state,&thread,args)).await;
+                            return Box::pin(crate::browser::public::from_chat(
+                                &state, &thread, args,
+                            ))
+                            .await;
                         }
                         if name == "account_channels" {
-                            return crate::browser::work::inventory(&state,&thread);
+                            return crate::browser::work::inventory(&state, &thread);
                         }
-                        return Box::pin(crate::browser::work::start(&state,serde_json::from_value(args)?,Some(&thread))).await;
+                        return Box::pin(crate::browser::work::start(
+                            &state,
+                            serde_json::from_value(args)?,
+                            Some(&thread),
+                        ))
+                        .await;
                     }
                     if name == "about_loop" {
                         // Needs the settings (models, never keys) and the app's version.
@@ -947,11 +997,14 @@ impl Engine {
                         .await
                         .map(|_| serde_json::json!({"ok":true}));
                     }
-                    core.as_ref().ok_or_else(||anyhow::anyhow!("核心进程尚未启动"))?
+                    core.as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("核心进程尚未启动"))?
                         .call(loop_core::ipc::Command::Assistant { name, args })
-                        .await.map_err(anyhow::Error::msg)
+                        .await
+                        .map_err(anyhow::Error::msg)
                 })
-            });
+            },
+        );
         match Sidecar::spawn_with_host(prog, args, envs, Some(host)).await {
             Ok(s) => {
                 log::info!("model process started");
@@ -1068,9 +1121,14 @@ async fn ask_with_id(
     // Asked because the model had read text someone else wrote: this one call only, never "for the topic" or "for good".
     let tainted = params["tainted"].as_bool().unwrap_or(false);
     let (tx, rx) = tokio::sync::oneshot::channel();
-    approvals.lock().unwrap().insert(id.clone(), PendingApproval {
-        server:server.clone(),tool:tool.clone(),reply:Some(tx),
-    });
+    approvals.lock().unwrap().insert(
+        id.clone(),
+        PendingApproval {
+            server: server.clone(),
+            tool: tool.clone(),
+            reply: Some(tx),
+        },
+    );
     let mut card = params;
     card["id"] = json!(id);
     if !bus.emit("approval", &card) {
@@ -1080,8 +1138,10 @@ async fn ask_with_id(
     let answer = tokio::time::timeout(APPROVAL_WAIT, rx).await;
     // Tell the page the question is over (answered, or timed out): its card goes away.
     let _ = bus.emit("approval", json!({ "id": id, "closed": true }));
-    let mut pending=approvals.lock().unwrap();
-    if pending.remove(&id).is_none() {return deny()}
+    let mut pending = approvals.lock().unwrap();
+    if pending.remove(&id).is_none() {
+        return deny();
+    }
     let decision = match answer {
         Ok(Ok(d)) if matches!(d.as_str(), "once" | "thread" | "always") => d,
         _ => return deny(),
@@ -1193,7 +1253,8 @@ mod approval_tests {
         let tx = approvals
             .lock()
             .unwrap()
-            .get_mut(&id).and_then(|p|p.reply.take())
+            .get_mut(&id)
+            .and_then(|p| p.reply.take())
             .expect("a question is waiting");
         tx.send(decision.into()).unwrap();
         card
@@ -1201,15 +1262,24 @@ mod approval_tests {
 
     #[tokio::test]
     async fn revoked_unconsumed_answer_cannot_restore_the_grant() {
-        let stream=crate::bus::EventBus::new();
-        let mut rx=stream.subscribe();
-        let approvals:Approvals=Arc::default();
-        let path=settings_file("revoke-pending");
-        let (a2,p2)=(approvals.clone(),path.clone());
-        let task=tokio::spawn(async move {ask_user(&stream,&a2,&p2,json!({"kind":"tool","server":"fs","tool":"write"})).await.unwrap()});
-        answer(&mut rx,&approvals,"always").await;
-        revoke_approval(&approvals,&path,"fs","write").unwrap();
-        assert_eq!(task.await.unwrap()["decision"],"deny");
+        let stream = crate::bus::EventBus::new();
+        let mut rx = stream.subscribe();
+        let approvals: Approvals = Arc::default();
+        let path = settings_file("revoke-pending");
+        let (a2, p2) = (approvals.clone(), path.clone());
+        let task = tokio::spawn(async move {
+            ask_user(
+                &stream,
+                &a2,
+                &p2,
+                json!({"kind":"tool","server":"fs","tool":"write"}),
+            )
+            .await
+            .unwrap()
+        });
+        answer(&mut rx, &approvals, "always").await;
+        revoke_approval(&approvals, &path, "fs", "write").unwrap();
+        assert_eq!(task.await.unwrap()["decision"], "deny");
         assert!(loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()).is_empty());
     }
 

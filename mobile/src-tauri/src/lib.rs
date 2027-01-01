@@ -193,13 +193,17 @@ fn remote_forget(shared: Sh<'_>) -> Result<(), String> {
 pub fn run() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
-    let builder=tauri::Builder::default();
-    #[cfg(target_os="android")]
-    let builder=builder.plugin(tauri::plugin::Builder::<tauri::Wry>::new("loopmedia").setup(|app,api|{
-        let handle=api.register_android_plugin("com.loop.mobile","LoopMediaPlugin")?;
-        app.manage(handle);
-        Ok(())
-    }).build());
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("loopmedia")
+            .setup(|app, api| {
+                let handle = api.register_android_plugin("com.loop.mobile", "LoopMediaPlugin")?;
+                app.manage(handle);
+                Ok(())
+            })
+            .build(),
+    );
     builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;

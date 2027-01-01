@@ -406,8 +406,15 @@ fn validate_read_only(task: &Task) -> Result<()> {
 pub fn shadow_batch_tasks<'a>(picked: &[&'a Task]) -> Result<Vec<&'a Task>> {
     anyhow::ensure!(!picked.is_empty(), "影子批次没有任务");
     for task in picked {
-        anyhow::ensure!(!task.id.is_empty() && !matches!(task.id.as_str(), "." | "..") &&
-            task.id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)), "批次任务编号无效");
+        anyhow::ensure!(
+            !task.id.is_empty()
+                && !matches!(task.id.as_str(), "." | "..")
+                && task
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+            "批次任务编号无效"
+        );
         validate_read_only(task)?;
     }
     Ok(picked.to_vec())
@@ -484,7 +491,9 @@ async fn run_shadow_task(
     options: crate::shadow_engine::EvalOptions,
 ) -> Outcome {
     let started = Instant::now();
-    let exchange_rate = loop_core::settings::load(&loop_core::settings::path()).unwrap_or_default().usd_cny;
+    let exchange_rate = loop_core::settings::load(&loop_core::settings::path())
+        .unwrap_or_default()
+        .usd_cny;
     let serial = dev.serial.clone();
     let mut outcome = Outcome {
         id: task.id.clone(),
@@ -501,8 +510,10 @@ async fn run_shadow_task(
                 _ => "failed",
             }
             .into();
-            outcome.steps = result["metrics"]["executedSteps"].as_u64()
-                .or_else(|| result["steps"].as_u64()).unwrap_or_default() as usize;
+            outcome.steps = result["metrics"]["executedSteps"]
+                .as_u64()
+                .or_else(|| result["steps"].as_u64())
+                .unwrap_or_default() as usize;
             outcome.errand_id = result["runId"].as_str().map(str::to_owned);
             outcome.metrics = result["metrics"].clone();
             outcome.app_environment = result["appEnvironment"].clone();
@@ -577,17 +588,25 @@ pub fn out_dir(flag: Option<String>) -> PathBuf {
 
 pub fn frozen_suite(path: &Path) -> bool {
     let expected = include_str!("../../../engine/eval-dev/m1/echo-hand-m1-readonly.yaml");
-    std::fs::read_to_string(path).is_ok_and(|source| source.replace("\r\n", "\n") == expected.replace("\r\n", "\n"))
+    std::fs::read_to_string(path)
+        .is_ok_and(|source| source.replace("\r\n", "\n") == expected.replace("\r\n", "\n"))
 }
 
 pub async fn environment(dev: &Device, routes: &Value) -> Value {
-    let mut report = json!({"hostVersion":env!("CARGO_PKG_VERSION"), "knowledge":"empty", "roles":{}});
-    if let Ok(Ok(info)) = tokio::time::timeout(Duration::from_secs(5),dev.info()).await {
+    let mut report =
+        json!({"hostVersion":env!("CARGO_PKG_VERSION"), "knowledge":"empty", "roles":{}});
+    if let Ok(Ok(info)) = tokio::time::timeout(Duration::from_secs(5), dev.info()).await {
         report["device"] = json!({"model":info.model,"brand":info.brand,"sdk":info.sdk,"android":info.android,
             "width":info.width,"height":info.height,"density":info.density});
     }
     for role in [
-        "default", "execution_decision", "advisor", "fallback", "page_recognition", "judging", "guard_judgment",
+        "default",
+        "execution_decision",
+        "advisor",
+        "fallback",
+        "page_recognition",
+        "judging",
+        "guard_judgment",
     ] {
         let config = &routes["roles"][role];
         if let Some(name) = config["model"].as_str() {
@@ -605,37 +624,66 @@ pub fn report_json(
     verify: bool,
     outs: &[Outcome],
 ) -> Value {
-    let mut ms: Vec<_> = outs.iter().map(|o| (o.secs * 1000.0).round() as u64).collect();
+    let mut ms: Vec<_> = outs
+        .iter()
+        .map(|o| (o.secs * 1000.0).round() as u64)
+        .collect();
     ms.sort_unstable();
     let n = ms.len();
-    let total = |field: &str| outs.iter().filter_map(|o| o.metrics[field].as_u64()).sum::<u64>();
+    let total = |field: &str| {
+        outs.iter()
+            .filter_map(|o| o.metrics[field].as_u64())
+            .sum::<u64>()
+    };
     let count = |field: &str| outs.iter().filter(|o| o.metrics[field] == true).count();
     let passed = outs.iter().filter(|o| o.pass).count();
-    let environment = |o: &Outcome| o.failure_tag == "environment" || o.metrics["environmentFailure"] == true;
+    let environment =
+        |o: &Outcome| o.failure_tag == "environment" || o.metrics["environmentFailure"] == true;
     // The replay metric below also requires a full sequence of skill steps. A cold
     // model run can pass all machine checks without a human or a recorded skill.
     let passed_unassisted = |o: &Outcome| {
-        o.pass && o.status == "done" && !environment(o)
-            && o.metrics["human"] == false && o.metrics["uncertain"] == false
+        o.pass
+            && o.status == "done"
+            && !environment(o)
+            && o.metrics["human"] == false
+            && o.metrics["uncertain"] == false
     };
     let unassisted = outs.iter().filter(|o| passed_unassisted(o)).count();
     let reported_done = outs.iter().filter(|o| o.status == "done").count();
     let false_done = outs.iter().filter(|o| o.false_done).count();
-    let total_cny = outs.iter().map(|o| o.cost_cny).sum::<Option<f64>>().filter(|_| n > 0);
-    let cost_per_pass = total_cny.filter(|_| unassisted > 0).map(|cost| cost / unassisted as f64);
+    let total_cny = outs
+        .iter()
+        .map(|o| o.cost_cny)
+        .sum::<Option<f64>>()
+        .filter(|_| n > 0);
+    let cost_per_pass = total_cny
+        .filter(|_| unassisted > 0)
+        .map(|cost| cost / unassisted as f64);
     // Outcome.retries counts whole device runs. Only metrics.retries counts provider retries.
     let measured_total = |field: &str| {
-        outs.iter().map(|o| o.metrics[field].as_u64()).sum::<Option<u64>>().filter(|_| n > 0)
+        outs.iter()
+            .map(|o| o.metrics[field].as_u64())
+            .sum::<Option<u64>>()
+            .filter(|_| n > 0)
     };
     let calls = measured_total("modelCalls");
     let retries = measured_total("retries");
-    let attempts = calls.zip(retries).and_then(|(calls, retries)| calls.checked_add(retries));
-    let independent = outs.iter().filter(|o| {
-        passed_unassisted(o) && o.metrics["modelTakeover"] == false
-            && o.metrics["replayAttempts"].as_u64().is_some_and(|v| v > 0 && v == o.steps as u64)
-            && o.metrics["replayDeviations"] == 0 && o.metrics["duplicateActions"] == 0
-            && o.metrics["allReplayStepsPassed"] == true
-    }).count();
+    let attempts = calls
+        .zip(retries)
+        .and_then(|(calls, retries)| calls.checked_add(retries));
+    let independent = outs
+        .iter()
+        .filter(|o| {
+            passed_unassisted(o)
+                && o.metrics["modelTakeover"] == false
+                && o.metrics["replayAttempts"]
+                    .as_u64()
+                    .is_some_and(|v| v > 0 && v == o.steps as u64)
+                && o.metrics["replayDeviations"] == 0
+                && o.metrics["duplicateActions"] == 0
+                && o.metrics["allReplayStepsPassed"] == true
+        })
+        .count();
     let rate = |num: usize| (n > 0).then(|| num as f64 / n as f64);
     let mut summary = json!({
         "runs":n,"passed":passed,"machinePassRate":rate(passed),"passRate":rate(passed),
@@ -663,7 +711,8 @@ pub fn report_json(
     summary["costCnyPerMachineUnassisted"] = json!(cost_per_pass);
     summary["reportedDone"] = json!(reported_done);
     summary["falseDone"] = json!(false_done);
-    summary["falseDoneRate"] = json!((reported_done > 0).then(|| false_done as f64 / reported_done as f64));
+    summary["falseDoneRate"] =
+        json!((reported_done > 0).then(|| false_done as f64 / reported_done as f64));
     summary["modelCalls"] = json!(calls);
     summary["modelRetries"] = json!(retries);
     summary["modelAttempts"] = json!(attempts);
@@ -719,7 +768,13 @@ mod tests {
         let mut legacy = measured("done", true, false);
         legacy.metrics.as_object_mut().unwrap().remove("retries");
         legacy.cost_cny = None;
-        let mixed = report_json("test", "fixture", "loop-node", true, &[legacy, measured("done", true, false)]);
+        let mixed = report_json(
+            "test",
+            "fixture",
+            "loop-node",
+            true,
+            &[legacy, measured("done", true, false)],
+        );
         let summary = &mixed["summary"];
         assert_eq!(summary["modelCalls"], 4);
         assert!(summary["modelRetries"].is_null());
@@ -728,7 +783,13 @@ mod tests {
 
         let missing = report_json("test", "fixture", "loop-node", true, &[Outcome::default()]);
         let summary = &missing["summary"];
-        for field in ["modelCalls", "modelRetries", "modelAttempts", "costCnyPerMachineUnassisted", "falseDoneRate"] {
+        for field in [
+            "modelCalls",
+            "modelRetries",
+            "modelAttempts",
+            "costCnyPerMachineUnassisted",
+            "falseDoneRate",
+        ] {
             assert_eq!(summary.get(field), Some(&Value::Null));
         }
     }
@@ -736,7 +797,11 @@ mod tests {
     #[test]
     fn rates_include_misses_takeovers_and_unknown_costs() {
         let pass = || Outcome {
-            pass: true, status: "done".into(), steps: 2, cost_usd: Some(0.02), cost_cny: Some(0.14),
+            pass: true,
+            status: "done".into(),
+            steps: 2,
+            cost_usd: Some(0.02),
+            cost_cny: Some(0.14),
             metrics: json!({"human":false,"modelTakeover":false,"uncertain":false,"replayAttempts":2,
                 "replayDeviations":0,"duplicateActions":0,"allReplayStepsPassed":true}),
             ..Default::default()
@@ -748,16 +813,32 @@ mod tests {
         model.metrics["wrongNavigation"] = json!(1);
         let mut human = pass();
         human.metrics["human"] = json!(true);
-        let failure = Outcome { status:"stopped".into(), failure_tag:json!("environment"), ..Default::default() };
-        let report = report_json("test", "fixture", "loop-node", true, &[pass(),partial,model,human,failure]);
+        let failure = Outcome {
+            status: "stopped".into(),
+            failure_tag: json!("environment"),
+            ..Default::default()
+        };
+        let report = report_json(
+            "test",
+            "fixture",
+            "loop-node",
+            true,
+            &[pass(), partial, model, human, failure],
+        );
         let m = &report["summary"];
-        assert_eq!(m["runs"],5);
-        assert_eq!(m["independentRate"],0.2);
-        assert_eq!(m["passRate"],0.8);
-        assert_eq!(m["missingCost"],1);
+        assert_eq!(m["runs"], 5);
+        assert_eq!(m["independentRate"], 0.2);
+        assert_eq!(m["passRate"], 0.8);
+        assert_eq!(m["missingCost"], 1);
         assert!(m["totalUsd"].is_null());
-        for field in ["aborted","human","environmentFailures","modelTakeover","wrongNavigation"] {
-            assert_eq!(m[field],1);
+        for field in [
+            "aborted",
+            "human",
+            "environmentFailures",
+            "modelTakeover",
+            "wrongNavigation",
+        ] {
+            assert_eq!(m[field], 1);
         }
     }
 
