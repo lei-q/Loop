@@ -1,7 +1,7 @@
 {
   "name": "echo-hand",
   "private": true,
-  "version": "0.2.60",
+  "version": "0.2.61",
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
@@ -24,6 +24,7 @@
     "countries-and-timezones": "^3.13.0",
     "eventemitter3": "5.0.1",
     "jsqr": "^1.4.0",
+    "marked": "^18.4.5",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

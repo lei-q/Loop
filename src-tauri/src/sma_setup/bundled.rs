@@ -45,7 +45,15 @@ fn validate(src: &Path) -> Result<()> {
 }
 
 fn matches_bundle(src: &Path, dest: &Path) -> Result<bool> {
-    for entry in walkdir::WalkDir::new(src) {
+    // Ignore the same development files that the installer omits, otherwise
+    // macOS metadata alone forces a new copy at every launch.
+    let entries = walkdir::WalkDir::new(src).into_iter().filter_entry(|e| {
+        !matches!(
+            e.file_name().to_str(),
+            Some(".git" | ".DS_Store" | "node_modules")
+        )
+    });
+    for entry in entries {
         let entry = entry?;
         if entry.file_type().is_file() {
             let target = dest.join(entry.path().strip_prefix(src)?);
@@ -57,14 +65,18 @@ fn matches_bundle(src: &Path, dest: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn refresh(src: &Path, dest: &Path) -> Result<()> {
+fn install_bundle(src: &Path, dest: &Path, replace: bool) -> Result<()> {
     // Stage first, including on Windows where another process can hold the
     // executable open. Keep all existing switches and the original approval.
     let staging = dest.with_file_name(format!(".sma-next-{}", rand::random::<u64>()));
     let backup = dest.with_file_name(format!(".sma-old-{}", rand::random::<u64>()));
     let swap = || -> Result<()> {
-        ext_install::copy_dir_limited(src, &staging)?;
+        ext_install::copy_bundled_plugin(src, &staging, binary())?;
         validate(&staging)?;
+        if !replace {
+            fs::rename(&staging, dest)?;
+            return Ok(());
+        }
         fs::rename(dest, &backup)?;
         if let Err(e) = fs::rename(&staging, dest) {
             fs::rename(&backup, dest)?;
@@ -93,7 +105,8 @@ pub fn prepare(path: &Path, src: &Path, explicit: bool) -> Result<bool> {
         }
         validate(src)?;
         fs::create_dir_all(marker.parent().unwrap())?;
-        ext_plugin::install_dir(path, src, false)?;
+        install_bundle(src, &dest, false)?;
+        ext_plugin::set_enabled(path, "sma", true)?;
         ext_plugin::approve(path, "sma")?;
         let approved = &settings::load(path)?.extra["plugins"]["sma"]["approvedAt"];
         fs::write(marker, approved.to_string())?;
@@ -107,11 +120,9 @@ pub fn prepare(path: &Path, src: &Path, explicit: bool) -> Result<bool> {
     };
     if managed(&marker, approval) {
         validate(src)?;
-        if !dest.try_exists()? {
-            // An interrupted directory swap can leave only the approval.
-            ext_install::copy_dir_limited(src, &dest)?;
-        } else if !matches_bundle(src, &dest)? {
-            refresh(src, &dest)?;
+        let installed = dest.try_exists()?;
+        if !installed || !matches_bundle(src, &dest)? {
+            install_bundle(src, &dest, installed)?;
             log::info!("已同步随 LOOP 分发的 SMA 插件");
         }
         if marker.metadata()?.len() == 0 {
@@ -178,6 +189,54 @@ mod tests {
         assert!(!prepare(&path, &src, false)?);
         assert!(!dest.exists());
         assert!(prepare(&path, &src, true)?);
+        fs::remove_dir_all(home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn large_bundled_binary_installs_refreshes_and_recovers() -> Result<()> {
+        let (home, path, src) = fixture()?;
+        let dest = home.join("plugins/sma");
+        let program = src.join(binary());
+        let size = ext_install::MAX_FILE + 1;
+        fs::File::create(&program)?.set_len(size)?;
+        fs::write(src.join(".DS_Store"), b"local metadata")?;
+        // A user import of the same files must still hit the ordinary limit.
+        assert!(ext_plugin::install_dir(&path, &src, false).is_err());
+        assert!(!dest.exists());
+        assert!(prepare(&path, &src, false)?);
+        assert_eq!(fs::metadata(dest.join(binary()))?.len(), size);
+        assert!(matches_bundle(&src, &dest)?);
+        ext_plugin::set_chat(&path, "sma", false)?;
+        ext_plugin::set_errand(&path, "sma", true)?;
+        let before = fs::read(&path)?;
+
+        fs::write(dest.join(binary()), b"old")?;
+        assert!(prepare(&path, &src, false)?);
+        assert_eq!(fs::metadata(dest.join(binary()))?.len(), size);
+        fs::remove_dir_all(&dest)?;
+        assert!(prepare(&path, &src, false)?);
+        assert_eq!(fs::metadata(dest.join(binary()))?.len(), size);
+        assert_eq!(fs::read(&path)?, before);
+        fs::remove_dir_all(home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn bundled_binary_exception_is_root_only_and_respects_total() -> Result<()> {
+        let (home, path, src) = fixture()?;
+        let dest = home.join("plugins/sma");
+        assert!(prepare(&path, &src, false)?);
+        let nested = src.join("script");
+        fs::create_dir(&nested)?;
+        fs::File::create(nested.join(binary()))?.set_len(ext_install::MAX_FILE + 1)?;
+        assert!(prepare(&path, &src, false).is_err());
+        assert_eq!(fs::read(dest.join(binary()))?, b"first");
+        fs::remove_dir_all(nested)?;
+        // The manifest and catalog also count against the package budget.
+        fs::File::create(src.join(binary()))?.set_len(ext_install::MAX_TOTAL)?;
+        assert!(prepare(&path, &src, false).is_err());
+        assert_eq!(fs::read(dest.join(binary()))?, b"first");
         fs::remove_dir_all(home)?;
         Ok(())
     }

@@ -37,6 +37,20 @@
 :is(.msg.a, .m-msg.loop) .md-table th { background: var(--reply-inset); color: var(--reply-text); }
 :is(.msg.a, .m-msg.loop) .md-code { color: var(--reply-text); }
 
+/* Wide content scrolls inside the reply instead of widening the conversation. */
+.m-chat-body .m-msg.loop > div { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.m-chat-body .md-table :is(td, th) { min-width: 5em; }
+:is(.reply-prose, .m-msg.loop, .ws-preview) {
+  & :is(.md-table, .md-code) { box-sizing: border-box; max-width: 100%; overflow-x: auto; }
+  & .md-table { font-variant-numeric: tabular-nums; }
+  & .md-code { white-space: pre; word-break: normal; user-select: text; tab-size: 4; }
+  & .md-code code { font: inherit; }
+  & .md-literal { white-space: pre-wrap; }
+  & :is(.md-a, .md-table, .md-code):focus-visible { outline: 2px solid var(--reply-focus); outline-offset: 2px; }
+}
+.md-image { display: block; max-width: 100%; height: auto; margin: 10px 0; border-radius: 10px; }
+.md-image-fallback { display: block; margin: 6px 0; color: var(--reply-muted); overflow-wrap: anywhere; }
+
 /* Reuse the card palette on the approval and draft forms opened from a reply. */
 :is(.msgs, .m-chat-body, .apv, .draft-sheet) {
   & :is(input:not([type=checkbox], [type=radio], [type=file], [type=range], [type=color]), select, textarea, .dd-btn) {

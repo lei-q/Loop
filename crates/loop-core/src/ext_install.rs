@@ -78,6 +78,21 @@ fn sweep_old(root: &Path) {
     }
 }
 
+/// Show small overruns in bytes so rounding never hides a limit violation.
+fn size_error(bytes: u64, limit: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    let limit_mib = limit / MIB;
+    let excess = bytes - limit;
+    if excess < 1024 {
+        format!("超过 {limit_mib} MiB 上限 {excess} 字节")
+    } else {
+        format!(
+            "为 {:.3} MiB，上限为 {limit_mib} MiB",
+            bytes as f64 / MIB as f64
+        )
+    }
+}
+
 /// Running totals for one install.
 #[derive(Default)]
 struct Budget {
@@ -89,11 +104,14 @@ impl Budget {
     fn take(&mut self, size: u64, name: &str) -> Result<()> {
         ensure!(
             size <= MAX_FILE,
-            "「{name}」有 {:.0} MB，单个文件最多 {} MB",
-            size as f64 / 1048576.0,
-            MAX_FILE / 1048576
+            "「{name}」的文件大小{}",
+            size_error(size, MAX_FILE)
         );
-        self.bytes += size;
+        self.take_total(size)
+    }
+
+    fn take_total(&mut self, size: u64) -> Result<()> {
+        self.bytes = self.bytes.saturating_add(size);
         self.files += 1;
         ensure!(
             self.files <= MAX_FILES,
@@ -101,8 +119,8 @@ impl Budget {
         );
         ensure!(
             self.bytes <= MAX_TOTAL,
-            "内容太大了（超过 {} MB），不像是一个技能",
-            MAX_TOTAL / 1048576
+            "安装内容总大小{}",
+            size_error(self.bytes, MAX_TOTAL)
         );
         Ok(())
     }
@@ -172,7 +190,7 @@ pub fn extract_zip(zip_path: &Path, dest: &Path) -> Result<()> {
 }
 
 /// Copy a folder (links refused, `.git` skipped) under the limits.
-fn copy_tree(src: &Path, dest: &Path, b: &mut Budget) -> Result<()> {
+fn copy_tree(src: &Path, dest: &Path, b: &mut Budget, bundled_binary: Option<&str>) -> Result<()> {
     std::fs::create_dir_all(dest)?;
     for e in std::fs::read_dir(src)? {
         let e = e?;
@@ -188,9 +206,14 @@ fn copy_tree(src: &Path, dest: &Path, b: &mut Budget) -> Result<()> {
         );
         let to = dest.join(&name);
         if ft.is_dir() {
-            copy_tree(&e.path(), &to, b)?;
+            copy_tree(&e.path(), &to, b, None)?;
         } else {
-            b.take(e.metadata()?.len(), &name.to_string_lossy())?;
+            let size = e.metadata()?.len();
+            if bundled_binary.is_some_and(|binary| name == binary) {
+                b.take_total(size)?;
+            } else {
+                b.take(size, &name.to_string_lossy())?;
+            }
             std::fs::copy(e.path(), &to)?;
         }
     }
@@ -200,7 +223,13 @@ fn copy_tree(src: &Path, dest: &Path, b: &mut Budget) -> Result<()> {
 /// Copy a folder into place (a plugin), under the same limits as every install: no links, no
 /// `.git`, within the size and file count.
 pub fn copy_dir_limited(src: &Path, dest: &Path) -> Result<()> {
-    copy_tree(src, dest, &mut Budget::default())
+    copy_tree(src, dest, &mut Budget::default(), None)
+}
+
+/// Only for a validated plugin shipped with the desktop. Its root executable
+/// can use the full package budget. Imported folders always use copy_dir_limited.
+pub fn copy_bundled_plugin(src: &Path, dest: &Path, binary: &str) -> Result<()> {
+    copy_tree(src, dest, &mut Budget::default(), Some(binary))
 }
 
 /// A name that is safe as a folder name: no separators, no leading dot.
@@ -242,7 +271,7 @@ pub fn stage_path(src: &Path, label: Option<&str>) -> Result<String> {
     let (token, dir) = new_stage()?;
     let r = (|| -> Result<()> {
         if meta.is_dir() {
-            copy_tree(src, &dir.join(&label), &mut Budget::default())
+            copy_dir_limited(src, &dir.join(&label))
         } else if src
             .extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("zip"))
@@ -283,8 +312,8 @@ pub fn stage_text(text: &str) -> Result<String> {
 pub fn stage_download(bytes: &[u8], label: &str, hint_ext: &str) -> Result<String> {
     ensure!(
         (bytes.len() as u64) <= MAX_TOTAL,
-        "文件太大了（超过 {} MB）",
-        MAX_TOTAL / 1048576
+        "下载文件大小{}",
+        size_error(bytes.len() as u64, MAX_TOTAL)
     );
     let tmp = std::env::temp_dir().join(format!("loop-dl-{}.{hint_ext}", std::process::id()));
     std::fs::write(&tmp, bytes)?;
@@ -544,7 +573,7 @@ pub fn commit_skills(token: &str, ids: &[String], overwrite: bool) -> Result<Vec
             }
             std::fs::rename(&tmp, &dest)?;
         } else {
-            copy_tree(&from, &tmp, &mut Budget::default())?;
+            copy_dir_limited(&from, &tmp)?;
             let dest = dest_root.join(&k.id);
             let file_dest = dest_root.join(format!("{}.md", k.id));
             if overwrite {
@@ -763,13 +792,30 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("SKILL.md"), "---\nname: X\n---\nb").unwrap();
         std::os::unix::fs::symlink("/etc/hosts", src.join("link")).unwrap();
-        assert!(copy_tree(&src, &d.join("dest"), &mut Budget::default()).is_err());
+        assert!(copy_dir_limited(&src, &d.join("dest")).is_err());
     }
 
     #[test]
     fn staging_token_cannot_escape() {
         assert!(stage_dir("../../etc").is_err());
         assert!(stage_dir("short").is_err());
+    }
+
+    #[test]
+    fn budget_reports_fractional_mib_and_single_byte_overruns() {
+        let mut budget = Budget::default();
+        let error = budget.take(21_177_224, "sma-mcp").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "「sma-mcp」的文件大小为 20.196 MiB，上限为 20 MiB"
+        );
+        let error = budget.take(MAX_FILE + 1, "x").unwrap_err();
+        assert_eq!(error.to_string(), "「x」的文件大小超过 20 MiB 上限 1 字节");
+        budget.take(MAX_FILE, "x").unwrap();
+        budget.take(MAX_FILE, "y").unwrap();
+        budget.take(MAX_TOTAL - 2 * MAX_FILE, "z").unwrap();
+        let error = budget.take(1, "extra").unwrap_err();
+        assert_eq!(error.to_string(), "安装内容总大小超过 50 MiB 上限 1 字节");
     }
 
     #[test]

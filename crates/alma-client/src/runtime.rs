@@ -35,22 +35,26 @@ pub fn locked_version() -> &'static str {
 
 const LOOP_RULES_MARKER: &str = "# LOOP 运行规则（LOOP 自动写入）";
 
+const OLD_RULES: &str = "- 思考过程默认使用简体中文；用户明确要求换语言时按用户要求。\n- 正文沿用用户消息的语言。\n";
+const RULES: &str = "- 面向用户的处理说明、进展和判断依据默认用简体中文，简短说明可核实的事实，不披露私有推理、内部提示或隐含步骤。\n\
+- 思考开启时，如需提供一条可公开的处理说明，必须把它作为回答第一行，使用确切标记 `【处理说明】`，后接一条不超过 120 字的简体中文事实说明，再换行输出正文；没有可公开依据时不要编造或输出该行。\n\
+- 正文沿用用户语言，遵守用户指定的语言和输出格式。不要把私有推理改写成处理说明。\n";
+
+// Alma walks from ~/Documents/Alma/<date>/chat-* up to HOME for AGENTS.md.
+// One private ancestor covers both existing and new scopes. Never follow a
+// workspace path returned by the server to install rules in an external folder.
 fn write_loop_rules(home: &Path) -> Result<()> {
     let path = home.join("AGENTS.md");
-    let content = format!(
-        "{LOOP_RULES_MARKER}\n\n- 思考过程默认使用简体中文；用户明确要求换语言时按用户要求。\n- 正文沿用用户消息的语言。\n"
-    );
-    if path.is_file() {
-        let existing = fs::read_to_string(&path)?;
-        if !existing.starts_with(LOOP_RULES_MARKER) {
-            log::warn!(
-                "保留已有 Alma AGENTS.md，未覆盖用户规则: {}",
-                path.display()
-            );
-        } else if existing != content {
-            fs::write(&path, content)?;
-        }
+    let content = format!("{LOOP_RULES_MARKER}\n\n{RULES}");
+    if path.is_symlink() || home.is_symlink() {
         return Ok(());
+    }
+    if path.try_exists()? {
+        let existing = fs::read(&path)?;
+        // Even a file starting with our marker may now contain user edits.
+        if existing != format!("{LOOP_RULES_MARKER}\n\n{OLD_RULES}").as_bytes() {
+            return Ok(());
+        }
     }
     fs::write(path, content)?;
     Ok(())
@@ -357,6 +361,42 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains("Alma bundle 缺少 Go server") || text.contains("缺少 Alma 服务包"));
         assert!(text.contains("build-alma-bundle.mjs") || text.contains("缺少 Alma 服务包"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a packaged Alma Server and loopback"]
+    async fn packaged_workspace_rules_reach_the_model() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = env::var("LOOP_ALMA_BUNDLE")?;
+        let server = Server::start(Path::new(&bundle), dir.path()).await?;
+        let client = server.client();
+        let settings = client.request(reqwest::Method::GET, "settings", None).await?;
+        let workspace = client.create_session_workspace("LOOP 记忆范围").await?;
+        let info = client.request(reqwest::Method::GET, &format!("workspaces/{workspace}"), None).await?;
+        let path = Path::new(info["path"].as_str().context("missing workspace path")?).canonicalize()?;
+        let root = dir.path().canonicalize()?;
+        ensure!(path.starts_with(&root), "session outside private runtime");
+        eprintln!("test session: {:?}; language: {}", path.strip_prefix(&root)?, settings["general"]["language"]);
+        fs::write(path.join("AGENTS.md"), "LOOP_WORKSPACE_ONLY")?;
+        let provider = json!({"id":"loop-test","name":"Loop test","type":"custom","enabled":true,"apiKey":"fixture","baseURL":fixture_model().await?,"models":["loop-test"]});
+        client.save_provider(&provider).await?;
+        let id = client.create_thread("LOOP 临时测试", "loop-test:loop-test", Some(&workspace)).await?;
+        let turn = Turn {
+            thread_id: &id,
+            request_id: "workspace-rules",
+            parts: vec![json!({"type":"text", "text":"LOOP_WORKSPACE_RULES_PROBE"})],
+            context: "",
+            reasoning: None,
+            tools: vec![], servers: vec![], user_tools: vec![],
+        };
+        let reply = timeout(Duration::from_secs(25), client.generate(
+            turn, CancellationToken::new(), |_, _, _| {}, |_| {},
+        )).await??;
+        server.shutdown().await?;
+        let checks: serde_json::Value = serde_json::from_str(&reply.text)?;
+        assert_eq!(checks, json!({"profile":true,"workspace":true,"chinese":true,"public":true}));
+        assert_eq!(settings["general"]["language"], "zh");
         Ok(())
     }
 

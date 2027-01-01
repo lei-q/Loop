@@ -4,6 +4,7 @@
  */
 import type { CapView, PhoneEngineSettingsView, ProviderInput, RouteCfg, SettingsView, SmaEnvState, SmaPick } from "./api";
 import platforms from "./platforms.json";
+import replyIcon from "../../src-tauri/icons/64x64.png?inline";
 import registry from "../../sma-mcp/plugin/sma_script_specs.json";
 const sharedSpecs = registry.filter(s => s.kind !== "manual");
 
@@ -1679,6 +1680,37 @@ if (location.pathname.includes("mobile")) {
     if (!a.threadId && !mockThreads.some((t) => t.id === threadId)) mockThreads = [{ id: threadId, title: String(a.text).slice(0, 12), sub: "…", createdAt: Date.now(), lastAt: Date.now(), refs: [] }, ...mockThreads];
     await mockTurn(threadId, a.streamKey ?? `own${Date.now()}`, a.text, MOCK_ANSWER, false);
     return { threadId, messageId: `m${mockMsgId}`, text: MOCK_ANSWER.join(""), action: null };
+  };
+}
+
+// /?mock&chat-reply：同一轮重复发现事件、流式 Markdown 和切换话题后的历史回放。
+if (q0.has("chat-reply")) {
+  const id = "preview-chat-reply";
+  mockThreads.unshift({ id, title: "浏览任务核对", sub: "对话预览", createdAt: now, lastAt: now, refs: [] });
+  const timeline = ["技能", "工具", "技能", "工具"].map(kind => ({ t: "step", label: `正在判断需要哪些${kind}` }));
+  const answer = [
+    "## 浏览任务核对\n\n已匹配 **小红书** 账号。以下是参数预览，尚未操作手机。",
+    "\n\n| 账号 | 平台 | 时长 |\n| --- | --- | ---: |\n| @树语 | 小红书 | 10 分钟 |",
+    "\n\n参数 `run_seconds` 的单位是秒。\n\n```json\n{\n  \"run_seconds\": 600\n}\n```",
+    `\n\n![示例图](${replyIcon})\n\n![缺失图片](file:///missing.png)`
+  ];
+  const list = mockExtraMsgs[id] = [] as any[];
+  handlers.loop_chat = async (a: any) => {
+    (window as any).__lastChat = a;
+    const key = a.streamKey;
+    list.push({ id: "m" + ++mockMsgId, role: "user", text: a.text, at: Date.now() });
+    mockSay("chat-start", {key, threadId: id});
+    let seq = 0;
+    for (const item of timeline) mockSay("chat-delta", {key, threadId: id, step: item.label, delta: "", seq: ++seq});
+    await new Promise(resolve => setTimeout(resolve, 12000));
+    for (const part of answer) {
+      mockSay("chat-delta", {key, threadId: id, delta: part, seq: ++seq});
+      await new Promise(resolve => setTimeout(resolve, 650));
+    }
+    const messageId = "m" + ++mockMsgId, text = answer.join("");
+    list.push({id:messageId, role:"loop", text, thinking:{timeline, ms:12000}, at:Date.now()});
+    mockSay("chat-done", {key, threadId: id});
+    return {threadId: id, messageId, text, action:null};
   };
 }
 

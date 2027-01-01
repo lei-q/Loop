@@ -119,7 +119,7 @@ pub async fn call(h: &PhoneHost, name: &str, args: &Value) -> Result<Value> {
         "phone_screen" => screen(h, args).await,
         "sma_search" | "sma_describe" => {
             let _plugin = crate::sma_setup::lease().await;
-            anyhow::ensure!(crate::sma_setup::for_chat(), "SMA 插件未启用对话权限");
+            crate::sma_setup::require_chat()?;
             crate::sma::routes::discover(name, args).await
         }
         "run_sma" => {

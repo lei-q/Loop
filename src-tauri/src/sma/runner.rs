@@ -367,7 +367,11 @@ async fn execute_attempt(
         tokio::time::sleep(Duration::from_millis(400)).await;
         state = call("sma_status", json!({})).await?;
     }
-    ensure!(state["ready"] == true, "SMA 插件环境未就绪");
+    ensure!(
+        state["ready"] == true,
+        "{}",
+        crate::sma_setup::environment_error(&state)
+    );
     let current = call("sma_describe", json!({"script":job.script})).await?;
     let expected = job.script.spec();
     ensure!(

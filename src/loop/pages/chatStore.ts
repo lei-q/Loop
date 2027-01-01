@@ -11,6 +11,11 @@ import { loop, Mention, MessageMeta, MessageView, ChatModes, onChatQueued, onCha
  */
 export const TODAY = "__today";
 
+/** Enter submits only after IME composition has ended; Shift+Enter remains a newline. */
+export function shouldSubmitChatEnter(key: string, shiftKey: boolean, composing: boolean): boolean {
+  return key === "Enter" && !shiftKey && !composing;
+}
+
 /**
  * `stream`: the answer so far, while Loop writes it (when the model streams). `timeline`: what it
  * thinks and looks up meanwhile (思考 on); `thinking`: it was asked to think (for「思考中…」when

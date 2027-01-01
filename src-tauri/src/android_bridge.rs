@@ -10,12 +10,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 fn use_native_phone_executor(settings: &loop_core::settings::Settings) -> bool {
-    settings
-        .extra
-        .get("phoneAgentRuntime")
-        .and_then(Value::as_str)
-        .unwrap_or("alma-mcp")
-        == "alma-mcp"
+    crate::phone_task_runtime(settings) == "alma-mcp"
 }
 
 pub(crate) fn start(state: AppState) {
@@ -159,7 +154,10 @@ mod tests {
     #[test]
     fn alma_runtime_selects_native_executor() {
         let mut settings = loop_core::settings::Settings::default();
-        assert!(!use_native_phone_executor(&settings));
+        // 与设置页、宿主登记一致：只有显式选择旧引擎才走 legacy。
+        assert!(use_native_phone_executor(&settings));
+        settings.extra.insert("phoneAgentRuntime".into(), json!("unknown"));
+        assert!(use_native_phone_executor(&settings));
         settings
             .extra
             .insert("phoneAgentRuntime".into(), json!("alma-mcp"));

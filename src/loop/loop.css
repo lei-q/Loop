@@ -797,7 +797,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 @keyframes thinkpulse { 50% { opacity: .35; } }
 .think-b { margin: 6px 0 2px 5px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line2); color: var(--fg3); font-size: var(--text-sm); line-height: 1.7; max-height: 320px; overflow: auto; display: grid; gap: 6px; }
 .think-t { white-space: pre-wrap; overflow-wrap: anywhere; }
-.think-s { color: var(--fg4); font-size: 12px; }
+.think-s { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 6px; color: var(--fg4); font-size: 12px; }
+.think-s > .loop-icon { margin-top: calc((1lh - 13px) / 2); }
 .think-e { color: var(--fg4); }
 /* The 思考 switch by the chat box. */
 .thk { display: inline-flex; align-items: center; gap: 4px; }
@@ -1646,6 +1647,7 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 
 /* approval card: above everything, on whatever page */
 .apv { position: fixed; z-index: 90; left: 50%; bottom: 80px; transform: translateX(-50%); width: min(560px, calc(100vw - 48px)); padding: 14px 16px; border-radius: 16px; background: var(--panel); border: 1px solid var(--amber); box-shadow: 0 24px 80px rgba(0,0,0,.55); display: flex; flex-direction: column; gap: 10px; animation: fadein .15s; }
+.apv.approval-inline { position:relative; left:auto; bottom:auto; transform:none; z-index:auto; width:100%; max-width:none; max-height:none; margin:0; box-shadow:none; animation:none; }
 .apv-h { display: flex; align-items: center; gap: 12px; }
 .apv-ic { flex: none; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber); font-size: 16px; }
 .apv-ic.exec { background: color-mix(in srgb, var(--red) 16%, transparent); color: var(--red); }

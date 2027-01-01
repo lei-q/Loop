@@ -2,12 +2,12 @@ import { MobileThumbnail, enqueue, useQueue, removeUpload, restoreUploads } from
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ago, type PhoneTask, loop, onErrand, type MessageView, type ThreadView } from "../../loop/api";
 import { ChatQueue } from "../../loop/ui/ChatQueue";
-import { ask, clearError, pendingIn, queueAction, queuedIn, reload, select, setDraft, TODAY, useChat } from "../../loop/pages/chatStore";
+import { ask, clearError, pendingIn, queueAction, queuedIn, reload, select, setDraft, shouldSubmitChatEnter, TODAY, useChat } from "../../loop/pages/chatStore";
 import { singleQuestion } from "../../loop/phoneDecision";
 import { states, threadOrder, threadState } from "../../loop/pages/threadList";
 import type { ThreadFlag } from "../../loop/api";
 import { ChatWork } from "../../loop/ui/ChatWork";
-import { Markdown } from "../../loop/ui/Markdown";
+import { Markdown, ReplyImages } from "../../loop/ui/Markdown";
 import { DynamicWidget } from "../../loop/ui/DynamicWidget";
 import { ErrandCard } from "../ErrandCard";
 import { checkLive, useLive } from "../live";
@@ -25,7 +25,7 @@ function Steps({ items }: { items?: { t: string; label?: string; text?: string }
 function Answer({ text, timeline }: { text: string; timeline?: { t: string; label?: string; text?: string }[] }) {
   return (
     <div className="m-msg loop"><div>
-      {text.trim() ? <Markdown text={text} /> : <span className="typing"><i /><i /><i /></span>}
+      {text.trim() ? <Markdown chat streaming text={text} /> : <span className="typing"><i /><i /><i /></span>}
       <Steps items={timeline} />
     </div></div>
   );
@@ -41,6 +41,7 @@ export function Chats({ ctx }: { ctx: MCtx }) {
   const [filing, setFiling] = useState(false);
   const [errands, setErrands] = useState<PhoneTask[]>([]);
   const [composing, setComposing] = useState(false);
+  const composingRef = useRef(false);
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const sel = chat.sel;
@@ -132,7 +133,7 @@ export function Chats({ ctx }: { ctx: MCtx }) {
           const errand = errands.find((e) => e.messageId === m.id);
           return (
             <div key={m.id}>
-              <div className={`m-msg ${m.role}`}><div>{m.role === "loop" ? <><Markdown text={m.text} /><DynamicWidget code={m.widget} theme={theme} /></> : m.text}</div></div>
+              <div className={`m-msg ${m.role}`}><div>{m.role === "loop" ? <><ReplyImages images={m.images}/><Markdown chat text={m.text} /><DynamicWidget code={m.widget} theme={theme} /></> : m.text}</div></div>
               {m.role === "loop" && m.steps && m.steps.length > 0 && <div className="m-steps">{m.steps.slice(-4).map((s, i) => <div key={i}>· {s}</div>)}</div>}
               {errand && <ErrandCard e={errand} offline={ctx.offline} toast={ctx.toast} onChange={() => loadErrands(sel)} />}
               {!errand && m.action?.kind === "do" && !m.action.done && (
@@ -156,7 +157,9 @@ export function Chats({ ctx }: { ctx: MCtx }) {
       <div className="m-composer">
         {uploads.length > 0 && <div className="m-uploads">{uploads.map((f) => <span key={f.token}><MobileThumbnail item={f}/>{f.name} {f.assetId?"":f.error||Math.floor(100*f.done/(f.size||1))+"%"}<button onClick={()=>removeUpload(f,true)}>×</button></span>)}</div>}
         <textarea ref={box} rows={1} value={chat.draft} placeholder={ctx.offline ? "电脑不在线" : asking ? "回答 Loop 的问题" : "说点什么"} disabled={ctx.offline}
-          onChange={(e) => { setDraft(e.target.value); e.currentTarget.style.height = "auto"; e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 120)}px`; }} />
+          onChange={(e) => { setDraft(e.target.value); e.currentTarget.style.height = "auto"; e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 120)}px`; }}
+          onCompositionStart={() => { composingRef.current = true; setComposing(true); }} onCompositionEnd={() => { composingRef.current = false; setComposing(false); }}
+          onKeyDown={(e) => { if (shouldSubmitChatEnter(e.key, e.shiftKey, e.nativeEvent.isComposing || composingRef.current)) { e.preventDefault(); void send(); } }} />
         <input id="mobile-chat-files" type="file" multiple accept="image/*,video/*,.pdf,.txt,.md,.csv,.json" hidden onChange={async (e) => {
           const picked = Array.from(e.target.files ?? []);
           e.currentTarget.value="";

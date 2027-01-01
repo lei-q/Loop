@@ -14,14 +14,15 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-pub use turn::{Reply, Steering, Turn};
+pub use turn::{Reply, Steering, Turn, split_public_summary};
 
 /// Alma's sentinel for "discover the tools for this turn yourself".
 pub const AUTO_TOOLS: &str = "__auto__";
 /// Alma's sentinel for "discover the skills for this turn yourself".
 pub const AUTO_SKILLS: &str = "__auto_skill__";
-/// Longest Alma waits for tool and skill discovery before replying without it.
-const DISCOVERY_WAIT_SECONDS: u64 = 10;
+/// Alma's server clamps this setting to 1..=30 seconds. Keep the full window
+/// so a slower helper-model request is not reported as a discovery timeout.
+const DISCOVERY_WAIT_SECONDS: u64 = 30;
 
 #[derive(Clone)]
 pub struct Client {
@@ -65,6 +66,7 @@ impl Client {
         format!("ws://127.0.0.1:{}/ws/handoff/{kind}", self.port)
     }
 
+    #[cfg(test)]
     fn new(port: u16) -> Result<Self> {
         Self::with_config(port, None)
     }
@@ -144,7 +146,9 @@ impl Client {
         let settings = json!({
             "security": { "autoApproveToolRequests": false },
             "memory": { "enabled": true, "autoRetrieve": true, "autoSummarize": true },
-            "general": { "updateSchedule": "manual" }
+            // 0.4.3172 uses the exact key `zh` (not `zh-CN`) for Simplified Chinese.
+            // Only Server::launch configures its own isolated profile. PUT merges settings.
+            "general": { "updateSchedule": "manual", "language": "zh" }
         });
         self.request(Method::PUT, "settings", Some(&settings))
             .await?;
@@ -640,11 +644,50 @@ impl Client {
         Ok(())
     }
 
+    /// Only call before handing out the first client for a private profile. Gateway
+    /// ids are `loop-` plus 32 lowercase hex digits; other LOOP providers persist.
+    pub async fn prune_temporary_providers(&self) -> Result<()> {
+        let providers = self.request(Method::GET, "providers", None).await?;
+        let providers = providers.as_array().context("Alma 供应商目录格式无效")?;
+        let settings = self.request(Method::GET, "settings", None).await?;
+        if let Some((id, _)) = settings["toolModel"]["model"]
+            .as_str()
+            .and_then(|s| s.split_once(':'))
+            && temporary_provider_id(id)
+            // Old cleanup could remove the provider but leave the setting behind.
+            && providers.iter().find(|p| p["id"] == id).is_none_or(temporary_gateway)
+        {
+            self.set_tool_model(None).await?;
+        }
+        for provider in providers.iter().filter(|p| temporary_gateway(p)) {
+            if let Some(id) = provider["id"].as_str().filter(|id| temporary_provider_id(id)) {
+                self.remove_provider(id).await?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn delete_thread(&self, id: &str) -> Result<()> {
         self.request(Method::DELETE, &thread_path(id)?, None)
             .await?;
         Ok(())
     }
+}
+
+fn temporary_gateway(provider: &Value) -> bool {
+    provider["name"] == "LOOP"
+        && provider["type"] == "custom"
+        && provider["baseURL"]
+            .as_str()
+            .and_then(|url| url.strip_prefix("http://127.0.0.1:"))
+            .and_then(|tail| tail.strip_suffix("/v1"))
+            .is_some_and(|port| port.parse::<u16>().is_ok())
+}
+
+fn temporary_provider_id(id: &str) -> bool {
+    id.strip_prefix("loop-").is_some_and(|nonce| {
+        nonce.len() == 32 && nonce.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 fn read_mcp_config(path: &Path) -> Result<Value> {
@@ -736,6 +779,19 @@ mod task_recovery_tests {
         assert!(client.task_status("").await.is_err());
         assert!(client.resume_task("", None).await.is_err());
         assert!(client.stop_task("").await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod discovery_settings_tests {
+    use super::DISCOVERY_WAIT_SECONDS;
+
+    #[test]
+    fn keeps_the_server_supported_discovery_window() {
+        // Alma clamps chat.autoSelectWaitSeconds to 30 seconds. Keeping the
+        // client setting at that ceiling prevents slow helper calls from being
+        // reported as a tool-analysis timeout at the old 10-second default.
+        assert_eq!(DISCOVERY_WAIT_SECONDS, 30);
     }
 }
 

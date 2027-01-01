@@ -56,8 +56,9 @@ pub fn read_manifest(dir: &Path) -> Result<Option<BundleManifest>> {
 /// of an arbitrary script id. For example X must not match XHS.
 pub fn search(platform: &str, intent: &str) -> Vec<Value> {
     let platform = platform.trim().to_lowercase();
-    let intent = intent.trim().to_lowercase();
+    let mut intent = intent.trim().to_lowercase();
     let platform = match platform.as_str() {
+        "xiaohongshu" => "xhs",
         "哔哩哔哩" => "bilibili",
         "ks" => "kuaishou",
         "fb" => "facebook",
@@ -66,7 +67,19 @@ pub fn search(platform: &str, intent: &str) -> Vec<Value> {
         "doubao" => "app:com.larus.nova",
         id => id,
     };
+    // Alma can supply several equivalent search terms in one catalog lookup.
+    // Only collapse generic publishing terms. Keep media and action filters intact.
     let package = platform.strip_prefix("app:").unwrap_or(platform);
+    if matches!(package, "xhs" | "小红书" | "com.xingin.xhs") {
+        let query = intent.trim_start_matches("小红书").trim();
+        if !query.is_empty()
+            && query
+                .split_whitespace()
+                .all(|word| matches!(word, "发帖" | "发布" | "发笔记" | "发布笔记"))
+        {
+            intent = "publish".into();
+        }
+    }
     let apps: Vec<_> = loop_core::sma::scripts()
         .filter(|s| {
             s.platform() == platform
@@ -399,6 +412,10 @@ mod tests {
         let x = search("X", "");
         assert!(!x.is_empty() && x.iter().all(|s| s["platform"] == "x"));
         assert_eq!(search("小红书", ""), search("xhs", ""));
+        let publishers = search("xiaohongshu", "小红书 发帖 发布笔记");
+        assert_eq!(publishers, search("xhs", "publish"));
+        assert!(!publishers.is_empty() && publishers.iter().all(|s| s["kind"] == "publish"));
+        assert!(search("xiaohongshu", "发布笔记 草稿箱").is_empty());
         assert_eq!(
             search("app:com.kuaishou.nebula", ""),
             search("kuaishou", "")

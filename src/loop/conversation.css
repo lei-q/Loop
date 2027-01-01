@@ -168,6 +168,13 @@
   padding:20px; gap:12px; color:var(--reply-text); background:var(--reply-card);
   border-color:var(--reply-line); line-height:1.65; overflow-wrap:anywhere;
 }
+.approval-inline {
+  position:relative; left:auto; bottom:auto; transform:none; z-index:auto;
+  width:100%; max-width:none; max-height:none; margin:0; box-shadow:none; animation:none;
+}
+.msg.a .approval-inline { color:var(--fg); }
+.msg.a .approval-inline:focus-visible { outline:2px solid var(--fg3); outline-offset:3px; }
+.approval-inline .apv-b .sp { flex:1 1 auto; }
 .computer-approval h3 { margin:0; font-size:18px; font-weight:600; }
 .computer-approval p,.computer-result p { margin:0; font-size:14px; }
 .computer-approval .approval-scope { font-size:13px; padding:10px 12px; border-radius:10px; background:var(--reply-inset); user-select:text; }

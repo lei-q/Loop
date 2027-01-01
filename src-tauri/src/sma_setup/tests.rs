@@ -1,4 +1,43 @@
 use super::*;
+
+#[test]
+fn sma_chat_access_preserves_plugin_failures_and_distinguishes_switches() -> Result<()> {
+    let root = std::env::temp_dir().join(loop_core::runlog::new_id("sma-access"));
+    let path = root.join("settings.json");
+    let plugin = root.join("plugins/sma");
+    let installing = json!({"phase":"installing", "stage":"driver", "ready":false});
+    let blocked = || {
+        check_access(&path, &installing, true)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(blocked().contains("未安装"));
+    std::fs::create_dir_all(&plugin)?;
+    let configure = |state: Value| {
+        let mut s = settings::Settings::default();
+        s.extra.insert("plugins".into(), json!({"sma":state}));
+        settings::save(&path, &s)
+    };
+    configure(json!({"enabled":false}))?;
+    assert!(blocked().contains("已停用"));
+    configure(json!({"enabled":true}))?;
+    assert!(blocked().contains("等待运行授权"));
+    configure(json!({"enabled":true,"approvedAt":1}))?;
+    assert!(blocked().contains("程序缺失"));
+    std::fs::write(plugin.join(binary()), b"fixture")?;
+    check_access(&path, &installing, true)?;
+
+    let failed = json!({"phase":"error","stage":"plugin","error":"sma-mcp 超出单文件限制"});
+    let reason = check_access(&path, &failed, true).unwrap_err().to_string();
+    assert!(reason.contains("初始化失败") && reason.contains("超出单文件限制"));
+    assert!(!reason.contains("对话权限"));
+    configure(json!({"enabled":true,"approvedAt":1,"chat":false}))?;
+    assert!(blocked().contains("对话权限已关闭"));
+    check_access(&path, &installing, false)?;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 /// 模型选定脚本 → 宿主工具 → 任务卡 → 真实执行 → 结果与轨迹。
 /// 单独运行此用例，LOOP_SETTINGS 必须指向预先装好组件的临时目录；默认止于确认前。
 /// SMA_INTERRUPT=stop 或 takeover 验证中断。接管时可用 SMA_PARALLEL_SERIAL
@@ -360,19 +399,35 @@ async fn bundled_plugin_installs_and_exposes_only_catalog_to_chat() -> anyhow::R
     let path = root.join("settings.json");
     settings::save(&path, &settings::Settings::default())?;
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sma-mcp/plugin");
-    let plugin = ext_plugin::install_dir(&path, &src, false)?;
+    if src.join(binary()).is_file() {
+        // Use the desktop's actual install path. Debug builds can exceed the
+        // per-file limit for user imports. Also simulate a previous install.
+        assert!(bundled::prepare(&path, &src, false)?);
+        let installed = root.join("plugins/sma").join(binary());
+        let before = std::fs::read(&path)?;
+        std::fs::write(&installed, b"old build")?;
+        assert!(bundled::prepare(&path, &src, false)?);
+        assert_eq!(std::fs::read(&path)?, before);
+        assert!(std::fs::read(&installed)? == std::fs::read(src.join(binary()))?);
+    } else {
+        // Source-only checkouts still exercise the unapproved import path.
+        let imported = ext_plugin::install_dir(&path, &src, false)?;
+        assert!(imported.approved_at.is_none());
+        ext_plugin::approve(&path, "sma")?;
+    }
+    let settings = settings::load(&path)?;
+    let plugin = ext_plugin::plugins(&settings, &path).pop().unwrap();
     assert_eq!(plugin.skills.len(), 5);
     assert_eq!(plugin.servers.len(), 1);
-    assert!(plugin.approved_at.is_none());
-    ext_plugin::approve(&path, "sma")?;
-    let cfg = ext_plugin::for_chat(&settings::load(&path)?, &path).0;
+    assert!(plugin.approved_at.is_some());
+    let cfg = ext_plugin::for_chat(&settings, &path).0;
     let server = &cfg["servers"]["sma_catalog"];
     assert_eq!(server["args"], json!(["--catalog"]));
     if src.join(binary()).is_file() {
         let client = Client::new();
         let command = || {
             let mut cmd = Command::new(server["command"].as_str().unwrap());
-            cmd.arg("--catalog");
+            cmd.arg("--catalog").env("LOOP_SETTINGS", &path);
             cmd
         };
         let result = client
@@ -383,11 +438,26 @@ async fn bundled_plugin_installs_and_exposes_only_catalog_to_chat() -> anyhow::R
             )
             .await?;
         assert_eq!(result["scripts"][0]["id"], "xhs/base/xhs_ces_nurturing");
+        let publish = client
+            .call(
+                command(),
+                "sma_search",
+                json!({"platform":"xhs","intent":"publish"}),
+            )
+            .await?;
+        assert!(
+            publish["scripts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["title"] == "小红书发布图文")
+        );
         let denied = client
             .call(command(), "sma_run", json!({}))
             .await
             .unwrap_err();
         assert!(denied.to_string().contains("确认卡"));
+        client.close().await?;
     }
     ext_plugin::set_enabled(&path, "sma", false)?;
     assert!(

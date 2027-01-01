@@ -398,6 +398,77 @@ pub fn memory_account(store: &Store, thread: &str) -> Result<Option<String>> {
     )?)
 }
 
+/// Topic identity plus the current user turn's explicit targets, never inferred from labels.
+/// A binding is not an explicit phone selection: resolve account.phone_id at execution time.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub account_ids: Vec<String>,
+    pub phone_ids: Vec<String>,
+}
+
+impl Selection {
+    /// Also used for a steering message before Alma acknowledges it and it can be persisted.
+    pub fn from_mentions(owner: Option<&str>, mentions: &[Value]) -> Result<Self> {
+        let mut selected = Self::default();
+        if let Some(id) = owner {
+            selected.account_ids.push(id.to_owned());
+        }
+        for item in mentions {
+            let Some(id) = item["id"].as_str().filter(|s| !s.trim().is_empty()) else {
+                anyhow::bail!("指定的资源缺少 ID，请重新选择");
+            };
+            let ids = match item["kind"].as_str() {
+                Some("account") if owner.is_none_or(|o| o == id) => &mut selected.account_ids,
+                Some("phone") => &mut selected.phone_ids,
+                _ => anyhow::bail!("指定的资源与话题不符，请重新选择"),
+            };
+            if !ids.iter().any(|existing| existing == id) {
+                ids.push(id.to_owned());
+            }
+        }
+        Ok(selected)
+    }
+}
+
+/// Read under the caller's transaction. Do not carry forward a previous phone or multi-select
+/// as a restriction on a new turn (especially after rebinding the topic account).
+pub fn selected_resources(conn: &rusqlite::Connection, tid: &str) -> Result<Selection> {
+    let (owner, refs): (Option<String>, Option<String>) = conn.query_row(
+        "SELECT t.memory_account, (SELECT json_extract(m.refs,'$.resourceRefs') FROM message m
+            WHERE m.thread_id=t.id AND m.role='user' ORDER BY m.at DESC,m.rowid DESC LIMIT 1)
+         FROM thread t WHERE t.id=?1",
+        [tid],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mentions: Vec<Value> = serde_json::from_str(refs.as_deref().unwrap_or("[]"))?;
+    Selection::from_mentions(owner.as_deref(), &mentions)
+}
+
+#[test]
+fn selected_resources_use_current_user_ids_not_old_labels_or_receipts() -> Result<()> {
+    let s = Store::memory()?;
+    let tid = new_thread(&s, "概览", &[])?;
+    let refs = json!({"resourceRefs":[{"kind":"account","id":"a"},
+        {"kind":"account","id":"b"},{"kind":"phone","id":"p"},{"kind":"phone","id":"p"}]});
+    add_message(&s, &tid, "user", "对比", &refs)?;
+    add_message(&s, &tid, "loop", "回执", &Value::Null)?;
+    let current = selected_resources(&s.conn(), &tid)?;
+    assert_eq!(current.account_ids, ["a", "b"]);
+    assert_eq!(current.phone_ids, ["p"]);
+    add_message(&s, &tid, "user", "另一个", &json!({"meta":{"mentions":["绵绵"]}}))?;
+    add_message(&s, &tid, "loop", "回执", &refs)?;
+    assert_eq!(selected_resources(&s.conn(), &tid)?, Selection::default());
+    let id = s.add_phone_account("p", "cn", "绵绵")?;
+    let topic = select_topic(&s, "", "账号", Some(&id), None)?;
+    add_message(&s, &topic, "user", "继续", &Value::Null)?;
+    let current = selected_resources(&s.conn(), &topic)?;
+    assert_eq!(current.account_ids, [id]);
+    assert!(current.phone_ids.is_empty());
+    add_message(&s, &topic, "user", "冲突", &refs)?;
+    assert!(selected_resources(&s.conn(), &topic).is_err());
+    Ok(())
+}
+
 /// Changing identity starts a clean topic, before history or attachments are loaded.
 pub fn select_topic(
     store: &Store,

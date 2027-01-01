@@ -190,6 +190,22 @@ fn validate_optional_capability(args: &serde_json::Value, thread: &str) -> anyho
     Ok(())
 }
 
+#[cfg(test)]
+mod sma_register_tests;
+
+fn sma_register_request(
+    args: &serde_json::Value,
+    thread: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let mut request = args.as_object().context("SMA 登记参数必须是对象")?.clone();
+    // 仅剥离已处理的 Host 信封字段，其他未知字段仍交由 SMA 严格校验。
+    request.remove("op");
+    request.remove("_capability");
+    request.remove("threadId");
+    request.insert("_thread".into(), serde_json::json!(thread));
+    Ok(serde_json::Value::Object(request))
+}
+
 async fn host_bridge_call(
     state: &AppState,
     args: serde_json::Value,
@@ -270,22 +286,29 @@ async fn host_bridge_call(
             )?;
             Ok(result)
         }
-        "phone_task_register" => {
+        "phone_task_target" | "phone_task_register" => {
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
+            validate_optional_capability(&args, thread)?;
             let phone = args["phoneId"].as_str().context("phoneId 缺失")?;
             let package = args["package"].as_str().context("package 缺失")?;
+            anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
+            let runtime = phone_task_runtime(&state.engine.settings());
+            let account = args["accountId"].as_str();
+            if op == "phone_task_target" {
+                // 旧 loop_run 直接调用引擎，先在宿主只读核对账号和真实设备，不登记第二条任务。
+                anyhow::ensure!(runtime == "legacy-engine", "请使用 loop_phone_task 登记手机任务");
+                let device = loop_core::view::phones(&state.store)?
+                    .into_iter()
+                    .find(|item| item.id == phone)
+                    .context("手机不属于 LOOP，请使用绑定的手机 ID")?;
+                let account = loop_core::phone_task::chat_target(
+                    &state.store.conn(), thread, account, phone, Some(package),
+                )?;
+                return Ok(serde_json::json!({"accountId":account, "serial":device.serial}));
+            }
             let goal = args["goal"].as_str().context("goal 缺失")?;
             anyhow::ensure!(!goal.trim().is_empty(), "goal 不能为空");
-            anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
-            if state
-                .engine
-                .settings()
-                .extra
-                .get("phoneAgentRuntime")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("alma-mcp")
-                == "alma-mcp"
-            {
+            if runtime == "alma-mcp" {
                 let client = state
                     .engine
                     .agent
@@ -313,20 +336,16 @@ async fn host_bridge_call(
                 !active,
                 "当前话题已有这部手机的活跃任务，请先等待或停止原任务"
             );
-            let id = loop_core::phone_task::create_from_chat(
+            let id = loop_core::phone_task::create_from_chat_with_runtime(
                 &state.store,
                 thread,
-                None,
+                account,
                 phone,
                 goal,
                 Some(package),
                 "",
                 false,
-            )?;
-            let runtime = phone_task_runtime(&state.engine.settings());
-            state.store.conn().execute(
-                "INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
-                rusqlite::params![id, runtime, loop_core::runlog::now_ms()],
+                runtime,
             )?;
             if should_start_legacy_phone_executor(runtime) {
                 crate::phone_task_cmds::drive(
@@ -380,11 +399,7 @@ async fn host_bridge_call(
             let thread = args["threadId"].as_str().context("threadId 缺失")?;
             validate_optional_capability(&args, thread)?;
             anyhow::ensure!(!state.engine.chats.modes(thread).stopped, "当前话题已停止");
-            let mut request = args.clone();
-            request.as_object_mut().map(|object| {
-                object.remove("threadId");
-            });
-            request["_thread"] = serde_json::json!(thread);
+            let request = sma_register_request(&args, thread)?;
             let _plugin = crate::sma_setup::lease().await;
             let host = state.engine.phone_host();
             let result = crate::sma::routes::dispatch_standalone(&host, &request)?
@@ -458,6 +473,10 @@ async fn host_bridge_call(
             anyhow::ensure!(matches!(status, "done" | "failed"), "不支持的终态");
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            anyhow::ensure!(
+                !task.is_over() && !state.engine.chats.modes(&thread).stopped,
+                "手机任务已停止"
+            );
             capability_allows_task(&args, thread, id, task.created_at)?;
             let runtime: Option<String> = state
                 .store
@@ -528,6 +547,10 @@ async fn host_bridge_call(
             );
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
+            anyhow::ensure!(
+                !task.is_over() && !state.engine.chats.modes(&thread).stopped,
+                "手机任务已停止"
+            );
             capability_allows_task(&args, thread, id, task.created_at)?;
             let runtime: Option<String> = state
                 .store
@@ -565,7 +588,14 @@ async fn host_bridge_call(
                     request[key] = args[key].clone();
                 }
             }
-            let result = loop_core::android_bridge::request(request).await?;
+            let result = if let Some(stop) = crate::phone_task_cmds::alma_phone_task_token(id) {
+                tokio::select! {
+                    _ = stop.cancelled() => anyhow::bail!("手机任务已停止"),
+                    result = loop_core::android_bridge::request(request) => result?,
+                }
+            } else {
+                loop_core::android_bridge::request(request).await?
+            };
             let receipt = serde_json::json!({"tool":"android","operation":operation,"readOnly":false,"evidence":result});
             crate::alma::phone_receipt::save_receipt_for_task(
                 &state.store,
@@ -587,6 +617,10 @@ async fn host_bridge_call(
             let task = loop_core::phone_task::get(&state.store, id)?;
             anyhow::ensure!(task.thread_id == thread, "手机任务不属于当前话题");
             anyhow::ensure!(
+                !task.is_over() && !state.engine.chats.modes(&thread).stopped,
+                "手机任务已停止"
+            );
+            anyhow::ensure!(
                 task.phone_id == args["phoneId"].as_str().unwrap_or_default()
                     && task
                         .app
@@ -595,7 +629,14 @@ async fn host_bridge_call(
                 "手机任务设备或应用不匹配"
             );
             let request = serde_json::json!({"tool":operation,"phoneId":args["phoneId"],"package":args["package"],"selector":args["selector"],"condition":args["condition"],"timeoutMs":args["timeoutMs"]});
-            let result = loop_core::android_bridge::request(request).await?;
+            let result = if let Some(stop) = crate::phone_task_cmds::alma_phone_task_token(id) {
+                tokio::select! {
+                    _ = stop.cancelled() => anyhow::bail!("手机任务已停止"),
+                    result = loop_core::android_bridge::request(request) => result?,
+                }
+            } else {
+                loop_core::android_bridge::request(request).await?
+            };
             let receipt = serde_json::json!({"tool":"android","operation":operation,"readOnly":true,"evidence":result});
             crate::alma::phone_receipt::save_receipt_for_task(
                 &state.store,

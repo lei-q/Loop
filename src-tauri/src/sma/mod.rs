@@ -64,7 +64,7 @@ fn propose_inner(
     previous: Option<&str>,
     standalone: bool,
 ) -> Result<Value> {
-    ensure!(sma_setup::for_chat(), "请先启用 SMA 插件的对话权限");
+    sma_setup::require_chat()?;
     let (mut r, files) = match business::proposal(host, args) {
         Ok(proposal) => proposal,
         // No task has been persisted yet. Only this preflight failure permits
@@ -79,18 +79,21 @@ fn propose_inner(
     };
     let hashes = business::fingerprints(&files)?;
     let a = account(&host.store, &r)?;
-    ensure!(
-        loop_core::chat::memory_account(&host.store, &r.thread)?.is_none_or(|id| id == a.id),
-        "任务账号与当前话题不符，请另开话题"
-    );
+    phone_task::chat_target(
+        &host.store.conn(),
+        &r.thread,
+        Some(&a.id),
+        &a.phone_id,
+        Some(r.app()),
+    )?;
     let p = loop_core::assistant::resolve_phone(&host.store, &a.phone_id)?;
     ensure!(
         p.id == a.phone_id && catalog::safe_serial(&p.serial),
         "手机绑定无效"
     );
     crate::phone_tools::check_phone_in(&host.store, &host.orch, &p.id)?;
-    if routes::hint(r.script)["ready"] != true {
-        return Ok(json!({"error":"请在设置中安装、启用或检查 SMA 插件。","needs_setup":true}));
+    if let Err(error) = routes::require_ready(r.script) {
+        return Ok(json!({"error":error.to_string(),"needs_setup":true}));
     }
     r.account = a.id;
     r.phone = Some(p.id.clone());
@@ -177,7 +180,7 @@ pub async fn drive_with_stop(
     let job = binding(store, task, serial)?;
     let held = engine.orch.takeover(&task.phone_id);
     ensure!(!held.is_held(), "用户正在接管这部手机");
-    ensure!(sma_setup::enabled(), "SMA 插件未启用");
+    sma_setup::require_enabled()?;
     if task.origin == "chat" && job.script.is_publish() && job.script.spec().media != "text" {
         let spec: Value = serde_json::from_str(task.brief.as_deref().context("缺少发布信息")?)?;
         let files: Vec<std::path::PathBuf> = serde_json::from_value(spec["files"].clone())?;

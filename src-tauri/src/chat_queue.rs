@@ -163,7 +163,10 @@ pub fn tasks_active(engine: &Engine, tid: &str) -> anyhow::Result<bool> {
     // This runs while the head waits. Avoid loading task histories or media.
     Ok(engine.store.conn().query_row(
         "SELECT EXISTS(SELECT 1 FROM run WHERE thread_id=?1 AND status IN ('queued','yielded','waiting','running'))
-             OR EXISTS(SELECT 1 FROM errand WHERE thread_id=?1 AND status NOT IN ('done','failed','stopped'))
+             OR EXISTS(SELECT 1 FROM errand WHERE thread_id=?1 AND (
+                 status IN ('running','need_you','paused')
+                 OR (status='asking' AND mode!='sma' AND question IS NOT NULL)
+             ))
              OR EXISTS(SELECT 1 FROM computer_task WHERE thread_id=?1 AND status IN ('queued','running','waiting'))
              OR EXISTS(SELECT 1 FROM web_work WHERE thread=?1 AND state IN ('queued','running'))",
         [tid], |row| row.get(0),

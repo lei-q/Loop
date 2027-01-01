@@ -116,6 +116,34 @@ async fn browser_control_host_bridge_enforces_thread_and_stops_work() -> anyhow:
 }
 
 #[tokio::test]
+async fn account_topic_phone_task_checks_both_host_entry_points() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        let mut settings = loop_core::settings::Settings::default();
+        settings.extra.insert("phoneAgentRuntime".into(), serde_json::json!("legacy-engine"));
+        loop_core::settings::save(&state.engine.paths.settings, &settings)?;
+        let account = state.store.add_platform_account("P1", "cn", "绵绵", "xhs")?;
+        let thread = loop_core::chat::select_topic(&state.store, "", "浏览", Some(&account), None)?;
+        for op in ["phone_task_target", "phone_task_register"] {
+            let error = crate::host_bridge_call(&state, serde_json::json!({
+                "op":op, "threadId":thread, "phoneId":"P1", "package":"com.ss.android.ugc.aweme", "goal":"浏览 10 分钟"
+            })).await.unwrap_err();
+            assert!(error.to_string().contains("小红书"), "{error:#}");
+        }
+        let target = crate::host_bridge_call(&state, serde_json::json!({
+            "op":"phone_task_target", "threadId":thread, "phoneId":"P1", "package":"com.xingin.xhs"
+        })).await?;
+        assert_eq!(target["accountId"], account);
+        assert_eq!(target["serial"], "P1");
+        assert!(loop_core::phone_task::in_thread(&state.store, &thread)?.is_empty());
+        Ok(())
+    }.await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
 async fn alma_phone_task_host_registers_thread_bound_task_and_rejects_duplicate_phone()
 -> anyhow::Result<()> {
     let (state, home, _) = isolated_workspace(false).await?;
@@ -135,6 +163,19 @@ async fn alma_phone_task_host_registers_thread_bound_task_and_rejects_duplicate_
         let runtime: String = state.store.conn().query_row("SELECT runtime FROM alma_phone_task_runtime WHERE phone_task_id=?", [&id], |row| row.get(0))?;
         anyhow::ensure!(runtime == "legacy-engine");
         anyhow::ensure!(started["runtime"] == "legacy-engine");
+        let intent_status: String = state.store.conn().query_row(
+            "SELECT status FROM task_intent WHERE id=(SELECT intent_id FROM errand WHERE id=?)",
+            [&id],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(intent_status == "queued");
+        let runtime_count: i64 = state.store.conn().query_row(
+            "SELECT count(*) FROM alma_phone_task_runtime WHERE phone_task_id=?",
+            [&id],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(runtime_count == 1);
+        anyhow::ensure!(task.status == "running" || task.status == "queued");
         let duplicate = crate::host_bridge_call(&state, serde_json::json!({
             "op":"phone_task_register","threadId":thread,"phoneId":"usb-fixture","package":"com.example","goal":"再次读取"
         })).await;
@@ -618,6 +659,91 @@ async fn alma_chat_queue_and_steer() -> anyhow::Result<()> {
         assert!(!state.engine.chats.queue.contains(&tid));
         Ok::<(), anyhow::Error>(())
     }.await;
+    state.engine.agent.alma.shutdown().await;
+    drop(state);
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[tokio::test]
+#[ignore = "需要本地 Alma 包及回环网络，不访问真实手机或外部模型"]
+async fn alma_phone_turn_streams_and_persists_reply() -> anyhow::Result<()> {
+    let (state, home, _) = isolated_workspace(false).await?;
+    let result = async {
+        let mut config = loop_core::settings::Settings::default();
+        config.providers.insert(
+            "fixture".into(),
+            loop_core::settings::Provider {
+                name: "Fixture".into(),
+                base_url: alma_client::fixture::fixture_model().await?,
+                api_key: "fixture".into(),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "chat".into(),
+            loop_core::settings::Route {
+                provider: "fixture".into(),
+                model: "loop-test".into(),
+                protocol: "openai".into(),
+                ..Default::default()
+            },
+        );
+        loop_core::settings::save(&state.engine.paths.settings, &config)?;
+        let tid = loop_core::chat::new_thread(&state.store, "任务中追问", &[])?;
+        loop_core::spaces::add_phone(&state.store, "usb-fixture", "cn", "测试手机", None)?;
+        let id = loop_core::phone_task::create_from_chat(
+            &state.store,
+            &tid,
+            None,
+            "usb-fixture",
+            "报告进度",
+            None,
+            "",
+            false,
+        )?;
+        state.store.conn().execute(
+            "INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
+            rusqlite::params![id, "alma-mcp", loop_core::runlog::now_ms()],
+        )?;
+        let mut events = state.engine.bus.subscribe();
+        crate::phone_task_cmds::run_alma_phone_task(state.engine.clone(), id);
+        let mut key = None;
+        let mut streamed = false;
+        tokio::time::timeout(std::time::Duration::from_secs(25), async {
+            loop {
+                let ev = events.recv().await?;
+                let data = ev.payload;
+                match ev.name.as_str() {
+                    "chat-start" => {
+                        anyhow::ensure!(data["threadId"] == tid);
+                        key = Some(data["key"].clone());
+                    }
+                    "chat-delta" => {
+                        anyhow::ensure!(
+                            key.as_ref() == Some(&data["key"]) && data["threadId"] == tid,
+                            "手机任务回复流没有绑定话题"
+                        );
+                        streamed |= data["delta"].as_str().is_some_and(|text| !text.is_empty())
+                            && data["seq"].is_u64();
+                    }
+                    "chat-done" if key.as_ref() == Some(&data["key"]) => break,
+                    _ => {}
+                }
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await??;
+        let messages = loop_core::chat::desktop_messages(&state.store, &tid)?;
+        anyhow::ensure!(streamed, "没有收到手机任务正文，messages={messages:?}");
+        anyhow::ensure!(state.engine.chats.snapshot(&tid).is_none());
+        anyhow::ensure!(
+            messages.len() == 1 && messages[0].role == "loop" && messages[0].text == "LOOP 已连接",
+            "手机任务最终回复丢失或重复"
+        );
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
     state.engine.agent.alma.shutdown().await;
     drop(state);
     std::fs::remove_dir_all(home)?;

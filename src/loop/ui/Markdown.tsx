@@ -1,103 +1,129 @@
-import { readableReply } from "../replyBlocks";
-import React from "react";
+import { memo, useState, type ReactNode } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { marked, type MarkedToken, type Token, type Tokens } from "marked";
+import { readableReply, replyBody } from "../replyBlocks";
 
-/**
- * Just enough Markdown for Loop's answers (documents from 写文档, sources from 网页搜索):
- * headings, lists, tables, quotes, fenced code, **bold**, `code` and links. Text is never
- * injected as HTML.
- */
-/** Names to highlight (「@树语」…) while one Markdown renders; set at the top of a render. */
-let NAMES: string[] = [];
-
-/** Plain text with the known「@」names marked. */
-function marked(t: string, key: number): React.ReactNode[] {
-  if (!NAMES.length || !t.includes("@")) return [t];
-  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return t.split(new RegExp(`(${NAMES.map(esc).join("|")})`, "g")).map((p, i) => (NAMES.includes(p) ? <span key={`${key}-${i}`} className="at">{p}</span> : p));
+// Neither model replies nor workspace documents are trusted. Never use marked's
+// HTML renderer: only the elements below can be created, with explicit props.
+function webUrl(value: string) {
+  if (!/^https?:\/\/[^/\\\s]/i.test(value) || /[\s\\\x00-\x1f]/.test(value)) return;
+  try {
+    const url = new URL(value);
+    if (!url.username && !url.password) return url;
+  } catch { /* Incomplete destinations are common during streaming. */ }
 }
 
-export function Markdown({ text, names = [] }: { text: string; names?: string[] }) {
-  NAMES = [...new Set(names.filter(Boolean).map((n) => `@${n.replace(/^@/, "")}`))].sort((a, b) => b.length - a.length);
-  const lines = readableReply(text).replace(/\r\n/g, "\n").split("\n");
-  const out: React.ReactNode[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const l = lines[i];
-    if (/^```/.test(l)) {
-      const body: string[] = [];
-      for (i++; i < lines.length && !/^```/.test(lines[i]); i++) body.push(lines[i]);
-      i++;
-      out.push(<pre key={out.length} className="md-code"><code>{body.join("\n")}</code></pre>);
-      continue;
+function imageUrl(src: string) {
+  if (/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,[a-z0-9+/]+=*$/i.test(src)) return src;
+  const url = webUrl(src);
+  if (url?.protocol !== "https:") return;
+  // In particular, don't let Markdown access the WebView's local asset protocol.
+  const host = url.hostname.replace(/\.$/, "");
+  if (!host.includes(".") || /(?:^|\.)(?:localhost|local)$|^\d+\.\d+\.\d+\.\d+$/.test(host)) return;
+  return url.href;
+}
+
+function ReplyImage({ src, alt, title }: { src: string; alt: string; title?: string | null }) {
+  const [failed, setFailed] = useState<string>();
+  const url = imageUrl(src);
+  if (!url || failed === url) return <span className="md-image-fallback">{alt || "图片"}（{url ? "加载失败" : "未加载"}）</span>;
+  return <img className="md-image" src={url} alt={alt} title={title ?? undefined} loading="lazy"
+    decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(url)} />;
+}
+
+export function ReplyImages({ images }: { images?: string[] | null }) {
+  return images?.map((src, i) => <ReplyImage key={i} src={src} alt="Alma 生成图片" />);
+}
+
+function link(token: Tokens.Link, key: number, label: ReactNode) {
+  // Extended GFM autolinks can swallow the next sentence in Chinese prose.
+  const suffix = token.autolink && token.raw === token.text ? token.text.match(/[，。；！？）」】].*$/)?.[0] : "";
+  const url = webUrl(suffix ? token.href.slice(0, -suffix.length) : token.href);
+  if (!url) return label;
+  const href = url.href;
+  return <span key={key}><a className="md-a" href={href} title={href} target="_blank" rel="noopener noreferrer"
+    onClick={event => {
+      if (!isTauri()) return;
+      event.preventDefault();
+      void openUrl(href).catch(() => window.open(href, "_blank", "noopener,noreferrer"));
+    }}>{suffix ? token.text.slice(0, -suffix.length) : label}</a>{suffix}</span>;
+}
+
+const note = /^(?:\*\*)?(结论|建议|请确认|待确认|需要你确认|注意|风险)(?:\*\*[：:]|[：:]\*\*|[：:])\s*(.+)$/;
+
+function renderMarkdown(source: string, names: string[]): ReactNode {
+  const known = [...new Set(names.filter(Boolean).map(n => `@${n.replace(/^@/, "")}`))].sort((a, b) => b.length - a.length);
+  const mentions = known.length && new RegExp(`(${known.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "g");
+  const render = (tokens: Token[]): ReactNode => tokens.map((token, key) => draw(token as MarkedToken, key));
+
+  function draw(t: MarkedToken, key: number): ReactNode {
+    switch (t.type) {
+      case "space": case "def": return null;
+      case "br": return <br key={key}/>;
+      case "hr": return <hr key={key} className="md-hr"/>;
+      case "text":
+        if (t.tokens) return render(t.tokens);
+        if (!mentions || !t.text.includes("@")) return t.text;
+        return t.text.split(mentions).map((part, i) => i % 2 ? <span key={i} className="at">{part}</span> : part);
+      case "escape": return t.text;
+      case "html": return t.block ? <p key={key} className="md-literal">{t.text}</p> : t.text;
+      case "paragraph": {
+        // Preserve Loop's conclusion / confirmation callouts, even next to a soft break.
+        if (!/^(?:\*\*)?(?:结论|建议|请确认|待确认|需要你确认|注意|风险)(?:\*\*)?[：:]/m.test(t.text)) {
+          return <p key={key}>{render(t.tokens)}</p>;
+        }
+        return t.text.split("\n").map((line, i) => {
+          const match = line.match(note);
+          const body = render(marked.Lexer.lexInline(match?.[2] ?? line));
+          if (!match) return <p key={i}>{body}</p>;
+          const tone = /确认/.test(match[1]) ? "ask" : /注意|风险/.test(match[1]) ? "warn" : "key";
+          return <div key={i} className={`md-note ${tone}`}><strong>{match[1]}</strong> {body}</div>;
+        });
+      }
+      case "heading": {
+        const Tag = (["h3", "h4", "h5", "h6"] as const)[Math.min(t.depth, 4) - 1];
+        return <Tag key={key} className="md-h">{render(t.tokens)}</Tag>;
+      }
+      case "strong": return <strong key={key} className="md-b">{render(t.tokens)}</strong>;
+      case "em": return <em key={key}>{render(t.tokens)}</em>;
+      case "del": return <del key={key}>{render(t.tokens)}</del>;
+      case "codespan": return <code key={key} className="md-ic">{t.text}</code>;
+      case "code": return <pre key={key} className="md-code" tabIndex={0}><code>{t.text}</code></pre>;
+      case "blockquote": return <blockquote key={key} className="md-quote">{render(t.tokens)}</blockquote>;
+      case "list": {
+        const List = t.ordered ? "ol" : "ul";
+        return <List key={key} className="md-list" start={t.start === "" ? undefined : t.start}>{render(t.items)}</List>;
+      }
+      case "list_item": return <li key={key}>{render(t.tokens)}</li>;
+      case "checkbox": return <input key={key} type="checkbox" checked={t.checked} disabled/>;
+      case "table": {
+        const cells = (row: Tokens.TableCell[]) => row.map((cell, i) => {
+          const Cell = cell.header ? "th" : "td";
+          return <Cell key={i} scope={cell.header ? "col" : undefined} style={{ textAlign: cell.align ?? undefined }}>{render(cell.tokens)}</Cell>;
+        });
+        return <table key={key} className="md-table" tabIndex={0}>
+          <thead><tr>{cells(t.header)}</tr></thead>
+          <tbody>{t.rows.map((row, i) => <tr key={i}>{cells(row)}</tr>)}</tbody>
+        </table>;
+      }
+      case "image": return <ReplyImage key={key} src={t.href} alt={t.text} title={t.title}/>;
+      case "link": return link(t, key, t.autolink ? t.text : render(t.tokens));
     }
-    const h = l.match(/^(#{1,4})\s+(.*)/);
-    if (h) {
-      const Tag = (["h3", "h4", "h5", "h6"] as const)[h[1].length - 1];
-      out.push(<Tag key={out.length} className="md-h">{inline(h[2])}</Tag>);
-      i++;
-      continue;
-    }
-    if (/^\s*([-*+]|\d+[.)])\s+/.test(l)) {
-      const ordered = /^\s*\d+[.)]/.test(l);
-      const items: string[] = [];
-      for (; i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i]); i++) items.push(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ""));
-      const List = ordered ? "ol" : "ul";
-      out.push(<List key={out.length} className="md-list">{items.map((t, k) => <li key={k}>{inline(t)}</li>)}</List>);
-      continue;
-    }
-    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1] ?? "")) {
-      const cells = (s: string) => s.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
-      const head = cells(l);
-      const rows: string[][] = [];
-      for (i += 2; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) rows.push(cells(lines[i]));
-      out.push(
-        <table key={out.length} className="md-table">
-          <thead><tr>{head.map((c, k) => <th key={k}>{inline(c)}</th>)}</tr></thead>
-          <tbody>{rows.map((r, k) => <tr key={k}>{r.map((c, j) => <td key={j}>{inline(c)}</td>)}</tr>)}</tbody>
-        </table>,
-      );
-      continue;
-    }
-    if (/^>\s?/.test(l)) {
-      const q: string[] = [];
-      for (; i < lines.length && /^>\s?/.test(lines[i]); i++) q.push(lines[i].replace(/^>\s?/, ""));
-      out.push(<blockquote key={out.length} className="md-quote">{q.map((t, k) => <p key={k}>{inline(t)}</p>)}</blockquote>);
-      continue;
-    }
-    if (/^\s*(-{3,}|\*{3,})\s*$/.test(l)) {
-      out.push(<hr key={out.length} className="md-hr" />);
-      i++;
-      continue;
-    }
-    const note=l.replace(/^\*\*([^*：:]+)(?:\*\*[：:]|[：:]\*\*)/,"$1：")
-      .match(/^(结论|建议|请确认|待确认|需要你确认|注意|风险)[：:]\s*(.+)$/);
-    if (note) {
-      const tone=/确认/.test(note[1])?"ask":/注意|风险/.test(note[1])?"warn":"key";
-      out.push(<div key={out.length} className={"md-note "+tone}><strong>{note[1]}</strong> {inline(note[2])}</div>);
-    } else if (l.trim()) out.push(<p key={out.length} style={{ margin: "0 0 6px" }}>{inline(l)}</p>);
-    i++;
   }
-  return <>{out}</>;
+
+  try {
+    return render(marked.lexer(source, { gfm: true, breaks: true }));
+  } catch {
+    return <p className="md-literal">{source}</p>;
+  }
 }
 
-/** **bold**, `code`, [text](url) and bare URLs. */
-function inline(s: string): React.ReactNode[] {
-  const out: React.ReactNode[] = [];
-  const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s)）」，。]+)/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(s))) {
-    if (m.index > last) out.push(...marked(s.slice(last, m.index), out.length));
-    const k = out.length;
-    if (m[1]) out.push(<b key={k} className="md-b">{m[1]}</b>);
-    else if (m[2]) out.push(<code key={k} className="md-ic">{m[2]}</code>);
-    else {
-      const href = m[4] ?? m[5];
-      out.push(<a key={k} className="md-a" title={href} onClick={() => openUrl(href).catch(() => window.open(href, "_blank"))}>{m[3] ?? href}</a>);
-    }
-    last = m.index + m[0].length;
-  }
-  if (last < s.length) out.push(...marked(s.slice(last), out.length));
-  return out;
-}
+type Props = { text: string; names?: string[]; chat?: boolean; streaming?: boolean };
+
+// The chat rebuilds the names array on every delta. Don't re-parse older replies.
+export const Markdown = memo(function Markdown({ text, names = [], chat, streaming }: Props) {
+  const source = readableReply(chat ? replyBody(text, streaming) : text);
+  return <>{renderMarkdown(source, names)}</>;
+}, (a, b) => a.text === b.text && a.chat === b.chat && a.streaming === b.streaming &&
+  (a.names === b.names || (!!a.names && a.names.length === b.names?.length && a.names.every((n, i) => n === b.names![i]))));

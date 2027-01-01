@@ -53,7 +53,7 @@ function start() {
   onChatStart(({ key, threadId }) => {
     if (isOwnKey(key)) return;
     set({ ...live, [threadId]: { key, threadId, text: "", timeline: [], seq: 0 } });
-    reload(threadId); // the question is stored already
+    reload(threadId);
   });
   onChatDelta((d) => {
     const tid = d.threadId;

@@ -1,20 +1,31 @@
 export type Post = { title:string; body:string };
 type ReplyBlock = {kind:"text"; text:string} | ({kind:"post"} & Post);
 
+// Draft markers in Markdown examples are literal, including while a fence is still open.
+function outsideFences(lines: string[], visit: (line: string, index: number) => void) {
+  let fence = "";
+  lines.forEach((line, i) => {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = "";
+    } else if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
+      fence = marker[1];
+    } else visit(line, i);
+  });
+}
+
 // Only a closed, explicitly marked draft can be handed off. Keep surrounding
 // advice and other drafts out of the payload, including during streaming.
 export function replyBlocks(text:string): ReplyBlock[] {
   if (!text.includes(":::post")) return [{kind:"text",text}];
   const lines = text.replace(/\r\n/g,"\n").split("\n");
   const blocks: ReplyBlock[] = [];
-  let start=0, post=-1, code=false;
+  let start=0, post=-1;
   const prose=(end:number)=>{
     const text=lines.slice(start,end).join("\n").trim();
     if(text) blocks.push({kind:"text",text});
   };
-  lines.forEach((line,i)=>{
-    if (/^ *\x60{3}/.test(line)) code=!code;
-    if(code) return;
+  outsideFences(lines, (line,i)=>{
     if(line.trim()===":::post") {
       post=i;
     } else if(post>=0 && line.trim()===":::") {
@@ -35,6 +46,23 @@ export function replyBlocks(text:string): ReplyBlock[] {
 
 export function readableReply(text:string) {
   return replyBlocks(text).map(b=>b.kind==="text" ? b.text : [b.title && "# "+b.title,b.body].filter(Boolean).join("\n\n")).join("\n\n");
+}
+
+// Don't flatten formatted replies into a text-only summary or split a Markdown block
+// with the automatic paragraph breaks used for unformatted action descriptions.
+export function formattedReply(text: string) {
+  return /^(?: {4}|\t| {0,3}(?:[#>+*-]|\d+[.)]\s|~~~|===))|[`|*_~<\[]|https?:\/\//im.test(text);
+}
+
+export function replyBody(text: string, streaming = false) {
+  if (streaming && text.includes(":::")) {
+    const lines = text.split("\n");
+    outsideFences(lines, (line, i) => {
+      if (/^:::(?:post)?\s*$/.test(line)) lines[i] = "";
+    });
+    text = lines.join("\n");
+  }
+  return formattedReply(text) ? text : actionLines(text);
 }
 
 // Display-only breaks. Leave Markdown, source material and the original task payload intact.

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { Approval, ApprovalAnswer, loop, onApproval, RISK, schedText, skillTitle, TRUST } from "../api";
 import { computerAction, isComputerApproval } from "../computerApproval";
@@ -41,6 +41,17 @@ export function useApproval(toast:(t:string,bad?:boolean)=>void) {
 
 type Request = NonNullable<ReturnType<typeof useApproval>>;
 
+function useApprovalFocus(ref: RefObject<HTMLElement | null>, id: string, inline: boolean) {
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const active = document.activeElement;
+    if (inline && active instanceof HTMLElement && active !== document.body && node.contains(active)) return;
+    const first = node.querySelector<HTMLElement>("button:not([disabled]), input:not([disabled])");
+    (first ?? node).focus({ preventScroll: true });
+  }, [id, inline, ref]);
+}
+
 function valueText(key:string,value:unknown):string {
   if (typeof value==="boolean") return value?"是":"否";
   if (Array.isArray(value)) return value.length ? value.map(v=>valueText("",v)).join("\n") : "无";
@@ -63,6 +74,7 @@ export function PlanReview({request,inline=false}:{request:Request;inline?:boole
     if(!node || !list) return;
     node.scrollIntoView({block:node.offsetHeight+32>list.clientHeight?"start":"nearest"});
   },[cur.id]);
+  useApprovalFocus(section, cur.id, inline);
   const preview=cur.preview;
   const title=preview?.label || cur.args.split("\n")[0] || "执行计划";
   const actions=<div className="plan-actions">
@@ -86,11 +98,13 @@ export function PlanReview({request,inline=false}:{request:Request;inline?:boole
   );
 }
 
-function ComputerApproval({ request }: { request: Request }) {
+function ComputerApproval({ request, inline }: { request: Request; inline?: boolean }) {
   const {cur, busy, answer, remaining} = request;
   const [more, setMore] = useState(false);
+  const section=useRef<HTMLElement>(null);
   const {title, scope, reason, notice} = computerAction(cur);
-  return <section className="apv computer-approval" role="alertdialog" aria-label={title}>
+  useApprovalFocus(section, cur.id, !!inline);
+  return <section ref={section} className={`apv computer-approval${inline ? " approval-inline" : ""}`} role={inline ? "group" : "alertdialog"} aria-label={title} aria-live="polite">
     <div className="plan-kicker"><Icon name="shield" size={16}/>需要你确认{remaining > 0 && ` · 还有 ${remaining} 项`}</div>
     <h3>{title}</h3>
     {reason && <p>{reason}</p>}
@@ -113,13 +127,15 @@ function ComputerApproval({ request }: { request: Request }) {
   </section>;
 }
 
-export function ApprovalDock({request}:{request:Request}) {
+export function ApprovalDock({request, inline=false}:{request:Request;inline?:boolean}) {
   const {cur,answer,answerQuestion,busy,remaining}=request;
-  if (cur.kind==="plan") return <PlanReview key={cur.id} request={request}/>;
+  const section=useRef<HTMLElement>(null);
+  useApprovalFocus(section, cur.id, inline);
+  if (cur.kind==="plan") return <PlanReview key={cur.id} request={request} inline={inline}/>;
   if (isComputerApproval(cur))
-    return <ComputerApproval key={cur.id} request={request}/>;
+    return <ComputerApproval key={cur.id} request={request} inline={inline}/>;
   const question = cur.kind === "computer-question" && cur.questions?.[0];
-  if (question) return <section className="apv computer-approval" role="dialog" aria-label="需要你补充">
+  if (question) return <section ref={section} className={`apv computer-approval${inline ? " approval-inline" : ""}`} role={inline ? "group" : "dialog"} aria-label="需要你补充" aria-live="polite">
     <h3>{question.header || "需要你补充"}</h3><p>{question.question}</p>
     <div className="apv-b">{question.options?.map(o => <button className="btn" disabled={busy} key={o.label}
       title={o.description} onClick={()=>answerQuestion(o.label)}>{o.label}</button>)}</div>
@@ -131,7 +147,7 @@ export function ApprovalDock({request}:{request:Request}) {
   const what = cur.level === "exec" ? "执行" : "写入";
   const once = install || cur.tainted === true;
   return (
-    <div className="apv" role="alertdialog" aria-label="需要你允许" aria-live="assertive">
+    <div ref={node => { section.current = node; }} className={`apv${inline ? " approval-inline" : ""}`} role={inline ? "group" : "alertdialog"} aria-label="需要你允许" aria-live="polite">
       <div className="apv-h">
         <span className={`apv-ic ${cur.level}`} aria-hidden><Icon name={cur.level === "exec" ? "warning" : "edit"} size={16}/></span>
         <div className="apv-t">

@@ -259,7 +259,23 @@ async fn fixture_model_with_tools(
                     return Ok(());
                 }
                 socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await?;
-                let chunks = if call_question {
+                let chunks = if user_text.contains("LOOP_WORKSPACE_RULES_PROBE") {
+                    // Inspect only a synthetic request. Never echo the provider prompt or paths.
+                    let wire = body["messages"].to_string();
+                    let rules = wire.split_once("<project_instructions>")
+                        .and_then(|(_, rest)| rest.split_once("</project_instructions>"))
+                        .map_or("", |(rules, _)| rules);
+                    let checks = json!({
+                        "profile": rules.contains("LOOP 运行规则"),
+                        "workspace": rules.contains("LOOP_WORKSPACE_ONLY"),
+                        "chinese": rules.contains("简体中文"),
+                        "public": rules.contains("公开"),
+                    });
+                    vec![
+                        json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":checks.to_string()},"finish_reason":null}]}),
+                        json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+                    ]
+                } else if call_question {
                     vec![
                         json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-question","type":"function","function":{"name":"AskUserQuestion","arguments":question_args}}]},"finish_reason":"tool_calls"}]}),
                         json!({"id":"fixture","model":"loop-test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),

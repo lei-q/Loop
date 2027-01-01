@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ComputerTask, PhoneTask } from "../api";
+import type { ComputerTask, PhoneTask, ThinkingItem } from "../api";
 import type { Pending } from "./chatStore";
 
 type Props = {
@@ -10,6 +10,25 @@ type Props = {
   stopping: boolean;
   running: boolean;
 };
+
+// Older snapshots only carry labels. Only these two transient discovery
+// notices can repeat within the same burst; real actions are never deduped.
+function isAnalysis(label: string) {
+  return label === "正在判断需要哪些技能" || label === "正在判断需要哪些工具";
+}
+
+export function progressTimeline(timeline: ThinkingItem[]) {
+  const seen = new Set<string>();
+  return timeline.filter(item => {
+    if (item.t !== "step" || !isAnalysis(item.label)) {
+      seen.clear();
+      return true;
+    }
+    if (seen.has(item.label)) return false;
+    seen.add(item.label);
+    return true;
+  });
+}
 
 // Only report events received from the host. Turning on thinking mode doesn't mean a model has responded.
 function activity({ pending, phone, computer, reviewing, stopping, running }: Props) {
@@ -55,9 +74,12 @@ function activity({ pending, phone, computer, reviewing, stopping, running }: Pr
 
 export function ChatActivity(props: Props) {
   const { label, detail, since, count } = activity(props);
+  // Discovery is a live status, not an execution step. Keep the latest
+  // status in the header and leave room in the list for actual operations.
   const steps = props.phone?.steps ?? props.computer?.steps ??
-    (props.pending?.timeline ?? []).filter((x): x is { t: "step"; label: string } => x.t === "step").map(x => x.label);
-  const recent = steps.slice(-4);
+    (props.pending?.timeline ?? []).flatMap(x => x.t === "step" && !isAnalysis(x.label) ? [x.label] : []);
+  const currentInHead = !props.phone && !props.computer && detail != null;
+  const recent = currentInHead && detail === steps[steps.length - 1] ? steps.slice(-4, -1) : steps.slice(-4);
   const [now, tick] = useState(Date.now);
   useEffect(() => {
     if (!since) return;
@@ -76,7 +98,7 @@ export function ChatActivity(props: Props) {
         </div>
       </div>
       {recent.length > 0 && <ol className="activity-steps" aria-label="最近执行步骤">
-        {recent.map((step, i) => <li key={`${step}-${i}`} className={i === recent.length - 1 ? "current" : ""}>
+        {recent.map((step, i) => <li key={`${step}-${i}`} className={!currentInHead && i === recent.length - 1 ? "current" : ""}>
           <i aria-hidden /> <span title={step}>{step}</span>
         </li>)}
       </ol>}

@@ -3,7 +3,11 @@ use crate::mcp_client::Client;
 use anyhow::{Result, ensure};
 use loop_core::{ext_plugin, settings};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::LazyLock, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::Duration,
+};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tokio::process::Command;
@@ -45,26 +49,85 @@ fn installed() -> Result<PathBuf> {
     Ok(ext_plugin::plugins_dir(&settings::path())?.join("sma"))
 }
 pub fn enabled() -> bool {
-    available(false)
+    require_enabled().is_ok()
 }
 pub fn for_chat() -> bool {
-    available(true)
+    require_chat().is_ok()
 }
-fn available(chat: bool) -> bool {
-    if VIEW.lock().unwrap()["stage"] == "plugin" {
-        return false;
+pub fn require_enabled() -> Result<()> {
+    require_access(false)
+}
+pub fn require_chat() -> Result<()> {
+    require_access(true)
+}
+
+// Discovery only needs a usable plugin. The environment can still be installing.
+fn require_access(chat: bool) -> Result<()> {
+    let view = VIEW.lock().unwrap().clone();
+    check_access(&settings::path(), &view, chat)
+}
+
+fn check_access(path: &Path, view: &Value, chat: bool) -> Result<()> {
+    if view["stage"] == "plugin" {
+        anyhow::bail!("{}", environment_error(view));
     }
-    let path = settings::path();
-    let Ok(s) = settings::load(&path) else {
-        return false;
+    if let Some(stage) = blocked_stage(path, chat)? {
+        anyhow::bail!("{}", environment_error(&json!({"stage": stage})));
+    }
+    Ok(())
+}
+
+fn blocked_stage(path: &Path, chat: bool) -> Result<Option<&'static str>> {
+    let directory = ext_plugin::plugins_dir(path)?.join("sma");
+    if !directory.is_dir() {
+        return Ok(Some("missing"));
+    }
+    let settings =
+        settings::load(path).map_err(|e| anyhow::anyhow!("读取 SMA 插件设置失败：{e:#}"))?;
+    let Some(state) = settings.extra.get("plugins").and_then(|v| v.get("sma")) else {
+        return Ok(Some("disabled"));
     };
-    let Some(state) = s.extra.get("plugins").and_then(|v| v.get("sma")) else {
-        return false;
+    if state["enabled"] != true {
+        return Ok(Some("disabled"));
+    }
+    if !state["approvedAt"].is_i64() {
+        return Ok(Some("approval"));
+    }
+    ensure!(
+        directory.join(binary()).is_file(),
+        "SMA 插件程序缺失，请在「设置 → 插件」重新安装 SMA"
+    );
+    Ok((chat && state["chat"] == false).then_some("chat"))
+}
+
+pub fn environment_error(state: &Value) -> String {
+    match state["stage"].as_str() {
+        Some("missing") => return "SMA 未安装，请到「设置 → 插件」安装 SMA".into(),
+        Some("disabled") => return "SMA 已停用，请到「设置 → 插件」打开 SMA".into(),
+        Some("approval") => {
+            return "SMA 等待运行授权，请到「设置 → 插件 → SMA」确认允许运行".into();
+        }
+        Some("chat") => {
+            return "SMA 对话权限已关闭，请到「设置 → 插件 → SMA → 使用范围」开启「对话」".into();
+        }
+        _ => {}
+    }
+    let reason = if state["stage"] == "plugin" {
+        "SMA 插件初始化失败"
+    } else {
+        match state["phase"].as_str() {
+            Some("checking") => return "SMA 正在检查运行环境，请稍后重试".into(),
+            Some("installing") => return "SMA 正在安装运行环境，请稍后重试".into(),
+            Some("cancelled") => "SMA 运行环境安装已取消",
+            _ => "SMA 运行环境未就绪",
+        }
     };
-    (!chat || state["chat"] != false)
-        && state["enabled"] == true
-        && state["approvedAt"].is_i64()
-        && installed().is_ok_and(|p| p.join(binary()).is_file())
+    let detail = state["error"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("：{s}"))
+        .unwrap_or_default();
+    format!("{reason}{detail}。请到「设置 → 设备与云机 → 查看环境」检查并重试")
 }
 fn prepare(app: &AppHandle, explicit: bool) -> Result<bool> {
     let src = app.path().resource_dir()?.join("resources/sma");
@@ -82,7 +145,7 @@ fn prepare(app: &AppHandle, explicit: bool) -> Result<bool> {
 }
 pub async fn call(name: &str, args: Value) -> Result<Value> {
     if !matches!(name, "sma_cancel" | "sma_progress" | "sma_result") {
-        ensure!(enabled(), "请在设置中安装并启用 SMA 插件");
+        require_enabled()?;
     }
     let mut cmd = Command::new(installed()?.join(binary()));
     cmd.env_clear();
@@ -120,21 +183,17 @@ pub async fn call(name: &str, args: Value) -> Result<Value> {
 #[tauri::command]
 pub fn loop_sma_env_state() -> Value {
     let view = VIEW.lock().unwrap().clone();
-    if view["stage"] == "plugin" || enabled() {
-        view
-    } else {
-        let stage = if !installed().is_ok_and(|p| p.is_dir()) {
-            "missing"
-        } else if settings::load(&settings::path())
-            .ok()
-            .and_then(|s| s.extra.get("plugins")?.get("sma")?["enabled"].as_bool())
-            == Some(true)
-        {
-            "approval"
-        } else {
-            "disabled"
-        };
-        json!({"revision":view["revision"],"phase":"","stage":stage,"scripts":[],"tools":{},"ready":false})
+    if view["stage"] == "plugin" {
+        return view;
+    }
+    match blocked_stage(&settings::path(), false) {
+        Ok(None) => view,
+        Ok(Some(stage)) => {
+            json!({"revision":view["revision"],"phase":"","stage":stage,"scripts":[],"tools":{},"ready":false})
+        }
+        Err(error) => {
+            json!({"revision":view["revision"],"phase":"error","stage":"plugin","error":error.to_string(),"scripts":[],"tools":{},"ready":false})
+        }
     }
 }
 fn publish(app: &AppHandle, mut view: Value) {
@@ -157,9 +216,7 @@ async fn monitor(app: &AppHandle, args: Value) -> Result<()> {
     }
 }
 fn start(app: AppHandle, args: Value) -> Result<(), String> {
-    if !enabled() {
-        return Err("请先安装并启用 SMA 插件".into());
-    }
+    require_enabled().map_err(|e| e.to_string())?;
     let lifetime = LIFETIME.try_read().map_err(|_| "插件正在更新".to_owned())?;
     let guard = MONITOR
         .try_write()
@@ -182,14 +239,14 @@ fn initialize(app: AppHandle, explicit: bool) -> Result<(), String> {
         .map_err(|_| "SMA 正在使用中".to_owned())?;
     match prepare(&app, explicit) {
         Ok(false) if !explicit => return Ok(()),
-        Ok(false) => return Err("请在插件设置中启用并允许 SMA 运行".into()),
+        Ok(false) => return Err(environment_error(&loop_sma_env_state())),
         Err(e) => {
             publish(
                 &app,
-                json!({"phase":"error","stage":"plugin","error":e.to_string(),
+                json!({"phase":"error","stage":"plugin","error":format!("{e:#}"),
                 "scripts":[],"tools":{},"ready":false}),
             );
-            return Err(e.to_string());
+            return Err(format!("{e:#}"));
         }
         Ok(true) => {}
     }

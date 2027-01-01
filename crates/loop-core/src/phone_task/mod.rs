@@ -376,6 +376,45 @@ fn insert_errand(
     Ok(id)
 }
 
+/// 对话里的资源选择由 LOOP 决定。模型可以省略唯一账号，不能换手机、换平台或替用户选同名账号。
+pub fn chat_target(
+    conn: &rusqlite::Connection,
+    thread: &str,
+    account: Option<&str>,
+    phone: &str,
+    app: Option<&str>,
+) -> Result<Option<String>> {
+    let selected = crate::chat::selected_resources(conn, thread)?;
+    anyhow::ensure!(
+        selected.phone_ids.is_empty() || selected.phone_ids.iter().any(|id| id == phone),
+        "任务手机与本次 @ 的手机不符，请核对后重试"
+    );
+    let id = match (account, selected.account_ids.as_slice()) {
+        (None, []) => return Ok(None),
+        (None, [id]) => id.as_str(),
+        (None, _) => bail!("本次指定了多个账号，请为每个任务明确指定其中一个账号 ID"),
+        (Some(id), ids) if ids.is_empty() || ids.iter().any(|x| x == id) => id,
+        _ => bail!("任务账号与当前话题或本次 @ 的账号不符，请重新选择"),
+    };
+    let (bound, platform): (String, String) = conn
+        .query_row(
+            "SELECT a.phone_id, a.platform FROM account a JOIN phone p ON p.id=a.phone_id
+             WHERE a.id=?1 AND a.removed_at IS NULL AND p.removed_at IS NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| anyhow!("账号或绑定手机已移除，请重新选择"))?;
+    let platform = crate::social::platform(&platform)?;
+    anyhow::ensure!(phone == bound, "任务手机与账号绑定不一致，请使用手机 {bound}");
+    anyhow::ensure!(
+        app.is_none_or(|pkg| pkg == platform.package),
+        "该账号属于{}，请使用 {}，不能切换到其他平台",
+        platform.name, platform.package
+    );
+    Ok(Some(id.to_owned()))
+}
+
 /// A new errand the 对话 started (`phone_task`). It has no card message yet: the reply that
 /// shows it is stored after the turn ([`attach_message`]), and only then does the task start.
 #[allow(clippy::too_many_arguments)]
@@ -391,9 +430,51 @@ pub fn create_from_chat(
 ) -> Result<String> {
     let mut conn = store.conn();
     let tx = conn.transaction()?;
-    let id = insert_errand(&tx, thread_id, "", account_id, phone_id, goal, app)?;
+    let id = create_from_chat_tx(&tx, thread_id, account_id, phone_id, goal, app, brief, explore)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+/// Create a chat phone task and bind its executor in one transaction. A runtime row without the
+/// errand is unusable, and an errand without its runtime may be started by the wrong dispatcher.
+pub fn create_from_chat_with_runtime(
+    store: &Store,
+    thread_id: &str,
+    account_id: Option<&str>,
+    phone_id: &str,
+    goal: &str,
+    app: Option<&str>,
+    brief: &str,
+    explore: bool,
+    runtime: &str,
+) -> Result<String> {
+    anyhow::ensure!(matches!(runtime, "alma-mcp" | "legacy-engine"), "未知手机 runtime");
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let id = create_from_chat_tx(&tx, thread_id, account_id, phone_id, goal, app, brief, explore)?;
+    tx.execute(
+        "INSERT INTO alma_phone_task_runtime(phone_task_id,runtime,created_at) VALUES(?,?,?)",
+        params![id, runtime, crate::runlog::now_ms()],
+    )?;
+    tx.commit()?;
+    Ok(id)
+}
+
+fn create_from_chat_tx(
+    tx: &rusqlite::Transaction<'_>,
+    thread_id: &str,
+    account_id: Option<&str>,
+    phone_id: &str,
+    goal: &str,
+    app: Option<&str>,
+    brief: &str,
+    explore: bool,
+) -> Result<String> {
+    let target = chat_target(tx, thread_id, account_id, phone_id, app)?;
+    let account_id = target.as_deref();
+    let id = insert_errand(tx, thread_id, "", account_id, phone_id, goal, app)?;
     let intent_id =
-        crate::task_intent::create_conn(&tx, thread_id, goal, account_id, Some(phone_id), app)?;
+        crate::task_intent::create_conn(tx, thread_id, goal, account_id, Some(phone_id), app)?;
     tx.execute(
         "UPDATE errand SET origin='chat', brief=?2, mode=?3, intent_id=?4 WHERE id=?1",
         params![
@@ -403,7 +484,6 @@ pub fn create_from_chat(
             intent_id
         ],
     )?;
-    tx.commit()?;
     Ok(id)
 }
 

@@ -100,14 +100,20 @@ fn saved_routes(path: &Path) -> Result<Value> {
         .context("请在 Loop 的「设置 → 用哪个模型 → 手机操作」中启用手机引擎并确认共享选项")
 }
 
-fn legacy_run_allowed(saved: &settings::Settings) -> bool {
-    saved.extra.get("phoneAgentRuntime").and_then(Value::as_str) != Some("alma-mcp")
+fn legacy_run_allowed(saved: &settings::Settings, thread_bound: bool) -> bool {
+    match saved.extra.get("phoneAgentRuntime").and_then(Value::as_str) {
+        Some("legacy-engine") => true,
+        Some("alma-mcp") => false,
+        // 独立 IDE 没有宿主话题。对话模式则与宿主一致，未指定时默认走 Alma。
+        _ => !thread_bound,
+    }
 }
 
 fn alma_phone_runtime_enabled() -> bool {
+    let thread_bound = env::var_os("LOOP_HOST_THREAD").is_some();
     settings::load(&settings::path())
-        .ok()
-        .is_some_and(|saved| !legacy_run_allowed(&saved))
+        .map(|saved| !legacy_run_allowed(&saved, thread_bound))
+        .unwrap_or(thread_bound)
 }
 
 fn config(mirrors: Arc<SessionManager>) -> Result<Config> {
@@ -155,16 +161,16 @@ fn tools() -> Vec<Value> {
         json!({"name":"loop_list_devices","description":"List connected Android devices.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"loop_observe","description":"Observe a phone through Loop and return the foreground app, UI tree and optional screenshot.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"mode":{"enum":["both","tree","screen"]},"includeScreenshot":{"type":"boolean"}},"required":["phoneId"]}}),
         json!({"name":"loop_diagnose","description":"Run a bounded health diagnosis for an app on a phone.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text},"required":["phoneId","package"]}}),
-        json!({"name":"loop_phone_task","description":"Register a LOOP phone task in the current chat thread. LOOP keeps ownership, approvals and execution state.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text,"goal":text},"required":["phoneId","package","goal"]}}),
-        json!({"name":"loop_phone_task_status","description":"Read a LOOP phone task and its evidence for the current chat thread.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
-        json!({"name":"loop_sma_search","description":"Search the installed and approved SMA scripts for the current LOOP machine. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"platform":{"type":"string"},"intent":{"type":"string"}}}}),
-        json!({"name":"loop_sma_describe","description":"Validate one installed SMA script and read its ready state, needs, fields, gates and notes. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"script":text},"required":["script"]}}),
-        json!({"name":"loop_sma_register","description":"Register one validated SMA task for this chat thread. Call loop_sma_search and loop_sma_describe first; this does not start execution. Use loop_sma_task with the returned errandId to start it.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"script":text,"account":text,"phone":{"type":"string"},"params":{"type":"object"}},"required":["script","account","params"]}}),
-        json!({"name":"loop_sma_status","description":"Read the validated LOOP SMA script, account binding, progress and checkpoint for the current chat thread. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
+        json!({"name":"loop_phone_task","description":"Generic fallback and exploration entry for phone operations. Use when the user has vetoed SMA, no suitable SMA is found, or the task needs direct exploratory interaction. For platformized phone operations when the user has not vetoed SMA, prefer loop_sma_search -> loop_sma_describe -> loop_sma_register -> loop_sma_task.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"phoneId":text,"package":text,"goal":text,"accountId":{"type":"string","description":"LOOP 账号 ID；使用本轮点名账号及其绑定手机和平台，多账号时必须逐个指定。"}},"required":["phoneId","package","goal"]}}),
+        json!({"name":"loop_phone_task_status","description":"Read a generic LOOP phone task and its evidence for the current chat thread. Read-only.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
+        json!({"name":"loop_sma_search","description":"Read-only discovery for platformized phone operations. When the user has not vetoed SMA, call this first, then loop_sma_describe -> loop_sma_register -> loop_sma_task. It only searches installed and approved SMA scripts; it never registers or starts a task.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"platform":{"type":"string"},"intent":{"type":"string"}}}}),
+        json!({"name":"loop_sma_describe","description":"Read-only validation and detail lookup for one installed SMA script. After loop_sma_search, read its ready state, needs, fields, gates and notes; it never registers or starts a task.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"script":text},"required":["script"]}}),
+        json!({"name":"loop_sma_register","description":"Register one validated SMA task for this chat thread, after loop_sma_search and loop_sma_describe. This step only records the task and returns its errandId; it does not start execution. Call loop_sma_task separately to start it.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"script":text,"account":text,"phone":{"type":"string"},"params":{"type":"object"}},"required":["script","account","params"]}}),
+        json!({"name":"loop_sma_status","description":"Read-only status for a registered LOOP SMA task: script, account binding, progress and checkpoint for the current chat thread. It does not start, resume or modify the task.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
         json!({"name":"loop_phone_task_answer","description":"Send a user's assistance answer to a LOOP phone task in the current chat thread.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"answer":text},"required":["errandId","answer"]}}),
         json!({"name":"loop_phone_task_continue","description":"Continue a stopped, paused or checkpointed LOOP phone task in the current chat thread. LOOP revalidates the task before restarting it.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
         json!({"name":"loop_phone_task_finish","description":"Finish an Alma MCP phone task with an evidence-backed result. LOOP requires a bound phone receipt before changing the task terminal state.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"status":{"enum":["done","failed"]},"result":{"type":"string"},"error":{"type":"string"}},"required":["errandId","status"]}}),
-        json!({"name":"loop_sma_task","description":"Start the already registered LOOP SMA task bound to this thread. LOOP validates the script, account, phone and plugin before running it.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
+        json!({"name":"loop_sma_task","description":"Start execution of an already registered LOOP SMA task. In the platformized phone-operation path, call this only after loop_sma_search -> loop_sma_describe -> loop_sma_register; it is the separate execution step after registration.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text},"required":["errandId"]}}),
         json!({"name":"loop_phone_task_action","description":"Execute a fresh-observation-bound phone action through LOOP Host. Supports scroll, navigate, tap, text, limited keys, home and launch.","annotations":{"destructiveHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"operation":{"enum":["scroll","navigate","tap","text","key","home","launch"]},"phoneId":text,"package":text,"bounds":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4},"direction":{"enum":["up","down","left","right"]},"x":{"type":"integer"},"y":{"type":"integer"},"text":{"type":"string"},"code":{"type":"integer"},"keyword":{"type":"string"},"category":{"enum":["综合","视频","用户","直播"]}},"required":["errandId","operation","phoneId","package"]}}),
         json!({"name":"loop_phone_task_read","description":"Read a phone through LOOP Host and bind the evidence to a task.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"errandId":text,"operation":{"enum":["observe","locate","wait","diagnose"]},"phoneId":text,"package":text,"selector":{"type":"object"},"condition":{"type":"object"},"timeoutMs":{"type":"integer"}},"required":["errandId","operation","phoneId","package"]}}),
         json!({"name":"loop_alma_task_status","description":"Read the underlying Alma Task subagent status through LOOP Host.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"taskId":text},"required":["taskId"]}}),
@@ -446,10 +452,21 @@ async fn run_task(state: &State, args: &Value) -> Result<Value> {
         .context("task 需要是字符串")?
         .to_owned();
     ensure!(!goal.trim().is_empty(), "task 不能为空");
+    // 独立 MCP 仍直接使用设备序列号；对话里的旧引擎必须先核对 LOOP 的话题绑定。
+    let (phone_id, account) = if let Ok(thread) = env::var("LOOP_HOST_THREAD") {
+        let target = computer_host(&json!({
+            "op":"phone_task_target", "threadId":thread, "phoneId":phone_id,
+            "package":package, "accountId":args["accountId"]
+        })).await?;
+        let serial = target["serial"].as_str().filter(|s| !s.is_empty()).context("手机未连接")?;
+        (serial.to_owned(), target["accountId"].as_str().unwrap_or("mcp").to_owned())
+    } else {
+        (phone_id, args["accountId"].as_str().unwrap_or("mcp").to_owned())
+    };
     if let Some(script) = loop_core::sma::goal(&goal, Some(&package))
         .filter(|script| script.spec().flow == "XHSPublicOpinion" && resume_current_goal(&goal))
     {
-        return run_sma_task(state, args, &phone_id, &package, &goal, script).await;
+        return run_sma_task(state, account, &phone_id, &package, &goal, script).await;
     }
     let routes = read_routes()?;
     ensure!(
@@ -461,7 +478,6 @@ async fn run_task(state: &State, args: &Value) -> Result<Value> {
         .as_u64()
         .unwrap_or(state.config.max_steps as u64)
         .clamp(1, state.config.max_steps as u64) as u32;
-    let account = args["accountId"].as_str().unwrap_or("mcp").to_owned();
     let read_only = args["readOnly"].as_bool().unwrap_or(false);
     let run_id = loop_core::runlog::new_id("mcp");
     let output_dir = state.config.output_root.join(&run_id);
@@ -565,13 +581,12 @@ fn resume_current_goal(goal: &str) -> bool {
 
 async fn run_sma_task(
     state: &State,
-    args: &Value,
+    account: String,
     phone_id: &str,
     package: &str,
     goal: &str,
     script: loop_core::sma::Script,
 ) -> Result<Value> {
-    let account = args["accountId"].as_str().unwrap_or("mcp").to_owned();
     let run_id = loop_core::runlog::new_id("mcp-sma");
     let output_dir = state.config.output_root.join(&run_id);
     std::fs::create_dir_all(&output_dir)?;
@@ -1014,15 +1029,20 @@ mod tests {
     #[test]
     fn alma_runtime_rejects_legacy_loop_run_entry() {
         let mut saved = settings::Settings::default();
-        assert!(legacy_run_allowed(&saved));
+        assert!(legacy_run_allowed(&saved, false));
+        assert!(!legacy_run_allowed(&saved, true));
+        saved.extra.insert("phoneAgentRuntime".into(), json!("unknown"));
+        assert!(!legacy_run_allowed(&saved, true));
         saved
             .extra
             .insert("phoneAgentRuntime".into(), json!("alma-mcp"));
-        assert!(!legacy_run_allowed(&saved));
+        assert!(!legacy_run_allowed(&saved, true));
+        assert!(!legacy_run_allowed(&saved, false));
         saved
             .extra
             .insert("phoneAgentRuntime".into(), json!("legacy-engine"));
-        assert!(legacy_run_allowed(&saved));
+        assert!(legacy_run_allowed(&saved, true));
+        assert!(legacy_run_allowed(&saved, false));
     }
 
     #[test]
@@ -1075,17 +1095,105 @@ mod tests {
                 .find(|item| item["name"] == name)
                 .expect("tool missing")
         };
+        let phone_task = find("loop_phone_task");
+        assert!(
+            phone_task["description"]
+                .as_str()
+                .expect("phone task description")
+                .contains("Generic fallback and exploration entry")
+        );
+        assert!(phone_task["description"]
+            .as_str()
+            .expect("phone task description")
+            .contains("when the user has not vetoed SMA, prefer loop_sma_search -> loop_sma_describe -> loop_sma_register -> loop_sma_task"));
+        assert_eq!(
+            phone_task["inputSchema"]["required"],
+            json!(["phoneId", "package", "goal"])
+        );
+
         let search = find("loop_sma_search");
         assert_eq!(search["annotations"]["readOnlyHint"], true);
         assert_eq!(search["inputSchema"]["required"], Value::Null);
+        assert!(
+            search["description"]
+                .as_str()
+                .expect("search description")
+                .contains("only searches installed and approved SMA scripts")
+        );
+        assert!(
+            search["description"]
+                .as_str()
+                .expect("search description")
+                .contains("never registers or starts a task")
+        );
+
         let describe = find("loop_sma_describe");
+        assert_eq!(describe["annotations"]["readOnlyHint"], true);
         assert_eq!(describe["inputSchema"]["required"], json!(["script"]));
+        assert!(
+            describe["description"]
+                .as_str()
+                .expect("describe description")
+                .contains("Read-only")
+        );
+        assert!(
+            describe["description"]
+                .as_str()
+                .expect("describe description")
+                .contains("never registers or starts a task")
+        );
+
         let register = find("loop_sma_register");
         assert_eq!(register["annotations"]["destructiveHint"], true);
         assert_eq!(
             register["inputSchema"]["required"],
             json!(["script", "account", "params"])
         );
+        assert!(
+            register["description"]
+                .as_str()
+                .expect("register description")
+                .contains("only records the task and returns its errandId")
+        );
+        assert!(
+            register["description"]
+                .as_str()
+                .expect("register description")
+                .contains("does not start execution")
+        );
+
+        let task = find("loop_sma_task");
+        assert_eq!(task["annotations"]["destructiveHint"], true);
+        assert_eq!(task["inputSchema"]["required"], json!(["errandId"]));
+        assert!(
+            task["description"]
+                .as_str()
+                .expect("task description")
+                .contains("Start execution")
+        );
+        assert!(
+            task["description"]
+                .as_str()
+                .expect("task description")
+                .contains("after loop_sma_search -> loop_sma_describe -> loop_sma_register")
+        );
+
+        let status = find("loop_sma_status");
+        assert_eq!(status["annotations"]["readOnlyHint"], true);
+        assert_eq!(status["inputSchema"]["required"], json!(["errandId"]));
+        assert!(
+            status["description"]
+                .as_str()
+                .expect("status description")
+                .contains("Read-only status")
+        );
+        assert!(
+            status["description"]
+                .as_str()
+                .expect("status description")
+                .contains("does not start, resume or modify the task")
+        );
+
         let mut missing = json!({"script":"douyin/douyin_nurturing","account":"a"});
         assert!(check_args("loop_sma_register", &mut missing).is_err());
         let mut valid = json!({"script":"douyin/douyin_nurturing","account":"a","params":{}});

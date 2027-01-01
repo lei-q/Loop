@@ -4,21 +4,62 @@ use crate::phone_tools::PhoneHost;
 use anyhow::{Result, ensure};
 use loop_core::{Store, sma};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 
-fn ready(state: &Value, script: Script) -> bool {
-    state["ready"] == true
-        && state["scripts"]
+static SMA_DENIAL: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?i)(?:不用|不要用|别用|不走|不使用)\s*SMA|(?:without|no)\s+SMA")
+        .expect("SMA denial expression is valid")
+});
+
+fn explicitly_declines_sma(text: &str) -> bool {
+    SMA_DENIAL.is_match(text)
+}
+
+fn goal(text: &str, app: Option<&str>) -> Option<Script> {
+    if explicitly_declines_sma(text) {
+        None
+    } else {
+        sma::goal(text, app)
+    }
+}
+
+fn check_ready(state: &Value, script: Script) -> Result<()> {
+    ensure!(
+        state["ready"] == true,
+        "{}",
+        sma_setup::environment_error(state)
+    );
+    ensure!(
+        state["scripts"]
             .as_array()
-            .is_some_and(|ids| ids.iter().any(|s| s == script.id()))
+            .is_some_and(|ids| ids.iter().any(|s| s == script.id())),
+        "SMA 未加载脚本「{}」，请到「设置 → 设备与云机 → 查看环境」重新检查",
+        script.title()
+    );
+    Ok(())
+}
+
+pub(crate) fn require_ready(script: Script) -> Result<()> {
+    check_ready(&sma_setup::loop_sma_env_state(), script)
+}
+
+fn annotate_readiness(row: &mut Value, state: &Value, script: Script) {
+    let result = check_ready(state, script);
+    row["ready"] = json!(result.is_ok());
+    if let Err(error) = result {
+        row["unavailableReason"] = json!(error.to_string());
+    }
 }
 
 pub(crate) fn hint(script: Script) -> Value {
     let state = sma_setup::loop_sma_env_state();
     let spec = script.spec();
     let chat = super::catalog::chat_spec(script);
-    json!({"id":script,"app":spec.app,"title":spec.title,"intent":spec.intent,
-        "needs":spec.needs,"gates":spec.gates,"ready":ready(&state,script),
-        "media":spec.media,"fields":chat["fields"],"notes":chat["notes"]})
+    let mut hint = json!({"id":script,"app":spec.app,"title":spec.title,"intent":spec.intent,
+        "needs":spec.needs,"gates":spec.gates,
+        "media":spec.media,"fields":chat["fields"],"notes":chat["notes"]});
+    annotate_readiness(&mut hint, &state, script);
+    hint
 }
 
 /// Whether the user says the target page is already open. The SMA script still
@@ -60,7 +101,7 @@ pub(crate) async fn discover(name: &str, args: &Value) -> Result<Value> {
             let Some(script) = Script::find(id) else {
                 return false;
             };
-            row["ready"] = json!(ready(&state, script));
+            annotate_readiness(row, &state, script);
             true
         });
         return Ok(json!({"scripts":scripts}));
@@ -81,7 +122,7 @@ pub(crate) async fn discover(name: &str, args: &Value) -> Result<Value> {
         );
     }
     let mut result = super::catalog::chat_spec(script);
-    result["ready"] = json!(ready(&sma_setup::loop_sma_env_state(), script));
+    annotate_readiness(&mut result, &sma_setup::loop_sma_env_state(), script);
     Ok(result)
 }
 
@@ -101,7 +142,7 @@ pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, Strin
     };
     // 识别对先前评论任务的补参。
     if let Some(prev) = input.get(1)
-        && sma::goal(prev, None) == Some(Script::Comment)
+        && goal(prev, None) == Some(Script::Comment)
         && [
             "https://v.douyin.com/",
             "https://www.douyin.com/video/",
@@ -113,12 +154,27 @@ pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, Strin
         .any(|v| text.trim().starts_with(v))
     {
         let combined = format!("{prev}，{text}");
-        if sma::goal(&combined, None) == Some(Script::Comment) {
+        if goal(&combined, None) == Some(Script::Comment) {
             return Ok(Some((Script::Comment, combined)));
         }
     }
-    if let Some(script) = sma::goal(text, None) {
+    if let Some(script) = goal(text, None) {
         return Ok(Some((script, text.clone())));
+    }
+    // 单次浏览可能只写了 @账号 和时长。只使用固定话题的当前绑定，不能借用上轮的平台。
+    if !repeating(text)
+        && sma::duration(text).is_some()
+        && let Some(owner) = loop_core::chat::memory_account(store, tid)?
+    {
+        let platform: String = store.conn().query_row(
+            "SELECT platform FROM account WHERE id=?1 AND removed_at IS NULL",
+            [owner],
+            |row| row.get(0),
+        )?;
+        let app = loop_core::social::platform(&platform)?.package;
+        if let Some(script) = goal(text, Some(&app)).filter(|s| timed_browse(*s)) {
+            return Ok(Some((script, text.clone())));
+        }
     }
     // A short answer can supply the missing daily time, never a new target or consent.
     static DAILY_TIME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -141,7 +197,7 @@ pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, Strin
     }
     if sma::duration_only(text)
         && let Some(prev) = input.get(1)
-        && let Some(script) = sma::goal(prev, None).filter(|s| timed_browse(*s))
+        && let Some(script) = goal(prev, None).filter(|s| timed_browse(*s))
         && sma::duration(prev).is_none()
     {
         return Ok(Some((script, format!("{prev}，{text}"))));
@@ -161,9 +217,9 @@ fn warmup_route(store: &Store, tid: &str, text: &str) -> Result<Option<Script>> 
         if platform != "xhs" {
             return Ok(None);
         }
-        sma::goal(text, Some(Script::Keyword.app()))
+        goal(text, Some(Script::Keyword.app()))
     } else {
-        sma::goal(text, None)
+        goal(text, None)
     };
     Ok(script.filter(|s| matches!(*s, Script::Browse | Script::Keyword)))
 }
@@ -189,6 +245,15 @@ fn dispatch_inner(
         Some(tid) => original(&host.store, tid)?,
         None => None,
     };
+    if let Some(tid) = args["_thread"].as_str()
+        && loop_core::chat::recent_user_texts(&host.store, tid)?
+            .into_iter()
+            .any(|text| explicitly_declines_sma(&text))
+    {
+        return Err(anyhow::anyhow!(
+            "用户明确要求不使用 SMA（例如“不用 SMA”或 “without SMA”），已拒绝 SMA 登记；请改用通用手机任务"
+        ));
+    }
     if let Some((script, text)) = &original
         && repeating(text)
     {
@@ -354,6 +419,147 @@ pub(crate) fn constrain_action(route: &Value, action: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sma_readiness_explains_environment_and_script_failures() {
+        let script = Script::Browse;
+        for (state, reason) in [
+            (
+                json!({"ready":false,"phase":"error","stage":"driver","error":"驱动安装失败"}),
+                "驱动安装失败",
+            ),
+            (
+                json!({"ready":false,"phase":"checking"}),
+                "正在检查运行环境",
+            ),
+            (json!({"ready":true,"scripts":[]}), "未加载脚本"),
+        ] {
+            let mut row = json!({});
+            annotate_readiness(&mut row, &state, script);
+            assert_eq!(row["ready"], false);
+            assert!(row["unavailableReason"].as_str().unwrap().contains(reason));
+            assert_eq!(
+                row["unavailableReason"],
+                check_ready(&state, script).unwrap_err().to_string()
+            );
+        }
+        let mut row = json!({});
+        annotate_readiness(
+            &mut row,
+            &json!({"ready":true,"scripts":[script.id()]}),
+            script,
+        );
+        assert_eq!(row, json!({"ready":true}));
+    }
+
+    #[test]
+    fn explicit_sma_denials_do_not_match_regular_goals() {
+        for text in [
+            "不用SMA，在小红书浏览60秒",
+            "不要用 SMA，在小红书浏览60秒",
+            "别用SMA，抖音刷一分钟",
+            "不走 SMA，小红书纯浏览60秒",
+            "不使用 SMA，在抖音刷一分钟",
+            "without SMA, browse Xiaohongshu for 60 seconds",
+            "no SMA, browse Xiaohongshu for 60 seconds",
+        ] {
+            assert!(explicitly_declines_sma(text), "{text}");
+            assert_eq!(goal(text, None), None, "{text}");
+        }
+        for text in ["小红书浏览60秒", "不用点赞的小红书浏览60秒"] {
+            assert!(!explicitly_declines_sma(text), "{text}");
+            assert!(goal(text, None).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn dispatch_rejects_explicit_sma_denial_with_clear_error() -> Result<()> {
+        let store = std::sync::Arc::new(Store::memory()?);
+        let thread = loop_core::chat::new_thread(&store, "测试", &[])?;
+        loop_core::chat::add_message(
+            &store,
+            &thread,
+            "user",
+            "不用SMA，在小红书浏览60秒",
+            &Value::Null,
+        )?;
+        let orch = loop_core::orchestrator::Orchestrator::new(
+            store.clone(),
+            std::sync::Arc::new(crate::engine::AgentSlot::new(store.clone())),
+            std::sync::Arc::new(|_| panic!("不能打开设备")),
+            Default::default(),
+        );
+        let host = PhoneHost {
+            store: store.clone(),
+            orch,
+            bus: crate::bus::EventBus::new(),
+            skills: Default::default(),
+            pending: Default::default(),
+            files: Default::default(),
+            mirrors: loop_device::scrcpy::SessionManager::new(Default::default()),
+        };
+        let error = dispatch(
+            &host,
+            "run_sma",
+            &json!({"_thread":thread,"script":Script::Browse,"params":{"run_seconds":60}}),
+        )
+        .expect_err("explicit SMA denial must reject dispatch");
+        let message = format!("{error:#}");
+        assert!(message.contains("不使用 SMA"), "{message}");
+        assert!(message.contains("通用手机任务"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_dispatch_also_rejects_explicit_sma_denial() -> Result<()> {
+        let store = std::sync::Arc::new(Store::memory()?);
+        let thread = loop_core::chat::new_thread(&store, "测试", &[])?;
+        loop_core::chat::add_message(
+            &store,
+            &thread,
+            "user",
+            "no SMA, browse for 60 seconds",
+            &Value::Null,
+        )?;
+        let orch = loop_core::orchestrator::Orchestrator::new(
+            store.clone(),
+            std::sync::Arc::new(crate::engine::AgentSlot::new(store.clone())),
+            std::sync::Arc::new(|_| panic!("不能打开设备")),
+            Default::default(),
+        );
+        let host = PhoneHost {
+            store,
+            orch,
+            bus: crate::bus::EventBus::new(),
+            skills: Default::default(),
+            pending: Default::default(),
+            files: Default::default(),
+            mirrors: loop_device::scrcpy::SessionManager::new(Default::default()),
+        };
+        let error = dispatch_standalone(
+            &host,
+            &json!({"_thread":thread,"script":Script::Browse,"params":{"run_seconds":60}}),
+        )
+        .expect_err("explicit SMA denial must reject standalone dispatch");
+        assert!(format!("{error:#}").contains("不使用 SMA"));
+        Ok(())
+    }
+
+    #[test]
+    fn account_topic_binds_browsing_without_platform_to_the_selected_account() -> Result<()> {
+        let store = Store::memory()?;
+        let account = store.add_platform_account("P1", "cn", "绵绵", "xhs")?;
+        let tid = loop_core::chat::select_topic(&store, "", "浏览", Some(&account), None)?;
+        let text = "@绵绵 浏览10 分钟";
+        loop_core::chat::add_message(&store, &tid, "user", text, &Value::Null)?;
+        assert_eq!(original(&store, &tid)?, Some((Script::Browse, text.into())));
+        assert_eq!(sma::duration(text), Some(600));
+        let general = loop_core::chat::new_thread(&store, "通用", &[])?;
+        loop_core::chat::add_message(&store, &general, "user", "浏览10 分钟", &Value::Null)?;
+        assert!(original(&store, &general)?.is_none());
+        Ok(())
+    }
+
     #[test]
     fn account_topic_keeps_the_direction_when_the_user_supplies_a_time() -> Result<()> {
         let store = Store::memory()?;

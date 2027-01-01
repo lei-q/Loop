@@ -140,9 +140,9 @@ pub fn observe(app: &AppHandle, engine: &Arc<Engine>, phones: &[PhoneView], onli
             let before_install = || {
                 // A task may have started waiting for our read permit. Finish
                 // the pair, but always recheck binding and manual takeover.
+                super::require_enabled()?;
                 ensure!(
-                    super::enabled()
-                        && !engine.stop.load(Ordering::SeqCst)
+                    !engine.stop.load(Ordering::SeqCst)
                         && !engine.orch.takeover(&id).is_held()
                         && loop_core::view::phones(&engine.store)?
                             .iter()

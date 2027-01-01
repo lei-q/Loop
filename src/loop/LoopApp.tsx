@@ -418,7 +418,7 @@ export default function LoopApp() {
   // only knows the stream key until the reply finishes.
   const stream=card?.preview?.streamKey;
   const inThread=card?.threadId===chat.sel || (stream && pendingIn(chat.sel).includes(chat.pending[stream]));
-  const review=approval && card?.kind==="plan" && inThread && !setup && !loading && (fullScreenChat || chatOpen)
+  const review=approval && inThread && !setup && !loading && (fullScreenChat || chatOpen)
     ? approval : null;
   const settingsWarning = [adbBad && "没有 adb，连不上手机", acct?.outOfCredits && "Loop 官方积分不足"].filter(Boolean).join("\n");
   const [webAlerts,setWebAlerts]=useState<string[]>([]);

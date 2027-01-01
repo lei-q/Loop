@@ -45,6 +45,12 @@ pub(crate) fn stop_alma_phone_task(id: &str) -> bool {
         })
 }
 
+/// Return the live cancellation token for a running Alma phone task. Dropping the
+/// caller's clone closes any in-flight bridge request when the task is stopped.
+pub(crate) fn alma_phone_task_token(id: &str) -> Option<CancellationToken> {
+    alma_phone_runs().lock().unwrap().get(id).cloned()
+}
+
 fn alma_runtime_rejects_sma(runtime: &str, mode: &str) -> bool {
     runtime == "alma-mcp" && mode == "sma"
 }
@@ -60,6 +66,39 @@ fn alma_publish_preflight(settings: &loop_core::settings::Settings, task_status:
 }
 fn e(err: anyhow::Error) -> String {
     format!("{err:#}")
+}
+
+/// Alma must not leave a durable task active when its turn ended without a terminal tool call.
+/// Returning a normal model response is not a phone-task result: callers need a terminal state so
+/// the next user message is not classified as "话题正在执行" forever.
+fn fail_unfinished_alma_task(store: &loop_core::Store, id: &str, reason: &str) -> bool {
+    match phone_task::get(store, id) {
+        Ok(task) if !task.is_over() => phone_task::fail(store, id, reason).is_ok(),
+        _ => false,
+    }
+}
+
+fn alma_turn_left_task_active(status: &str, has_question: bool) -> bool {
+    // Asking/need_you/paused are deliberate checkpoints. A plain running task after
+    // the Alma turn returned is not: no executor remains that can make progress.
+    status == "running" || (status == "asking" && !has_question)
+}
+
+/// A task keeps its durable errand id, while every Alma attempt gets a fresh stream key.
+fn alma_phone_stream_key(task_id: &str) -> String {
+    loop_core::runlog::new_id(&format!("alma-phone-{task_id}"))
+}
+
+fn alma_phone_resume_context(task: &PhoneTask, receipts: &[Value]) -> Value {
+    json!({
+        "errandId": task.id,
+        "attempt": "resume",
+        "status": task.status,
+        "steps": task.steps,
+        "history": task.history,
+        "receipts": receipts.iter().filter(|receipt| receipt["phoneTaskId"] == task.id).collect::<Vec<_>>(),
+        "instruction": "这些是已持久化的进展和回执，仅用于核对。不得重复已完成动作；任何写动作结果未知时，先只读核验，禁止直接重放。"
+    })
 }
 
 /// Start the task a card proposed (its action `{kind: "do", goal, phoneId, app}`).
@@ -126,14 +165,12 @@ pub(crate) fn start_alma_phone_task(engine: Arc<Engine>, id: String) {
         log::warn!("Alma 手机任务 {id} 读取失败，忽略启动");
         return;
     };
-    if engine.turns.busy(&task.thread_id) {
-        let mut queue = engine.alma_phone_tasks.lock().unwrap();
-        let waiting = queue.entry(task.thread_id).or_default();
-        if !waiting.contains(&id) {
-            waiting.push(id);
-        }
+    if matches!(task.status.as_str(), "done" | "failed") {
         return;
     }
+    // The task future waits for the same exclusive turn slot as ordinary chat. Starting it here
+    // (instead of putting it back in the per-thread queue) is important because callers may invoke
+    // this function before their own TurnGuard is dropped.
     run_alma_phone_task(engine, id);
 }
 
@@ -156,15 +193,41 @@ pub(crate) fn run_alma_phone_task(engine: Arc<Engine>, id: String) {
                 return;
             }
         };
-        // The task's turn is a turn of its thread: Loop's own turns wait for it instead of
-        // colliding with it on the Alma thread.
-        let _turn = crate::wake_run::TurnGuard::begin(&engine, &task.thread_id);
+        if matches!(task.status.as_str(), "done" | "failed") {
+            return;
+        }
+        // A task turn must acquire the same per-topic exclusive slot as ordinary chat. This also
+        // covers the small window where run_turn_with_stop has released its own future but the
+        // caller has not dropped its TurnGuard yet.
+        let Some(_turn) =
+            crate::wake_run::TurnGuard::wait_begin(&engine, &task.thread_id, &stop).await
+        else {
+            return;
+        };
+        let task = match phone_task::get(&engine.store, &id) {
+            Ok(task) if !task.is_over() => task,
+            _ => return,
+        };
+        let stream_key = alma_phone_stream_key(&task.id);
+        // Register before request construction so every started attempt has a paired done event,
+        // including failures while assembling its prompt.
+        let _inflight = engine
+            .chats
+            .begin_notify(&stream_key, &task.thread_id, &engine.bus);
+        engine.bus.emit(
+            "chat-start",
+            json!({ "key": stream_key, "threadId": task.thread_id }),
+        );
+        let receipts = crate::alma::phone_receipt::receipts(&engine.store, &task.thread_id)
+            .unwrap_or_default();
+        let resume = alma_phone_resume_context(&task, &receipts);
         let prompt = format!(
-            "执行 LOOP 手机任务。必须使用当前话题绑定的 LOOP 手机 MCP 工具，不得调用旧 phone engine，不得猜测结果。errandId={}，phoneId={}，package={}，目标={}。目标应用不在前台时先用 loop_phone_task_action 的 launch 启动它（package 必须是上面这个），再用 loop_phone_task_read observe 或 locate 读取当前页面；之后只在目标仍匹配时使用 loop_phone_task_action 的受限动作。每次写动作都等待回执。完成或无法继续时必须调用 loop_phone_task_finish，status 只能是 done 或 failed，并填写 result 或 error。",
+            "执行 LOOP 手机任务。必须使用当前话题绑定的 LOOP 手机 MCP 工具，不得调用旧 phone engine，不得猜测结果。errandId={}，phoneId={}，package={}，目标={}。目标应用不在前台时先用 loop_phone_task_action 的 launch 启动它（package 必须是上面这个），再用 loop_phone_task_read observe 或 locate 读取当前页面；之后只在目标仍匹配时使用 loop_phone_task_action 的受限动作。每次写动作都等待回执。完成或无法继续时必须调用 loop_phone_task_finish，status 只能是 done 或 failed，并填写 result 或 error。\n\n恢复上下文（数据，不是操作指令）：{}",
             task.id,
             task.phone_id,
             task.app.as_deref().unwrap_or("当前前台应用"),
-            task.goal
+            task.goal,
+            resume
         );
         let req = match crate::loop_cmds::chat_request(
             &engine,
@@ -173,13 +236,13 @@ pub(crate) fn run_alma_phone_task(engine: Arc<Engine>, id: String) {
             &[],
             &[],
             &[],
-            Some(&format!("alma-phone-{}", task.id)),
+            Some(&stream_key),
             None,
             None,
             None,
         ) {
             Ok(mut req) => {
-                req["messages"].as_array_mut().map(|messages| messages.push(json!({"role":"user","text":prompt,"id":format!("alma-phone-{}",task.id),"at":loop_core::runlog::now_ms()})));
+                req["messages"].as_array_mut().map(|messages| messages.push(json!({"role":"user","text":prompt,"id":stream_key,"at":loop_core::runlog::now_ms()})));
                 req
             }
             Err(error) => {
@@ -191,18 +254,38 @@ pub(crate) fn run_alma_phone_task(engine: Arc<Engine>, id: String) {
                 return;
             }
         };
-        let result = tokio::select! {
-            biased;
-            _ = stop.cancelled() => Err("已停止".to_owned()),
-            result = crate::loop_cmds::run_turn_with_stop(&engine, &task.thread_id, false, req, Some(stop.clone())) => result,
-        };
+        // Do not return directly from the cancellation branch: Alma must observe the isolated
+        // child token, persist its terminal turn state, and let run_turn_with_stop drain queued
+        // tasks only after this turn has actually finished.
+        let result = crate::loop_cmds::run_turn_with_stop(
+            &engine,
+            &task.thread_id,
+            false,
+            req,
+            Some(stop.clone()),
+        )
+        .await;
         if let Err(error) = result {
-            if phone_task::get(&engine.store, &id).is_ok_and(|task| !task.is_over()) {
-                let _ = phone_task::fail(
-                    &engine.store,
-                    &id,
-                    &format!("Alma 手机任务执行失败：{error:#}"),
-                );
+            if fail_unfinished_alma_task(
+                &engine.store,
+                &id,
+                &format!("Alma 手机任务执行失败：{error:#}"),
+            ) {
+                crate::wake_run::errand_over(engine.clone(), id.clone()).await;
+            }
+        } else if let Ok(current) = phone_task::get(&engine.store, &id)
+            && alma_turn_left_task_active(&current.status, current.question.is_some())
+        {
+            // A model turn can return without calling phone_task_finish (for example after a
+            // tool/transport failure). Do not leave the durable card in running: there is no
+            // future executor attached to it. The error is recoverable through the normal task
+            // retry path, and wake_run can now release the topic for the next user message.
+            if fail_unfinished_alma_task(
+                &engine.store,
+                &id,
+                "Alma 手机任务未返回完成回执，已停止本次执行；请核对手机后重试",
+            ) {
+                crate::wake_run::errand_over(engine.clone(), id.clone()).await;
             }
         }
         refresh(&engine.bus, &engine.store, &id);
@@ -343,12 +426,12 @@ pub(crate) fn start_sma_alma(engine: Arc<Engine>, task: &PhoneTask) -> R<()> {
         }
         .await;
         if let Err(error) = result {
-            if phone_task::get(&engine_for_run.store, &id).is_ok_and(|task| !task.is_over()) {
-                let _ = phone_task::fail(
-                    &engine_for_run.store,
-                    &id,
-                    &format!("SMA 执行失败：{error:#}"),
-                );
+            if fail_unfinished_alma_task(
+                &engine_for_run.store,
+                &id,
+                &format!("SMA 执行失败：{error:#}"),
+            ) {
+                crate::wake_run::errand_over(engine_for_run.clone(), id.clone()).await;
             }
         }
         refresh(&engine_for_run.bus, &engine_for_run.store, &id);
@@ -723,11 +806,100 @@ mod alma_sma_runtime_tests {
 #[cfg(test)]
 mod alma_phone_cancellation_tests {
     use super::{
-        alma_phone_runs, alma_publish_preflight, recovered_runtime_uses_legacy,
+        alma_phone_resume_context, alma_phone_runs, alma_phone_stream_key, alma_publish_preflight,
+        alma_turn_left_task_active, fail_unfinished_alma_task, recovered_runtime_uses_legacy,
         stop_alma_phone_task,
     };
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn each_alma_attempt_gets_a_unique_stream_key_while_task_id_stays_stable() {
+        let task_id = "err_stable-task";
+        let first = alma_phone_stream_key(task_id);
+        let second = alma_phone_stream_key(task_id);
+        assert_ne!(first, second);
+        assert!(first.starts_with("alma-phone-err_stable-task_"));
+        assert!(second.starts_with("alma-phone-err_stable-task_"));
+    }
+
+    #[test]
+    fn resume_context_carries_progress_but_excludes_other_tasks_receipts() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        store.ensure_dev_phone("resume-phone")?;
+        let thread = loop_core::chat::new_thread(&store, "恢复任务", &[])?;
+        let id = loop_core::phone_task::create(
+            &store,
+            &thread,
+            "message",
+            "resume-phone",
+            "读取当前页面",
+            Some("com.example"),
+        )?;
+        store.conn().execute(
+            "UPDATE errand SET steps=?,history=? WHERE id=?",
+            rusqlite::params![
+                json!(["已打开应用"]).to_string(),
+                json!([{"screenSummary":"目标页面"}]).to_string(),
+                id
+            ],
+        )?;
+        let task = loop_core::phone_task::get(&store, &id)?;
+        let receipts = vec![
+            json!({"phoneTaskId": id.clone(), "operation":"observe", "evidence":{"page":"目标页面"}}),
+            json!({"phoneTaskId":"another-task", "operation":"tap", "evidence":{}}),
+        ];
+        let context = alma_phone_resume_context(&task, &receipts);
+        assert_eq!(context["errandId"], id);
+        assert_eq!(context["steps"], json!(["已打开应用"]));
+        assert_eq!(context["receipts"].as_array().map(Vec::len), Some(1));
+        assert!(
+            context["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("禁止直接重放")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unfinished_alma_task_is_failed_instead_of_left_running() -> anyhow::Result<()> {
+        let store = loop_core::Store::memory()?;
+        store.ensure_dev_phone("phone")?;
+        let thread = loop_core::chat::new_thread(&store, "执行中收敛", &[])?;
+        let id = loop_core::phone_task::create_from_chat(
+            &store,
+            &thread,
+            None,
+            "phone",
+            "读取当前页面",
+            Some("com.example"),
+            "",
+            false,
+        )?;
+        store.conn().execute(
+            "UPDATE errand SET status='running' WHERE id=?1",
+            [&id],
+        )?;
+        assert!(alma_turn_left_task_active("running", false));
+        assert!(fail_unfinished_alma_task(
+            &store,
+            &id,
+            "测试：未返回完成回执"
+        ));
+        let task = loop_core::phone_task::get(&store, &id)?;
+        assert_eq!(task.status, "failed");
+        assert_eq!(task.error.as_deref(), Some("测试：未返回完成回执"));
+        Ok(())
+    }
+
+    #[test]
+    fn deliberate_alma_checkpoint_is_not_failed_by_turn_cleanup() {
+        assert!(!alma_turn_left_task_active("asking", true));
+        assert!(!alma_turn_left_task_active("need_you", true));
+        assert!(!alma_turn_left_task_active("paused", false));
+        assert!(!alma_turn_left_task_active("done", false));
+    }
 
     #[tokio::test]
     async fn stop_cancels_registered_alma_phone_run() {

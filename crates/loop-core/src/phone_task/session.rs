@@ -838,6 +838,47 @@ mod tests {
     }
 
     #[test]
+    fn account_topic_phone_task_checks_the_target_before_registration() -> Result<()> {
+        let store = Store::memory()?;
+        let owner = store.add_platform_account("P1", "cn", "绵绵", "xhs")?;
+        let other = store.add_platform_account("P2", "cn", "另一个", "douyin")?;
+        let thread = crate::chat::select_topic(&store, "", "浏览", Some(&owner), None)?;
+        let register = |account, phone, app| {
+            create_from_chat(&store, &thread, account, phone, "浏览 10 分钟", Some(app), "", false)
+        };
+        let xhs = "com.xingin.xhs";
+        let douyin = "com.ss.android.ugc.aweme";
+        assert!(register(None, "P1", douyin).is_err(), "小红书话题登记了抖音任务");
+        assert!(register(None, "P2", xhs).is_err());
+        assert!(register(Some(other.as_str()), "P1", xhs).is_err());
+        assert!(in_thread(&store, &thread)?.is_empty());
+        let id = register(None, "P1", xhs)?;
+        assert_eq!(get(&store, &id)?.account_id.as_deref(), Some(owner.as_str()));
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_phone_and_multi_account_selection_do_not_accept_an_unrelated_task() -> Result<()> {
+        let store = Store::memory()?;
+        let a = store.add_platform_account("P1", "cn", "甲", "xhs")?;
+        let b = store.add_platform_account("P2", "cn", "乙", "xhs")?;
+        let tid = crate::chat::new_thread(&store, "概览", &[])?;
+        let check = |account, phone| chat_target(&store.conn(), &tid, account, phone, Some("com.xingin.xhs"));
+        crate::chat::add_message(&store, &tid, "user", "点名", &json!({
+            "resourceRefs":[{"kind":"phone","id":"P2"}]
+        }))?;
+        assert!(check(None, "P1").is_err());
+        assert_eq!(check(None, "P2")?, None);
+        crate::chat::add_message(&store, &tid, "user", "分别浏览", &json!({
+            "resourceRefs":[{"kind":"account","id":a},{"kind":"account","id":b}]
+        }))?;
+        assert!(check(None, "P1").is_err());
+        assert!(check(Some(&b), "P1").is_err());
+        assert_eq!(check(Some(&a), "P1")?.as_deref(), Some(a.as_str()));
+        Ok(())
+    }
+
+    #[test]
     fn restart_only_dispatches_unstarted_work() -> Result<()> {
         let store = Store::memory()?;
         store.ensure_dev_phone("fake")?;

@@ -38,6 +38,24 @@ impl TurnGuard {
             tid: tid.to_string(),
         })
     }
+
+    /// Wait for exclusive ownership of a thread, unless the caller was stopped while waiting.
+    pub(crate) async fn wait_begin(
+        engine: &Arc<Engine>,
+        tid: &str,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> Option<TurnGuard> {
+        loop {
+            if let Some(guard) = Self::try_begin(engine, tid) {
+                return Some(guard);
+            }
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => return None,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {},
+            }
+        }
+    }
 }
 
 impl Drop for TurnGuard {
