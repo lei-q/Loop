@@ -79,7 +79,18 @@ async function targetNode() {
 const version = JSON.parse(readFileSync(join(almaRoot, 'package.json'), 'utf8')).version;
 if (!existsSync(join(almaRoot, 'scripts', 'build-server.ts'))) throw new Error(`不是 Alma 源码树: ${almaRoot}`);
 
-execFileSync('pnpm', ['build:server'], { cwd: almaRoot, stdio: 'inherit' });
+// The server build uses Alma's devDependency `tsx`. The native-module staging
+// install below is production-only and intentionally cannot provide it.
+execFileSync('pnpm', ['install', '--frozen-lockfile'], {
+  cwd: almaRoot,
+  shell: process.platform === 'win32',
+  stdio: 'inherit',
+});
+execFileSync('pnpm', ['build:server'], {
+  cwd: almaRoot,
+  shell: process.platform === 'win32',
+  stdio: 'inherit',
+});
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, 'go'), { recursive: true });
 mkdirSync(join(out, 'runtime'), { recursive: true });
@@ -99,7 +110,7 @@ for (const worker of ['messageScan.worker.js','embedding.worker.js','whisper.wor
 }
 const modules = process.env.LOOP_ALMA_NODE_MODULES || join(almaRoot, 'node_modules');
 if (target !== hostTarget) checkTargetModules(modules);
-if (existsSync(modules)) cpSync(modules, join(out, 'lib', 'node_modules'), { recursive: true });
+if (existsSync(modules)) cpSync(modules, join(out, 'lib', 'node_modules'), { recursive: true, verbatimSymlinks: true });
 for (const name of ['electron/skills/bundled','bin/alma','electron/tts','electron/chrome-extension']) {
   const src = join(almaRoot, name);
   if (existsSync(src)) cpSync(src, join(out, 'resources', name === 'bin/alma' ? 'cli/alma' : name.replace('electron/','')), { recursive: true });
