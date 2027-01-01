@@ -42,7 +42,7 @@ fn alma_path(path: PathBuf) -> PathBuf {
     // Rust canonicalize returns Windows extended-length paths (\\?\). Alma
     // and its Node workers use ordinary Win32 path handling in packaged mode.
     let text = path.to_string_lossy();
-    text.strip_prefix("\\\\?").map(PathBuf::from).unwrap_or(path)
+    text.strip_prefix("\\\\?\\").map(PathBuf::from).unwrap_or(path)
 }
 
 #[cfg(not(windows))]
