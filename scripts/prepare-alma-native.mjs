@@ -52,11 +52,11 @@ writeFileSync(join(staging, 'package.json'), JSON.stringify(packageJson, null, 2
 for (const file of ['pnpm-lock.yaml', '.npmrc']) {
   if (existsSync(join(almaRoot, file))) cpSync(join(almaRoot, file), join(staging, file));
 }
-// Windows exposes pnpm through the generated .cmd shim. Node's spawn APIs do
-// not resolve that shim when it is invoked by its bare command name.
-const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
-execFileSync(pnpm, ['install', '--frozen-lockfile', '--prod'], {
+// Windows exposes pnpm through a generated .cmd shim. Run it through the
+// shell because Node cannot execute .cmd files directly with shell disabled.
+execFileSync('pnpm', ['install', '--frozen-lockfile', '--prod'], {
   cwd: staging,
+  shell: process.platform === 'win32',
   env: {
     ...process.env,
     npm_config_platform: platform,
