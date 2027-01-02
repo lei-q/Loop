@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -17,9 +17,19 @@ function fixture(withModules = true) {
   writeFileSync(join(dir, 'lib', 'server.mjs'), '');
   writeFileSync(join(dir, 'VERSION'), 'alma-server 0.4.3172\n');
   if (withModules) {
-    for (const name of ['better-sqlite3', 'node-pty', 'onnxruntime-node', 'sharp', '@fugood/whisper.node']) {
-      mkdirSync(join(dir, 'lib/node_modules', name), { recursive: true });
-      writeFileSync(join(dir, 'lib/node_modules', name, `${name.replaceAll('/', '-')}.node`), '');
+    for (const file of [
+      'better-sqlite3/build/Release/better_sqlite3.node',
+      'node-pty/prebuilds/darwin-arm64/pty.node',
+      'onnxruntime-node/bin/napi-v3/darwin/arm64/onnxruntime_binding.node',
+      'sharp/package.json',
+      '@img/sharp-darwin-arm64/lib/sharp-darwin-arm64.node',
+      '@fugood/whisper.node/package.json',
+      '@fugood/node-whisper-darwin-arm64/index.node',
+      '@fugood/node-whisper-darwin-x64/index.node',
+    ]) {
+      const path = join(dir, 'lib/node_modules', file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, '');
     }
   }
   return dir;
@@ -34,6 +44,17 @@ test('bundle verifier accepts required runtime and native modules', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const binding of ['@img/sharp-darwin-arm64', '@fugood/node-whisper-darwin-arm64']) {
+  test('bundle verifier requires the target binding for ' + binding, t => {
+    const dir = fixture();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    rmSync(join(dir, 'lib/node_modules', binding), { recursive: true });
+    assert.throws(() => execFileSync(process.execPath, [script], {
+      cwd: root, env: { ...process.env, LOOP_ALMA_BUNDLE: dir, LOOP_ALMA_TARGET: 'darwin-arm64' }, stdio: 'pipe',
+    }), error => error.stderr.toString().includes(binding));
+  });
+}
 
 test('bundle verifier rejects missing native modules', () => {
   const dir = fixture(false);

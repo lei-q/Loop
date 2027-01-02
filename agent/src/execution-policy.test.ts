@@ -58,7 +58,9 @@ for (const pi of [true, false]) {
     }
     const last = assemble({ ...request("每天浏览笔记"), wake: { last: true, depth: 3 } }, "full", pi);
     expect(last.system).toContain("最后一轮不再派单");
-    expect(last.system + last.extra()).not.toMatch(/run_skill|run_sma|phone_task|publish_post/);
+    // Reading a previous receipt is allowed, starting another task is not.
+    expect(last.system).toContain("phone_task_result");
+    expect(last.system + last.extra()).not.toMatch(/run_skill|run_sma|phone_task(?!_result\b)|publish_post/);
     expect(last.system).not.toContain(phonePolicy);
   });
 }
