@@ -15,8 +15,9 @@ dist-ssr
 # CodeGraph local index
 .codegraph/
 
-# Local git worktrees (duplicated source, never part of the build)
-.claude/worktrees/
+# Local agent/editor configuration, worktrees, and workspace state
+.claude/
+.codex/
 
 # Editor directories and files
 .vscode/*
