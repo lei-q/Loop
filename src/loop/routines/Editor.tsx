@@ -468,10 +468,14 @@ export function useOnboarding(ctx: Ctx, platform: string) {
   const setup = !!change && needsSma(ctx, [change]);
   const invalid = !!change && (!change.edits.length || change.edits.some((e) => !valid(keyOf(e.skill), e)));
   const node = !supported ? (
-    <small>仅接入账号，暂不开启日常托管。</small>
+    <small>仅接入账号，暂不自动执行。</small>
   ) : (
     <div className="rt rt-onboard">
-      <button type="button" className="plan-link" onClick={()=>chooseMode(!choosing)}><span>运营方案</span><small>{choosing?"返回":t?.name??"暂不托管"}</small><span>›</span></button>
+      <div className="rt-onboard-intro">
+        <b>Loop 会按下面的安排帮这个账号做日常。</b>
+        <small>每项工作都会显示执行时间和确认方式。登录、验证码和需要你判断的事情会停下来等你。</small>
+      </div>
+      <button type="button" className="plan-link" onClick={()=>chooseMode(!choosing)}><span>当前安排</span><small>{choosing?"返回":t?.name??"暂不自动执行"}</small><span>›</span></button>
       {choosing ? <>
       <TemplatePicker rows={board?.rows ?? []} pick={pick} value={t} platform={platform} />
       <div className="rt-line">
@@ -486,7 +490,7 @@ export function useOnboarding(ctx: Ctx, platform: string) {
           自定义
         </button>
         <button className="btn sm gh" type="button" onClick={() => pick()}>
-          暂不托管
+          暂不自动执行
         </button>
       </div>
       </> : <>

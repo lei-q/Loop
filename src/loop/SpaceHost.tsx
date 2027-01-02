@@ -16,6 +16,8 @@ import { conversationBridge } from "./conversationBridge";
 import { useAssets } from "./ui/Files";
 import { readerApi, openReader, cite } from "./creativeBridge";
 import { recordingBridge } from "./recordingBridge";
+import { meetingBridge } from "./meetingBridge";
+import { aigcBridge } from "./aigcBridge";
 
 const entries = import.meta.glob<{ default: React.ComponentType<SpaceProps> }>("../../spaces/*/index.tsx");
 const manifests = import.meta.glob<SpaceManifest>("../../spaces/*/space.json", { eager: true, import: "default" });
@@ -93,6 +95,8 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   const props: SpaceProps = { manifest, tab, revision: tick, toast: ctx.toast, refresh: ctx.refresh };
   props.badge = count => ctx.spaceBadge?.(id, count);
   if (id === "recording" && capabilities.includes("recording")) props.recording = recordingBridge(ctx);
+  if (id === "meeting" && capabilities.includes("meeting")) props.meeting = meetingBridge;
+  if (id === "aigc" && capabilities.includes("aigc")) props.aigc = aigcBridge(received);
   if (id === "creative" && capabilities.includes("creative")) props.creative = {
     ...readerApi(ctx.toast),
     received:{count:received.length,open:()=>ctx.files("",{mode:"inbox"})},
@@ -138,6 +142,14 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
     discuss:(scope,title,evidence)=>ctx.openChat({key:id+"."+scope+"."+title,title,evidence,
       ...(Array.isArray(scope)?{routineAccounts:scope}:{accountId:scope})}),
   };
+  if (id === "ops" && props.insights && tab === "work") {
+    const ids = ctx.nav.workIds ?? [];
+    const items = ctx.today?.cycle?.work.filter(w => ids.includes(w.id)) ?? [];
+    props.insights.work = <div className="op-stack">
+      {items.length !== ids.length && <p role="status">部分工作已移出今天的记录，请返回查看最新进展。</p>}
+      {items.map(w => <CycleCard key={w.id} w={w} actions={{ ...desktop(ctx), expanded: true }}/>)}
+    </div>;
+  }
   if(capabilities.includes("monitor"))props.monitor={
     trace: ctx.trace,
     reviews:ctx.today?.cycle?.reviews??[],

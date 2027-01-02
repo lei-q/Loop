@@ -1,0 +1,13 @@
+{
+  "protocol": 1,
+  "id": "aigc",
+  "name": "AIGC",
+  "version": "1.0.0",
+  "short": "AIGC",
+  "order": 16,
+  "color": "#397F72",
+  "iconPath": "M8 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4M2 14l5-5 4 4 2-2 4 4M14 1q0 5-5 5 5 0 5 5 0-5 5-5-5 0-5-5Z",
+  "desc": "在一张无限画布上整理素材，生成图片、视频和配音。",
+  "features": ["混合媒体画布", "参考图创作", "保留生成过程"],
+  "capabilities": ["aigc"]
+}

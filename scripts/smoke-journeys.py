@@ -18,7 +18,14 @@ def run(p, base):
         l(scope).get_by_text(text, exact=True).first.click()
 
     def rail(title):
-        l(".rail button.it").filter(has_text=title).first.click()
+        direct = l(".rail button.it").filter(has_text=title)
+        if direct.count():
+            direct.first.click()
+            return
+        # Spaces share one menu in the current rail. Keep the helper compatible
+        # with the older individual-space buttons used by earlier fixtures.
+        l(".space-menu-trigger").click()
+        l(".space-menu-item").filter(has_text=title).first.click()
 
     def esc():
         p.keyboard.press("Escape")

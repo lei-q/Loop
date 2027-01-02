@@ -1,0 +1,17 @@
+funasr==1.4.29
+transformers==5.25.0
+modelscope==1.40.3
+numpy==2.4.6
+scipy==1.17.1
+scikit-learn==1.9.1
+librosa==0.11.0
+soundfile==0.14.0
+soxr==1.2.0
+pilk==0.2.4; sys_platform == "win32"
+pyaudiowpatch==0.2.12.9; sys_platform == "win32"
+sounddevice==0.5.6; sys_platform != "win32"
+jieba==0.42.1
+python-docx==1.2.0
+pillow==13.0.0
+requests==2.34.2
+filelock==3.19.1

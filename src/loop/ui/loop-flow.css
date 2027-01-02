@@ -1,0 +1,141 @@
+/* Keep the summary in the single full-width row above both lists. */
+.daily .today-conclusion-band {
+  grid-template-columns:minmax(0,1fr);
+  align-items:center;
+  min-width:0;
+}
+@container today (min-width: 960px) {
+  .daily .today-conclusion-band {
+    grid-template-columns:minmax(0,1.34fr) minmax(0,1fr);
+    column-gap:var(--space-6);
+  }
+  .daily .execution-track { margin-inline:20px; height:48px }
+  .daily .execution-timeline { padding:0 }
+  .daily .execution-timeline-head { margin-bottom:10px }
+  .daily .execution-empty { padding:0 }
+}
+.daily .conclusion-metric span,.daily .conclusion-rate span { font-size:12px }
+.daily .conclusion-metric strong,.daily .conclusion-rate strong { overflow-wrap:anywhere }
+
+.loop-flow {
+  grid-column:1/-1;
+  min-width:0;
+  display:grid;
+  gap:var(--row-gap);
+}
+.loop-flow-bar {
+  display:flex;
+  align-items:center;
+  gap:var(--space-4);
+  font-size:var(--text-control);
+  color:var(--fg2);
+}
+.loop-flow h2 { color:var(--fg); margin:0; font-size:14px; font-weight:600 }
+.loop-flow .plain {
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  min-height:30px;
+  padding:2px 6px;
+  border-radius:var(--radius-control-sm);
+  min-width:0;
+}
+.loop-flow .plain:hover { background:var(--panel2); color:var(--fg) }
+.loop-flow .plain:focus-visible { outline:2px solid var(--fg3); outline-offset:1px }
+.loop-flow svg { flex:none }
+.loop-flow ol {
+  flex:1;
+  position:relative;
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  list-style:none;
+  margin:0;
+  padding:0 12px 7px;
+}
+/* The return path connects the endpoints below the labels. */
+.loop-flow ol::before {
+  content:"";
+  position:absolute;
+  inset:15px 0 0;
+  border:1px solid var(--line2);
+  border-top:0;
+  border-radius:0 0 14px 14px;
+  pointer-events:none;
+}
+.loop-flow ol::after {
+  content:"";
+  position:absolute;
+  top:13px;
+  left:-3px;
+  width:6px;
+  height:6px;
+  border:solid var(--fg3);
+  border-width:1px 1px 0 0;
+  transform:rotate(-45deg);
+}
+.loop-flow li { display:flex; align-items:center; white-space:nowrap }
+.loop-flow li:not(:first-child) { flex:1 }
+.loop-flow li > svg { margin:auto; color:var(--fg4) }
+.loop-flow li b { font:600 13px var(--mono); color:var(--blue) }
+.loop-flow [data-tone=attention] b { color:var(--orange) }
+.loop-flow [data-tone=failed] b,.loop-flow .flow-issue { color:var(--red) }
+.loop-flow [data-tone=running] b { color:var(--mint) }
+.loop-flow li button:has(b) { background:var(--panel2); color:var(--fg) }
+.loop-flow li button:has(b):hover { background:var(--panel3) }
+@media (prefers-reduced-motion:no-preference) {
+  .loop-flow li > svg { animation:flow-link .3s ease-out backwards }
+  .loop-flow li:nth-child(3) > svg { animation-delay:.08s }
+  .loop-flow li:nth-child(4) > svg { animation-delay:.16s }
+  .loop-flow li:nth-child(5) > svg { animation-delay:.24s }
+  .loop-flow li:nth-child(6) > svg { animation-delay:.32s }
+  .loop-flow ol::before { animation:flow-return .4s ease-out .5s backwards }
+  .loop-flow ol::after { animation:flow-link .2s ease-out .85s backwards }
+  @keyframes flow-link { from { opacity:0; translate:-3px 0 } }
+  @keyframes flow-return { from { clip-path:inset(0 0 0 100%) } to { clip-path:inset(0) } }
+  .loop-flow [data-tone=running] svg { animation:flow-activity 1.8s ease-in-out infinite }
+  @keyframes flow-activity { 50% { transform:translateX(2px); color:var(--mint) } }
+}
+
+.loop-flow-list { display:grid; gap:var(--space-2) }
+.loop-flow-list article {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,2fr);
+  gap:var(--space-3);
+  background:var(--panel2);
+  border-radius:var(--radius-control);
+  padding:var(--space-2);
+  overflow-wrap:anywhere;
+}
+.loop-flow-list article > div { display:grid; justify-items:start; align-content:center; min-width:0 }
+.loop-flow-list .plain:hover { background:var(--panel3) }
+.loop-flow .flow-identity { gap:10px; align-self:start; justify-content:flex-start; text-align:left }
+.loop-flow .flow-identity small { display:block; font-size:12px; color:var(--fg2) }
+.loop-flow .flow-work { display:grid; grid-template-columns:minmax(7em,auto) minmax(0,1fr) auto; align-items:center; width:100%; text-align:left }
+.loop-flow .flow-work b { color:var(--fg2); font-weight:500 }
+.loop-flow .flow-work svg { color:var(--fg3) }
+.loop-flow .flow-work small { grid-column:2; color:var(--fg3); font-size:12px; line-height:1.45 }
+.loop-flow .flow-work.is-finished b { color:var(--mint) }
+
+/* Keep both lists and their scroll positions available while inspecting many accounts. */
+@container today (min-width: 861px) and (min-height: 601px) {
+  .loop-flow-list { max-height:clamp(110px, 100cqh - 550px, 280px); overflow:auto; padding:2px }
+}
+@container today (max-width: 1020px) {
+  .loop-flow-bar { gap:8px }
+  .loop-flow li button { padding-inline:4px; gap:4px }
+}
+@container today (max-width: 925px) {
+  .loop-flow-bar { flex-wrap:wrap; gap:6px 12px }
+  .loop-flow-bar h2 { margin-right:auto }
+  .loop-flow ol { order:1; flex-basis:100% }
+}
+@container today (max-width: 655px) {
+  .loop-flow li button svg { display:none }
+  .loop-flow-list article { grid-template-columns:minmax(0,1fr); gap:4px }
+}
+@container today (max-width: 490px) {
+  .loop-flow ol { display:grid; grid-template-columns:repeat(3,1fr); gap:4px; padding:0 }
+  .loop-flow ol::before,.loop-flow ol::after,.loop-flow li > svg { display:none }
+  .loop-flow li { justify-content:center }
+}

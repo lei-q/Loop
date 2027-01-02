@@ -4,6 +4,8 @@
 
 ## 最小交付样例
 
+内置会议空间的宿主接入说明见 [会议空间说明](../doc/MEETING.md)。会议空间使用 `meeting` 能力，由桌面宿主启动本地引擎并负责文件访问和模型调用。
+
 使用 React 19、TypeScript 和 `../sdk` 的类型。独立开发时将 `sdk.ts` 放在空间目录的上一级，注入模拟 `SpaceProps` 即可。交付时不要覆盖宿主的 SDK。下面两个文件可直接作为独立样例；复杂示例见 `broadcast/`。
 
 `spaces/team-demo/space.json`
@@ -36,7 +38,7 @@ export default function TeamDemo({ accounts = [], addAccount }: SpaceProps) {
 }
 ```
 
-- `id` 必须与目录同名，首字符为小写英文，后续可用小写英文、数字、连字符，总长 ≤48；所有空间共用同一注册规则，不能覆盖已有目录。版本用 `X.Y.Z`；`short` 最多三个字符。升级沿用原 ID。
+- `id` 必须与目录同名，首字符为小写英文，后续可用小写英文、数字、连字符，总长 ≤48；所有空间共用同一注册规则，不能覆盖已有目录。版本用 `X.Y.Z`。侧栏的 `short` 可用一至三个字符或四个大写英文字母。升级沿用原 ID。
 - `index.tsx` 默认导出页面，按需加载。样式、素材、工具放在本目录并用相对路径引用；CSS 使用专属前缀或 CSS Modules。可用宿主变量 `--fg`、`--fg3`、`--panel`、`--line`、`--orange` 及 `btn`、`btn pri`。不引用 `src/` 内部实现，不直接调用 Tauri，不带 `node_modules`、密钥或可执行脚本。新依赖和新原生能力需先与宿主约定。
 - `capabilities` 是宿主注入约定，不是安全沙箱。空间与桌面主页面同权限运行，打包前必须人工审查目录、依赖、网络访问和数据处理；未审查源码不能直接集成。
 
@@ -62,6 +64,7 @@ export default function TeamDemo({ accounts = [], addAccount }: SpaceProps) {
 | `tasks` | `create()` 打开宿主的任务编辑器 |
 | `navigation` | `account()` 打开账号页，`previewPhone()` 查看手机 |
 | `recording` | [录制空间](../doc/RECORDING.md)使用的本机手机采集、悬浮控制和视频保存 |
+| `aigc` | [AIGC 空间](../doc/AIGC.md)在画布中导入收到的素材、查询模型、提交生成并跟踪视频任务。仅向内置 AIGC 空间提供 |
 
 
 `accounts` 注入只读账号摘要和 `addAccount()`。唯一标识用 `id`，不是显示名；同一手机、不同平台允许同名。`blocked` 非空的账号不可投递。预置目录在 `src/loop/platforms.json`，其他应用以 `app:<Android 包名>` 绑定。绑定不等于登录校验或平台官方授权。

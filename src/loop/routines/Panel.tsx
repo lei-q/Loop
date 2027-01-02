@@ -105,8 +105,8 @@ export function RoutineCard({ ctx, account, tasks, renderJob, fallback }: {
   return (
     <section className="card op-block rt rt-card">
       <div className="rt-line">
-        <b className="rt-heading">运营方案</b><State row={r}/><span className="sp"/>
-        <button className="btn sm" onClick={()=>inspect("manage")}>管理方案</button>
+        <b className="rt-heading">当前安排</b><State row={r}/><span className="sp"/>
+        <button className="btn sm" onClick={()=>inspect("manage")}>调整安排</button>
       </div>
       <div className="rt-purpose">
         <div><small>运营目标</small><button className="plain" onClick={()=>ctx.go({page:"acct",id,tab:"ov",focus:"account-goal"})}>{account.goal || "去设置目标"} ›</button></div>
@@ -141,8 +141,8 @@ export function RoutineCard({ ctx, account, tasks, renderJob, fallback }: {
           {menu("和 Loop 调整方案",()=>{close();discuss()})}
           {menu("详细设置",()=>edit({ids:[id],title:"调整运营方案"}))}
           {!!Object.keys(template.rules).length && menu("复制给其他账号",()=>edit({ids:[],template,patch:asPatch(template),title:"复制给其他账号"}))}
-          {working && menu("暂停托管",()=>edit({ids:[id],mode:"pause"}))}
-          {paused(r) && menu("恢复托管",()=>edit({ids:[id],mode:"resume"}))}
+          {working && menu("暂停自动执行",()=>edit({ids:[id],mode:"pause"}))}
+          {paused(r) && menu("恢复自动执行",()=>edit({ids:[id],mode:"resume"}))}
           {menu("管理全部账号",()=>ctx.go({page:"space",id:"ops",tab:"automation"}))}
         </div>
       </Sheet>}

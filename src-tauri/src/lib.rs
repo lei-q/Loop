@@ -1,4 +1,5 @@
 mod account;
+mod aigc;
 mod account_cmds;
 mod adb_setup;
 mod alma;
@@ -11,6 +12,7 @@ mod chat_queue;
 mod cleanup;
 mod codex_setup;
 mod commands;
+mod meeting;
 mod computer_task_cmds;
 mod core_worker;
 mod creative;
@@ -993,7 +995,7 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             // Saved workflows are the user's: kept with their data, never in the app bundle.
             loop_core::teach::set_user_dir(data_dir.join("skills"));
-            let paths = engine::Paths::resolve(app.path().resource_dir().ok(), data_dir);
+            let paths = engine::Paths::resolve(app.path().resource_dir().ok(), data_dir.clone());
 
             let mut remotes = store.remote_addrs().unwrap_or_default();
             // Registered phones have a single reconnect owner, including paused ones.
@@ -1031,6 +1033,7 @@ pub fn run() {
             app.manage(creative::videos::Queue::open(
                 db.with_added_extension("videos"),
             ));
+            app.manage(meeting::Meetings::new(data_dir.join("meetings")));
             app.manage(creative::Inboxes::start(
                 db.with_added_extension("feishu.json"),
                 engine.core.clone().context("核心进程未启动")?,
@@ -1211,6 +1214,9 @@ pub fn run() {
             creative::creative_read,
             creative::creative_photo,
             creative::creative_stage,
+            aigc::aigc_models,
+            aigc::aigc_generate,
+            aigc::aigc_video,
             creative::creative_translate,
             creative::creative_feishu,
             loop_cmds::loop_chat_inflight,
@@ -1233,6 +1239,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             native_mirror::native_mirror_stop,
             commands::server_config,
+            meeting::meeting_call,
             recording::recording_save,
             recording::recording_chunk,
             recording::recording_finish,
@@ -1574,6 +1581,9 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(meetings) = app.try_state::<meeting::Meetings>() {
+                    tauri::async_runtime::block_on(meetings.shutdown());
+                }
                 if let Some(state) = app.try_state::<AppState>() {
                     tauri::async_runtime::block_on(state.engine.agent.alma.shutdown());
                 }

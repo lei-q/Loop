@@ -8,6 +8,7 @@ import { cycle } from "./cycle";
 import { useHosting, stopHosting } from "../../spaces/business/hosting";
 import { SpaceHost, spaceCatalog } from "./SpaceHost";
 import { useCreativeReader } from "./creativeBridge";
+import { useActiveMeeting } from "./meetingBridge";
 import React, { useCallback, useEffect, useState } from "react";
 import "./loop.css";
 import "./operations.css";
@@ -49,7 +50,7 @@ import { Icon, type IconName } from "./ui/icons";
 
 import {browser,useBrowser} from "./browser";
 export type TaskTarget = {kind:"run"|"job"|"schedule"|"work"|"content"; id:string; item?:import("./api").CalItem};
-export type Nav = { reviewResult?: "done" | "failed"; task?:TaskTarget; workId?:string; draftId?:string; sourceAccountId?:string; sourceRevision?:number; chatDraft?: NonNullable<import("../../spaces/sdk").SpaceProps["adapt"]>["chatDraft"]; page: "today" | "browser" | "apps" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string; phoneId?: string; accountId?: string; focus?: string };
+export type Nav = { reviewResult?: "done" | "failed"; task?:TaskTarget; workIds?:string[]; workId?:string; draftId?:string; sourceAccountId?:string; sourceRevision?:number; chatDraft?: NonNullable<import("../../spaces/sdk").SpaceProps["adapt"]>["chatDraft"]; page: "today" | "browser" | "apps" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string; phoneId?: string; accountId?: string; focus?: string };
 
 export interface FilesOptions {
   preview?: boolean;
@@ -139,6 +140,9 @@ export default function LoopApp() {
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("loop-theme") as any) ?? "dark");
   const [railCompact, setRailCompactState] = useState(() => localStorage.getItem("loop.rail") === "compact");
+  const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
+  const [spaceQuery, setSpaceQuery] = useState("");
+  const spaceMenuRef = React.useRef<HTMLDivElement | null>(null);
   const [phoneDisplay, setPhoneDisplayState] = useState<"floating" | "embedded">(() => localStorage.getItem("loop.phone-display") === "embedded" ? "embedded" : "floating");
   const floatingPhone = phoneDisplay === "floating" && !!pip;
   const setRailCompact = (compact: boolean) => {
@@ -260,6 +264,7 @@ export default function LoopApp() {
     returnFromPip.current=undefined;
     back?.();
   };
+  const meeting=useActiveMeeting();
   const hostedChat=useHosting();
   const navigate = (target:Nav, intent:"link"|"rail"|"back"|"reset"="link") => {
     if (document.querySelector(".main [data-recording-busy]")) {
@@ -327,13 +332,13 @@ export default function LoopApp() {
       if (setup || loading || loginOpen) return;
       // Esc goes to the phone (返回) while typing into a taken-over phone.
       if (e.key === "Escape" && !(e.target as HTMLElement)?.closest?.("textarea[aria-label='输入到手机']")) {
-        if (e.defaultPrevented || document.querySelector("dialog[open],.sheet2,.fx-panel,.apv")) return;
+        if (e.defaultPrevented || document.querySelector("dialog[open],.sheet2,.fx-panel,.apv,.space-menu")) return;
         if (trace) setTrace(null);
         else if (chatOpen) closeChat();
         else if (pip) closePip();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && ["j","k"].includes(e.key.toLowerCase()) && !document.querySelector("dialog[open],.sheet2,.fx-panel,.apv")) {
+      if ((e.ctrlKey || e.metaKey) && ["j","k"].includes(e.key.toLowerCase()) && !document.querySelector("dialog[open],.sheet2,.fx-panel,.apv,.space-menu")) {
         e.preventDefault();
         openChatDrawer();
       }
@@ -402,9 +407,31 @@ export default function LoopApp() {
   };
   const mySpaces = spaces.installed.map((id) => spaces.catalog.find((c) => c.id === id)).filter(Boolean) as SpaceDef[];
   const curSpace = nav.page === "space" ? mySpaces.find((c) => c.id === nav.id) : undefined;
+  const spaceMatches = mySpaces.filter((sp) => {
+    const q = spaceQuery.trim().toLowerCase();
+    return !q || `${sp.name} ${sp.short} ${sp.desc}`.toLowerCase().includes(q);
+  });
   const needCount = counts?.total ?? 0;
   const embeddedPhone = phoneDisplay === "embedded" && !!pip;
   const hideDock = embeddedPhone || (!pinned && !peek);
+  useEffect(() => {
+    if (!spaceMenuOpen) return;
+    const closeOnOutside = (event: PointerEvent) => {
+      if (!spaceMenuRef.current?.contains(event.target as Node)) setSpaceMenuOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSpaceMenuOpen(false);
+        setSpaceQuery("");
+      }
+    };
+    document.addEventListener("pointerdown", closeOnOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [spaceMenuOpen]);
   const toggleDock = () => {
     if (pinned) pinDock(false);
     setPeek(hideDock);
@@ -464,6 +491,9 @@ export default function LoopApp() {
           {hostedChat?.active&&<button className="tbb" title={hostedChat.screen.title+" · "+hostedChat.phase+" · 点击停止托管"} onClick={()=>stopHosting()}>
             <span className="pd ok"/>托管中 · 停止
           </button>}
+          {meeting && <button className="tbb" title={meeting.title+" · 返回会议"} onClick={()=>navigate({page:"space",id:"meeting"})}>
+            <span className={meeting.paused?"pd":"pd bad"}/>{meeting.paused?"会议暂停":"录音中"} {Math.floor(meeting.elapsed/60)}:{String(Math.floor(meeting.elapsed%60)).padStart(2,"0")}
+          </button>}
           <TransferChip ctx={ctx} />
           {webAlerts.length>0 && <button className="tbb warn" aria-label={"浏览器提醒 · "+webAlerts.length} title={webAlerts.join("\n")} onClick={()=>navigate({page:"phones",tab:"browser"})}>
             <Icon name="warning" size={14}/><span className="tb-label">浏览器提醒 · {webAlerts.length}</span>
@@ -494,17 +524,41 @@ export default function LoopApp() {
             </button>
           ))}
           <div className="sep" />
-          <div className="slb">空间</div>
-          {mySpaces.map((sp) => (
-            <button key={sp.id} title={sp.name} className={`it ${nav.page === "space" && nav.id === sp.id ? "on" : ""}`} onClick={() => navigate({ page: "space", id: sp.id },"rail")}>
-              <span className="sq" style={{ background: `color-mix(in srgb, ${sp.color} 18%, transparent)`, color: sp.color }}>
-                <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" >{sp.iconPath ? <path d={sp.iconPath} /> : <circle cx="10" cy="10" r="5" />}</svg>
-              </span>
-              {sp.short}
-              {!!badges[sp.id] && <span className="badge">{badges[sp.id]}</span>}
+          <div className="space-rail-group" ref={spaceMenuRef}>
+            <button className={`it space-menu-trigger ${spaceMenuOpen ? "on" : ""}`} title="切换空间" aria-label="切换空间" aria-haspopup="dialog" aria-expanded={spaceMenuOpen} onClick={() => setSpaceMenuOpen(open => !open)}>
+              <Icon name="apps" size={22}/>
+              <span>空间</span>
+              <span className="space-total">{mySpaces.length}</span>
             </button>
-          ))}
-          <button className="it addsp" title="添加空间" onClick={() => setSheet({ kind: "spaces" })}><Icon name="plus" size={21}/></button>
+            {curSpace && <button title={curSpace.name} className={`it current-space ${nav.page === "space" && nav.id === curSpace.id ? "on" : ""}`} aria-label={`当前空间 ${curSpace.name}`} aria-current={nav.page === "space" && nav.id === curSpace.id ? "page" : undefined} onClick={() => navigate({ page: "space", id: curSpace.id },"rail")}>
+              <span className="sq" style={{ background: `color-mix(in srgb, ${curSpace.color} 18%, transparent)`, color: curSpace.color }}>
+                <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" >{curSpace.iconPath ? <path d={curSpace.iconPath} /> : <circle cx="10" cy="10" r="5" />}</svg>
+              </span>
+              <span>{curSpace.short}</span>
+              {!!badges[curSpace.id] && <span className="badge">{badges[curSpace.id]}</span>}
+            </button>}
+            {spaceMenuOpen && <div className="space-menu" role="dialog" aria-label="空间列表">
+              <div className="space-menu-head">
+                <div>
+                  <strong>空间</strong>
+                  <small>{mySpaces.length} 个已启用</small>
+                </div>
+                <button className="ibtn" title="关闭" aria-label="关闭空间列表" onClick={() => { setSpaceMenuOpen(false); setSpaceQuery(""); }}><Icon name="close" size={16}/></button>
+              </div>
+              {mySpaces.length > 5 && <label className="space-search"><Icon name="search" size={15}/><input autoFocus value={spaceQuery} onChange={event => setSpaceQuery(event.target.value)} placeholder="搜索空间" aria-label="搜索空间" /></label>}
+              <div className="space-menu-list">
+                {spaceMatches.length ? spaceMatches.map(sp => <button key={sp.id} className={`space-menu-item ${curSpace?.id === sp.id ? "on" : ""}`} aria-current={curSpace?.id === sp.id ? "page" : undefined} onClick={() => { setSpaceMenuOpen(false); setSpaceQuery(""); navigate({ page: "space", id: sp.id },"rail"); }}>
+                  <span className="sq" style={{ background: `color-mix(in srgb, ${sp.color} 18%, transparent)`, color: sp.color }}>
+                    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" >{sp.iconPath ? <path d={sp.iconPath} /> : <circle cx="10" cy="10" r="5" />}</svg>
+                  </span>
+                  <span className="space-menu-copy"><b>{sp.name}</b><small>{sp.short}</small></span>
+                  {!!badges[sp.id] && <span className="badge">{badges[sp.id]}</span>}
+                  {curSpace?.id === sp.id && <span className="space-menu-current">当前</span>}
+                </button>) : <p className="space-menu-empty">没有匹配的空间</p>}
+              </div>
+              <button className="space-menu-manage" onClick={() => { setSpaceMenuOpen(false); setSpaceQuery(""); setSheet({ kind: "spaces" }); }}><Icon name="apps" size={16}/>探索空间</button>
+            </div>}
+          </div>
           <div className="grow" />
           <button className="ibtn rail-resize" title={railCompact?"展开导航文字":"收起导航文字"} aria-label={railCompact?"展开导航文字":"收起导航文字"} aria-expanded={!railCompact} onClick={()=>ctx.setRailCompact(!railCompact)}>
             <Icon name="arrowLeft" size={17}/>

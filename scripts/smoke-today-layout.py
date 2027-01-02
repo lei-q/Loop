@@ -36,7 +36,7 @@ def run(page, url):
           if (stacked) gaps.push(rect(groups[1]).top - rect(groups[0]).bottom);
           return {groups:groups.length, gaps, tops:rows.map((list,i) => list[0].top + groups[i].scrollTop),
             stacked, widths:rows.map(list => list[0].width), width:desk.clientWidth,
-            horizontal:[desk,...groups,...desk.querySelectorAll('.roster-row,.rt-tip,.ops-review,.today-conclusion-band')]
+            horizontal:[desk,...groups,...desk.querySelectorAll('.roster-row,.rt-tip,.ops-review,.today-conclusion-band,.loop-flow-bar,.loop-flow ol')]
               .some(e => e.scrollWidth > e.clientWidth + 1)};
         }""")
         assert result["groups"] == columns, result
@@ -75,6 +75,27 @@ def run(page, url):
 
     expect(loc("#participate > .account-work").first).to_be_visible()
     expect(loc(".day-summary > :first-child")).to_have_id("review")
+    # The flow must share the overview row without pushing the two columns off screen.
+    for selector in (".today-conclusion-band", "#participate > .account-work", "#review", ".roster-row"):
+        expect(loc(selector).first).to_be_in_viewport(ratio=1)
+    goals = loc(".loop-flow-bar button[aria-expanded]")
+    goals.click()
+    loc("#flow-work-w2").click()
+    draft = loc(".ops-space #cycle-w2")
+    expect(draft.locator("input").first).to_have_value("周末野餐的三明治")
+    expect(draft.locator("textarea")).to_be_editable()
+    loc(".return-line button").click()
+    expect(goals).to_have_attribute("aria-expanded", "true")
+    expect(loc("#flow-work-w2")).to_be_focused()
+    loc("#flow-account-a4").get_by_text("查看账号表现").click()
+    expect(loc("#compare-a4")).to_be_focused()
+    loc(".return-line button").click()
+    goals.click()
+    verify = loc(".loop-flow li").filter(has_text="核实").locator("button")
+    verify.click()
+    expect(loc(".bc-space #cycle-w3")).to_be_focused()
+    loc(".return-line button").click()
+    expect(verify).to_be_focused()
     pending = metrics.get_by_role("button", name="待处理")
     pending.press("Enter")
     expect(loc("#participate [data-row]").first).to_be_focused()

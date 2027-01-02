@@ -1,0 +1,13 @@
+{
+  "protocol": 1,
+  "id": "topic",
+  "name": "选题",
+  "short": "选题",
+  "version": "1.0.0",
+  "color": "#F09A63",
+  "iconPath": "M4 4h12v12H4zM7 8h6M7 11h4",
+  "order": 17,
+  "desc": "把创意、会议和素材收成可推进的内容方向。",
+  "features": ["选题池", "正式选题", "来源保留"],
+  "capabilities": []
+}

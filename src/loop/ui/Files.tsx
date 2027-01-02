@@ -537,6 +537,14 @@ export function FileBridge({ ctx }: { ctx: Ctx }) {
     let hot: HTMLElement | null = null;
     let hovered: string | undefined;
     const unbind = bindDrops((payload, x, y, end) => {
+      if (payload && "paths" in payload && document.elementFromPoint(x, y)?.closest("[data-aigc-drop]")) {
+        hot?.classList.remove("file-hot");
+        hot = null;
+        hovered = undefined;
+        set(null);
+        if (end) window.dispatchEvent(new CustomEvent("loop-aigc-drop", { detail: { paths: payload.paths, x, y } }));
+        return;
+      }
       hot?.classList.remove("file-hot");
       hot = payload ? document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-file-target]") || null : null;
       if (!end) hot?.classList.add("file-hot");

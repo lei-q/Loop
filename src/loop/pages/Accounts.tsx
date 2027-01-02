@@ -18,8 +18,9 @@ import { FollowerGoal, FollowerTrend } from "../ui/FollowerMetrics";
 import { RemoveSheet, Rename } from "../ui/Manage";
 import { AssignedPanel } from "../ui/Assigned";
 import { Icon } from "../ui/icons";
+import { capabilities, titles } from "../routines/model";
 
-const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "运营"], ["mem", "人设与记忆"]];
+const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "执行"], ["mem", "人设与记忆"]];
 const KIND: Record<string, string> = { rule: "规矩", audience: "观众", pattern: "规律", lesson: "教训" };
 const SRC: Record<string, string> = { you: "你说", data: "数据", loop: "Loop" };
 
@@ -222,6 +223,7 @@ function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: C
           : canRead && <button className="btn sm" disabled={reading} onClick={readStats}>{reading?"正在安排…":"用手机读取一次"}</button>}
         {!runId && recentRead?.status==="failed" && <button className="plain" onClick={()=>ctx.trace(recentRead.id)}>查看上次读取失败原因</button>}
       </div>
+      <AccountAssistSummary ctx={ctx} a={a} detail={detail}/>
       <PublishZone a={a} ctx={ctx} key={a.id}/>
       <div className="account-goal" id="account-goal">
         <small>运营目标</small>
@@ -243,12 +245,110 @@ function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: C
       </div>
       <div className="row2">
         <span className="sp"/>
-        {ctx.installed.includes("ops") && <button className="plain" onClick={()=>ctx.go({page:"acct",id:a.id,tab:"jobs"})}>查看运营方案</button>}
+        {ctx.installed.includes("ops") && <button className="plain" onClick={()=>ctx.go({page:"acct",id:a.id,tab:"jobs"})}>查看执行安排</button>}
         <button className="plain" onClick={() => ctx.go({ page: "space", id: "ops", tab: "accounts",sourceAccountId:a.id,focus:"compare-"+a.id })}>横向对比</button>
       </div>
     </section>
     <AccountInbox ctx={ctx} detail={detail}/>
+    <AccountHistory detail={detail}/>
   </div>;
+}
+
+function AccountAssistSummary({ ctx, a, detail }: { ctx: Ctx; a: AccountView; detail: AccountDetail }) {
+  const scheduled = detail.jobs.filter(j => j.schedule !== "manual");
+  const active = scheduled.filter(j => j.enabled);
+  const paused = scheduled.filter(j => !j.enabled);
+  const recent = [...detail.runs].filter(r => r.endedAt).sort((x, y) => (y.endedAt ?? 0) - (x.endedAt ?? 0))[0];
+  const capabilityNames = capabilities(a.platform).map(k => titles[k]).filter(Boolean);
+  const trustCounts = active.reduce((counts, job) => {
+    const key = job.trust === "auto" ? "auto" : job.trust === "sample" ? "sample" : "confirm";
+    counts[key] = (counts[key] ?? 0) + 1;
+    return counts;
+  }, {} as Record<string, number>);
+  const replyBoundary = a.replyTrust === "auto" ? "匹配规则的评论会自动发送"
+    : a.replyTrust === "sample" ? "匹配后的评论会抽查，其余按规则处理"
+    : a.replyTrust ? "评论逐条先交给你确认" : "评论处理方式还没有单独安排";
+  const boundary = [
+    trustCounts.auto ? `自动执行 ${trustCounts.auto} 项` : "",
+    trustCounts.sample ? `抽查后执行 ${trustCounts.sample} 项` : "",
+    trustCounts.confirm ? `每次先确认 ${trustCounts.confirm} 项` : "",
+  ].filter(Boolean).join(" · ") || replyBoundary;
+  const openChat = () => ctx.openChat({
+    key: "account-scope:" + a.id,
+    title: "了解 " + a.handle,
+    accountId: a.id,
+    evidence: [a.handle, a.goal ? "目标 " + a.goal : "", capabilityNames.length ? "可用能力 " + capabilityNames.join("、") : "", replyBoundary].filter(Boolean).join(" · "),
+    prompt: "请说明这个账号目前 Loop 能帮我做什么、哪些事情需要我确认，以及当前安排会怎样影响它。",
+  });
+  const showGuide = scheduled.length === 0;
+  const blocked = a.status === "bad" || a.status === "paused";
+  const workText = blocked
+    ? `${active.length || scheduled.length} 项安排受影响`
+    : active.length
+      ? active.slice(0, 3).map(j => skillTitle(j.skillId)).join("、") + (active.length > 3 ? ` 等 ${active.length} 项` : "")
+      : paused.length ? `${paused.length} 项安排已暂停` : "还没有自动执行安排";
+  const next = blocked ? undefined : active.map(j => j.nextAt).filter((x): x is number => x != null && x >= Date.now()).sort((x, y) => x - y)[0];
+  return <div className={`account-assist ${blocked ? "is-blocked" : ""}`}>
+    <div className="account-assist-head">
+      <div className="account-assist-title"><small>当前协助</small><strong>{blocked ? "需要处理" : active.length ? "已开启" : paused.length ? "已暂停" : "未安排"}</strong></div>
+      <button className="plain" onClick={openChat}>和 Loop 讨论</button>
+    </div>
+    <div className="account-assist-main">
+      <div className="account-assist-conclusion">
+        <span className="account-assist-dot" aria-hidden="true" />
+        <div><b>{blocked ? "先检查账号，自动工作会停下" : active.length ? "日常正在按安排执行" : "还没有自动执行安排"}</b><small>{workText}</small></div>
+      </div>
+      <div className="account-assist-stats">
+        <div><strong>{active.length}</strong><small>自动安排</small></div>
+        <div><strong>{trustCounts.sample ?? 0}</strong><small>抽查后执行</small></div>
+        <div><strong>{trustCounts.confirm ?? 0}</strong><small>每次先确认</small></div>
+      </div>
+    </div>
+    <div className="account-assist-tags">
+      {active.slice(0, 4).map(j => <span key={j.id}>{skillTitle(j.skillId)}</span>)}
+      {!active.length && <span className="muted">{blocked ? "等待账号恢复" : paused.length ? "当前没有自动工作" : "等待你选择安排"}</span>}
+      <span className="assist-boundary">{blocked ? "账号异常" : boundary}</span>
+    </div>
+    <div className="account-assist-foot">
+      <span>{recent ? `最近 · ${skillTitle(recent.skillId)} · ${workStatus(recent)}` : "还没有执行记录"}</span>
+      {next != null && <span>下一次 · {when(next)}</span>}
+      <span className="sp" />
+      <button className="plain" onClick={() => ctx.go({page:"acct",id:a.id,tab:"jobs"})}>调整安排</button>
+    </div>
+    {showGuide && <details className="account-scope" open>
+      <summary><b>Loop 可以帮这个账号做什么</b><span>先看能力，再决定是否自动执行</span></summary>
+      <div className="account-scope-body">
+        <span>{capabilityNames.length ? `当前平台可安排：${capabilityNames.join("、")}。` : "当前平台暂时没有可安排的日常工作。"}</span>
+        <span>登录、验证码和需要你判断的事情会停下来等你。</span>
+        <button className="btn sm" onClick={openChat}>问问 Loop</button>
+      </div>
+    </details>}
+  </div>;
+}
+
+type AccountHistoryItem = { at: number; kind: string; title: string; detail: string };
+
+function AccountHistory({ detail }: { detail: AccountDetail }) {
+  const [work, setWork] = useState<Work[] | null>(null);
+  const load = () => {
+    if (work !== null || !detail.account) return;
+    cycle.history(detail.account.id).then(setWork).catch(() => setWork([]));
+  };
+  const items: AccountHistoryItem[] = [
+    ...detail.runs.filter(r => r.endedAt).map(r => ({
+      at: r.endedAt!, kind: "执行", title: skillTitle(r.skillId), detail: workStatus(r),
+    })),
+    ...(work ?? []).map(w => ({
+      at: w.updatedAt, kind: "内容", title: w.title || w.topic || "未命名工作", detail: phase[w.state] || w.state,
+    })),
+  ].sort((a, b) => b.at - a.at);
+  return <details className="card op-block account-history" onToggle={e => { if (e.currentTarget.open) load(); }}>
+    <summary>关键记录 <small>{work === null ? "展开后读取" : `${items.length} 条`}</small></summary>
+    {work === null ? <p className="dim">展开后读取这个账号的执行和内容记录。</p> : !items.length ? <p className="dim">暂时没有可展示的关键记录。</p> :
+      <div className="account-history-list">{items.slice(0, 8).map((item, i) => <div className="account-history-item" key={item.kind + item.at + i}>
+        <small>{item.kind} · {when(item.at)}</small><span>{item.title}</span><em>{item.detail}</em>
+      </div>)}</div>}
+  </details>;
 }
 
 function ContentTab({ ctx, d, reload,initial }: { ctx: Ctx; d: AccountDetail; reload: () => void;initial:string }) {

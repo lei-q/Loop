@@ -9,7 +9,7 @@ use cache::Cache;
 mod inboxes;
 pub use inboxes::Inboxes;
 mod messages;
-mod preview;
+pub(crate) mod preview;
 mod registration;
 mod socket;
 

@@ -163,6 +163,9 @@
   margin-top: 14px;
   gap: 8px;
 }
+.loop .rt-onboard-intro { display:grid; gap:3px; padding:10px 12px; border-radius:var(--radius-control-sm); background:color-mix(in srgb,var(--blue) 8%,transparent); color:var(--fg2); line-height:1.5; }
+.loop .rt-onboard-intro b { color:var(--fg); font-size:13px; font-weight:550; }
+.loop .rt-onboard-intro small { color:var(--fg3); font-size:12px; }
 .loop .rt-tip {
   gap: var(--space-2);
   overflow-wrap: anywhere;

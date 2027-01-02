@@ -94,7 +94,7 @@ function Login({ ctx, phone, change, dragWindow }: {
     <div className="fr-grid fr-login">
       <section className="fr-panel">
         {review ? <>
-          <h2>确认托管安排</h2>
+          <h2>确认自动执行安排</h2>
           <h3>{platformName(platform)} · {handle.trim()}</h3>
           {routine.node}
           <h3>人设与回复偏好 <small>选填</small></h3>

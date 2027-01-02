@@ -348,7 +348,7 @@ export function ReplyRulesEditor({ctx,job,onClose,onSaved,seed}:{
     foot={<><button className="btn" onClick={onClose}>取消</button>
       <button className="btn pri" disabled={busy} onClick={save}>保存规则</button></>}>
     <div className="reply-rules">
-      <p>{job.trust==="confirm"?"当前每条先给你看。要启用自动发送，请在账号「运营 → 评论处理」选择「仅匹配时自动发」。":job.trust==="sample"?"匹配后抽查 20%，其余自动发送。":"匹配后按固定原文自动发送。"} 未匹配、涉及风险或缺少笔记信息的评论交给你判断。保存规则不会发送当前草稿。</p>
+      <p>{job.trust==="confirm"?"当前每条先给你看。要启用自动发送，请在账号「执行 → 评论处理」选择「仅匹配时自动发」。":job.trust==="sample"?"匹配后抽查 20%，其余自动发送。":"匹配后按固定原文自动发送。"} 未匹配、涉及风险或缺少笔记信息的评论交给你判断。保存规则不会发送当前草稿。</p>
       {rows.map((r,i)=><fieldset key={i} disabled={busy}>
         <legend>问答 {i+1}</legend>
         <label>完整问法<textarea autoFocus={!!seed && i===rows.length-1} rows={3} value={r.questions.join("\n")}

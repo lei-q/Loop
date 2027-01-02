@@ -47,9 +47,9 @@ export function handlers(router: Router): Record<string, Handler> {
       ),
     locate: (p: LocateRequest) => locate(router, p),
     // Text-only business inference. No Loop tools or conversation history are exposed.
-    sma_text: async (p: { prompt: string; capability?: string }) => {
+    sma_text: async (p: { prompt: string; capability?: string; meetingTokens?: number }) => {
       const { model, route } = router.model(p.capability === "sma_text" ? "sma_text" : "chat");
-      const res = await streamJson({ model, prompt: p.prompt, maxOutputTokens: 4096 });
+      const res = await streamJson({ model, prompt: p.prompt, maxOutputTokens: Math.min(32000, p.meetingTokens || 4096) });
       const usage = { inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens,
         cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens };
       return { text: res.text, model: route.model, usage, costCny: cost(route.price, usage) };

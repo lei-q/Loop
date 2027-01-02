@@ -4,9 +4,20 @@ import { loop, type SpaceDef } from "../api";
 import { Sheet } from "../ui/Sheet";
 import { Icon, type IconName } from "../ui/icons";
 import "./space-store.css";
+import { activeMeeting } from "../meetingBridge";
 
 type Scene = [label: string, tab: string, icon: IconName];
 const guides: Record<string, { intro: string; scenes: Scene[]; removal?: string }> = {
+  meeting: {
+    intro: "录下会议，核对原话，跟进决定和待办",
+    scenes: [["新建会议", "new", "plus"], ["会议记录", "list", "folder"], ["跨会议复盘", "review", "clock"]],
+    removal: "移除后仍保留本机的录音、文字稿和纪要。",
+  },
+  aigc: {
+    intro: "把素材、生成过程和成品放在同一张画布上",
+    scenes: [["打开画布", "canvas", "image"], ["从电脑导入素材", "import", "folder"], ["生成图片、视频或配音", "generate", "spark"]],
+    removal: "画布和素材保留在本机。移除空间不会取消已提交的生成任务。",
+  },
   business: {
     intro: "从一句回复，到下一次跟进",
     scenes: [["查看会话与回复草稿", "chat", "chat"], ["了解客户关系变化", "map", "account"], ["安排今天的跟进", "today", "clock"]],
@@ -44,6 +55,7 @@ export function SpaceStore({ ctx, resume, installed, catalog, onChange, onClose 
     wait(s.id);
     fail("");
     try {
+      if (!on && s.id === "meeting" && await activeMeeting()) throw Error("请先结束会议录音，再移除会议空间。");
       const ids = await loop.setSpace(s.id, on);
       onChange(ids, on ? resume : undefined);
       remove("");

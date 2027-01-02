@@ -17,7 +17,9 @@ test('新团队的目录不需要注册；无效清单和缺失入口在构建�
   assert.throws(() => checkSpaces(root), /index.tsx/);
   writeFileSync(join(dir, 'index.tsx'), 'export default function Demo() { return null; }');
   assert.doesNotThrow(() => checkSpaces(root));
-  for (const patch of [{ protocol: 2 }, { id: 'ops' }, { id: 'wrong' }, { capabilities: ['unknown'] }, { color: 'red' }]) {
+  save({ short: 'AIGC', capabilities: ['aigc'] });
+  assert.doesNotThrow(() => checkSpaces(root));
+  for (const patch of [{ short: '四字名称' }, { short: 'ABCDE' }, { protocol: 2 }, { id: 'ops' }, { id: 'wrong' }, { capabilities: ['unknown'] }, { color: 'red' }]) {
     save(patch);
     assert.throws(() => checkSpaces(root), /空间协议不匹配/);
   }

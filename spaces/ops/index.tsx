@@ -36,7 +36,8 @@ function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["br
   const legacy: Record<string, string> = { acct: "accounts", ct: "overview", strategy: "overview", review: "overview", cal: "plan", tpl: "automation", live: "attention" };
   const original = tab?.startsWith("content:") ? tab.slice(8) : undefined;
   const requested = original ? "content" : legacy[tab ?? ""] ?? tab ?? "overview";
-  const valid = ["overview","accounts","content","monitor","plan","automation","attention"].includes(requested);
+  const valid = ["overview","accounts","content","monitor","plan","automation","attention"].includes(requested)
+    || (requested === "work" && !!ctx.insights.work);
   const [t, nav] = useViewState("ops.tab", valid ? requested : "overview");
   const [skills, setSkills] = useState<SkillCard[]>([]);
   const [allLive, setLive] = useState<LiveView[]>([]);
@@ -67,7 +68,9 @@ function Overview({ ctx, name, tab, tick, extra = [] }: { extra?: SpaceProps["br
           <button className="ops-link" onClick={() => nav("overview")}><Icon name="arrowRight" size={15}/> 返回总览</button>
           {t === "monitor" && <h2>数据监测</h2>}
           {t === "attention" && <h2>互动动态</h2>}
+          {t === "work" && <h2>今天的运营工作</h2>}
         </div>}
+        {t === "work" && ctx.insights.work}
         {(t==="monitor"||t==="accounts"&&!accounts.length)&&browser.length>0&&
           <BrowserOverview accounts={browser} open={ctx.navigation.account}/>}
         {t==="overview"&&<Dashboard ctx={ctx} skills={skills} live={live} tick={tick} onOpen={nav} browser={browser}/>}
@@ -231,7 +234,7 @@ function Monitoring({ ctx, accounts, skills }: { ctx: Ops; accounts: readonly Ac
       const state = !canCollect ? "暂不支持" : changed ? "待确认" : !active ? plan ? "已暂停" : "未开启"
         : interval(plan.hours) + (plan.collect ? "采集" : "复盘已有数据");
       const phone = ctx.devices.find(d => d.id === a.phoneId)?.name;
-      return <article className="ops-monitor-card" key={a.id}>
+      return <article className="ops-monitor-card" key={a.id} id={"monitor-"+a.id} tabIndex={-1}>
         <div className="ops-monitor-row">
           <button className="ops-link" onClick={() => ctx.navigation.account(a.id)}><Identity a={a}/></button>
           <button className="ops-link" disabled={!phone} onClick={() => ctx.navigation.previewPhone(a.phoneId)}>{phone || "未关联手机"}</button>

@@ -1,0 +1,13 @@
+{
+  "protocol": 1,
+  "id": "meeting",
+  "version": "1.0.0",
+  "name": "会议",
+  "short": "会议",
+  "color": "#48AD97",
+  "iconPath": "M3 8v4m3.5-7v10M10 2v16m3.5-12v8M17 8v4",
+  "order": 17,
+  "desc": "录制线上或线下会议，按发言回听原声，整理决定和待办。",
+  "features": ["实时字幕", "本地转写", "会议纪要", "跨会议复盘"],
+  "capabilities": ["meeting"]
+}

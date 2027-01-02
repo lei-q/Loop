@@ -3,7 +3,7 @@ import { join, resolve, dirname, sep } from 'node:path';
 import ts from 'typescript';
 
 const text = s => typeof s === 'string' && s.trim().length > 0;
-const capabilities = new Set(['accounts', 'publish', 'devices', 'analytics', 'skills', 'tasks', 'comments', 'calendar', 'navigation', 'insights', 'monitor', 'adapt', 'conversation', 'creative', 'recording']);
+const capabilities = new Set(['accounts', 'publish', 'devices', 'analytics', 'skills', 'tasks', 'comments', 'calendar', 'navigation', 'insights', 'monitor', 'adapt', 'conversation', 'creative', 'recording', 'aigc', 'meeting']);
 
 // 静态检查源代码的依赖方向，不是隔离不可信代码的沙箱。
 function checkImports(root, dir = root) {
@@ -54,7 +54,7 @@ export function checkSpaces(root = 'spaces') {
     check(m.protocol === 1, 'protocol');
     check(m.id === dir.name && /^[a-z][a-z0-9-]{0,47}$/.test(m.id), 'id');
     check(/^\d+\.\d+\.\d+$/.test(m.version), 'version');
-    check(text(m.name) && text(m.short) && [...m.short].length <= 3 && text(m.desc), 'name / short / desc');
+    check(text(m.name) && text(m.short) && ([...m.short].length <= 3 || /^[A-Z]{4}$/.test(m.short)) && text(m.desc), 'name / short / desc');
     check(/^#[\da-f]{6}$/i.test(m.color), 'color');
     check(Array.isArray(m.features) && m.features.length && m.features.every(text), 'features');
     check(Array.isArray(m.capabilities) && m.capabilities.every(c => capabilities.has(c)), 'capabilities');

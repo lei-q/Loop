@@ -25,6 +25,7 @@ import { decide } from "./chatStore";
 import { phoneDecision } from "../phoneDecision";
 import { Progress } from "./Progress";
 import { FollowerGoal, FollowerTrend } from "../ui/FollowerMetrics";
+import { LoopFlow } from "../ui/LoopFlow";
 
 function AskShot({ ask }: { ask: AskView }) {
   const path: string | undefined = ask.payload?.shot;
@@ -76,7 +77,7 @@ function OperationsReview({ ctx, data, brief, mode, setMode }: {
   </section>;
 }
 
-function ExecutionTimeline({ctx, runs}:{ctx:Ctx; runs:RunView[]}) {
+function ExecutionTimeline({ctx, runs, hasExecutions}:{ctx:Ctx; runs:RunView[]; hasExecutions:boolean}) {
   const now=Date.now();
   const start=now-24*60*60*1000;
   const items=runs
@@ -85,6 +86,7 @@ function ExecutionTimeline({ctx, runs}:{ctx:Ctx; runs:RunView[]}) {
     .sort((a,b)=>a.at-b.at)
     .slice(-8);
   const position=(at:number)=>Math.min(98,Math.max(2,(at-start)/(now-start)*100));
+  let lastLabel = -Infinity;
   const open=(run:RunView)=>ctx.go({page:"today",focus:"progress",reviewResult:run.status==="failed"?"failed":"done",task:{kind:"run",id:run.id}});
   return <section className="execution-timeline" aria-labelledby="execution-timeline-title">
     <div className="execution-timeline-head">
@@ -93,17 +95,23 @@ function ExecutionTimeline({ctx, runs}:{ctx:Ctx; runs:RunView[]}) {
     </div>
     {items.length ? <div className="execution-track" role="list" aria-label="过去 24 小时执行记录">
       <i className="execution-now" aria-hidden="true" />
-      {items.map(({run,at},index)=>{
+      {items.map(({run,at})=>{
         const failed=run.status==="failed";
-        const crowded=index>0&&position(at)-position(items[index-1].at)<6;
+        // Reserve room for HH:mm at the narrowest side-by-side width.
+        const crowded=position(at)-lastLabel<11;
+        if (!crowded) lastLabel=position(at);
         const label=`${run.handle??"未关联账号"} · ${skillTitle(run.skillId)} · ${when(at)}`;
         return <button key={run.id} className={`execution-marker ${failed?"failed":"done"} ${crowded?"dot-only":""}`} style={{left:`${position(at)}%`}}
           title={label} aria-label={label} onClick={()=>open(run)} role="listitem">
           <i aria-hidden="true"/><span>{when(at).slice(-5)}</span>
         </button>;
       })}
-      <div className="execution-scale" aria-hidden="true"><span>昨天</span><span>06:00</span><span>12:00</span><span>18:00</span><span>现在</span></div>
-    </div> : <p className="execution-empty">过去 24 小时暂无执行记录</p>}
+      <div className="execution-scale" aria-hidden="true">
+        <span>昨天</span>
+        {[18,12,6].map(hours=><span key={hours}>{when(now-hours*3600000).slice(-5)}</span>)}
+        <span>现在</span>
+      </div>
+    </div> : <p className="execution-empty">{hasExecutions?"暂未获取这段时间的执行明细":"过去 24 小时暂无执行记录"}</p>}
   </section>;
 }
 
@@ -128,7 +136,8 @@ function TodayConclusionBand({ctx,data,pending}:{ctx:Ctx;data:TodayView;pending:
       </button>
       <div className="conclusion-rate"><small>完成率</small><strong>{rate==null?"—":`${rate}%`}</strong><span>{total?`${total} 次执行`:"暂无可比记录"}</span></div>
     </div>
-    <ExecutionTimeline ctx={ctx} runs={data.recent}/>
+    <ExecutionTimeline ctx={ctx} runs={data.recent} hasExecutions={!!done || !!failed}/>
+    {data.accounts.length > 0 && <LoopFlow ctx={ctx} data={data}/>}
   </section>;
 }
 

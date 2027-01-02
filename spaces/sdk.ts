@@ -23,7 +23,7 @@ export interface SpaceManifest {
   order?: number;
   iconPath?: string;
   skillPrefixes?: string[];
-  capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation" | "insights" | "monitor" | "adapt" | "conversation" | "creative" | "recording")[];
+  capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation" | "insights" | "monitor" | "adapt" | "conversation" | "creative" | "recording" | "aigc" | "meeting")[];
 }
 
 export type BrowserResult = {
@@ -225,7 +225,37 @@ export interface Idea {
   pendingCover?: boolean;
 }
 
+export type CanvasKind = "image" | "video" | "audio";
+export interface CanvasModel {
+  id: string;
+  kind: CanvasKind;
+  rates: Record<string, number>;
+  unit: number | null;
+}
+export interface CanvasRequest {
+  kind: CanvasKind;
+  prompt: string;
+  model: string;
+  ratio: string;
+  seconds: number;
+  resolution: string;
+  voice: string;
+}
+
 export interface SpaceProps {
+  meeting?: {
+    call<T>(op: string, mid?: string, body?: Record<string,unknown>): Promise<T>;
+    media(path: string): string;
+  };
+  aigc?: {
+    demo: boolean;
+    assets: { name: string; from: string; read(): Promise<File> }[];
+    covers(): Promise<{ name: string; src: string }[]>;
+    drops(receive: (files: Promise<File>[], x: number, y: number) => void): () => void;
+    models(): Promise<CanvasModel[]>;
+    generate(request: CanvasRequest, images: string[]): Promise<Blob | string>;
+    video(id: string): Promise<Blob | null>;
+  };
   recording?: {
     phones: {id: string; name: string}[];
     addPhone(): void;
@@ -299,6 +329,7 @@ export interface SpaceProps {
   browserAccounts?: readonly SpaceAccount[];
   addAccount?: () => void;
   insights?: {
+    work?: ReactNode;
     submit(accountId:string,key:string,kind:"idea"|"alert"|"strategy",title:string,evidence:string):Promise<void|{id:string;state:string}>;
     today(rowId?:string):void;
     verification?:{taskId?:string|null;card:import("react").ReactNode}[];

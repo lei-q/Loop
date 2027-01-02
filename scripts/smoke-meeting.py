@@ -1,0 +1,147 @@
+"""Run against pnpm dev, isolated mock desktop only. No real recording or network calls."""
+from pathlib import Path
+import os
+import sys
+from playwright.sync_api import sync_playwright, expect
+
+base = (sys.argv[1] if len(sys.argv)>1 else "http://127.0.0.1:1420").rstrip("/")
+out = Path(sys.argv[2]) if len(sys.argv)>2 else None
+if out:
+    out.mkdir(exist_ok=True, parents=True)
+
+def run(browser,width,theme):
+    page=browser.new_page(viewport={"width":width,"height":900})
+    page.set_default_timeout(5500)
+    page.add_init_script("localStorage.setItem('loop-theme','"+theme+"');localStorage.setItem('loop.phone-display','embedded')")
+    errors=[]
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    page.goto(base+"/?mock")
+    loc=page.locator
+    def shot(name):
+        if out:
+            page.screenshot(path=out/(theme+"-"+name+".png"))
+    def enter():
+        loc(".space-menu-trigger").click()
+        loc(".space-menu-item").filter(has_text="会议").click()
+        loc(".mt-space").wait_for()
+    def btn(s):
+        return loc(".mt-space").get_by_role("button",name=s,exact=True)
+    def click(s):
+        btn(s).first.click()
+    def fit():
+        assert loc(".mt-space").evaluate("el=>el.clientWidth+1>=el.scrollWidth && el.clientHeight+1>=el.scrollHeight")
+        assert loc(".mt-space").evaluate("el=>Array.from(el.querySelectorAll('.mt-head,.mt-grid,.mt-reader,.mt-dialog[open],.mt-live')).every(x=>x.scrollWidth<=x.clientWidth+1)")
+    try:
+        enter()
+        expect(loc(".mt-item")).to_have_count(4)
+        loc(".mt-headline").wait_for()
+        fit()
+        shot("home")
+        click("筛选")
+        page.get_by_label("项目",exact=True).select_option("橱窗陈列")
+        expect(loc(".mt-item")).to_have_count(1)
+        click("清空筛选")
+        loc(".mt-grid input[type=search]").fill("根本不存在")
+        expect(loc(".mt-empty")).to_contain_text("没有符合条件")
+        click("清空筛选")
+        click("收藏")
+        expect(loc(".mt-item")).to_have_count(1)
+        click("全部")
+        loc(".mt-item").first.click()
+        click("文字稿")
+        loc(".mt-speech").first.click()
+        expect(loc(".mt-error")).to_contain_text("没有回放文件")
+        loc(".mt-scroll article").first.get_by_text("编辑",exact=True).click()
+        loc(".mt-dialog textarea").fill("这次先试点两家门店。")
+        click("保存")
+        expect(loc(".mt-speech").first).to_have_text("这次先试点两家门店。")
+        btn("标为重点").first.click()
+        click("重点 1")
+        click("移除")
+        click("发言人")
+        expect(loc(".mt-speaker")).to_have_count(2)
+        click("分析")
+        expect(loc(".mt-tree")).to_be_visible()
+        click("问答")
+        loc(".mt-reader textarea").fill("试点日期？")
+        click("提问")
+        click("取消")
+        expect(loc(".mt-reader textarea")).to_have_value("试点日期？")
+        click("提问")
+        click("允许本场会议")
+        expect(loc(".mt-reader article")).to_contain_text("演示回答")
+        click("纪要")
+        click("编辑纪要")
+        loc(".mt-dialog textarea").first.fill("修改后的摘要")
+        click("保存纪要")
+        expect(loc(".mt-reader")).to_contain_text("修改后的摘要")
+        click("更多操作")
+        click("删除会议")
+        click("取消")
+        expect(loc(".mt-item")).to_have_count(4)
+        click("跨会议复盘")
+        loc(".mt-review .mt-time").first.click()
+        click("‹ 返回跨会议复盘")
+        click("返回会议")
+        click("录屏会议")
+        shot("setup")
+        click("取消")
+        loc(".mt-primary").first.click()
+        loc('[name="title"]').fill("后台录音演练")
+        loc('[name="mic"]').select_option("")
+        click("开始录音")
+        expect(loc(".mt-dialog .mt-error")).to_contain_text("声音来源")
+        loc('[name="mic"]').select_option("1")
+        click("开始录音")
+        click("暂停")
+        click("继续录音")
+        loc(".mt-live input[placeholder]").fill("回听这里")
+        click("记下")
+        expect(loc(".mt-live")).to_contain_text("标记重点 · 1")
+        fit()
+        shot("live")
+        loc('.rail [title="今天"]').click()
+        expect(loc(".mt-live")).to_have_count(0)
+        loc('.tb-tools [title*="返回会议"]').click()
+        expect(loc(".mt-live")).to_contain_text("后台录音演练")
+        click("结束会议")
+        expect(loc(".mt-title")).to_contain_text("后台录音演练")
+        for w,h in [(1280,800),(2100,800),(2100,1280),(1280,1280),(width,900)]:
+            page.set_viewport_size({"width":w,"height":h})
+            page.wait_for_timeout(140)
+            fit()
+        click("设置")
+        expect(loc(".mt-dialog")).to_contain_text("识别热词")
+        page.keyboard.press("Escape")
+        click("导入")
+        click("选择音频或视频")
+        expect(loc(".mt-dialog .mt-error")).to_be_visible()
+        page.keyboard.press("Escape")
+        loc(".space-menu-trigger").click()
+        loc(".space-menu-manage").click()
+        tile=loc('[data-space="meeting"]')
+        tile.get_by_title("从左侧栏移除").click()
+        tile.get_by_text("确认移除").click()
+        tile.get_by_text("添加空间").click()
+        tile.get_by_text("会议记录").click()
+        expect(loc(".mt-item")).to_have_count(5)
+        loc(".dock-trigger").click()
+        loc(".dock .ph").first.click()
+        expect(loc(".frame.embedded-phone")).to_be_visible()
+        shot("embedded")
+        fit()
+        assert not errors,errors
+        print(theme,"passed", flush=True)
+    except Exception:
+        shot("error")
+        print(errors,page.locator("main").inner_text()[:450])
+        raise
+    finally:
+        page.close()
+
+with sync_playwright() as p:
+    browser=p.chromium.launch(channel=os.environ.get("LOOP_BROWSER","msedge"))
+    for width,theme in [(1440,"dark"),(960,"light")]:
+        run(browser,width,theme)
+    browser.close()
+

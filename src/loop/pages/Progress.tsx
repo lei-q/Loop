@@ -4,6 +4,7 @@ import {HealthPanel, DeviceSignals} from "../ui/DeviceHealth";
 import { ScheduleSheet } from "../ui/Assigned";
 import { useViewState } from "../../../spaces/sdk";
 import { CycleCard } from "../ui/CycleCard";
+import type { Work } from "../cycle";
 import { publishLabel } from "../publishTime";
 import { type ReactNode, useEffect, useState } from "react";
 import type {Content} from "../api";
@@ -70,6 +71,68 @@ function ContentRecord({ctx,id,accountId,tick}:{ctx:Ctx;id:string;accountId:stri
     {draft?<button className="plain" onClick={()=>ctx.go({page:"acct",id:accountId,tab:"content",draftId:draft.id})}>核对当前稿件</button>:
       ["scheduled","failed","published"].includes(content.status)&&<button className="plain" onClick={()=>ctx.go({page:"acct",id:accountId,tab:"content",focus:"content-"+id})}>查看原内容记录</button>}
   </>;
+}
+
+type OutcomeRun = {
+  id: string;
+  skillId: string;
+  status: string;
+  error?: string | null;
+  recovered?: boolean;
+  endedAt?: number | null;
+  startedAt?: number | null;
+};
+
+function OutcomeCard({ctx,run,work}:{ctx:Ctx;run:OutcomeRun;work?:Work}) {
+  const publish = run.skillId.endsWith(".publish") || !!work?.distribution;
+  const failed = run.status === "failed" || work?.state === "failed";
+  const finished = ["done", "failed", "stopped", "cancelled", "canceled"].includes(run.status);
+  const verified = !!work?.verification || ["tracking", "reviewed"].includes(work?.state ?? "");
+  const target = work?.title || work?.topic || skillTitle(run.skillId);
+  const status = failed
+    ? "需要核对"
+    : run.status === "running"
+      ? "执行中"
+      : run.status === "queued"
+        ? "等待执行"
+        : publish
+          ? verified ? "已核实公开" : "执行完成 · 待核实公开"
+          : workStatus(run);
+  const evidence = failed
+    ? userFacingError(run.error || work?.error || "")
+    : work?.verification || work?.candidate || (publish && finished
+      ? "执行记录已保存，公开状态尚未核实。"
+      : finished ? "执行轨迹已保存，可查看每一步。" : "Loop 正在处理这项工作。");
+  const next = failed
+    ? "先核对现场和失败步骤，本次不会自动重复提交。"
+    : run.status === "running" || run.status === "queued"
+      ? "等待执行完成，状态会回到这条记录。"
+      : publish && !verified
+        ? "核对平台公开状态，确认后回写结果。"
+        : verified
+          ? "查看数据监测，决定是否继续观察或调整。"
+          : "需要更多信息时，打开执行轨迹继续核对。";
+  const tone = failed ? "failed" : verified ? "done" : run.status === "running" ? "running" : "pending";
+  return <section className="outcome-card" aria-label="这次结果">
+    <div className="outcome-head">
+      <div><b>这次结果</b><small>{target}</small></div>
+      <span className={`outcome-status ${tone}`}>{status}</span>
+    </div>
+    <ol className="outcome-steps" aria-label="结果进度">
+      <li className="done"><b>目标</b><span>范围已确定</span></li>
+      <li className={failed ? "failed" : finished ? "done" : "running"}><b>执行</b><span>{failed ? "未完成" : finished ? "记录已保存" : "正在处理"}</span></li>
+      <li className={failed ? "failed" : verified ? "done" : "pending"}><b>{publish ? "公开核实" : "结果"}</b><span>{failed ? "待核对" : verified ? "已有证据" : finished ? "待确认" : "等待中"}</span></li>
+    </ol>
+    <div className="outcome-evidence"><b>证据</b><span>{evidence}</span></div>
+    <div className="outcome-next"><b>下一步</b><span>{next}</span></div>
+    <div className="op-actions">
+      {publish && !verified && <button className="btn sm" onClick={()=>ctx.go(work
+        ? {page:"space",id:"broadcast",tab:"log",focus:"cycle-"+work.id}
+        : {page:"space",id:"broadcast",tab:"log"})}>{work ? "核对发布记录" : "打开发布记录"}</button>}
+      {verified && work && <button className="btn sm" onClick={()=>ctx.go({page:"space",id:"ops",tab:"monitor",focus:"monitor-"+work.accountId})}>查看数据监测</button>}
+      <button className="plain" onClick={()=>ctx.trace(run.id)}>执行轨迹</button>
+    </div>
+  </section>;
 }
 
 function TaskGroup({label,count,children,collapsed=false}:{label:string;count:number;children:ReactNode;collapsed?:boolean}){
@@ -162,7 +225,11 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
   const job=jobs.find(j=>j.id===(selected||(showTarget&&target?.kind==="job"?target.id:"")));
   const run=showTarget&&target?.kind==="run"?(queue.find(r=>r.id===target.id)??rows.get(target.id)):undefined;
   const item=showTarget?target?.item:undefined;
-  const work=data.cycle?.work.find(w=>showTarget&&target?.id&&(target.kind==="content"?w.contentId===target.id:target.kind==="work"&&w.id===target.id));
+  const work=data.cycle?.work.find(w=>showTarget&&target?.id&&(
+    target.kind==="content" ? w.contentId===target.id :
+    target.kind==="work" ? w.id===target.id :
+    target.kind==="run" ? w.runId===target.id : false
+  ));
   const dismiss=()=>{show(false);pick("");edit(false)};
   const accountFilter = <select aria-label="筛选工作账号" value={filter} onChange={e=>{
     dismiss(); inspect(""); setFilter(e.target.value);
@@ -231,8 +298,9 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
               <button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.setJobEnabled(job.id,!job.enabled),job.enabled?"已暂停":"已恢复")}>{job.enabled?"暂停此项":"恢复此项"}</button>
             </div>
             {editing&&<ScheduleSheet job={job} onClose={()=>edit(false)} onSave={async s=>{await loop.setJobSchedule(job.id,s);ctx.refresh()}}/>}
-          </>:run?<><b>{run.handle} · {skillTitle(run.skillId)} · {workStatus(run)}</b>
-            {run.status==="failed"&&!run.recovered&&"error" in run?recover(run):<button className="plain" onClick={()=>ctx.trace(run.id)}>查看执行轨迹</button>}
+          </>:run?<><OutcomeCard ctx={ctx} run={run} work={work}/>
+            <b>{run.handle} · {skillTitle(run.skillId)} · {workStatus(run)}</b>
+            {run.status==="failed"&&!run.recovered&&"error" in run?recover(run):null}
           </>:work?<CycleCard w={work} actions={actions}/>:item&&target?.kind==="content"&&target.id?
             <ContentRecord ctx={ctx} tick={tick} id={target.id} accountId={item.accountId}/>:!assigned?"正在读取安排…":
             <small>{item?"仅有日历记录，当前没有可操作的任务。":"原任务已结束、移除或暂时无法读取。"}</small>}
@@ -303,6 +371,9 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
                 {r.error && <> · {userFacingError(r.error)} <details><summary>查看原因</summary><code>{r.error}</code></details></>}
               </div>
             </div>
+            {(r.status==="done" || r.status==="failed") && <div className="op-actions">
+              <button className="plain" onClick={()=>ctx.go({page:"today",focus:"progress",reviewResult:r.status==="failed"?"failed":"done",task:{kind:"run",id:r.id}})}>查看结果</button>
+            </div>}
             {r.status==="failed"&&!r.recovered && <div className="op-actions">
               {r.jobId && jobs.some(j=>j.id===r.jobId && j.enabled) &&
               !uncertainDelivery(r) && !r.skillId.endsWith(".reply_comments") && !queue.some(x=>x.jobId===r.jobId) &&

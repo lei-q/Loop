@@ -87,7 +87,7 @@ fn domain(host: &str, root: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
-async fn get(url: Url) -> Result<(Url, bool, Vec<u8>)> {
+pub(crate) async fn get(url: Url) -> Result<(Url, bool, Vec<u8>)> {
     let (url, response, mime) = response(url, false).await?;
     let image = mime.starts_with("image/") || mime.starts_with("application/octet-stream");
     ensure!(
@@ -97,7 +97,7 @@ async fn get(url: Url) -> Result<(Url, bool, Vec<u8>)> {
     Ok((url, image, limited(response, image).await?))
 }
 
-async fn response(mut url: Url, video: bool) -> Result<(Url, reqwest::Response, String)> {
+pub(crate) async fn response(mut url: Url, video: bool) -> Result<(Url, reqwest::Response, String)> {
     for _ in 0..5 {
         ensure!(
             matches!(url.scheme(), "http" | "https")

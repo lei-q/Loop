@@ -4,7 +4,7 @@
  */
 import type { CapView, PhoneEngineSettingsView, ProviderInput, RouteCfg, SettingsView, SmaEnvState, SmaPick } from "./api";
 import platforms from "./platforms.json";
-import replyIcon from "../../src-tauri/icons/64x64.png?inline";
+const replyIcon = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%233b82f6'/%3E%3Cpath d='M18 20h28v24H18z' fill='white'/%3E%3C/svg%3E";
 import registry from "../../sma-mcp/plugin/sma_script_specs.json";
 const sharedSpecs = registry.filter(s => s.kind !== "manual");
 
@@ -375,6 +375,8 @@ let mockClaude: any = {
   plugins: [{ id: "frontend-kit", name: "frontend-kit", detail: "3 个技能 · 0 个 MCP · 1 个 hook", exists: false }],
 };
 import {mockCreative} from "./mockCreative";
+import { mockAigc } from "./mockAigc";
+import { mockMeeting } from "./mockMeeting";
 const mockCatalog = Object.values(import.meta.glob<import("../../spaces/sdk").SpaceManifest>("../../spaces/*/space.json", { eager: true, import: "default" }))
   .sort((a,b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id))
   .map(m => ({ ...m, available: true, apps: [], skillPrefixes: m.skillPrefixes ?? [] }));
@@ -766,6 +768,8 @@ const handlers: Record<string, (a: any) => any> = {
   },
   loop_spaces: () => ({ installed: mockInstalled(), catalog: mockCatalog }),
   ...mockCreative,
+  ...mockAigc,
+  meeting_call: mockMeeting,
   loop_skills: () => [
     { id: "xhs.read_stats", title: "读数据", app: "com.xingin.xhs", version: 4, about: "采集互动数据", schedule: "at 07:30,19:30", trust: "auto", commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [] },
     { id: "sma.xhs/base/xhs_ces_nurturing", title: "SMA · 小红书限时浏览", app: "com.xingin.xhs", version: 1, about: "限时浏览首页", schedule: "at 12:00,18:00 jitter 40m", trust: "confirm", commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [], can: ["浏览首页"], cannot: ["互动"] },
