@@ -3,6 +3,7 @@ import { listen } from "../transport";
 import { loop, UpdateState } from "../api";
 import { Logo } from "./Logo";
 import { Sheet } from "./Sheet";
+import { UserError } from "./developerMode";
 
 /** Live update state (`loop://update` events from the background checker). */
 export function useUpdate(): [UpdateState | null, (s: UpdateState) => void] {
@@ -80,7 +81,7 @@ export function UpdateDialog({ s, onClose }: { s: UpdateState; onClose: () => vo
     >
       <div style={{ whiteSpace: "pre-wrap", fontSize: 13, lineHeight: 1.7, color: "var(--fg2)" }}>{s.notes?.trim() || "修复问题，提升稳定性。"}</div>
       {p === "downloading" && <UpdateProgress s={s} />}
-      {(err || s.error) && <div style={{ color: "var(--red)", fontSize: 12 }}>{err || s.error}</div>}
+      {(err || s.error) && <div style={{ color: "var(--red)", fontSize: 12 }}><UserError error={err || s.error} /></div>}
     </Sheet>
   );
 }

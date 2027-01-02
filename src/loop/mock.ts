@@ -566,6 +566,9 @@ const handlers: Record<string, (a: any) => any> = {
   },
   loop_cancel_scheduled_post: ({id}) => {scheduledPosts=scheduledPosts.filter(p=>p.id!==id)},
   loop_settings: () => ({ ...settingsView }),
+  loop_migration_export: () => ({ path: "~/Desktop/LOOP-工作区迁移.loop.tar.gz", accounts: 4, personas: 3, phones: 3, jobs: 6, memories: 12, skills: 2 }),
+  loop_migration_preview: () => ({ accounts: 4, personas: 3, phones: 3, jobs: 6, memories: 12, skills: 2, appVersion: "0.2.80", schemaVersion: 69, activeTasks: 1 }),
+  loop_migration_apply: () => ({ accounts: 4, personas: 3, phones: 3, jobs: 6, memories: 12, skills: 2, stoppedTasks: 1 }),
   loop_experience: ({ enabled }) => {
     if (typeof enabled === "boolean") experienceEnabled = enabled;
     return { enabled: experienceEnabled, destination: "", lastSent: null, failed: false };

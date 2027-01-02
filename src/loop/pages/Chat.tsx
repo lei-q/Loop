@@ -49,6 +49,7 @@ import { dragFiles } from "../ui/fileDrag";
 import { Workspace, WorkspacePreview, useExports, rememberExport, moveExports, exportKey } from "../ui/Workspace";
 import { docFileName, workspace, workForThread, type Item } from "../workspace";
 import { userFacingError } from "../ui/userFacing";
+import { DeveloperDetails, UserError } from "../ui/developerMode";
 import { Icon } from "../ui/icons";
 import { AccountLink } from "../ui/AccountLink";
 import { DynamicWidget } from "../ui/DynamicWidget";
@@ -704,7 +705,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
         {!assistance.length && <TakenBanner ctx={ctx} />}
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => {setDraft([text,q].filter(Boolean).join("\n")); input.current?.focus()}}>{q}</button>)}</div>
         <ChatQueue items={queued} act={queueAction}/>
-        <Composer queueing={queueing} active={active} stopping={stopping === sel} stop={stop} modes={modes} toggle={key => void changeModes(sel, {...modes, [key]: !modes[key]})} stage={stage} reuse={reuse} key={draftId} draftId={draftId} ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
+        <Composer queueing={queueing} active={active} stopping={stopping === sel} stop={stop} modes={modes} toggle={key => void changeModes(sel, {...modes, [key]: !modes[key]})} stage={stage} reuse={reuse} key={draftId} draftId={draftId} ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} drawer={drawer} />
       </div>
 
       {routine&&<RoutineEditor ctx={ctx} initial={routine.draft} rows={routine.rows} done={ids=>recordRoutine({key:draftId,ids,text:routine.draft.text??""})} close={()=>propose(undefined)}/>}
@@ -747,7 +748,7 @@ export function Chat({ ctx, data, tick, review, drawer, awaitingApproval }: { dr
           <button className="btn rd" disabled={moving} onClick={removeProject}>{moving?"删除中…":"确认删除项目"}</button></>}>
         <div className="form">
           <p style={{overflowWrap:"anywhere"}}>将删除「{delProject.name}」及项目说明，无法撤销。所有话题和消息都会保留，移到「未归入项目」。</p>
-          {delProject.error&&<p role="alert">{delProject.error}</p>}
+          {delProject.error&&<p role="alert"><UserError error={delProject.error} /></p>}
         </div>
       </Sheet>}
       {delThread && (
@@ -1203,13 +1204,14 @@ type Cand = { key: string; label: string; sub: string; icon: React.ReactNode; pi
  * 「/」 picks a skill for the model (写文档, 网页搜索 …, from skills/conversation), 📎 attaches local images,
  * videos and files. Enter sends, Shift+Enter is a new line.
  */
-function Composer({ active, queueing, stopping, stop, modes, toggle, stage, reuse, draftId, ctx, data, input, text, send, capsTick }: {
+function Composer({ active, queueing, stopping, stop, modes, toggle, stage, reuse, draftId, ctx, data, input, text, send, capsTick, drawer }: {
   queueing: boolean; active: boolean; stopping: boolean; stop: () => void;
   modes: typeof defaultModes; toggle: (key: keyof typeof defaultModes) => void;
   stage:(value:{key:string;files:string[]})=>void;
   reuse:React.RefObject<((path:string)=>void)|null>;
   draftId:string; ctx: Ctx; data: TodayView | null; input: React.RefObject<HTMLTextAreaElement | null>; text: string;
   send: (t: string, opts: AskOpts) => Promise<string | null>;
+  drawer?: boolean;
   /** Changes when what the model can do may have (settings, an answer that taught something). */
   capsTick: string;
 }) {
@@ -1375,6 +1377,11 @@ function Composer({ active, queueing, stopping, stop, modes, toggle, stage, reus
     const sent = { mentions: kept, skills, files };
     setMentions([]); setSkills([]); setFiles([]); setPop(null);
     const thinking = think.on && caps?.support !== "no" ? think.level : null;
+    if (drawer) {
+      window.dispatchEvent(new CustomEvent("loop-aigc-agent-message", {
+        detail: { text, files },
+      }));
+    }
     send(text, { mentions: kept, skills: skills.map((k) => ({ id: k.id, name: k.name })), files, thinking }).then((r) => {
       // Failed: the text comes back (chatStore), bring back what went with it.
       if (r !== null) return;
@@ -1543,7 +1550,7 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
             {errand.mode === "sma" && errand.status === "stopped" && errand.runId && <p>如操作已提交，请先在手机上核实，不要重复执行。</p>}
             {errand.error && errand.status !== "done" && <div className="task-err">
               <p>{userFacingError(errand.error)}</p>
-              {userFacingError(errand.error) !== errand.error && <details><summary>查看原因</summary><code>{errand.error}</code></details>}
+              <DeveloperDetails error={errand.error} />
             </div>}
             <div className="acts">
               {live && !errand.question?.askId && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}

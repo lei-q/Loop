@@ -5,6 +5,7 @@ import { Sheet } from "../ui/Sheet";
 import { Icon, type IconName } from "../ui/icons";
 import "./space-store.css";
 import { activeMeeting } from "../meetingBridge";
+import { UserError } from "../ui/developerMode";
 
 type Scene = [label: string, tab: string, icon: IconName];
 const guides: Record<string, { intro: string; scenes: Scene[]; removal?: string }> = {
@@ -62,7 +63,7 @@ export function SpaceStore({ ctx, resume, installed, catalog, onChange, onClose 
       ctx.refresh();
       ctx.toast(on ? "已添加「" + s.name + "」到左侧栏" : "已移除「" + s.name + "」，数据已保留");
     } catch (e) {
-      fail("「" + s.name + "」" + (on ? "添加" : "移除") + "失败，请重试。 " + String(e));
+      fail(String(e));
     } finally { wait(""); }
   };
   const enter = (s: SpaceDef, tab?: string) => {
@@ -108,6 +109,6 @@ export function SpaceStore({ ctx, resume, installed, catalog, onChange, onClose 
         </article>;
       })}
     </div>
-    {error && <div className="space-error" role="alert">{error}</div>}
+    {error && <div className="space-error" role="alert">空间操作失败，请重试。 <UserError error={error} /></div>}
   </Sheet>;
 }

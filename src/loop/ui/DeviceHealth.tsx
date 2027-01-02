@@ -3,6 +3,7 @@ import type { Ctx } from "../LoopApp";
 import { loop, skillTitle, type DeviceHealth, type DeviceEvent, type PhoneView } from "../api";
 import { Diagnose } from "./Diagnose";
 import "./deviceHealth.css";
+import { UserError } from "./developerMode";
 
 const apps:Record<string,string>={"com.tencent.mm":"微信","com.tencent.mobileqq":"QQ","com.tencent.wework":"企业微信","com.xingin.xhs":"小红书","com.ss.android.ugc.aweme":"抖音"};
 const labels:Record<string,string>={"device.connected":"连接已恢复","device.disconnected":"连接中断","device.mismatch":"设备身份需核对","device.moved":"已切换连接",
@@ -97,7 +98,7 @@ export function HealthPanel({ctx,p,tick=0,onMirror}:{ctx:Ctx;p:PhoneView;tick?:n
       <button className="btn sm" disabled={busy} onClick={()=>void load(c?.paused?"status":"retry")}>{busy?"检查中…":"重新检测"}</button>
       {c?.paused&&<button className="btn sm pri" disabled={busy} onClick={()=>void load("retry")}>恢复连接</button>}
     </div>
-    {error&&<span role="alert">{error}</span>}
+    {error&&<span role="alert"><UserError error={error} /></span>}
     {health&&c&&<>
       <div className="dh-stats">
         <div>最近在线<b>{stamp(c.lastSeen)}</b>{c.failures>0&&<small>连续 {c.failures} 次未连接</small>}</div>

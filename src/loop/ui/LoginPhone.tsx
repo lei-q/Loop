@@ -3,6 +3,7 @@ import { loop, type PhoneView, type TakeoverHolder } from "../api";
 import { listen } from "../transport";
 import { Screen } from "./Screen";
 import { TakeoverControls } from "./NavBar";
+import { UserError } from "./developerMode";
 
 // Only release a takeover acquired here. A paired client can take the phone
 // back while the user is signing in, in which case input must stop immediately.
@@ -54,6 +55,6 @@ export function LoginPhone({ phone, control, onHelp }: {
       </div></div>
     </div>
     {control.active ? <TakeoverControls serial={phone.serial} cloud={phone.cloud} autoType={false}/>
-      : control.error ? <div role="alert">{control.error} <button className="btn sm" onClick={control.retry}>重新接管</button></div> : "正在连接…"}
+      : control.error ? <div role="alert"><UserError error={control.error} /> <button className="btn sm" onClick={control.retry}>重新接管</button></div> : "正在连接…"}
   </aside>;
 }

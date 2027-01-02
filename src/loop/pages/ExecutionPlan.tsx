@@ -4,6 +4,7 @@ import type {Ctx} from "../LoopApp";
 import {packageOf,recordOrigin,when} from "../operations";
 import {reload, adjustPlan} from "./chatStore";
 import {AccountLink} from "../ui/AccountLink";
+import { UserError } from "../ui/developerMode";
 
 function first(schedule:string, zone:string, offset?:number) {
   if(schedule==="manual") return "确认后只执行一次";
@@ -145,7 +146,7 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
     {fixed && <label><input type="checkbox" disabled={busy || !!submitted.length} checked={extra} onChange={e=>setExtra(e.target.checked)}/> 定点任务现在额外执行一次</label>}
     <p className="dim">仅执行以上流程，未列出的附加要求不会生效。时间受设备作息和排队影响，调用模型可能产生费用。</p>
     {instruction && <details><summary>对照原要求</summary>{instruction}</details>}
-    {error && <p className="down">{error}</p>}
+    {error && <p className="down"><UserError error={error} /></p>}
     <div className="op-actions">
       <button className="btn sm pri" disabled={!ready || busy} onClick={()=>void decide(false)}>{busy?"提交中…":submitted.length?"继续未提交项":"确认执行"}</button>
       <button className="btn sm" disabled={busy || !!submitted.length} onClick={()=>{adjustPlan(request); document.querySelector<HTMLTextAreaElement>(".cc textarea")?.focus()}}>调整计划</button>

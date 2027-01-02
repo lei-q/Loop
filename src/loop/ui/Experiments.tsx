@@ -4,6 +4,7 @@ import {correctResearch,readings,record,verdicts,type ResearchEntry,type Evoluti
 import {when,postDiscussion} from "../operations";
 import type {Ctx} from "../LoopApp";
 import {useHistory} from "./Portrait";
+import { UserError } from "./developerMode";
 
 const day=86400000;
 type ActionMark={id:string;at:number;label:string;open:()=>void};
@@ -123,7 +124,7 @@ export function Experiments({ctx,d,title="",reload}:{ctx:Ctx;d:AccountDetail;tit
   const [chosen,choose]=useState("");
   const [busy,wait]=useState(false);
   const [creating,create]=useState(false);
-  if(error)return <p className="down">{error} <button className="btn sm" onClick={refresh}>重试</button></p>;
+  if(error)return <p className="down"><UserError error={error} /> <button className="btn sm" onClick={refresh}>重试</button></p>;
   if(!data)return <p className="dim">正在读取采集记录…</p>;
   const latest=Array.from(new Map(data.events.map(e=>[e.trial,e])).values()).reverse();
   const active=latest.find(e=>e.trial===chosen)??latest.find(e=>e.title===title)??(!title?latest[0]:undefined);

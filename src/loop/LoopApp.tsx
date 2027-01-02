@@ -47,6 +47,8 @@ import { useLogoMood } from "./ui/useLogoMood";
 import { useSounds } from "./sounds/useSounds";
 import { CodexRuntime } from "./ui/CodexRuntime";
 import { Icon, type IconName } from "./ui/icons";
+import { userFacingError } from "./ui/userFacing";
+import { DeveloperDetails } from "./ui/developerMode";
 
 import {browser,useBrowser} from "./browser";
 export type TaskTarget = {kind:"run"|"job"|"schedule"|"work"|"content"; id:string; item?:import("./api").CalItem};
@@ -111,6 +113,11 @@ export default function LoopApp() {
     drawerTrigger.current?.focus({preventScroll:true});
   };
   const [chatOpen, setChatOpen] = useState(false);
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("loop-chat-drawer", {
+      detail: { open: chatOpen && nav.page !== "chat", page: nav.page, spaceId: nav.id },
+    }));
+  }, [chatOpen, nav.page, nav.id]);
   const [view, setView] = useState<View>(() => {
     const last = localStorage.getItem("loop.view");
     return last === "phones" || last === "apps" || last === "browser" ? last : "acct";
@@ -138,6 +145,9 @@ export default function LoopApp() {
   const showPhone = (id:string) => {setPip(id);revealPhone(n=>n+1);};
   const [trace, setTrace] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null);
+  const notify = React.useCallback((msg: string, err = false) => {
+    setToast({ msg: err ? userFacingError(msg) : msg, err });
+  }, []);
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("loop-theme") as any) ?? "dark");
   const [railCompact, setRailCompactState] = useState(() => localStorage.getItem("loop.rail") === "compact");
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
@@ -188,7 +198,7 @@ export default function LoopApp() {
   }, [upd?.phase, upd?.version]);
   const closeUpd = () => { setUpdOpen(false); if (upd?.version) { sessionStorage.setItem("loop-upd-seen", upd.version); setUpdSeen(upd.version); } };
   const [spaces, setSpaces] = useState<{ catalog: SpaceDef[]; installed: string[] }>({ catalog: [], installed: [] });
-  useEffect(() => { spaceCatalog().then(setSpaces).catch(e => setToast({ msg: String(e), err: true })); }, []);
+  useEffect(() => { spaceCatalog().then(setSpaces).catch(e => notify(String(e), true)); }, [notify]);
 
   // The skills the user saved are called by their names everywhere (not `mine.t…`).
   const [, setNames] = useState(0);
@@ -200,7 +210,7 @@ export default function LoopApp() {
       loop.skillTitles().then((l) => { if (setSkillNames(l)) setNames((n) => n + 1); }).catch(() => {});
     }
     const version = ++request.current;
-    loop.scheduledPosts().then(list => { if (version===request.current) setScheduled(list); }).catch(e => setToast({msg:"排期读取失败 · "+String(e),err:true}));
+    loop.scheduledPosts().then(list => { if (version===request.current) setScheduled(list); }).catch(() => notify("排期读取失败", true));
     loop.phones().then(list => { if (version === request.current) setPhones(list); }).catch(() => {});
     Promise.all([loop.takeoverState(),loop.takeoverHolders().catch(()=>[])]).then(([list,holders])=>{
       if(version!==request.current)return;
@@ -315,7 +325,7 @@ export default function LoopApp() {
             const linked=await cycle.act(work,"topic");
             context={...context,threadId:linked.threadId};
             refresh();
-          }catch(e){setToast({msg:String(e),err:true});refresh();return}
+          }catch(e){notify(String(e),true);refresh();return}
         }
       }
       discuss(context);
@@ -382,7 +392,7 @@ export default function LoopApp() {
     // A phone already shown big on this page flashes instead of opening a second mirror.
     pip: (id: string, onReturn?:()=>void) => { if(onReturn) returnFromPip.current=onReturn; if (onReturn || !flashStage(id)) showPhone(id); },
     trace: setTrace,
-    toast: (msg, err) => setToast({ msg, err }),
+    toast: notify,
     today,
     phones: phones.map(p => ({...p, needsYou: counts?.phones.get(p.id) ?? 0})),
     taken,remoteControl,
@@ -486,7 +496,7 @@ export default function LoopApp() {
           {taken.filter(id=>id!==teaching).map(id=>remoteControl[id]?
             <button key={id} className="tbb" onClick={()=>ctx.pip(id)}>{phones.find(p=>p.id===id)?.name??id} · {remoteControl[id]}</button>:
             <button key={id} className="tbb warn" title={"交还 "+(phones.find(p=>p.id===id)?.name??id)} onClick={async()=>{
-            try{await loop.takeover(id,false);refresh()}catch(e){setToast({msg:String(e),err:true})}
+            try{await loop.takeover(id,false);refresh()}catch(e){notify(String(e),true)}
           }}>{phones.find(p=>p.id===id)?.name??id} · 交还</button>)}
           {hostedChat?.active&&<button className="tbb" title={hostedChat.screen.title+" · "+hostedChat.phase+" · 点击停止托管"} onClick={()=>stopHosting()}>
             <span className="pd ok"/>托管中 · 停止
@@ -573,7 +583,7 @@ export default function LoopApp() {
           {back && <div className="return-line"><button className="plain" onClick={back}><Icon name="arrowLeft" size={16}/>返回 · {routes.back?.label}</button></div>}
         <ViewState.Provider value={routes.current.state}>
         <main className="main" key={routes.current.key}>
-          {loadError && <div role="alert" className="load-warning">{today ? "Loop 暂时没有刷新成功，先显示上次结果。" : "Loop 暂时还没拿到今天的结果。"} <button className="btn sm" onClick={refresh}>重试</button><details><summary>查看原因</summary><code>{loadError}</code></details></div>}
+          {loadError && <div role="alert" className="load-warning">{today ? "Loop 暂时没有刷新成功，先显示上次结果。" : "Loop 暂时还没拿到今天的结果。"} <button className="btn sm" onClick={refresh}>重试</button><DeveloperDetails error={loadError} /></div>}
           {nav.page === "today" && <Today ctx={ctx} mood={mood} data={today} tick={tick} records={nav.focus === "progress"} />}
           {nav.page === view && <Management key={view} view={view} selected={selection} nav={nav} ctx={ctx} tick={tick}/>}
           {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} review={review} awaitingApproval={!!inThread} />}

@@ -15,6 +15,7 @@ import { getTransport, tauriTransport } from "../transport";
 import { Accounts } from "./Accounts";
 import { Phones } from "./Phones";
 import { Icon } from "../ui/icons";
+import { UserError } from "../ui/developerMode";
 
 const searches: Partial<Record<View,string>> = {};
 type Inventory = { apps?: PhoneApp[]; support?: AppInfo[]; locale?: string; error?: string };
@@ -166,7 +167,7 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
           const info = inv?.support?.find(x=>x.package===pkg);
           return <div className="op-line" key={p.id}>
             <button className="plain" onClick={()=>open("phones",p.id)}>{p.name} </button><small>{phoneState(p.id)}</small>
-            <span title={inv?.error}>{!inv ? "正在读取…" : !inv.apps ? "安装状态未知" : item ? "已安装 "+item.version : "未检测到"}</span>
+            <span>{inv?.error ? <UserError error={inv.error} /> : !inv ? "正在读取…" : !inv.apps ? "安装状态未知" : item ? "已安装 "+item.version : "未检测到"}</span>
             {item && <span className="dim">{info?.verified==null ? "版本未验证" : info.verified ? "版本已验证" : "版本待检查"} · {info?.skills.join("、") || "暂无匹配流程"}</span>}
             <span className="sp"/>
             {item && getTransport() === tauriTransport && <AppKnowledgeButton key={app+p.id} ctx={ctx} phone={p}

@@ -13,6 +13,7 @@ mod cleanup;
 mod codex_setup;
 mod commands;
 mod meeting;
+mod migration;
 mod computer_task_cmds;
 mod core_worker;
 mod creative;
@@ -1460,6 +1461,9 @@ pub fn run() {
             settings_cmds::loop_alma_import_plugins,
             settings_cmds::loop_save_model,
             settings_cmds::loop_list_models,
+            migration::loop_migration_export,
+            migration::loop_migration_preview,
+            migration::loop_migration_apply,
             computer_task_cmds::loop_computer_tasks,
             computer_task_cmds::loop_computer_task_stop,
             computer_task_cmds::loop_computer_question_answer,

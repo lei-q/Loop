@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { loop } from "../api";
 import platforms from "../platforms.json";
 import socialApps from "../socialApps.json";
+import { UserError } from "./developerMode";
 
 const socialNames: Record<string, string> = socialApps;
 const validPackage = (pkg: string) => /^[a-zA-Z]\w*(\.[a-zA-Z]\w*)+$/.test(pkg) && pkg.length <= 255;
@@ -248,7 +249,7 @@ function AppSetup({ phone, platform, appName, ready, disabled }: {
     installing: "请在手机上确认安装…", installed: name + " 已安装", opened: "已打开" + name + "，请在手机上登录",
   };
   return <div className="app-action" role="status">
-    <span title={error}>{error || message[phase]}</span>
+    <span>{error ? <UserError error={error} /> : message[phase]}</span>
     {(phase === "installed" || phase === "opened") && <button className="btn sm" disabled={disabled} onClick={launch}>打开{name}</button>}
     {(phase === "missing" || phase === "waiting") && <>
       <button className="btn sm" disabled={disabled} onClick={() => install(false)}>去商店安装</button>

@@ -8,6 +8,7 @@ import { type Board, type Work, type Plan, type Review, cover, cycle, discussion
 import type { Ctx } from "../LoopApp";
 import "./cycle.css";
 import { userFacingError } from "./userFacing";
+import { DeveloperDetails } from "./developerMode";
 
 export type Actions = {
   refresh: () => void;
@@ -159,7 +160,7 @@ function Editor({ w, a }: { w: Work; a: Actions }) {
       {!a.inline && <h4>{w.title || w.topic}</h4>}
       {w.evidence && <p>{w.evidence}</p>}
       {w.history[0]?.state === "observation" && <small>账号主页 · 采集于 {stamp(w.history[0].at)}</small>}
-      {w.error && <div className="cy-caution"><p>{userFacingError(w.error)}</p><details><summary>查看原因</summary><code>{w.error}</code></details></div>}
+      {w.error && <div className="cy-caution"><p>{userFacingError(w.error)}</p><DeveloperDetails error={w.error} /></div>}
       {w.candidate && s === "verify" && <p>{w.candidate}</p>}
       {w.lesson && <p>{w.lesson}</p>}
       {metrics && (

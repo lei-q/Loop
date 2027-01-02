@@ -3,7 +3,7 @@ resolver = "3"
 members = ["sma-mcp", "src-tauri", "crates/alma-client", "crates/loop-device", "crates/loop-core", "crates/loop-storage", "crates/loop-assets", "crates/loop-memory", "crates/loop-scheduler", "crates/loop-policy", "crates/loopd", "crates/loop-protocol", "crates/loop-relay", "crates/loop-e2e", "crates/loop-rtc", "mobile/src-tauri"]
 
 [workspace.package]
-version = "0.2.85"
+version = "0.2.86"
 edition = "2024"
 
 [workspace.dependencies]
@@ -29,7 +29,7 @@ tokio-util = "0.7.20"
 futures-util = "0.3.34"
 rand = "0.9"
 urlencoding = "2"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 quick-xml = "0.42"
 base64 = "0.23"
 serde_norway = "0.9"

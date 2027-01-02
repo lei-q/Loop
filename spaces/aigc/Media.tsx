@@ -123,7 +123,7 @@ export function Media({ card, small = false }: { card: Card; small?: boolean }) 
   );
 }
 
-export function Empty({ select }: { select: () => void }) {
+export function Empty() {
   return (
     <div className="ag-empty">
       <div className="ag-deck" aria-hidden>
@@ -137,12 +137,8 @@ export function Empty({ select }: { select: () => void }) {
           <Icon name="image" size={39} />
         </span>
       </div>
-      <h2>从一份素材或一句话开始</h2>
-      <p>拖入图片、视频、音频，或在下方直接生成</p>
-      <button className="ag-primary" onClick={select}>
-        <Icon name="upload" />
-        导入素材
-      </button>
+      <h2>把素材拖入画布，或双击开始生成</h2>
+      <p>支持图片、视频和音频。生成设置会出现在你双击的位置</p>
     </div>
   );
 }

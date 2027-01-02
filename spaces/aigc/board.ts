@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { CanvasKind, CanvasRequest, SpaceProps } from "../sdk";
+import type { CanvasKind, CanvasModel, CanvasRequest, SpaceProps } from "../sdk";
 
 export type Bridge = NonNullable<SpaceProps["aigc"]>;
 export type Point = { x: number; y: number };
@@ -16,6 +16,7 @@ export type Card = Point & {
   error?: string;
   ready?: boolean;
   group?: string;
+  refGroups?: string[][];
   source?: string;
   note?: string;
 };
@@ -159,6 +160,25 @@ const past: Card[][] = [],
 const running = new Set<string>();
 const unsaved = new Map<string, Blob>();
 const obsolete = new Set<string>();
+let modelCache: { bridge: Bridge; promise: Promise<CanvasModel[]> } | undefined;
+
+export function getModels(bridge: Bridge) {
+  if (modelCache?.bridge === bridge) return modelCache.promise;
+  const promise = bridge.models().catch((error) => {
+    if (modelCache?.promise === promise) modelCache = undefined;
+    throw error;
+  });
+  modelCache = { bridge, promise };
+  return promise;
+}
+
+export function primeModels(bridge: Bridge) {
+  void getModels(bridge).catch(() => undefined);
+}
+
+export function clearModels(bridge: Bridge) {
+  if (modelCache?.bridge === bridge) modelCache = undefined;
+}
 
 function guardSave(event: BeforeUnloadEvent) {
   if (!writes && !issue) return;
@@ -451,33 +471,118 @@ export async function addDerived(blob: Blob, name: string, kind: CanvasKind, at:
   return card.id;
 }
 
-// JPEG references are prepared locally. A video first frame is cover-cropped
-// to its target ratio before uploading, while image references stay uncropped.
-async function reference(id: string, req: CanvasRequest) {
-  const src = await createImageBitmap(await file(id));
+// References are prepared locally. Videos contribute their first frame. A
+// group is rendered as one collage so the group occupies one upstream slot.
+async function videoFrame(blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const video = document.createElement("video");
+  video.preload = "auto";
+  video.muted = true;
+  video.src = url;
   try {
-    const [a, b] = req.ratio.split(":").map(Number);
-    const ratio = req.kind === "video" ? a / b : src.width / src.height;
-    const w = Math.min(src.width, src.height * ratio),
-      h = w / ratio;
-    const canvas = document.createElement("canvas");
-    for (const edge of [1536, 1024, 768, 512]) {
-      const scale = Math.min(1, edge / Math.max(w, h));
-      canvas.width = Math.max(1, Math.round(w * scale));
-      canvas.height = Math.max(1, Math.round(h * scale));
-      canvas
-        .getContext("2d")!
-        .drawImage(src, (src.width - w) / 2, (src.height - h) / 2, w, h, 0, 0, canvas.width, canvas.height);
-      const encoded = canvas.toDataURL("image/jpeg", 0.86).split(",")[1];
-      if (encoded.length <= 230000) return encoded;
+    await new Promise<void>((resolve, reject) => {
+      video.onloadeddata = () => resolve();
+      video.onerror = () => reject(Error("无法读取视频参考"));
+    });
+    if (video.duration && Number.isFinite(video.duration)) {
+      await new Promise<void>((resolve) => {
+        video.onseeked = () => resolve();
+        video.currentTime = Math.min(0.1, video.duration / 2);
+      });
     }
-    throw Error("参考图过大，未提交");
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth || 1024;
+    canvas.height = video.videoHeight || 1024;
+    canvas.getContext("2d")!.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas;
   } finally {
-    src.close();
+    URL.revokeObjectURL(url);
+    video.remove();
   }
 }
 
-export function generate(bridge: Bridge, request: CanvasRequest, refs: Card[], viewport: Point) {
+async function referenceCanvas(id: string, req: CanvasRequest) {
+  const card = board.items.find((item) => item.id === id);
+  if (!card || card.kind === "audio") return undefined;
+  const blob = await file(id);
+  if (card.kind === "video") return videoFrame(blob);
+  const src = await createImageBitmap(blob);
+  const [a, b] = req.ratio.split(":").map(Number);
+  const ratio = req.kind === "video" ? a / b : src.width / src.height;
+  const w = Math.min(src.width, src.height * ratio);
+  const h = w / ratio;
+  const scale = Math.min(1, 1536 / Math.max(w, h));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  canvas.getContext("2d")!.drawImage(src, (src.width - w) / 2, (src.height - h) / 2, w, h, 0, 0, canvas.width, canvas.height);
+  src.close();
+  return canvas;
+}
+
+function collage(sources: HTMLCanvasElement[]) {
+  const cols = Math.ceil(Math.sqrt(sources.length));
+  const rows = Math.ceil(sources.length / cols);
+  const width = 1536;
+  const height = Math.round((width * rows) / cols);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#20201d";
+  ctx.fillRect(0, 0, width, height);
+  sources.forEach((source, index) => {
+    const cellW = width / cols;
+    const cellH = height / rows;
+    const cellX = (index % cols) * cellW;
+    const cellY = Math.floor(index / cols) * cellH;
+    const scale = Math.min(cellW / source.width, cellH / source.height);
+    const w = source.width * scale;
+    const h = source.height * scale;
+    ctx.drawImage(source, cellX + (cellW - w) / 2, cellY + (cellH - h) / 2, w, h);
+  });
+  return canvas;
+}
+
+function encode(canvas: HTMLCanvasElement) {
+  for (const edge of [1536, 1024, 768, 512]) {
+    const scale = Math.min(1, edge / Math.max(canvas.width, canvas.height));
+    const output = document.createElement("canvas");
+    output.width = Math.max(1, Math.round(canvas.width * scale));
+    output.height = Math.max(1, Math.round(canvas.height * scale));
+    output.getContext("2d")!.drawImage(canvas, 0, 0, output.width, output.height);
+    const encoded = output.toDataURL("image/jpeg", 0.86).split(",")[1];
+    if (encoded.length <= 170000) return encoded;
+  }
+  throw Error("参考图过大，未提交");
+}
+
+function groupsFor(card: Card) {
+  const source = card.refGroups?.length ? card.refGroups : card.refs.map((id) => [id]);
+  return source.map((group) => group.filter((id) => card.refs.includes(id))).filter((group) => group.length);
+}
+
+async function references(card: Card, req: CanvasRequest) {
+  if (req.kind === "audio") return [];
+  const images: string[] = [];
+  for (const group of groupsFor(card)) {
+    const sources = (await Promise.all(group.map((id) => referenceCanvas(id, req)))).filter(
+      (source): source is HTMLCanvasElement => !!source,
+    );
+    if (!sources.length) continue;
+    images.push(encode(sources.length === 1 ? sources[0] : collage(sources)));
+  }
+  return images;
+}
+
+export function generate(
+  bridge: Bridge,
+  request: CanvasRequest,
+  refs: Card[],
+  viewport: Point,
+  origin?: Point,
+  refGroups?: string[][],
+) {
   const [a, b] = request.ratio.split(":").map(Number);
   const shape = request.kind === "audio" ? { w: 314, h: 128 } : dimensions(a / b);
   const card = place(
@@ -491,9 +596,10 @@ export function generate(bridge: Bridge, request: CanvasRequest, refs: Card[], v
         kind: request.kind,
         name: request.prompt,
         refs: refs.map((c) => c.id),
+        refGroups,
       },
     ],
-    board.view,
+    origin ?? board.view,
     refs,
   )[0];
   // Adding a task is not a reversible layout edit. Retain it through undo/redo.
@@ -501,7 +607,10 @@ export function generate(bridge: Bridge, request: CanvasRequest, refs: Card[], v
     stack.forEach((row, i) => {
       stack[i] = [...row, card];
     });
-  board = { items: [...board.items, card], view: fit([...refs, card], viewport.x, viewport.y) };
+  board = {
+    items: [...board.items, card],
+    view: origin ? board.view : fit([...refs, card], viewport.x, viewport.y),
+  };
   save();
   void run(bridge, card);
   return card.id;
@@ -514,7 +623,7 @@ export async function run(bridge: Bridge, card: Card) {
     if (card.error) update(card.id, { error: undefined });
     let output = card.job;
     if (!output) {
-      const images = await Promise.all(card.refs.map((id) => reference(id, card.request!)));
+      const images = await references(card, card.request);
       const result = await bridge.generate(card.request, images);
       if (typeof result !== "string") return finish(card, result);
       output = result;

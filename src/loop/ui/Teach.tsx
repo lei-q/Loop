@@ -3,6 +3,7 @@ import { control, ControlMsg, KEY } from "../../lib/api";
 import { loop, TeachEvent, TeachState } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Sheet } from "./Sheet";
+import { UserError } from "./developerMode";
 
 /**
  * 示范给它看 (UI_SPEC §5.12 示范): the user does a task once on a phone, Loop writes it down as a
@@ -141,7 +142,7 @@ export function TeachPanel({ ctx }: { ctx: Ctx }) {
         {t.searchCandidate && <div className="teach-tip">
           已到空白搜索页？保存后，在所选学习范围内复验通过即可复用。
           <button className="btn sm" disabled={saving} onClick={saveSearch}>{saving ? "核对中…" : "确认并保存搜索入口"}</button>
-          {error && <div role="alert">{error}</div>}
+          {error && <div role="alert"><UserError error={error} /></div>}
         </div>}
         <div className="teach-f">
           <button className="btn sm gh" disabled={saving || !t.steps.length} onClick={() => loop.teachUndo().then(set).catch((e) => ctx.toast(String(e), true))}>撤销一步</button>

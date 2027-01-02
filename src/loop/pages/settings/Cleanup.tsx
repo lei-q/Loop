@@ -4,6 +4,7 @@ import { loop, type CleanupFolder, type CleanupFile, type CleanupListing, type T
 import { SectionHead } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import "./Cleanup.css";
+import { UserError } from "../../ui/developerMode";
 
 const names = { workspace: "任务产出", runs: "运行记录", logs: "应用日志" };
 const pageSize = 50;
@@ -31,7 +32,7 @@ function HistoryCleanup({ busy, onBusy }: { busy: boolean; onBusy: (value: boole
   return <section className="card set-card cleanup-history" aria-label="历史任务">
     <div className="cleanup-history-head"><div><h3>历史任务</h3><p>这里清除的是任务记录，不会删除账号、设备、对话或定时安排。正在执行、待确认和仍被发布记录引用的任务会自动保留。</p></div>
       <div className="cleanup-actions"><button className="btn sm" disabled={busy} onClick={()=>void load()}><Icon name="refresh" size={14}/>刷新</button>{data?.undo&&<button className="btn sm" disabled={busy} onClick={()=>void undo()}>撤销上次清理</button>}</div></div>
-    {error&&<div role="alert" className="cleanup-error">{error}</div>}{notice&&<div role="status">{notice}</div>}
+    {error&&<div role="alert" className="cleanup-error"><UserError error={error} /></div>}{notice&&<div role="status">{notice}</div>}
     {!data?<p>正在统计历史任务…</p>:<>
       <div className="cleanup-history-summary"><strong>{all.length}</strong> 条可清除 · <strong>{data.protected}</strong> 条已保护 {selected.size>0&&<>· 已选 {selected.size} 条 <button className="plain" onClick={()=>setSelected(new Set())}>取消选择</button></>}</div>
       {all.length>0&&<div className="cleanup-history-actions"><button className="btn sm" disabled={busy} onClick={()=>setSelected(new Set(all.map(x=>x.key)))}>全选可清除</button><button className="btn sm cleanup-delete" disabled={busy||!selected.size} onClick={()=>void clear()}>清除所选历史任务</button></div>}
@@ -140,7 +141,7 @@ function Files({ group, busy, onDelete }: {
       </div>
       <button className="btn" onClick={() => open()} disabled={opening}><Icon name="folder" size={16}/>打开文件夹</button>
     </div>
-    {openError && <div role="alert">{openError}</div>}
+    {openError && <div role="alert"><UserError error={openError} /></div>}
     <div className="cleanup-disk">
       {capacity && capacity > 0 && available !== null ? <>
         {!group.incomplete && <b>此目录占磁盘 {share(sum(files), capacity)}</b>}
@@ -257,7 +258,7 @@ export function Cleanup() {
         <Icon name="refresh" size={15}/>{busy || "刷新"}
       </button>
     </SectionHead>
-    {error && <div role="alert" className="cleanup-error">{error}</div>}
+    {error && <div role="alert" className="cleanup-error"><UserError error={error} /></div>}
     <HistoryCleanup busy={!!busy||historyBusy} onBusy={setHistoryBusy}/>
     {active && <>
       <Overview groups={groups} folder={folder} busy={!!busy} onChange={f => { setFolder(f); setResult(""); }} />

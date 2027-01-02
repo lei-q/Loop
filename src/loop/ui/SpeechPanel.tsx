@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { UserError } from "./developerMode";
 import { loop, type PhoneView } from "../api";
 import { listen } from "../transport";
 import { useSound } from "./Sound";
@@ -63,7 +64,7 @@ export function SpeechPanel({ phone }: { phone: PhoneView }) {
       {busy ? <button className="btn sm" disabled={phase === "stopping"} onClick={stop}>停止转写</button>
         : active && <button className="btn sm" onClick={start}>本地转写</button>}</div>
     <small className="dim">{label} · 仅在本页保留最近 100 段</small>
-    {error && <div className="dgn-err" role="alert">{error}</div>}
+    {error && <div className="dgn-err" role="alert"><UserError error={error} /></div>}
     {!!rows.length && <>
       <div className="row"><button className="plain" aria-pressed={summary} onClick={() => setSummary(!summary)}>{summary ? "查看时间线" : "提取摘要"}</button></div>
       {summary ? <p>{highlights(rows)}</p> : <div className="speech-lines">{[...rows].reverse().map((line, i) =>

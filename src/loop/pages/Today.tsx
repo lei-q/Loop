@@ -26,6 +26,7 @@ import { phoneDecision } from "../phoneDecision";
 import { Progress } from "./Progress";
 import { FollowerGoal, FollowerTrend } from "../ui/FollowerMetrics";
 import { LoopFlow } from "../ui/LoopFlow";
+import { UserError } from "../ui/developerMode";
 
 function AskShot({ ask }: { ask: AskView }) {
   const path: string | undefined = ask.payload?.shot;
@@ -115,7 +116,32 @@ function ExecutionTimeline({ctx, runs, hasExecutions}:{ctx:Ctx; runs:RunView[]; 
   </section>;
 }
 
-function TodayConclusionBand({ctx,data,pending}:{ctx:Ctx;data:TodayView;pending:number}) {
+type TodayBucket = "需处理" | "待确认" | "待回复" | "机会";
+type TodayMatrixRow = { id:string; handle:string; status:string; counts:Record<TodayBucket,number> };
+const todayBuckets:TodayBucket[] = ["需处理","待确认","待回复","机会"];
+
+function TodayAccountMatrix({rows,onSelect}:{rows:TodayMatrixRow[];onSelect:(bucket:TodayBucket,id:string)=>void}) {
+  if (!rows.length) return null;
+  return <section className="today-account-matrix" aria-labelledby="today-account-matrix-title">
+    <div className="today-account-matrix-head">
+      <div><h2 id="today-account-matrix-title">账号待办</h2><small>点数字查看对应事项</small></div>
+      <span className="today-matrix-note">数量 · 状态</span>
+    </div>
+    <div className="today-matrix" aria-label="各账号待办数量">
+      <div className="today-matrix-head-row"><span>账号</span>{todayBuckets.map(bucket=><span key={bucket}>{bucket}</span>)}</div>
+      {rows.map(row=><div className="today-matrix-row" key={row.id}>
+        <div className="today-matrix-account"><b>{row.handle}</b>{row.status && <small className={row.status === "异常" ? "is-alert" : ""}>{row.status}</small>}</div>
+        {todayBuckets.map(bucket=>{
+          const count=row.counts[bucket];
+          return count ? <button key={bucket} type="button" className={`today-matrix-cell ${bucket === "需处理" ? "is-alert" : ""}`} aria-label={`${row.handle}，${bucket} ${count} 件`} onClick={()=>onSelect(bucket,row.id)}>{count}</button>
+            : <span key={bucket} className="today-matrix-zero" aria-label={`${row.handle}，${bucket} 0 件`}>—</span>;
+        })}
+      </div>)}
+    </div>
+  </section>;
+}
+
+function TodayConclusionBand({ctx,data,pending,matrix,onMatrixSelect}:{ctx:Ctx;data:TodayView;pending:number;matrix:TodayMatrixRow[];onMatrixSelect:(bucket:TodayBucket,id:string)=>void}) {
   const {done24h:done,failed24h:failed}=data;
   const total=done!=null && failed!=null ? done+failed : null;
   const rate=total && done!=null ? Math.round(done/total*100) : null;
@@ -136,7 +162,15 @@ function TodayConclusionBand({ctx,data,pending}:{ctx:Ctx;data:TodayView;pending:
       </button>
       <div className="conclusion-rate"><small>完成率</small><strong>{rate==null?"—":`${rate}%`}</strong><span>{total?`${total} 次执行`:"暂无可比记录"}</span></div>
     </div>
+    <div className="today-execution-mix" role="img" aria-label={`过去 24 小时完成 ${done??0} 项，失败 ${failed??0} 项，待处理 ${pending} 项`}>
+      <div className="today-execution-mix-bar" aria-hidden="true">
+        <i className="done" style={{width:total ? `${(done??0)/total*100}%` : "0%"}} />
+        <i className="failed" style={{width:total ? `${(failed??0)/total*100}%` : "0%"}} />
+      </div>
+      <div className="today-execution-mix-labels"><span><i className="done"/>完成 {done??"—"}</span><span><i className="failed"/>失败 {failed??"—"}</span><span><i className="pending"/>待处理 {pending}</span></div>
+    </div>
     <ExecutionTimeline ctx={ctx} runs={data.recent} hasExecutions={!!done || !!failed}/>
+    <TodayAccountMatrix rows={matrix} onSelect={onMatrixSelect}/>
     {data.accounts.length > 0 && <LoopFlow ctx={ctx} data={data}/>}
   </section>;
 }
@@ -158,7 +192,7 @@ function WeekButton({ctx}:{ctx:Ctx}){
   return <><button className="plain" onClick={()=>show(true)}>近 7 天复盘</button>
     {open&&<Sheet icon={<Icon name="today" size={20}/>} title="近 7 天执行复盘" width={590} onClose={()=>show(false)}
       sub={week?"从 "+when(week.since)+" 至本次查询 · 手机执行记录":"手机执行记录"}>
-      {error?<p role="alert">无法读取周报 · {error} <button className="btn sm" onClick={()=>again(n=>n+1)}>重试</button></p>
+      {error?<p role="alert">无法读取周报 · <UserError error={error}/> <button className="btn sm" onClick={()=>again(n=>n+1)}>重试</button></p>
         :week?<div className="weekly">
           <h3>{week.completed?"完成 "+week.completed+" 次，其中 "+week.prompted+" 次曾请求人工处理":"本期还没有完成的执行"}</h3>
           {!!week.completed&&<div className="week-track" role="img" aria-label={"请求人工处理 "+week.prompted+" 次，未记录人工请求 "+(week.completed-week.prompted)+" 次"}><i style={{width:100*week.prompted/week.completed+"%"}}/></div>}
@@ -526,6 +560,16 @@ function TodayLoaded({ctx,data,tick,records,mood}:{ctx:Ctx;data:TodayView;tick:n
     if(w?.state==="idea"||w?.state==="strategy")return "机会";
     return "待确认";
   };
+  const matrix:TodayMatrixRow[]=data.accounts.map(account=>{
+    const counts:Record<TodayBucket,number>={"需处理":0,"待确认":0,"待回复":0,"机会":0};
+    data.asks.filter(a=>a.accountId===account.id).forEach(a=>counts[category(a) as TodayBucket]++);
+    data.drafts.filter(d=>d.accountId===account.id).forEach(d=>counts[d.kind==="reply"?"待回复":"待确认"]++);
+    return {id:account.id,handle:account.handle,status:account.status==="bad"||account.status==="paused"?"异常":"",counts};
+  }).filter(row=>row.status||Object.values(row.counts).some(Boolean));
+  const selectMatrix=(bucket:TodayBucket,id:string)=>{
+    choose(bucket);
+    requestAnimationFrame(()=>document.getElementById("todo-"+id)?.scrollIntoView({block:"start"}));
+  };
   const categories=[
     {name:"需处理",n:asks.filter(a=>category(a)==="需处理").length},
     {name:"待确认",n:asks.filter(a=>category(a)==="待确认").length+data.drafts.filter(d=>d.kind!=="reply").length},
@@ -560,11 +604,11 @@ function TodayLoaded({ctx,data,tick,records,mood}:{ctx:Ctx;data:TodayView;tick:n
       <div className="today-title-line">
         <Logo size={36} mood={mood} face={face}/>
         <div className="today-brief">
-          <h1 className="lead" aria-live="polite">{pending ? <>有 <span>{pending} 件事</span>想请你看看</>
-            : issues.length ? "先检查异常账号" : missed ? "有排期未执行"
+        <h1 className="lead" aria-live="polite">今天 <span>{pending ? `${pending} 件待办`
+            : issues.length ? "需要检查异常" : missed ? "有排期未执行"
             : highlightFailures ? `过去 24 小时有 ${data.failed24h} 项执行失败`
             : ctx.browser.error ? "浏览器状态待核对" : !ctx.identities.length ? "欢迎，今天想做点什么？"
-            : webWork.some(w=>w.state==="running") ? "网页任务还在进行" : webWork.some(w=>w.state==="paused") ? "网页任务已暂停" : webWork.length ? "网页任务正在排队" : "暂时没有待办了"}</h1>
+            : webWork.some(w=>w.state==="running") ? "网页任务还在进行" : webWork.some(w=>w.state==="paused") ? "网页任务已暂停" : webWork.length ? "网页任务正在排队" : "已处理完"}</span></h1>
           {highlightFailures && <span>待办已清空</span>}
           {hasAccounts && <span>{summary}</span>}
           {lead && <button className={issues.length ? "plain" : "plain good-news"} onClick={()=>ctx.go({page:"acct",id:lead.id})}>{lead.handle} {news}</button>}
@@ -595,7 +639,7 @@ function TodayLoaded({ctx,data,tick,records,mood}:{ctx:Ctx;data:TodayView;tick:n
       </nav>}
     </header>
     <div className={clear ? "desk inbox-clear" : "desk"}>
-    {!records && <TodayConclusionBand ctx={ctx} data={data} pending={pending}/>}
+    {!records && <TodayConclusionBand ctx={ctx} data={data} pending={pending} matrix={matrix} onMatrixSelect={selectMatrix}/>}
     <div className="day-column" id="participate" hidden={records} tabIndex={-1}>
       {selected==="全部" && marked.length>0 && <section className="card op-block"><h2>手机留给电脑 · {marked.length}</h2>
         {marked.map(row=><div className="row2" key={row.id}>

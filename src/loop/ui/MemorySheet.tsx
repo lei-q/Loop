@@ -6,6 +6,7 @@ import { Avatar, platformName } from "./Platform";
 import { Sheet } from "./Sheet";
 import { Icon, type IconName } from "./icons";
 import { Toggle } from "./kit";
+import { UserError } from "./developerMode";
 
 export const MEM_KIND: Record<string, string> = {
   preference: "偏好",
@@ -116,7 +117,7 @@ function Policy() {
       ))}
       {error && (
         <p className="ref-error" role="alert">
-          {error}{" "}
+          <UserError error={error} />{" "}
           <button className="btn sm" onClick={() => save()}>
             重试
           </button>
@@ -627,7 +628,7 @@ export function MemorySheet({
         <div className="memory-content" key={pageKey}>
           {error && (
             <div className="ref-error" role="alert">
-              {error}{" "}
+              <UserError error={error} />{" "}
               <button className="btn sm" onClick={load}>
                 重试
               </button>

@@ -76,7 +76,7 @@ def run(page, url):
     expect(loc("#participate > .account-work").first).to_be_visible()
     expect(loc(".day-summary > :first-child")).to_have_id("review")
     # The flow must share the overview row without pushing the two columns off screen.
-    for selector in (".today-conclusion-band", "#participate > .account-work", "#review", ".roster-row"):
+    for selector in (".today-conclusion-band", "#participate > .account-work", "#review"):
         expect(loc(selector).first).to_be_in_viewport(ratio=1)
     goals = loc(".loop-flow-bar button[aria-expanded]")
     goals.click()

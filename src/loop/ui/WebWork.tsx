@@ -3,6 +3,7 @@ import { browser, browserTime, type Binding, type WebControl, type WebWork } fro
 import type { Ctx } from "../LoopApp";
 import { platformName } from "./Platform";
 import "./webWork.css";
+import { UserError } from "./developerMode";
 
 const labels = {queued:"排队中",running:"执行中",held:"你在接管",paused:"已暂停",waiting:"需要你",done:"已完成",failed:"未完成",stopped:"已停止"};
 export const liveWork = (w:WebWork) => !["done","stopped","failed"].includes(w.state);
@@ -28,7 +29,7 @@ function Timeline({item}:{item:Pick<WebWork,"id"|"revision"|"stepCount">}) {
     browser<Step[]>({op:"workSteps",id:item.id}).then(r=>{if(live)setSteps(r)}).catch(e=>{if(live)fail(String(e))});
     return ()=>{live=false};
   },[item.id,item.revision,item.stepCount,retry]);
-  if(error)return <p role="alert">{error} <button type="button" className="plain" onClick={()=>again(retry+1)}>重试</button></p>;
+  if(error)return <p role="alert"><UserError error={error} /> <button type="button" className="plain" onClick={()=>again(retry+1)}>重试</button></p>;
   if(!steps)return <p role="status">正在读取步骤…</p>;
   if(!steps.length)return <small>暂无可查看的步骤</small>;
   const current=steps[cursor]??steps[0];
@@ -110,7 +111,7 @@ function Row({ctx,item:w}:{ctx:Ctx;item:WebWork}){
     </div>
     {busy&&<span role="status">处理中…</span>}
     {notice&&<p role="status">{notice}</p>}
-    {error&&<p role="alert">{error}</p>}
+    {error&&<p role="alert"><UserError error={error} /></p>}
     {open&&<><Usage item={w}/><Timeline item={w}/></>}
   </article>
 }
@@ -144,7 +145,7 @@ export function WebTaskForm({ctx,binding,enabled}:{ctx:Ctx;binding:Binding;enabl
         placeholder="例如，查看近 7 天各作品的播放量，找出表现最好的 3 篇" onChange={e=>edit(e.target.value)}/>
       <small>在 {binding.handle} 的创作者后台只读操作。页面可见内容会发给当前模型分析。</small>
       <button type="button" className="btn pri sm" disabled={busy||!enabled||!goal.trim()} onClick={start}>{busy?"正在安排…":"开始分析"}</button>
-      {error&&<p role="alert">{error}</p>}
+      {error&&<p role="alert"><UserError error={error} /></p>}
     </details>}
     <WebTasks ctx={ctx} items={items.slice(0,3)}/>
   </>

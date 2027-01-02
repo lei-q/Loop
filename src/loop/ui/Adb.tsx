@@ -5,6 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { AdbState, loop } from "../api";
 import { Sheet } from "./Sheet";
 import { Icon } from "./icons";
+import { UserError } from "./developerMode";
 
 /** Live adb state (`loop://adb` events from the checker / installer). */
 export function useAdb(): [AdbState | null, (s: AdbState) => void] {
@@ -141,7 +142,7 @@ export function AdbSheet({ onClose, onToast }: { onClose: () => void; onToast: (
         )}
         {failed && (
           <div className="adb-err">
-            自动安装没成功（卡在「{STEP[s.failedStep ?? ""] ?? "安装"}」）：{s.error}
+            自动安装没成功（卡在「{STEP[s.failedStep ?? ""] ?? "安装"}」）：<UserError error={s.error} />
             <div className="dim" style={{ marginTop: 4 }}>可以再试一次，或者按下面的步骤自己装，几分钟就好。</div>
           </div>
         )}
@@ -198,7 +199,7 @@ export function AdbInline({ onOpen }: { onOpen: () => void }) {
         <span className="adb-inl-t">
           {s.phase === "checking" ? "正在检查这台电脑上的 adb…"
             : busy(s) ? "正在安装 adb（Loop 用它连手机），装好后手机会自动出现在下面"
-            : s.phase === "error" ? `adb 自动安装没成功（卡在「${STEP[s.failedStep ?? ""] ?? "安装"}」）：${s.error ?? ""}`
+            : s.phase === "error" ? <>adb 自动安装没成功（卡在「{STEP[s.failedStep ?? ""] ?? "安装"}」）：<UserError error={s.error} /></>
             : "这台电脑上还没有 adb：Loop 要用它连手机（USB 和 Wi‑Fi 都要；云手机也要）"}
         </span>
         <span style={{ flex: 1 }} />

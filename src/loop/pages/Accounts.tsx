@@ -19,6 +19,7 @@ import { RemoveSheet, Rename } from "../ui/Manage";
 import { AssignedPanel } from "../ui/Assigned";
 import { Icon } from "../ui/icons";
 import { capabilities, titles } from "../routines/model";
+import { UserError } from "../ui/developerMode";
 
 const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "执行"], ["mem", "人设与记忆"]];
 const KIND: Record<string, string> = { rule: "规矩", audience: "观众", pattern: "规律", lesson: "教训" };
@@ -467,7 +468,7 @@ function PersonaLinks({ a, accounts, onClose, onSaved }: {
     })}
     <p className="dim">新勾选的账号会改用这份人设。取消勾选后，该账号保留当前人设的独立副本。</p>
     {!selected.length && <p className="dim">请至少保留一个账号使用这份人设。</p>}
-    {error && <p className="down" role="alert">{error}</p>}
+    {error && <p className="down" role="alert"><UserError error={error} /></p>}
   </Sheet>;
 }
 

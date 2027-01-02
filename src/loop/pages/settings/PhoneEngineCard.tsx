@@ -2,6 +2,7 @@ import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { loop, type PhoneEngineSettingsView } from "../../api";
 import type { Ctx } from "../../LoopApp";
+import { UserError } from "../../ui/developerMode";
 
 /** 开发者入口只管理文件覆盖和关闭；普通模型及其共享权限在 ModelSheet 编辑。 */
 export function PhoneEngineCard({ settings, onChange, toast }: {
@@ -78,7 +79,7 @@ export function PhoneEngineCard({ settings, onChange, toast }: {
           </div>
         </form>
       )}
-      {error && <p className="down" role="alert">{error}</p>}
+      {error && <p className="down" role="alert"><UserError error={error} /></p>}
     </section>
   );
 }

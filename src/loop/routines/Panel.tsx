@@ -5,6 +5,7 @@ import { desktop, GoalPlan } from "../ui/CycleCard";
 import type { Ctx } from "../LoopApp";
 import { platformName } from "../ui/Platform";
 import { Icon } from "../ui/icons";
+import { UserError } from "../ui/developerMode";
 import {
   active,
   asPatch,
@@ -49,7 +50,7 @@ export function RoutineCard({ ctx, account, tasks, renderJob, fallback }: {
   const [detail, inspect] = useState<Key | "manage" | "independent">();
   const r = board?.rows.find((x) => x.id === id);
   if (!board && !error) return <div className="dim">正在读取托管安排…</div>;
-  if (!r || !board || error) return <>{error && <p className="rt-alert">{error}</p>}{fallback}</>;
+  if (!r || !board || error) return <>{error && <p className="rt-alert"><UserError error={error} /></p>}{fallback}</>;
   const caps = capabilities(r.platform);
   const configured = caps.filter((k) => current(r, k));
   const template = copy(r);
@@ -173,7 +174,7 @@ export function RoutineTable({ ctx }: { ctx: Ctx }) {
   const [, redraw] = useState(0);
   const [batch, setBatch] = useState(false);
   const [managing, manage] = useState(false);
-  if (!board) return <p>{error || "正在读取托管安排…"}</p>;
+  if (!board) return error ? <p><UserError error={error} /></p> : <p>正在读取托管安排…</p>;
   const prefs = preferences();
   const templates = catalog();
   const rows = board.rows.filter((r) => !platform || r.platform === platform);

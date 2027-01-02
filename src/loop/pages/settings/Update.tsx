@@ -2,6 +2,7 @@ import { ago, loop } from "../../api";
 import { UpdateProgress, useUpdate } from "../../ui/Update";
 import { SectionHead } from "../../ui/kit";
 import type { Ctx } from "../../LoopApp";
+import { UserError } from "../../ui/developerMode";
 
 const PH: Record<string, string> = { idle: "", checking: "检查中…", latest: "已是最新版本", available: "有新版本", downloading: "下载中", ready: "已下载，空闲时安装", installing: "安装中", error: "检查失败" };
 
@@ -18,7 +19,7 @@ export function Update({ ctx }: { ctx: Ctx }) {
           <span className="dim" style={{ fontSize: 12 }}>
             {upd ? PH[upd.phase] : ""}{upd?.phase === "available" || upd?.phase === "ready" ? ` ${upd.version}` : ""}
             {upd?.checkedAt ? ` · ${ago(upd.checkedAt)}检查` : ""}
-            {upd?.phase === "error" && upd.error ? ` · ${upd.error}` : ""}
+            {upd?.phase === "error" && upd.error ? <> · <UserError error={upd.error} /></> : ""}
           </span>
           <span style={{ flex: 1 }} />
           <button className="btn" disabled={upd?.phase === "checking" || upd?.phase === "downloading" || upd?.phase === "installing"} onClick={async () => {

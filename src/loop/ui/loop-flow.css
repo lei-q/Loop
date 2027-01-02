@@ -9,6 +9,9 @@
     grid-template-columns:minmax(0,1.34fr) minmax(0,1fr);
     column-gap:var(--space-6);
   }
+  .daily .today-conclusion-metrics,.daily .today-execution-mix { grid-column:1; }
+  .daily .execution-timeline { grid-column:2; grid-row:1 / span 2; }
+  .daily .today-account-matrix,.daily .loop-flow { grid-column:1/-1; }
   .daily .execution-track { margin-inline:20px; height:48px }
   .daily .execution-timeline { padding:0 }
   .daily .execution-timeline-head { margin-bottom:10px }
@@ -16,6 +19,51 @@
 }
 .daily .conclusion-metric span,.daily .conclusion-rate span { font-size:12px }
 .daily .conclusion-metric strong,.daily .conclusion-rate strong { overflow-wrap:anywhere }
+
+.daily .today-execution-mix { min-width:0; padding-top:2px; }
+.daily .today-execution-mix-bar { display:flex; overflow:hidden; height:9px; border-radius:999px; background:var(--panel3); }
+.daily .today-execution-mix-bar i { display:block; min-width:0; }
+.daily .today-execution-mix-bar .done { background:var(--mint); }
+.daily .today-execution-mix-bar .failed { background:var(--red); }
+.daily .today-execution-mix-labels { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; margin-top:7px; color:var(--fg3); font-size:var(--text-xs); }
+.daily .today-execution-mix-labels span { display:inline-flex; align-items:center; gap:5px; }
+.daily .today-execution-mix-labels i { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--fg3); }
+.daily .today-execution-mix-labels i.done { background:var(--mint); }
+.daily .today-execution-mix-labels i.failed { background:var(--red); }
+.daily .today-execution-mix-labels i.pending { background:var(--orange); }
+
+.daily .today-account-matrix { min-width:0; border-top:1px solid var(--line); padding-top:var(--space-3); }
+.daily .today-account-matrix-head { display:flex; align-items:baseline; justify-content:space-between; gap:var(--space-3); margin-bottom:var(--space-2); }
+.daily .today-account-matrix-head > div { display:flex; align-items:baseline; gap:8px; min-width:0; }
+.daily .today-account-matrix h2 { margin:0; font-size:var(--card-title-size); font-weight:var(--card-title-weight); }
+.daily .today-account-matrix small,.daily .today-matrix-note { color:var(--fg3); font-size:var(--text-xs); }
+.daily .today-matrix { display:grid; gap:3px; min-width:0; }
+.daily .today-matrix-head-row,.daily .today-matrix-row { display:grid; grid-template-columns:minmax(180px,1.5fr) repeat(4,minmax(58px,1fr)); gap:4px; align-items:center; min-width:0; }
+.daily .today-matrix-head-row { color:var(--fg3); font-size:var(--text-xs); }
+.daily .today-matrix-head-row > span:not(:first-child) { text-align:center; }
+.daily .today-matrix-row { min-height:38px; }
+.daily .today-matrix-account { display:flex; align-items:baseline; gap:8px; min-width:0; padding-inline:4px; }
+.daily .today-matrix-account b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--text-sm); font-weight:500; }
+.daily .today-matrix-account small { flex:none; }
+.daily .today-matrix-account small.is-alert { color:var(--red); }
+.daily .today-matrix-cell,.daily .today-matrix-zero { display:grid; place-items:center; min-height:34px; border-radius:var(--radius-control-sm); font:600 var(--text-sm) var(--mono); }
+.daily .today-matrix-cell { border:1px solid transparent; color:var(--blue); background:color-mix(in srgb,var(--blue) 9%,var(--panel)); cursor:pointer; }
+.daily .today-matrix-cell:hover { border-color:var(--line2); background:color-mix(in srgb,var(--blue) 15%,var(--panel)); }
+.daily .today-matrix-cell:focus-visible { outline:2px solid var(--fg3); outline-offset:1px; }
+.daily .today-matrix-cell.is-alert { color:var(--orange); background:color-mix(in srgb,var(--orange) 13%,var(--panel)); }
+.daily .today-matrix-zero { color:var(--fg4); font-weight:400; }
+@container today (max-width:560px) {
+  .daily .today-matrix-head-row,.daily .today-matrix-row { grid-template-columns:minmax(76px,1.45fr) repeat(4,minmax(32px,1fr)); gap:2px; }
+  .daily .today-matrix-account { gap:4px; }
+  .daily .today-matrix-account small { display:none; }
+  .daily .today-matrix-head-row > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:center; }
+  .daily .today-matrix-head-row > span:first-child { text-align:left; }
+  .daily .today-matrix-head-row > span:nth-child(2),.daily .today-matrix-head-row > span:nth-child(3),.daily .today-matrix-head-row > span:nth-child(4),.daily .today-matrix-head-row > span:nth-child(5) { font-size:0; }
+  .daily .today-matrix-head-row > span:nth-child(2)::after { content:"处理"; font-size:var(--text-xs); }
+  .daily .today-matrix-head-row > span:nth-child(3)::after { content:"确认"; font-size:var(--text-xs); }
+  .daily .today-matrix-head-row > span:nth-child(4)::after { content:"回复"; font-size:var(--text-xs); }
+  .daily .today-matrix-head-row > span:nth-child(5)::after { content:"机会"; font-size:var(--text-xs); }
+}
 
 .loop-flow {
   grid-column:1/-1;

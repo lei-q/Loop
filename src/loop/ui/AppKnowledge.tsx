@@ -5,6 +5,7 @@ import { loop, type AccountView, type AppAbility, type AppKnowledge, type PhoneA
 import { Sheet } from "./Sheet";
 import { Icon } from "./icons";
 import { startTeach, useTeach } from "./Teach";
+import { UserError } from "./developerMode";
 
 type Props = { ctx: Ctx; phone: PhoneView; app: PhoneApp; accounts: AccountView[]; locale: string; accountId?: string };
 const source = { local: "本机学习", public: "公共更新", saved: "自己保存", user: "手动创建", maintainer: "内置", demonstration: "本机示范", exploration: "空闲探索" };
@@ -83,7 +84,7 @@ function KnowledgeSheet({ ctx, phone, app, accounts, locale, accountId, close }:
         <option value="">未指定账号的任务</option>
         {accounts.map(a => <option key={a.id} value={a.id}>{a.handle}</option>)}
       </select></label>}
-      {error && <div role="alert" className="dgn-err">{error} <button className="plain" disabled={busy} onClick={() => reload(n => n + 1)}>重新读取</button></div>}
+      {error && <div role="alert" className="dgn-err"><UserError error={error} /> <button className="plain" disabled={busy} onClick={() => reload(n => n + 1)}>重新读取</button></div>}
       {result && <div role="status">{result}</div>}
       {!data && !error && <span role="status">正在读取应用知识…</span>}
       {data && <>

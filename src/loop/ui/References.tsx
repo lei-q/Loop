@@ -3,6 +3,7 @@ import { AccountView, ago, BusinessReference, loop } from "../api";
 import { Avatar, platformName } from "./Platform";
 import { Icon } from "./icons";
 import "./memory.css";
+import { UserError } from "./developerMode";
 
 type Props = {
   accounts: AccountView[];
@@ -84,7 +85,7 @@ export function References({ accounts, accountId, seed, toast, editing }: Props)
   );
   const notice = error && (
     <div role="alert" className="ref-error">
-      {error}
+      <UserError error={error} />
     </div>
   );
   if (!draft)

@@ -3,6 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { DiagCheck, loop, type PhoneApp, type PhoneView } from "../api";
 import { Sheet } from "./Sheet";
 import { Icon, type IconName } from "./icons";
+import { UserError } from "./developerMode";
 
 const MARK: Record<string, IconName> = { ok: "check", warn: "warning", fail: "close", skip: "clock" };
 
@@ -106,7 +107,7 @@ export function AppDiagnosis({ phone, app, onClose }: { phone: PhoneView; app: P
       {checks ? <><strong>{issues} 项需关注 · {skipped} 项缺少数据</strong><CheckList checks={checks}/></>
         : <div className="dim" role="status">{busy ? "正在检查应用，最长 25 秒…" : "检查进程、退出记录、资源占用、后台限制和近期任务异常。将应用切到前台可同时检查读屏。"}</div>}
       {note && <div role="status">{note}</div>}
-      {error && <div className="dgn-err" role="alert">{error}</div>}
+      {error && <div className="dgn-err" role="alert"><UserError error={error} /></div>}
     </div>
   </Sheet>;
 }

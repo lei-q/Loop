@@ -6,6 +6,7 @@ import {when} from "../operations";
 import {platformName} from "./Platform";
 import {select} from "../pages/chatStore";
 import "./evolution.css";
+import { UserError } from "./developerMode";
 
 export function useHistory(id:string,detail:AccountDetail){
   const [data,set]=useState<Evolution>();
@@ -59,7 +60,7 @@ export function Portrait({d,ctx,reload}:{d:AccountDetail;ctx:Ctx;reload:()=>void
       ctx.toast("已记入 "+a.handle+" 的回复规则");
     }catch(e){ctx.toast(String(e),true)}finally{wait(false)}
   }
-  if(error)return <p className="down">{error} <button className="btn sm" onClick={refresh}>重试</button></p>;
+  if(error)return <p className="down"><UserError error={error} /> <button className="btn sm" onClick={refresh}>重试</button></p>;
   if(!data)return <p>正在整理账号记忆…</p>;
   const seen=new Set<number>();
   const path=all.map((f,i)=>{seen.add(dimension(f));return [(i+1)/all.length*110,30-seen.size*3.5].join(",")});

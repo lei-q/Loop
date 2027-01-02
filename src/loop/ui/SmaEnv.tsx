@@ -3,6 +3,7 @@ import { loop, type SmaEnvState, type SmaSpec, type SmaTool } from "../api";
 import type { Ctx } from "../LoopApp";
 import { getTransport, listen, tauriTransport } from "../transport";
 import { Sheet } from "./Sheet";
+import { UserError } from "./developerMode";
 
 const steps: Record<string, string> = {
   plugin: "准备 SMA 插件",
@@ -130,11 +131,11 @@ export function SmaEnvSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void })
     <div className="sma-sheet">
       <div className="sma-summary" role="status">{error || summary(s)}</div>
       {installing && <div className="upd-prog"><div className="bar"><div className="ind" /></div></div>}
-      {s?.error && <div className="adb-err" role="alert">{s.error}</div>}
+      {s?.error && <div className="adb-err" role="alert"><UserError error={s.error} /></div>}
       {Object.entries(s?.phoneSetup ?? {}).map(([serial, phone]) => <div className="sma-row" key={serial}>
         <span className={phone.status === "ready" ? "up" : "dim"} aria-hidden>{phone.status === "ready" ? "✓" : phone.status === "error" ? "!" : "…"}</span>
         <div><b>{phone.name || serial}</b> · {phoneStatus[phone.status]}
-          {phone.error && <div className="adb-err" role="alert">{phone.error}。处理后点「重新检查」。</div>}
+          {phone.error && <div className="adb-err" role="alert"><UserError error={phone.error} />。处理后点「重新检查」。</div>}
         </div>
       </div>)}
       {!!s?.phase && s.stage !== "plugin" && (s.phase !== "checking" || Object.keys(tools).length > 0) && <>

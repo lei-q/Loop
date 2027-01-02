@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { loop, type ExplorationRequest, type IdleLearningConfig, type IdleLearningView } from "../../api";
 import type { Ctx } from "../../LoopApp";
+import { UserError } from "../../ui/developerMode";
 
 function clock(at: number) {
   const d = new Date(at);
@@ -209,7 +210,7 @@ export function IdleLearningCard({ toast }: { toast: Ctx["toast"] }) {
           )}
         </div>
       )}
-      {error && <p className="down" role="alert">{error}</p>}
+      {error && <p className="down" role="alert"><UserError error={error} /></p>}
     </section>
   );
 }

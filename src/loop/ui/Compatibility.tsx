@@ -3,6 +3,7 @@ import {loop,type AppInfo,type PhoneView,type RunView,type SkillCard} from "../a
 import {latestCheck,separate} from "../compatibility";
 import {packageOf} from "../operations";
 import type {Ctx} from "../LoopApp";
+import { UserError } from "./developerMode";
 
 type Props={ctx:Ctx;primary:PhoneView;app:AppInfo};
 type Check={since:number;reviewed:Record<string,boolean>};
@@ -77,7 +78,7 @@ function Candidate({ctx,primary,app,phone}:Props & {phone:PhoneView}){
   const complete=rows.length===app.skills.length && rows.length>0 && rows.every(r=>r.reviewed && r.run?.status==="done");
   return <>
     <button className="btn sm" disabled={busy} onClick={()=>refresh(n=>n+1)}>刷新版本与结果</button>
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert"><UserError error={error} /></p>}
     {!info && !error && <p>读取测试机…</p>}
     {info && <>
       <p>当前 {app.version} → 测试机 {info.candidate.version} · {same?"版本相同，请先在测试机更新":info.candidate.verified===true?"符合流程声明的版本范围":"版本范围未覆盖，暂缓更新"}</p>

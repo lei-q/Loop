@@ -1,5 +1,6 @@
 import {useState} from "react";
 import {skillTitle,type BillingView} from "../api";
+import { UserError } from "./developerMode";
 
 type Entry={id:string;kind:"income"|"expense";amount:number;proof:string};
 type Book={entries:Entry[];minutes:Record<string,number>};
@@ -60,6 +61,6 @@ export function ReturnLedger({v}:{v:BillingView}){
       {book.entries.map(e=><div className="op-line" key={e.id}>{e.proof}<span className="sp"/>{e.kind==="income"?"+":"−"}{money(e.amount)}
         <button className="btn sm" onClick={()=>{if(confirm("移除此条收支记录？"))save({...book,entries:book.entries.filter(r=>r.id!==e.id)})}}>移除</button></div>)}
     </details>
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert"><UserError error={error} /></p>}
   </section>
 }

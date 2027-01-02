@@ -9,7 +9,7 @@ export function userFacingError(error: unknown): string {
   if (/登录|login|auth|session/i.test(text)) return "账号需要重新登录，请核对登录设备。";
   if (/timeout|timed out|超时/i.test(text)) return "响应超时，结果待核对。";
   if (/permission|权限|denied|拒绝/i.test(text)) return "这一步需要检查权限，请核对授权范围和任务状态。";
-  return "这次没有完成，请查看原因并核对执行记录。";
+  return "这次没有完成，请核对手机当前状态。";
 }
 
 // A terminal run and other jobs waiting on the same account are independent.

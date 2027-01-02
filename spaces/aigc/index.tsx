@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Pointer } from "react";
-import type { CanvasRequest, SpaceProps } from "../sdk";
+import type { CanvasKind, CanvasRequest, SpaceProps } from "../sdk";
 import {
   addDerived,
   bounds,
@@ -7,11 +7,14 @@ import {
   createSnapshot,
   edit,
   fit,
+  generate,
+  getModels,
   history,
   importMedia,
   load,
   persist,
   place,
+  primeModels,
   run,
   setView,
   types,
@@ -23,7 +26,6 @@ import {
 } from "./board";
 import { download, Empty, Icon, Media, Preview, Tool } from "./Media";
 import { Composer } from "./Composer";
-import { Sources } from "./Sources";
 import { AnnotateTool, AudioTool, CompareTool, ConsistencyTool, CropTool, VariationsTool, VideoTool } from "./Tools";
 import { Projects } from "./Projects";
 import "./style.css";
@@ -85,10 +87,17 @@ function box(g: Gesture) {
   };
 }
 
+function agentKind(text: string): CanvasKind | undefined {
+  const value = text.toLowerCase();
+  if (!/(生成|制作|创建|做|绘制|画|设计|出一|来一|create|make|generate|design)/i.test(value)) return;
+  if (/(视频|动画|短片|镜头|video|animation|clip)/i.test(value)) return "video";
+  if (/(配音|音效|声音|朗读|voice|audio|sound)/i.test(value)) return "audio";
+  if (/(图片|图像|海报|封面|插画|照片|image|poster|illustration|photo)/i.test(value)) return "image";
+}
+
 function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["toast"]; tab?: string }) {
   const { items, view, writes, issue, undo, redo, projectName } = useBoard();
   const root = useRef<HTMLDivElement>(null);
-  const picker = useRef<HTMLInputElement>(null);
   const [size, resize] = useState(zero);
   const [ids, select] = useState<string[]>([]);
   const [hand, pan] = useState(false);
@@ -96,6 +105,11 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
   const [drag, move] = useState<Gesture>();
   const [panel, open] = useState("");
   const [initial, reuse] = useState<CanvasRequest>();
+  const [composeTarget, targetCompose] = useState<{ screen: Point; world: Point }>();
+  const [linkedIds, link] = useState<string[]>([]);
+  const [agentMode, setAgentMode] = useState(false);
+  const [agentStatus, setAgentStatus] = useState("");
+  const [agentTaskId, setAgentTaskId] = useState("");
   const [hover, drop] = useState(false);
   const [busy, work] = useState(0);
   const [preview, show] = useState("");
@@ -117,10 +131,11 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
   const selected = items.filter((c) => ids.includes(c.id));
   const single = selected.length === 1 ? selected[0] : undefined;
   const active = items.find((c) => c.id === preview);
-  const refs = ids.flatMap((id) => items.filter((c) => c.id === id && c.kind === "image" && c.ready));
+  const refs = linkedIds.flatMap((id) => items.filter((c) => c.id === id && c.ready));
   const group = selected.length > 1 && selected.every((c) => !!c.group && c.group === selected[0].group);
   const generating = items.filter(pending);
   const errors = items.filter((c) => c.error);
+  const agentTask = agentTaskId ? items.find((card) => card.id === agentTaskId) : undefined;
   const at = (p: Point, v = camera) => ({ x: v.x + (p.x - size.x / 2) / v.k, y: v.y + (p.y - size.y / 2) / v.k });
   function point(clientX: number, clientY: number) {
     const r = root.current!.getBoundingClientRect();
@@ -139,6 +154,8 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
     open("");
     show("");
     reuse(undefined);
+    targetCompose(undefined);
+    link([]);
   }
   function openTool(name: string) {
     open(name);
@@ -149,22 +166,32 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
     select([id]);
     return id;
   }
-  function compose(request?: CanvasRequest, card?: Card) {
+  function compose(request?: CanvasRequest, card?: Card, target?: { screen: Point; world: Point }) {
+    let next: string[] = [];
     if (card) {
       const available = card.refs.filter((id) => items.some((c) => c.id === id));
       if (available.length < card.refs.length) toast("部分参考图已移除，请重新选择", true);
       select(available);
+      next = available;
+    } else if (!target) {
+      next = selected.filter((item) => item.ready).map((item) => item.id);
+    } else {
+      select([]);
     }
+    link(next);
     reuse(request);
+    targetCompose(target || { screen: { x: size.x / 2, y: size.y / 2 }, world: camera });
     open("compose");
     show("");
   }
   function save(card: Card) {
     void download(card).catch(() => toast("原文件读取失败", true));
   }
-  function pick() {
-    close();
-    picker.current?.click();
+  function connect(cards: Card[]) {
+    const ready = cards.filter((card) => card.ready).map((card) => card.id);
+    if (!ready.length) return;
+    link((ids) => [...new Set([...ids, ...ready])]);
+    select(ready);
   }
   async function add(files: Promise<File>[], origin?: Point) {
     if (!files.length) return;
@@ -209,7 +236,7 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
     const target = e.target as Element;
     const card = items.find((c) => c.id === target.closest<HTMLElement>("[data-card]")?.dataset.card);
     if (target.closest("button,select,input,textarea")) return;
-    if (target.closest("audio,video") && !space && !hand && e.button !== 1) {
+    if (target.closest("audio,video") && !space && !hand && e.button !== 1 && panel !== "compose") {
       if (card && !ids.includes(card.id)) select(items.filter((c) => sameGroup(c, card)).map((c) => c.id));
       return;
     }
@@ -247,6 +274,20 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
       offset: { x: point(e.clientX, e.clientY).x - drag.start.x, y: point(e.clientX, e.clientY).y - drag.start.y },
     };
     move(undefined);
+    const composer = root.current?.querySelector<HTMLElement>(".ag-compose");
+    const composerBox = composer?.getBoundingClientRect();
+    if (
+      g.mode === "move" &&
+      panel === "compose" &&
+      composerBox &&
+      e.clientX >= composerBox.left &&
+      e.clientX <= composerBox.right &&
+      e.clientY >= composerBox.top &&
+      e.clientY <= composerBox.bottom
+    ) {
+      connect(items.filter((card) => g.ids.includes(card.id)));
+      return;
+    }
     const { x: dx, y: dy } = g.offset;
     if (Math.hypot(dx, dy) < 3) return;
     if (g.mode === "pan") setView({ k, x: g.camera.x - dx / k, y: g.camera.y - dy / k });
@@ -269,8 +310,73 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
+    primeModels(bridge);
+  }, [bridge]);
+  useEffect(() => {
+    const onDrawer = (event: Event) => {
+      const detail = (event as CustomEvent<{ open?: boolean; page?: string; spaceId?: string }>).detail;
+      const active = !!detail?.open && detail.page === "space" && detail.spaceId === "aigc";
+      setAgentMode(active);
+      if (!active) {
+        setAgentStatus("");
+        setAgentTaskId("");
+      } else {
+        setAgentStatus("等待你的制作指令");
+      }
+    };
+    window.addEventListener("loop-chat-drawer", onDrawer);
+    return () => window.removeEventListener("loop-chat-drawer", onDrawer);
+  }, []);
+  useEffect(() => {
+    if (!agentTaskId || !agentTask) return;
+    if (agentTask.error) setAgentStatus("生成失败，请回到对话修改要求");
+    else if (agentTask.ready) setAgentStatus("生成完成，结果已放回画布");
+    else setAgentStatus("正在生成，结果会自动回到画布");
+  }, [agentTaskId, agentTask?.error, agentTask?.ready]);
+  useEffect(() => {
+    if (!agentMode) return;
+    const receive = async (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string; files?: string[] }>).detail;
+      const text = detail?.text?.trim() || "";
+      const kind = agentKind(text);
+      if (!kind) return;
+      setAgentStatus("正在理解指令并选择" + (kind === "video" ? "视频" : kind === "audio" ? "音频" : "图片") + "模型…");
+      try {
+        const models = await getModels(bridge);
+        const model = models.find((item) => item.kind === kind);
+        if (!model) throw Error("当前没有可用的" + (kind === "video" ? "视频" : kind === "audio" ? "音频" : "图片") + "模型");
+        const tiers = Object.keys(model.rates);
+        const request: CanvasRequest = {
+          kind,
+          prompt: text,
+          model: model.id,
+          ratio: kind === "video" ? "16:9" : "1:1",
+          seconds: 5,
+          resolution: tiers[0] || "720p",
+          voice: "alloy",
+        };
+        const refs = selected.filter((card) => card.ready);
+        const id = generate(
+          bridge,
+          request,
+          refs,
+          { x: size.x || 960, y: size.y || 640 },
+          { x: camera.x, y: camera.y },
+        );
+        select([id]);
+        setAgentTaskId(id);
+        setAgentStatus("正在生成，结果会自动回到画布");
+        if (detail?.files?.length) toast("已收到对话附件，当前 Agent 先按文字调用模型", false);
+      } catch (error) {
+        setAgentStatus("无法启动生成，请在对话中调整要求");
+        toast(String(error), true);
+      }
+    };
+    window.addEventListener("loop-aigc-agent-message", receive);
+    return () => window.removeEventListener("loop-aigc-agent-message", receive);
+  }, [agentMode, bridge, camera.x, camera.y, selected, size.x, size.y, toast]);
+  useEffect(() => {
     if (tab === "generate") compose();
-    if (tab === "import") open("files");
   }, [tab]);
   useEffect(() => {
     const el = root.current!;
@@ -358,12 +464,15 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
   let gap = 24 * k;
   while (gap < 14) gap *= 2;
   while (gap > 32) gap /= 2;
+  const composeHalf = Math.min(270, Math.max(120, (size.x - 32) / 2));
   return (
     <div
       ref={root}
       className="ag-root"
       data-aigc-drop=""
+      data-generating={panel === "compose" && generating.length ? "true" : undefined}
       aria-label="AIGC 无限画布"
+      data-agent={agentMode ? "true" : undefined}
       onDragOver={(e) => {
         e.preventDefault();
         drop(true);
@@ -380,17 +489,6 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
         );
       }}
     >
-      <input
-        ref={picker}
-        type="file"
-        hidden
-        multiple
-        accept="image/*,video/*,audio/*"
-        onChange={(e) => {
-          void add(Array.from(e.target.files || []).map((f) => Promise.resolve(f)));
-          e.target.value = "";
-        }}
-      />
       <div
         className={"ag-stage" + (hand || space ? " ag-pan" : "") + (drag ? " ag-moving" : "")}
         style={{
@@ -398,6 +496,12 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
           backgroundPosition: size.x / 2 - x * k + "px " + (size.y / 2 - y * k) + "px",
         }}
         onPointerDown={start}
+        onDoubleClick={(e) => {
+          if (hand || space || (e.target as Element).closest("[data-card]")) return;
+          e.preventDefault();
+          const screen = point(e.clientX, e.clientY);
+          compose(undefined, undefined, { screen, world: at(screen) });
+        }}
         onPointerCancel={() => move(undefined)}
         onPointerUp={finish}
         onPointerMove={(e) => {
@@ -430,6 +534,21 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
                 );
               }),
             )}
+            {panel === "compose" && composeTarget &&
+              refs.map((c) => {
+                const a = c.x + c.w,
+                  b = c.y + c.h / 2,
+                  d = composeTarget.world.y,
+                  m = Math.max(54, Math.abs(composeTarget.world.x - a) * 0.46);
+                return (
+                  <path
+                    key={"compose-" + c.id}
+                    className="ag-compose-link"
+                    d={`M${a} ${b} C${a + m} ${b} ${composeTarget.world.x - m} ${d} ${composeTarget.world.x} ${d}`}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                );
+              })}
           </svg>
           {loaded.map((c) => (
             <article
@@ -480,10 +599,21 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
             style={{ left: region.x, top: region.y, width: region.w, height: region.h }}
           />
         )}
+        {panel === "compose" && composeTarget && (
+          <div
+            className="ag-compose-anchor"
+            style={{ left: composeTarget.screen.x, top: composeTarget.screen.y }}
+            aria-hidden
+          >
+            <span>生成</span>
+          </div>
+        )}
       </div>
 
       <header className="ag-heading">
         <h2>AIGC</h2><button className="ag-project-chip" onClick={() => open(panel === "projects" ? "" : "projects")}>{projectName}⌄</button>
+        {agentMode && <span className="ag-agent-pill"><Icon name="spark" size={14} /> Loop Agent</span>}
+        {agentMode && <small className="ag-agent-status" role="status">{agentStatus}</small>}
         <span>{items.length ? items.length + " 个素材" : "无限画布"}</span>
         {issue ? (
           <button className="ag-error" onClick={persist}>
@@ -523,14 +653,6 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
       <div className="ag-tools ag-panel">
         <Tool name="pointer" label="选择与框选 (V)" active={!hand && !space} click={() => pan(false)} />
         <Tool name="hand" label="平移画布 (H)" active={hand || space} click={() => pan(true)} />
-        <i />
-        <Tool name="upload" label="导入本机素材" click={pick} />
-        <Tool
-          name="folder"
-          label="从 LOOP 或文件夹导入"
-          active={panel === "files"}
-          click={() => open(panel === "files" ? "" : "files")}
-        />
       </div>
       <div className="ag-zoom ag-panel">
         <Tool name="minus" label="缩小" click={() => scale(k / 1.25)} />
@@ -541,7 +663,7 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
         <Tool name="fit" label="显示全部素材" click={() => focus()} />
       </div>
 
-      {!items.length && !busy && !panel && <Empty select={pick} />}
+      {!items.length && !busy && !panel && <Empty />}
       {panel === "help" && (
         <div className="ag-help ag-panel">
           <header>
@@ -552,6 +674,8 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
             ["缩放", "滚轮"],
             ["平移", "按住空格拖动 / 中键"],
             ["多选", "框选 / Shift 点选"],
+            ["连入生成", "选中素材后点参考生成"],
+            ["编组参考", "Ctrl G 后整组占一个槽"],
             ["查看原图与参数", "双击素材"],
             ["聚焦选中或全部", "F"],
             ["组合 / 解组", "Ctrl G"],
@@ -565,7 +689,6 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
           ))}
         </div>
       )}
-      {panel === "files" && <Sources bridge={bridge} add={add} pick={pick} close={close} />}
       {panel === "projects" && <Projects close={close} />}
       {panel === "crop" && single?.kind === "image" && <CropTool card={single} close={close} make={makeDerived} />}
       {panel === "annotate" && single?.kind === "image" && <AnnotateTool card={single} close={close} make={makeDerived}
@@ -609,18 +732,30 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
           reuse={() => compose(active.request, active)}
         />
       )}
-      <div className="ag-bottom">
+      <div
+        className="ag-bottom"
+        style={
+          composeTarget
+            ? {
+                left: `${Math.max(composeHalf, Math.min(size.x - composeHalf, composeTarget.screen.x))}px`,
+                top: `${composeTarget.screen.y < 300 ? composeTarget.screen.y + 20 : composeTarget.screen.y - 20}px`,
+                bottom: "auto",
+                transform: composeTarget.screen.y < 300 ? "translateX(-50%)" : "translate(-50%, -100%)",
+              }
+            : undefined
+        }
+      >
         {panel === "compose" ? (
           <Composer
             bridge={bridge}
             refs={refs}
             viewport={size}
             initial={initial}
+            origin={composeTarget?.world}
             close={close}
-            remove={(id) => select(ids.filter((i) => i !== id))}
+            remove={(id) => link((current) => current.filter((item) => item !== id))}
             created={(id) => {
               select([id]);
-              close();
             }}
           />
         ) : (
@@ -654,10 +789,12 @@ function Workspace({ bridge, toast, tab }: { bridge: Bridge; toast: SpaceProps["
                 <Tool name="delete" label="移除选中素材" disabled={selected.some(pending)} click={remove} />
               </>
             )}
-            <button className="ag-primary" onClick={() => compose()}>
-              <Icon name="spark" />
-              {refs.length ? "参考生成" : "生成素材"}
-            </button>
+            {selected.some((item) => item.ready) && (
+              <button className="ag-primary" onClick={() => compose()}>
+                <Icon name="spark" />
+                参考生成
+              </button>
+            )}
           </div>
         )}
       </div>

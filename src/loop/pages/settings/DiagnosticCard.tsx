@@ -4,6 +4,7 @@ import { areas, modules, type Policy, type Area } from "../../../../shared/diagn
 import { Toggle } from "../../ui/kit";
 import { Dropdown } from "../../ui/Dropdown";
 import "./diagnostic.css";
+import { UserError } from "../../ui/developerMode";
 
 type Status = {
   grant?: { alias: string; address: string; expires: number; since: number; policy: Policy };
@@ -379,7 +380,7 @@ export function DiagnosticCard() {
       {message && <small role="status">{message}</small>}
       {error && (
         <p role="alert" className="down">
-          {error}
+          <UserError error={error} />
           {error.includes("接收中心身份与配对码不符") && "。请在生成配对码的调试台核对接收地址和端口。仅本机模式请点「使用本机地址」，无需查找中心。"}
         </p>
       )}

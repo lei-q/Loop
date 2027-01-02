@@ -11,6 +11,7 @@ import { Sheet } from "./Sheet";
 import { Diagnose, Manual } from "./Diagnose";
 import { Icon } from "./icons";
 import "./phone-setup.css";
+import { UserError } from "./developerMode";
 
 function useLiveDevices() {
   const [devices, setDevices] = useState<LiveDevice[] | null>(null);
@@ -214,7 +215,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, frame }: 
         </div>
       </div>
     </>}
-    {error && <div role="alert">{error}</div>}
+    {error && <div role="alert"><UserError error={error} /></div>}
     {kind !== "cloud" && !showPairing && (!simple || help) && <div className="connect-tools">
       <button className="plain" aria-expanded={help} onClick={() => setHelp(!help)}>
         {help ? "收起指引" : compact ? "检测连接问题" : auto && !devs.length && !scanError ? "如何打开 USB 调试？" : "连接遇到问题？"}</button>
@@ -262,7 +263,7 @@ export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ct
   const routine = useOnboarding(ctx,platform);
   if(channel==="browser")return <Sheet icon="＋" title="添加账号" sub="选择平台，登录后可独立添加，也可以关联已有手机账号。" width={650} onClose={onClose}>
     {picker}
-    {!web?<p>{webError||"正在读取平台…"}</p>:[false,true].map(global=><section className="web-picker" key={String(global)}>
+    {!web?<p>{webError ? <UserError error={webError} /> : "正在读取平台…"}</p>:[false,true].map(global=><section className="web-picker" key={String(global)}>
       <h3>{global?"海外平台":"国内平台"}{global&&!web.proxy?" · 需先配置海外代理":""}</h3>
       <div>{web.sites.filter(s=>s.global===global).map(s=>{
         const b=web.bindings.find(b=>b.platform===s.id);

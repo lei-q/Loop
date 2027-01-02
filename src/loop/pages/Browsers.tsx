@@ -7,6 +7,7 @@ import {Sheet} from "../ui/Sheet";
 import {LoginPanel} from "./LoginPanel";
 import "./browsers.css";
 import {WebTaskForm} from "../ui/WebWork";
+import { DeveloperDetails } from "../ui/developerMode";
 
 type Run = (fn:()=>Promise<string|void>)=>void;
 const colors:Record<string,string>={
@@ -36,7 +37,7 @@ export function Browsers({ctx,focus,accountId,query="",onDismiss,adding}:{adding
   };
   if(!data)return error?<div className="page"><p role="alert">浏览器设置读取失败，请重试。如刚更新 LOOP，请重启桌面端。</p>
     <button className="btn sm" onClick={()=>ctx.refresh()}>重新读取</button>
-    <details><summary>错误详情</summary><p>{error}</p></details></div>:<p className="page dim">正在读取浏览器设置…</p>;
+    <DeveloperDetails error={error} label="查看技术信息" /></div>:<p className="page dim">正在读取浏览器设置…</p>;
   const proxy=draft??data.proxy;
   const save=()=>run(async()=>{await browser({op:"setProxy",value:proxy});setDraft(undefined);return "海外网络设置已更新"});
 

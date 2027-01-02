@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { CanvasKind, CanvasModel, CanvasRequest } from "../sdk";
-import { type Bridge, type Card, generate, types } from "./board";
+import { clearModels, getModels, type Bridge, type Card, generate, types, type Point, useBoard } from "./board";
 import { Icon, Media, Tool } from "./Media";
 
 const defaults: CanvasRequest = {
@@ -14,6 +14,20 @@ const defaults: CanvasRequest = {
 };
 let draft = defaults;
 
+function referenceGroups(cards: Card[]) {
+  const seen = new Set<string>();
+  return cards.reduce<Card[][]>((groups, card) => {
+    if (card.group) {
+      if (seen.has(card.group)) return groups;
+      seen.add(card.group);
+      groups.push(cards.filter((item) => item.group === card.group));
+    } else {
+      groups.push([card]);
+    }
+    return groups;
+  }, []);
+}
+
 export function Composer({
   bridge,
   refs,
@@ -21,6 +35,7 @@ export function Composer({
   remove,
   created,
   initial,
+  origin,
   viewport,
 }: {
   bridge: Bridge;
@@ -29,6 +44,7 @@ export function Composer({
   remove(id: string): void;
   created(id: string): void;
   initial?: CanvasRequest;
+  origin?: Point;
   viewport: { x: number; y: number };
 }) {
   const [params, set] = useState(
@@ -37,13 +53,14 @@ export function Composer({
   const [models, list] = useState<CanvasModel[]>();
   const [error, fail] = useState("");
   const [tick, reload] = useState(0);
+  const [submittedId, setSubmittedId] = useState("");
   const lock = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const { items } = useBoard();
   useEffect(() => {
     let dead = false;
     fail("");
-    bridge
-      .models()
+    getModels(bridge)
       .then((ms) => {
         if (!dead) list(ms);
       })
@@ -70,17 +87,33 @@ export function Composer({
   const units = kind === "video" ? params.seconds : kind === "audio" ? [...prompt.trim()].length : 1;
   const cost =
     price == null || !units ? "按平台实际用量计费" : "预计 " + Number((price * units).toPrecision(4)) + " 点";
-  const images = kind === "audio" ? [] : refs;
+  const linkedGroups = referenceGroups(refs);
+  const visualGroups = linkedGroups.filter((group) => group.some((card) => card.kind !== "audio"));
+  const audioRefs = refs.filter((card) => card.kind === "audio");
+  const inputGroups = kind === "audio" ? [] : visualGroups;
   const limit = kind === "video" ? 1 : 4;
   const hint =
-    images.length > limit
-      ? "最多选择 " + limit + " 张参考图"
+    inputGroups.length > limit
+      ? "最多连接 " + limit + " 个参考槽，多个素材可先编组"
       : error || (models && !model ? "暂无可用的" + (kind === "audio" ? "配音" : types[kind]) + "模型" : "");
+  const mediaNote =
+    kind === "audio"
+      ? refs.length
+        ? "已连接 " + refs.length + " 项素材，配音接口当前只读取文字"
+        : "配音接口当前只读取文字"
+      : audioRefs.length
+        ? "已连接 " + linkedGroups.length + " 个槽，音频会保留在画布关系中，当前接口只发送画面参考"
+        : linkedGroups.length
+          ? "已连接 " + linkedGroups.length + " 个参考槽"
+          : "";
+  const task = submittedId ? items.find((card) => card.id === submittedId) : undefined;
+  const generating = !!submittedId && (!task || (!task.ready && !task.error));
   function submit() {
     if (!model || hint || !prompt.trim() || lock.current) return;
     lock.current = true;
     const req = { ...params, prompt: prompt.trim(), resolution, model: model.id };
-    const id = generate(bridge, req, images, viewport);
+    const id = generate(bridge, req, refs, viewport, origin, linkedGroups.map((group) => group.map((card) => card.id)));
+    setSubmittedId(id);
     draft = { ...req, prompt: "" };
     created(id);
   }
@@ -101,15 +134,28 @@ export function Composer({
         ))}
         <Tool name="close" click={close} label="收起生成面板" />
       </header>
-      {images.length > 0 && (
+      {linkedGroups.length > 0 && (
         <div className="ag-refs">
-          {images.map((c) => (
-            <button key={c.id} title={"移除参考图 " + c.name} onClick={() => remove(c.id)}>
-              <Media card={c} small />
+          {linkedGroups.map((group) => (
+            <button
+              className="ag-ref-remove"
+              key={group.map((card) => card.id).join("-")}
+              title={group.length > 1 ? "移除这组参考" : "移除参考素材"}
+              aria-label={group.length > 1 ? "移除这组参考" : "移除参考素材"}
+              onClick={() => group.forEach((card) => remove(card.id))}
+            >
+              <span className="ag-ref-stack">
+                {group.slice(0, 3).map((card) => (
+                  <span key={card.id} className="ag-ref-thumb">
+                    <Media card={card} small />
+                  </span>
+                ))}
+                {group.length > 1 && <b>{group.length} 项 · 编组拼合</b>}
+              </span>
               <Icon name="close" size={14} />
             </button>
           ))}
-          <small>{kind === "image" ? "参考图 " + images.length + " / 4" : "首帧 · 按画幅居中裁切"}</small>
+          <small>{kind === "video" ? "视频首帧 · 编组占 1 个参考槽" : "图片 / 视频画面 · 编组占 1 个参考槽"}</small>
         </div>
       )}
       <textarea
@@ -123,7 +169,7 @@ export function Composer({
             ? "输入要朗读的文案…"
             : kind === "video"
               ? "描述画面、动作和镜头变化…"
-              : images.length
+              : linkedGroups.length
                 ? "描述想保留或改变的部分…"
                 : "描述想生成的图片，也可以在画布上选参考图…"
         }
@@ -178,13 +224,22 @@ export function Composer({
         )}
       </div>
       <footer>
-        {hint ? (
+        {submittedId ? (
+          <small className={task?.error ? "ag-error" : ""} role="status">
+            {task?.error
+              ? "生成失败：" + task.error
+              : generating
+                ? "正在生成…参考关系保持连接"
+                : "生成完成，结果已放回画布"}
+          </small>
+        ) : hint ? (
           <span className="ag-error">
             {hint}{" "}
             {(!model || error) && (
               <button
                 onClick={() => {
                   list(undefined);
+                  clearModels(bridge);
                   reload(tick + 1);
                 }}
               >
@@ -197,14 +252,30 @@ export function Composer({
             {!models
               ? "正在获取模型…"
               : bridge.demo
-                ? "演示素材 · 不扣点"
-                : cost + (kind === "video" ? " · 提交后可能计费" : "")}
+                ? "演示素材 · 不扣点" + (mediaNote ? " · " + mediaNote : "")
+                : (mediaNote || cost) + (kind === "video" ? " · 提交后可能计费" : "")}
           </small>
         )}
-        <button className="ag-primary" disabled={!!hint || !model || !prompt.trim()} onClick={submit}>
-          生成{kind === "audio" ? "配音" : types[kind]}
-          <Icon name="arrow" size={16} />
-        </button>
+        {submittedId ? (
+          <button
+            className="ag-primary"
+            onClick={() => {
+              if (task?.error) {
+                setSubmittedId("");
+                lock.current = false;
+              } else {
+                close();
+              }
+            }}
+          >
+            {task?.error ? "修改参数" : "关闭窗口"}
+          </button>
+        ) : (
+          <button className="ag-primary" disabled={!!hint || !model || !prompt.trim()} onClick={submit}>
+            生成{kind === "audio" ? "配音" : types[kind]}
+            <Icon name="arrow" size={16} />
+          </button>
+        )}
       </footer>
     </div>
   );

@@ -15,6 +15,7 @@ import { Follow, desktop } from "../ui/CycleCard";
 import type { Ctx } from "../LoopApp";
 import { userFacingError } from "../ui/userFacing";
 import { AccountLink } from "../ui/AccountLink";
+import { DeveloperDetails } from "../ui/developerMode";
 
 const dayStart = (offset=0) => {
   const date=new Date();
@@ -280,7 +281,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
           <button className="plain" onClick={()=>ctx.go({page:"today",focus:"progress"})}>取消筛选</button>
         </> : failed?<small>仅显示失败记录</small>:<small>{running} 项执行中</small>}
       </div>
-      {error && <div className="down" role="alert">{userFacingError(error)} <button className="btn sm" onClick={ctx.refresh}>重试</button><details><summary>查看原因</summary><code>{error}</code></details></div>}
+      {error && <div className="down" role="alert">{userFacingError(error)} <button className="btn sm" onClick={ctx.refresh}>重试</button><DeveloperDetails error={error} /></div>}
       {!result && <div className="op-heading"><div className="seg">{["近期","全部","一次性任务","定时任务","长期目标","日历"].map(t=>
         <button className={mode===t?"on":""} aria-pressed={mode===t} key={t} onClick={()=>{dismiss();setMode(t)}}>{t==="全部"?"全部任务":t}</button>)}</div>
         {taskList&&<label className="quick-review"><input type="checkbox" checked={failed} onChange={e=>{
@@ -336,7 +337,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
           {scheduled.map(p=><TaskRow key={p.id} title={p.title}
             meta={<><AccountLink ctx={ctx} id={p.accountId} label={ctx.identities.find(a=>a.id===p.accountId)?.handle||"已移除账号"}/> {publishLabel(p.plannedAt,p.publishZone)}</>}
             status={p.error?"未执行":"已排期"} tone={p.error?"failed":""}
-            detail={p.error&&<>{userFacingError(p.error)} <details><summary>查看原因</summary><code>{p.error}</code></details></>}
+            detail={p.error&&<>{userFacingError(p.error)} <DeveloperDetails error={p.error} /></>}
             actions={<><button className="plain" onClick={()=>ctx.go({page:"space",id:"broadcast",tab:"log",task:{kind:"schedule",id:p.id},focus:"schedule-"+p.id})}>分发记录</button>
               <button className="btn sm" disabled={acting} onClick={()=>{
                 if(confirm(p.error?"移除此失败记录？":"取消这条定时发布？"))void act(()=>loop.cancelScheduledPost(p.id),p.error?"已移除":"已取消排期")
@@ -368,7 +369,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
               <div className={r.status==="failed"&&!r.recovered?"down":"dim"}>
                 {data.cycle?.work.some(w=>w.runId===r.id&&w.verification)?"已核实公开":workStatus(r)}
                 {r.status==="failed"&&!r.recovered&&<b>{uncertainDelivery(r)?" · 结果待核对，请勿重复提交":" · 本次已停止，恢复账号不会重做"}</b>}
-                {r.error && <> · {userFacingError(r.error)} <details><summary>查看原因</summary><code>{r.error}</code></details></>}
+                {r.error && <> · {userFacingError(r.error)} <DeveloperDetails error={r.error} /></>}
               </div>
             </div>
             {(r.status==="done" || r.status==="failed") && <div className="op-actions">

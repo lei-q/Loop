@@ -195,6 +195,16 @@ export interface Transfer {
   /** A whole folder; `files` is how many files it holds. */
   folder: boolean; files: number; integrity?: string; attempt?: number;
 }
+export interface MigrationPreview {
+  accounts: number; personas: number; phones: number; jobs: number; memories: number; skills: number;
+  appVersion: string; schemaVersion: number; activeTasks: number;
+}
+export interface MigrationExport {
+  path: string; accounts: number; personas: number; phones: number; jobs: number; memories: number; skills: number;
+}
+export interface MigrationImported {
+  accounts: number; personas: number; phones: number; jobs: number; memories: number; skills: number; stoppedTasks: number;
+}
 /** One entry of a phone folder (手机 → 电脑 browser). */
 export interface PhoneEntry { path: string; name: string; dir: boolean; size: number; modified: number; kind: "image" | "video" | "doc" | "folder" }
 /** What the 手机 page shows about a device (adb probe). */
@@ -346,6 +356,9 @@ export type TeachEvent =
   | { t: "key"; key: "back" | "home" | "recents" | "enter" | "backspace" };
 
 export const loop = {
+  migrationExport: () => invoke<MigrationExport | null>("loop_migration_export"),
+  migrationPreview: () => invoke<MigrationPreview | null>("loop_migration_preview"),
+  migrationApply: () => invoke<MigrationImported>("loop_migration_apply"),
   teachStart: (phoneId: string, expectedApp?: string, accountId?: string) => invoke<TeachState>("loop_teach_start", { phoneId, expectedApp, accountId }),
   teachSearch: () => desktopSetting<void>("loop_teach_search", {}),
   appKnowledge: (phoneId: string, app: PhoneApp, locale: string, accountId?: string) =>

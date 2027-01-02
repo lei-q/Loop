@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { loop, type LearningFeedback, type ReportPreview, type ReportReceipt, type ReportRun } from "../../api";
+import { UserError } from "../../ui/developerMode";
 
 const outcomes: Record<string, string> = { success: "完成", fail: "失败", partial: "部分完成", aborted: "中止" };
 const time = (ms: number) => new Date(ms).toLocaleString("zh-CN", { hour12: false });
@@ -220,7 +221,7 @@ export function TaskReports({ state }: { state: LearningFeedback }) {
       )}
       {busy && <p role="status">正在处理…</p>}
       {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert"><UserError error={error} /></p>}
     </div>
   );
 }

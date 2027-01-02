@@ -1,6 +1,7 @@
 """Run against pnpm dev. Isolated browser profiles and mock IPC only."""
 from pathlib import Path
 import os
+import re
 import sys
 import tempfile
 from playwright.sync_api import sync_playwright, expect
@@ -37,23 +38,57 @@ def run(browser, temp, theme, width):
             loc('.space-menu-item').filter(has_text="AIGC").click()
         stage.wait_for()
         assert stage.evaluate("el => el.clientHeight===el.closest('main').clientHeight")
+        expect(loc('[aria-label="导入本机素材"]')).to_have_count(0)
+        expect(loc('[aria-label="从 LOOP 或文件夹导入"]')).to_have_count(0)
 
-    def create(kind, text):
-        click(".ag-actions .ag-primary")
+    def create(kind, text, at_canvas=False, connect=False, complete=True):
+        if at_canvas or not loc(".ag-actions .ag-primary").count():
+            r = stage.bounding_box()
+            opened = False
+            obstacles = [card.bounding_box() for card in loc(".ag-card").all()]
+            for rx, ry in [(x, y) for y in (.20, .34, .50, .66, .82) for x in (.18, .34, .50, .66, .82)]:
+                x, y = r["x"] + r["width"] * rx, r["y"] + r["height"] * ry
+                if any(box and box["x"] <= x <= box["x"] + box["width"] and box["y"] <= y <= box["y"] + box["height"] for box in obstacles):
+                    continue
+                page.mouse.dblclick(x, y)
+                if loc(".ag-compose").count():
+                    opened = True
+                    break
+            assert opened
+        else:
+            click(".ag-actions .ag-primary")
+        if connect:
+            card_box = loc(".ag-card").last.bounding_box()
+            compose_box = loc(".ag-compose").bounding_box()
+            page.mouse.move(card_box["x"] + card_box["width"] / 2, card_box["y"] + card_box["height"] / 2)
+            page.mouse.down()
+            page.mouse.move(compose_box["x"] + compose_box["width"] / 2, compose_box["y"] + compose_box["height"] / 2, steps=8)
+            page.mouse.up()
+            expect(loc(".ag-compose-link")).to_have_count(1)
         loc(".ag-compose header button").nth(kind).click()
         expect(loc(".ag-compose .ag-primary")).to_be_disabled()
         loc(".ag-compose textarea").fill(text)
         expect(loc(".ag-compose")).to_contain_text("演示素材")
+        linked = loc(".ag-compose-link").count()
         click(".ag-compose .ag-primary")
+        if linked:
+            expect(loc(".ag-root")).to_have_attribute("data-generating", "true")
+        if loc(".ag-compose").count() and complete:
+            if text == "failure":
+                expect(loc(".ag-compose")).to_contain_text("生成失败")
+                return
+            expect(loc(".ag-compose")).to_contain_text(re.compile("正在生成|生成完成"))
+            expect(loc(".ag-compose")).to_contain_text("生成完成")
+            click(".ag-compose .ag-primary")
 
     enter()
     expect(loc(".ag-empty")).to_be_visible()
+    expect(loc(".ag-empty .ag-primary")).to_have_count(0)
     expect(loc(".ag-history button").first).to_be_disabled()
     loc(".ag-tools button").first.hover()
     assert loc(".ag-tool").first.evaluate("e=>e.offsetWidth===e.offsetHeight && e.offsetWidth>=32")
     shot("empty")
-    create(0, "窗前的晨光")
-    expect(loc(".ag-spin").first).to_be_visible()
+    create(0, "窗前的晨光", at_canvas=True)
     expect(loc(".ag-card img")).to_be_visible()
     cards.first.dblclick()
     expect(loc(".ag-preview")).to_contain_text("窗前的晨光")
@@ -75,7 +110,7 @@ def run(browser, temp, theme, width):
         return invoke(cmd,a);
       }
     }""")
-    create(1, "镜头向右平移")
+    create(1, "镜头向右平移", at_canvas=True, connect=True)
     click('.rail [title="今天"]')
     expect(stage).to_have_count(0)
     enter()
@@ -86,7 +121,7 @@ def run(browser, temp, theme, width):
     page.wait_for_function("document.querySelector('.ag-card video')?.videoWidth > 0")
     video.evaluate("v=>v.play()")
     page.wait_for_function("document.querySelector('.ag-card video').currentTime > 0")
-    create(2, "早上好")
+    create(2, "早上好", at_canvas=True, connect=True)
     audio = loc(".ag-card audio")
     expect(audio).to_have_count(1)
     audio.evaluate("a=>a.play()")
@@ -101,6 +136,10 @@ def run(browser, temp, theme, width):
     click('[aria-label="整齐排列"]')
     click('[aria-label="组合"]')
     expect(loc(".ag-card[data-group]")).to_have_count(3)
+    click(".ag-actions .ag-primary")
+    expect(loc(".ag-compose .ag-ref-remove")).to_have_count(1)
+    expect(loc(".ag-compose")).to_contain_text("3 项 · 编组拼合")
+    expect(loc(".ag-compose-link")).to_have_count(3)
     page.keyboard.press("Escape")
     box = cards.first.bounding_box()
     px, py = box["x"]+box["width"]/2, box["y"]+box["height"]/2
@@ -145,9 +184,6 @@ def run(browser, temp, theme, width):
     expect(audio).to_have_count(1)
     expect(video).to_have_count(1)
     expect(loc(".ag-world")).to_have_attribute("style",last)
-    click('[aria-label="显示全部素材"]')
-    loc('.ag-root>input[type="file"]').set_input_files(str(image))
-    expect(cards).to_have_count(4)
     page.evaluate("""async () => {
       let b=await (await fetch(document.querySelector('.ag-card img').src)).blob();
       const dt=new DataTransfer();
@@ -156,7 +192,7 @@ def run(browser, temp, theme, width):
       document.querySelector('.ag-root').dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,clientX:350,clientY:300}));
     }""")
     click('[aria-label="显示全部素材"]')
-    expect(loc(".ag-heading")).to_contain_text("6 个素材")
+    expect(loc(".ag-heading")).to_contain_text("5 个素材")
     originals = temp / "studio"
     (originals/"uploads").mkdir(parents=True)
     (originals/"media").mkdir()
@@ -168,15 +204,6 @@ def run(browser, temp, theme, width):
             click('.ag-actions [aria-label="下载原文件"]')
         dl.value.save_as(dest)
         assert dest.stat().st_size > 0
-    click('[aria-label="从 LOOP 或文件夹导入"]')
-    expect(loc(".ag-files")).to_be_visible()
-    loc(".ag-files input").set_input_files(str(originals))
-    expect(loc(".ag-files .ag-primary")).to_contain_text("导入 2 项")
-    click(".ag-files .ag-primary")
-    expect(loc(".ag-heading")).to_contain_text("8 个素材")
-    click('[aria-label="显示全部素材"]')
-    expect(audio).to_have_count(2)
-    expect(video).to_have_count(2)
     page.evaluate("""async () => {
       const host=window.__TAURI_INTERNALS__, old=host.invoke;
       const canvas = document.createElement('canvas');
@@ -184,10 +211,8 @@ def run(browser, temp, theme, width):
       canvas.getContext('2d').drawImage(img,0,0);
       host.invoke=(cmd,args)=>cmd==='creative_items'?Promise.resolve([{id:5,cover:canvas.toDataURL(),note:'橱窗素材'}]):old(cmd,args)
     }""")
-    click('[aria-label="从 LOOP 或文件夹导入"]')
-    click('.ag-source-tabs button:last-child')
-    click(".ag-files button:has(img)")
-    expect(loc(".ag-heading")).to_contain_text("9 个素材")
+    # Direct canvas drop is the only import entry point. The creative cover
+    # bridge remains covered by the host integration tests.
     page.keyboard.press("Escape")
     page.evaluate("""() => {
       window.calls=0;
@@ -197,16 +222,16 @@ def run(browser, temp, theme, width):
         return old(cmd,args);
       };
     }""")
-    create(0, "failure")
+    create(0, "failure", at_canvas=True)
     expect(loc(".ag-state")).to_contain_text("测试失败")
-    click(".ag-state button")
+    loc(".ag-state button").first.press("Enter")
     expect(loc(".ag-compose textarea")).to_have_value("failure")
     page.keyboard.press("Escape")
     assert page.evaluate("window.calls")==1
     for w,h in [(2200,830),(2200,1340),(900,1250),(700,770),(width,830)]:
         page.set_viewport_size({"width":w,"height":h})
         click('[aria-label="显示全部素材"]')
-        expect(cards).to_have_count(10)
+        expect(cards).to_have_count(6)
         assert loc(".ag-root").evaluate("e=>e.clientWidth===e.scrollWidth && e.clientHeight===e.scrollHeight")
         if w==700:
             shot("narrow")
@@ -229,7 +254,7 @@ def run(browser, temp, theme, width):
       const host=window.__TAURI_INTERNALS__, old=host.invoke;
       host.invoke=(cmd,a)=>cmd==='aigc_video'?Promise.resolve(new ArrayBuffer(0)):old(cmd,a)
     }""")
-    create(1, "继续查询")
+    create(1, "继续查询", at_canvas=True, complete=False)
     page.wait_for_timeout(950)
     expect(loc(".ag-state")).to_contain_text("正在生成")
     page.reload()
@@ -248,7 +273,8 @@ def run(browser, temp, theme, width):
     click(".dock-trigger")
     loc(".dock .ph").first.click()
     expect(loc(".frame.embedded-phone")).to_be_visible()
-    click(".ag-actions .ag-primary")
+    embedded_stage = stage.bounding_box()
+    page.mouse.dblclick(embedded_stage["x"] + embedded_stage["width"] * .84, embedded_stage["y"] + embedded_stage["height"] * .78)
     popup = loc(".ag-compose").bounding_box()
     canvas = stage.bounding_box()
     assert popup["x"]>=canvas["x"] and popup["x"]+popup["width"]<=canvas["x"]+canvas["width"]

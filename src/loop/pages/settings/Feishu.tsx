@@ -4,6 +4,7 @@ import type { Ctx } from "../../LoopApp";
 import { invoke } from "../../transport";
 import { SectionHead } from "../../ui/kit";
 import "./Feishu.css";
+import { UserError } from "../../ui/developerMode";
 
 type Status = {
   brand: "feishu" | "lark";
@@ -101,7 +102,7 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
           ))}
         </section>
       )}
-      {error && <div role="alert" style={{ color: "var(--red)" }}>{error}</div>}
+      {error && <div role="alert" style={{ color: "var(--red)" }}><UserError error={error} /></div>}
       {status && <BotSettings key={status.id} ctx={ctx} status={status} busy={busy}
         execute={(action, args) => execute(status, action, args)} />}
     </>

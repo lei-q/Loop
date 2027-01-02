@@ -4,6 +4,7 @@ import type { Ctx } from "../LoopApp";
 import { TRUST } from "../api";
 import { Sheet } from "../ui/Sheet";
 import { platformName } from "../ui/Platform";
+import { UserError } from "../ui/developerMode";
 import {
   asPatch,
   blocked,
@@ -442,7 +443,7 @@ export function Editor({
           </div>}
         </>}
         {invalid && <p className="rt-alert">请核对频率和参数。</p>}
-        {error && <div role="alert" className="rt-alert">{error}</div>}
+        {error && <div role="alert" className="rt-alert"><UserError error={error} /></div>}
       </fieldset>
     </Sheet>
   );

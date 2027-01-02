@@ -22,6 +22,9 @@ import { About } from "./settings/About";
 import { Icon, type IconName } from "../ui/icons";
 import { changeUserAvatar, useAccount, userAvatarSrc, UserAvatar } from "../ui/Account";
 import { SectionHead, Toggle } from "../ui/kit";
+import { setDeveloperMode, useDeveloperMode } from "../ui/developerMode";
+import { WorkspaceMigration } from "./settings/WorkspaceMigration";
+import { LearningFeedbackSettings } from "./settings/LearningFeedbackSettings";
 
 /** The sections of 设置, grouped by the decision the user is making. */
 const TABS = [
@@ -30,21 +33,24 @@ const TABS = [
   { id: "billing", label: "账号与用量", icon: "billing", group: "账户与界面" },
   { id: "general", label: "模型与连接", icon: "model", group: "AI 工作区" },
   { id: "skills", label: "技能", icon: "skills", group: "AI 工作区" },
-  { id:"diagnostics", label:"运行环境与诊断", icon:"devices", group:"高级设置" },
-  { id: "mcp", label: "MCP 服务", icon: "mcp", group: "高级设置" },
-  { id: "plugins", label: "插件", icon: "plugin", group: "高级设置" },
-  { id: "hooks", label: "Hooks", icon: "hook", group: "高级设置" },
   { id: "mobile", label: "手机遥控与配对", icon: "mobile", group: "手机与服务" },
   { id: "env", label: "设备与云机", icon: "devices", group: "手机与服务" },
   { id: "feishu", label: "飞书收录", icon: "link", group: "手机与服务" },
-  { id: "cleanup", label: "记录清理", icon: "database", group: "维护" },
   { id: "about", label: "关于 LOOP", icon: "info", group: "维护" },
+  { id:"diagnostics", label:"运行环境与诊断", icon:"devices", group:"开发者" },
+  { id: "mcp", label: "MCP 服务", icon: "mcp", group: "开发者" },
+  { id: "plugins", label: "插件", icon: "plugin", group: "开发者" },
+  { id: "hooks", label: "Hooks", icon: "hook", group: "开发者" },
+  { id: "feedback", label: "反馈与诊断", icon: "database", group: "开发者" },
+  { id: "cleanup", label: "记录清理", icon: "database", group: "开发者" },
+  { id: "migration", label: "迁移工作区", icon: "database", group: "开发者" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 const KEY = "loop-set-tab";
-const visible = (id: TabId) => id !== "cleanup" || getTransport() === tauriTransport;
+const DEVELOPER_TABS = new Set<TabId>(["diagnostics", "mcp", "plugins", "hooks", "feedback", "cleanup", "migration"]);
+const visible = (id: TabId) => (id !== "cleanup" || getTransport() === tauriTransport) && (id !== "migration" || getTransport() === tauriTransport);
 const valid = (t?: string | null): t is TabId => TABS.some((x) => x.id === t && visible(x.id));
-const NAV_GROUPS = ["账户与界面", "AI 工作区", "手机与服务", "高级设置", "维护"] as const;
+const NAV_GROUPS = ["账户与界面", "AI 工作区", "手机与服务", "维护", "开发者"] as const;
 
 /**
  * 设置: a list of sections on the left, the chosen one filling the rest. Models, cloud-phone keys,
@@ -53,11 +59,20 @@ const NAV_GROUPS = ["账户与界面", "AI 工作区", "手机与服务", "高�
  */
 export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
   const { tab } = nav;
-  const [cur, setCur] = useViewState<TabId>("settings",(valid(tab) ? tab : valid(localStorage.getItem(KEY)) ? (localStorage.getItem(KEY) as TabId) : "home"));
+  const developerMode = useDeveloperMode();
+  const tabVisible = (id: TabId) => visible(id) && (developerMode || !DEVELOPER_TABS.has(id));
+  const initialTab = valid(tab) && tabVisible(tab) ? tab : valid(localStorage.getItem(KEY)) && tabVisible(localStorage.getItem(KEY) as TabId) ? localStorage.getItem(KEY) as TabId : "home";
+  const [cur, setCur] = useViewState<TabId>("settings", initialTab);
   const [reviewSkills, setReviewSkills] = useState(false);
   const [idleCount, setIdleCount] = useState(0);
   const account = useAccount();
   const [avatarVersion, setAvatarVersion] = useState(0);
+  useEffect(() => {
+    if (!tabVisible(cur)) {
+      setCur("home");
+      localStorage.setItem(KEY, "home");
+    }
+  }, [cur, developerMode]);
   useEffect(() => {
     if (cur !== "home") return;
     let active = true;
@@ -78,7 +93,7 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
       <nav className="set-nav" aria-label="设置分类">
         <h1 className="h1">设置</h1>
         {NAV_GROUPS.map(group => {
-          const items = TABS.filter(t => t.group === group && visible(t.id));
+          const items = TABS.filter(t => t.group === group && tabVisible(t.id));
           if (!items.length) return null;
           const groupId = `settings-group-${group.replace(/\s+/g, "-")}`;
           return <section className="set-group" key={group} aria-labelledby={groupId}>
@@ -136,6 +151,13 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
               </div>
             </div>
           </section>
+          <section className="card set-card" aria-labelledby="developer-mode-title">
+            <h3 className="h4" id="developer-mode-title">开发者模式</h3>
+            <div className="set-preference">
+              <div>显示技术信息<small>开启后可在任务和错误提示中查看原始执行信息，仅保存在这台电脑。</small></div>
+              <Toggle label="开发者模式" on={developerMode} onChange={setDeveloperMode} />
+            </div>
+          </section>
           <ExperienceCard />
           {idleCount > 0 && <div className="sk-reminder">
             <Icon name="skills" size={17} />
@@ -152,10 +174,12 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
         {cur === "mcp" && <Mcp ctx={ctx} />}
         {cur === "plugins" && <Plugins ctx={ctx} />}
         {cur === "hooks" && <Hooks ctx={ctx} />}
+        {cur === "feedback" && <><SectionHead title="反馈与诊断" sub="仅供开发者排查手机任务和反馈同步问题" /><LearningFeedbackSettings /></>}
         {cur === "mobile" && <Mobile ctx={ctx} />}
         {cur === "env" && <Env ctx={ctx} onManagePlugins={() => pick("plugins")} />}
         {cur === "cleanup" && <Cleanup />}
         {cur === "about" && <About ctx={ctx} />}
+        {cur === "migration" && <WorkspaceMigration ctx={ctx} />}
       </div>
     </div>
   );

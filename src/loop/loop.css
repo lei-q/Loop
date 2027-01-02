@@ -1512,6 +1512,17 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .set-ht .sub { font-size: var(--text-sm); color: var(--fg3); margin-top: 4px; line-height: 1.55; }
 .set-ha { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .set-card { padding: 14px 16px; }
+.workspace-migration .migration-lead, .migration-preview .migration-lead { margin: 6px 0 0; color: var(--fg2); line-height: 1.6; }
+.migration-note { margin: 10px 0 0; color: var(--fg3); font-size: 12px; line-height: 1.6; }
+.migration-scope { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.migration-scope span { padding: 6px 9px; border-radius: var(--radius-control-sm); background: var(--panel2); color: var(--fg2); font-size: 12px; }
+.migration-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+.migration-stat { min-width: 0; padding: 10px 8px; border-radius: var(--radius-control); background: var(--panel2); text-align: center; }
+.migration-stat b { display: block; font-size: 18px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.migration-stat span { display: block; margin-top: 4px; color: var(--fg3); font-size: 11px; line-height: 1.4; }
+.migration-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.migration-result { border-color: color-mix(in srgb, var(--mint) 45%, var(--line)); }
+@media (max-width: 760px) { .migration-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .set-main .caps .cap { grid-template-columns:170px minmax(0,1fr) 56px auto; }
 .set-preference { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
 .set-preference + .set-preference { border-top: 1px solid var(--line); }

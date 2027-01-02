@@ -13,6 +13,7 @@ import { readSession } from "../operations";
 import "./files.css";
 import { Icon, type IconName } from "./icons";
 import { MediaTile, mediaType } from "./MediaTile";
+import { UserError } from "./developerMode";
 
 const ICON: Record<string, "image" | "folder" | "file"> = { image: "image", video: "image", doc: "file", folder: "folder" };
 export const fsize = (n: number) =>
@@ -1790,7 +1791,7 @@ export function FilesSheet({
       )}
       {((album && sourceOnline && !alone) || local || tab === "send") && (
         <footer>
-          {routeError && <small role="alert">{routeError}</small>}
+          {routeError && <small role="alert"><UserError error={routeError} /></small>}
           {tab === "send" && snapshot && !destinations.length && (
             <small>暂时没有可接收的在线设备。请连接手机、打开移动版或扫码取走。</small>
           )}

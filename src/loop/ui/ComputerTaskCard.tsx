@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { ComputerTask, loop } from "../api";
 import { Markdown } from "./Markdown";
+import { userFacingError } from "./userFacing";
+import { DeveloperDetails, useDeveloperMode } from "./developerMode";
 
 const labels = {
   queued: "排队中", running: "正在处理", waiting: "等你确认",
@@ -10,9 +12,9 @@ function outcome(task:ComputerTask) {
   if (task.status === "failed") {
     if (/未找到本次导出的新 output\.mp4/.test(task.error||"")) return "没有找到这次导出的视频，请检查素材和导出设置。";
     if (/拒绝|denied|rejected by user/i.test(task.error||"")) return "操作未获允许。可以调整要求后再试。";
-    return task.error && /[\u4e00-\u9fa5]/.test(task.error) ? task.error.slice(0,120) : "这一步没有完成，可展开查看原因。";
+    return userFacingError(task.error || "");
   }
-  if (task.status === "stopped") return task.error && !task.error.includes("用户停止") ? task.error : "";
+  if (task.status === "stopped") return task.error && !task.error.includes("用户停止") ? userFacingError(task.error) : "";
   if (task.status !== "done") return task.goal.split(/[。；：\n]/)[0].slice(0,54);
   if (task.outputFiles?.length && /^已核验本次 MP4/.test(task.result??"")) return "";
   const text = task.result?.trim() ?? "";
@@ -30,6 +32,7 @@ export function ComputerTaskCard({ task, onChange, children }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [open, expand] = useState(false);
+  const developerMode = useDeveloperMode();
   const live = ["queued","running","waiting"].includes(task.status);
   const stop = async () => {
     setBusy(true);
@@ -48,9 +51,9 @@ export function ComputerTaskCard({ task, onChange, children }: {
     {summary && !open && <p>{summary}</p>}
     {children}
     {open && result && <div className="reply-prose"><Markdown text={result}/></div>}
-    <details><summary>{task.status==="failed"?"查看原因与过程":"执行详情"}</summary>
-      {task.error && <p>{task.error}</p>}
+    {developerMode && <details><summary>{task.status==="failed"?"查看原因与过程":"执行详情"}</summary>
+      {task.error && <DeveloperDetails error={task.error} label="查看原始错误" />}
       <p>{task.goal}</p>{task.steps.map((s,i)=><div key={i}>{s}</div>)}
-    </details>
+    </details>}
   </section>;
 }

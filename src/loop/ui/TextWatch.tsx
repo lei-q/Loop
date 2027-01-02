@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { loop, type TextChange, type PhoneApp, type PhoneView } from "../api";
 import { listen } from "../transport";
+import { UserError } from "./developerMode";
 import { Icon } from "./icons";
 import { Sheet } from "./Sheet";
 
@@ -74,7 +75,7 @@ export function TextWatch({ phone, app, onClose }: { phone: PhoneView; app: Phon
         <label>找到后停止<input className="tin" placeholder="选填，完整匹配文字" value={until} onChange={e => setUntil(e.target.value)}/></label>
       </fieldset>
       {!valid && <span role="alert">请输入 1 至 3600 之间的整数秒数</span>}
-      {error && <div role="alert" className="dgn-err">{error}</div>}
+      {error && <div role="alert" className="dgn-err"><UserError error={error} /></div>}
       {status && <span role="status">{status}</span>}
       {!!rows.length && <div>{rows.map((item, i) => <article key={i}>
         <time className="dim">{new Date(item.atMs).toLocaleTimeString()}</time>

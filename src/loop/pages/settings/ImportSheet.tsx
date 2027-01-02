@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ClaudeScan, ImportKind, loop, ScanItem } from "../../api";
 import { Sheet } from "../../ui/Sheet";
 import type { Ctx } from "../../LoopApp";
+import { UserError } from "../../ui/developerMode";
 
 const GROUPS: { kind: ImportKind; key: keyof Pick<ClaudeScan, "skills" | "mcp" | "hooks" | "plugins">; title: string; runs: boolean }[] = [
   { kind: "skill", key: "skills", title: "技能", runs: false },
@@ -78,7 +79,7 @@ export function ImportSheet({ ctx, kinds, onDone, onClose }: { ctx: Ctx; kinds?:
             <span>我看过了：导入后，上面标着「会运行命令」的 {runs.length} 项会被允许在我的电脑上运行，它们能读写我的文件、联网</span>
           </label>
         )}
-        {err.map((e, i) => <div key={i} className="down inst-err">{e}</div>)}
+        {err.map((e, i) => <div key={i} className="down inst-err"><UserError error={e} /></div>)}
         <div className="src">导入的技能和 Loop 自己的技能放在一起；插件导入后默认开着，它带的程序要你在「插件」页看过命令再允许。</div>
       </div>
     </Sheet>

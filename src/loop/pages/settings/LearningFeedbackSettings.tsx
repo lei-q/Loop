@@ -1,6 +1,7 @@
 import { TaskReports } from "./TaskReports";
 import { useEffect, useState } from "react";
 import { loop, type FeedbackMode, type LearningFeedback } from "../../api";
+import { UserError } from "../../ui/developerMode";
 
 const modes: Record<FeedbackMode, string> = {
   off: "关闭", receive: "仅接收更新", aggregate: "接收更新并贡献汇总", samples: "接收更新并贡献汇总及操作样本",
@@ -88,6 +89,6 @@ export function LearningFeedbackSettings() {
     </> : <button className="plain" disabled={busy} onClick={() => { setConfirmErase(true); setNotice(""); }}>撤回已提交的手机操作反馈</button>)}
     {state?.canErase && !state.erasePending && !changed && !confirmErase && <TaskReports key={state.destination} state={state}/> }
     {notice && <p role="status" className="model-note">{notice}</p>}
-    {error && <div role="alert">{error} <button className="btn sm" disabled={busy} onClick={() => reload(n => n + 1)}>重新读取</button></div>}
+    {error && <div role="alert"><UserError error={error} /> <button className="btn sm" disabled={busy} onClick={() => reload(n => n + 1)}>重新读取</button></div>}
   </div>;
 }

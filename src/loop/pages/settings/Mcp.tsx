@@ -6,6 +6,7 @@ import { AddMcpSheet, commandLine } from "./AddMcpSheet";
 import { AuditSheet } from "./AuditSheet";
 import { ImportSheet } from "./ImportSheet";
 import type { Ctx } from "../../LoopApp";
+import { UserError } from "../../ui/developerMode";
 import { Icon } from "../../ui/icons";
 
 const LEVELS: RiskLevel[] = ["read", "write", "exec"];
@@ -139,7 +140,7 @@ function Detail({ ctx, s, onClose, onEdit, act }: { ctx: Ctx; s: McpServerView; 
         <div className="kdr-sec">
           <div className="row2"><h4 className="h4" style={{ margin: 0 }}>工具</h4><span style={{ flex: 1 }} /><button className="btn sm" disabled={testing || !s.enabled} onClick={run}>{testing ? "连接中…" : test ? "再测一次" : "测试连接"}</button></div>
           {!test && !testing && <div className="dim inst-m" style={{ marginTop: 6 }}>点「测试连接」看它有哪些工具，并可以逐个调整风险级别。</div>}
-          {test && !test.ok && <div className="inst-warn" style={{ marginTop: 8 }}><Icon name="warning" size={14}/> {test.error}</div>}
+          {test && !test.ok && <div className="inst-warn" style={{ marginTop: 8 }}><Icon name="warning" size={14}/> <UserError error={test.error} /></div>}
           {test?.ok && (
             <div className="mcp-tools">
               {test.tools.map((t) => (
