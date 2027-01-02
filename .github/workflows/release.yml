@@ -76,7 +76,9 @@ jobs:
           const all = [
             { name: "macOS arm64", runner: "macos-latest", targets: "aarch64-apple-darwin", bundles: "app,dmg" },
             { name: "macOS x64", runner: "macos-latest", targets: "x86_64-apple-darwin", bundles: "app,dmg" },
-            { name: "Windows x64", runner: "windows-latest", targets: "x86_64-pc-windows-msvc", bundles: "nsis,msi" },
+            # The Alma/skills bundle exceeds WiX's single-CAB 65535-file limit.
+            # NSIS remains the supported Windows x64 installer.
+            { name: "Windows x64", runner: "windows-latest", targets: "x86_64-pc-windows-msvc", bundles: "nsis" },
             { name: "Windows arm64", runner: "windows-latest", targets: "aarch64-pc-windows-msvc", bundles: "nsis" }, // WiX (msi) cannot build ARM64
           ];
           // The phone app: an Android APK (arm64) and one iOS/iPadOS IPA. Hosted runners only.
@@ -272,6 +274,12 @@ jobs:
           build() {
             for try in 1 2 3; do
               if pnpm tauri build --target "$1" --bundles ${{ matrix.bundles }} --config "$cfg" --ci 2>&1 | tee "$RUNNER_TEMP/build.log"; then return 0; fi
+              if [[ "$RUNNER_OS" == "macOS" ]] && grep -qi 'Resource busy' "$RUNNER_TEMP/build.log"; then
+                echo "::warning::$1: hdiutil reported Resource busy; clearing the DMG staging directory (try $try of 3)"
+                rm -rf "target/$1/release/bundle/dmg"
+                sleep 5
+                continue
+              fi
               grep -qiE 'timed out|timeout|spurious network|failed to download|failed to get successful HTTP|could not resolve host|connection (reset|refused|closed)|error sending request|(^|[^0-9])50[234]([^0-9]|$)' "$RUNNER_TEMP/build.log" || return 1
               echo "::warning::$1: a download failed (try $try of 3)"
               sleep 30
