@@ -188,8 +188,10 @@ jobs:
           export LOOP_ALMA_TARGET="$alma_target" LOOP_ALMA_NODE_MODULES="$RUNNER_TEMP/alma-native-modules"
           LOOP_ALMA_SOURCE="$alma_dir" LOOP_ALMA_BUNDLE_OUT="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" node scripts/build-alma-bundle.mjs
           LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" LOOP_ALMA_TARGET="$alma_target" node scripts/prune-alma-bundle.mjs
+          LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" LOOP_ALMA_TARGET="$alma_target" node scripts/prune-alma-bundle.mjs
           LOOP_ALMA_SOURCE="$alma_dir" LOOP_ALMA_BUNDLE="$GITHUB_WORKSPACE/src-tauri/resources/alma-server" node scripts/check-alma-lock.mjs
           node scripts/verify-alma-bundle.mjs
+          du -sh "$GITHUB_WORKSPACE/src-tauri/resources/alma-server"
           du -sh "$GITHUB_WORKSPACE/src-tauri/resources/alma-server"
           node scripts/check-macos-identity.mjs
           host_arch="$(uname -m)"
@@ -291,6 +293,7 @@ jobs:
           for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
             sh scripts/build-sma.sh "$t" || exit 1
             build "$t" || exit 1
+            du -sh "target/$t/release/bundle"
             du -sh "target/$t/release/bundle"
           done
 
