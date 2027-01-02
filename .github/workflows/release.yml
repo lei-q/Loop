@@ -76,8 +76,8 @@ jobs:
           const all = [
             { name: "macOS arm64", runner: "macos-latest", targets: "aarch64-apple-darwin", bundles: "app,dmg" },
             { name: "macOS x64", runner: "macos-latest", targets: "x86_64-apple-darwin", bundles: "app,dmg" },
-            # The Alma/skills bundle exceeds WiX's single-CAB 65535-file limit.
-            # NSIS remains the supported Windows x64 installer.
+            // The Alma/skills bundle exceeds WiX's single-CAB 65535-file limit.
+            // NSIS remains the supported Windows x64 installer.
             { name: "Windows x64", runner: "windows-latest", targets: "x86_64-pc-windows-msvc", bundles: "nsis" },
             { name: "Windows arm64", runner: "windows-latest", targets: "aarch64-pc-windows-msvc", bundles: "nsis" }, // WiX (msi) cannot build ARM64
           ];
