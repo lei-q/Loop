@@ -158,6 +158,10 @@ fn login_form<'a>(username: &'a str, password: &'a str) -> [(&'static str, &'a s
     ]
 }
 
+fn has_form_field(html: &str, name: &str) -> bool {
+    html.contains(&format!("name=\"{name}\"")) || html.contains(&format!("name='{name}'"))
+}
+
 /// The id sent as `X-OneCloud-App` (`^[a-z0-9-]{1,64}$`). `/app/me` names it; if that call
 /// failed or says something odd, Loop is `loop` (the id the account center lists it under).
 pub fn source_app(app: &str) -> String {
@@ -545,77 +549,31 @@ impl Account {
             "填上账号和密码"
         );
         anyhow::ensure!(accepted, "先勾选同意《服务条款》和《隐私政策》");
-        let p = self.begin(Some(username));
         let c = self.config();
-        // Its own cookie jar: the login session lives only for this attempt.
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .cookie_store(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        let res = http.get(&p.url).send().await.context("连不上登录服务")?;
-        if res.status().is_redirection() {
-            // Already signed in in this jar (can't be) or an error redirect.
-            let loc = res
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            if loc.starts_with(&c.redirect) {
-                let code = code_from_redirect(&loc, &p.state)?;
-                self.finish(&code, &p.verifier).await?;
-                return Ok(Login::Done);
-            }
-            bail!("登录服务把请求转到了别处（{loc}）");
-        }
-        let status = res.status().as_u16();
-        let html = res.text().await.unwrap_or_default();
-        if status == 400 {
-            if html.contains("redirect_uri") {
-                bail!(
-                    "账号中心里 Loop 的回调地址没有登记（需要 {}），请联系平台",
-                    c.redirect
-                );
-            }
-            bail!(
-                "Loop 还没在账号中心登记（客户端 {}），请联系平台开通",
-                c.client_id
-            );
-        }
-        let page = parse_login_page(&html);
-        let Some(action) = page.action else {
-            return Ok(Login::Window);
-        };
-        let res = http
-            .post(&action)
-            .form(&login_form(username, password))
+        // Fast-SSO exposes a Loop-only password bridge. The UI remains the same,
+        // while the account service performs the password grant and returns the
+        // same OIDC token shape as the browser authorization-code flow.
+        let res = self
+            .http
+            .post(format!("{}/public/consumer/login", c.api))
+            .header("X-Client-Id", &c.client_id)
+            .json(&json!({"identifier": username.trim(), "password": password}))
             .send()
             .await
-            .context("连不上登录服务")?;
-        if res.status().is_redirection() {
-            let loc = res
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            if loc.starts_with(&c.redirect) {
-                let code = code_from_redirect(&loc, &p.state)?;
-                self.finish(&code, &p.verifier).await?;
-                return Ok(Login::Done);
+            .context("连不上账号服务")?;
+        if res.status().is_success() {
+            self.take_tokens(res).await?;
+            self.after_login().await;
+            return Ok(Login::Done);
+        }
+        let status = res.status().as_u16();
+        let body = res.text().await.unwrap_or_default();
+        if let Ok(v) = serde_json::from_str::<Value>(&body) {
+            if let Some(message) = v["message"].as_str().filter(|m| !m.is_empty()) {
+                bail!("{message}");
             }
-            // Required actions etc. continue on Keycloak pages.
-            return Ok(Login::Window);
         }
-        let html = res.text().await.unwrap_or_default();
-        let page = parse_login_page(&html);
-        match (page.action, page.error) {
-            (Some(_), Some(err)) => bail!("{err}"),
-            (Some(_), None) => bail!("账号或密码不对"),
-            // Another kind of page (update password, verify email, OTP): let the window do it.
-            (None, _) => Ok(Login::Window),
-        }
+        bail!("账号服务返回 {status}");
     }
 
     pub fn remember_credentials(
