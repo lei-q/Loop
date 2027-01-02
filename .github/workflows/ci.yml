@@ -47,6 +47,7 @@ jobs:
           echo '<!doctype html>' > dist/index.html
           : > "src-tauri/binaries/loop-agent-$triple$ext"
           : > "src-tauri/binaries/loop-engine-$triple$ext"
+          : > "src-tauri/binaries/loopd-$triple$ext"
           cargo check -p echo-hand
           cargo test --locked -p echo-hand --lib
           cargo test --locked -p echo-hand --test core_ipc

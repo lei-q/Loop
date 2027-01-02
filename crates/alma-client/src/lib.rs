@@ -76,6 +76,10 @@ impl Client {
     }
 
     fn with_config(port: u16, mcp_config: Option<PathBuf>) -> Result<Self> {
+        // Workspace feature unification can enable reqwest's rustls-no-provider even for loopback.
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
         let http = Http::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

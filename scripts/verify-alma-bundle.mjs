@@ -23,27 +23,25 @@ if (!existsSync(modules) || !statSync(modules).isDirectory()) {
   throw new Error(`Alma bundle 缺少 lib/node_modules: ${bundle}`);
 }
 const nativePackages = ['better-sqlite3', 'node-pty', 'onnxruntime-node', 'sharp', '@fugood/whisper.node'];
-// sharp may load its platform implementation through the package's vendor
-// layout without exposing a top-level .node file. The bundle build already
-// validates the three hard native dependencies below by exact target path.
-const binaryRequiredPackages = ['better-sqlite3', 'node-pty', 'onnxruntime-node', '@fugood/whisper.node'];
-for (const packageName of binaryRequiredPackages) {
+for (const packageName of nativePackages) {
   const packageDir = join(modules, packageName);
   if (!existsSync(packageDir) || !statSync(packageDir).isDirectory()) {
     throw new Error(`Alma bundle 缺少 native package ${packageName}: ${packageDir}`);
   }
 }
-function hasNativeBinary(dir) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const file = join(dir, entry.name);
-    if (entry.isFile() && entry.name.endsWith('.node')) return true;
-    if (entry.isDirectory() && hasNativeBinary(file)) return true;
+// Sharp and Whisper ship their bindings in separate per-platform packages.
+const [platform, arch] = target.split('-');
+const bindings = [
+  'better-sqlite3/build/Release/better_sqlite3.node',
+  platform === 'linux' ? 'node-pty/build/Release/pty.node' : `node-pty/prebuilds/${target}/pty.node`,
+  `onnxruntime-node/bin/napi-v3/${platform}/${arch}/onnxruntime_binding.node`,
+  `@img/sharp-${target}/lib/sharp-${target}.node`,
+  `@fugood/node-whisper-${target}/index.node`,
+];
+for (const binding of bindings) {
+  if (!statSync(join(modules, binding), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Alma bundle 缺少目标原生模块 ${binding}: ${bundle}`);
   }
-  return false;
-}
-for (const packageName of binaryRequiredPackages) {
-  const packageDir = join(modules, packageName);
-  if (!hasNativeBinary(packageDir)) throw new Error(`Alma bundle native package 缺少 .node 模块 ${packageName}: ${packageDir}`);
 }
 const version = readFileSync(join(bundle, 'VERSION'), 'utf8');
 if (!/^alma-server\s+\S+/.test(version)) throw new Error(`Alma bundle VERSION 无效: ${version}`);
