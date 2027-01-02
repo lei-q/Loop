@@ -317,7 +317,11 @@ jobs:
                 upd "Loop_darwin-${t%%-*}.app.tar.gz" "$d"/macos/*.app.tar.gz ;;
               x86_64-pc-windows-msvc)
                 cp "$d"/nsis/*.exe "out/Loop_${v}_windows_x64-setup.exe"
-                cp "$d"/msi/*.msi "out/Loop_${v}_windows_x64.msi"
+                if compgen -G "$d/msi/*.msi" > /dev/null; then
+                  cp "$d"/msi/*.msi "out/Loop_${v}_windows_x64.msi"
+                else
+                  echo "Windows x64 MSI 未生成，已使用 NSIS 安装器"
+                fi
                 upd Loop_windows-x86_64-setup.exe "$d"/nsis/*.exe ;;
               aarch64-pc-windows-msvc)
                 cp "$d"/nsis/*.exe "out/Loop_${v}_windows_arm64-setup.exe"
